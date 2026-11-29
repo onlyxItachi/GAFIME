@@ -131,7 +131,7 @@ def _generate_synthetic_dataset(
         X = np.ascontiguousarray(X64, dtype=dtype)
         y = np.ascontiguousarray(y64, dtype=dtype)
     else:
-        X = np.ascontiguousarray(rng.standard_normal((rows, features)), dtype=dtype)
+        X = np.ascontiguousarray(rng.standard_normal((rows, features), dtype=dtype), dtype=dtype)
         y_acc = np.zeros(rows, dtype=np.float64)
         if features >= 3:
             y_acc += 0.45 * X[:, 0].astype(np.float64)
@@ -243,7 +243,7 @@ def preflight_memory_check(
     *,
     precision: str,
     backend: str,
-    host_multiplier: float = 2.25,
+    host_multiplier: float = 4.25,
     vram_multiplier: float = 1.25,
     headroom_bytes: int = 512 * 1024 * 1024,
     available_host_bytes: int | None = None,
@@ -387,7 +387,8 @@ def run_scaling_worker(args: argparse.Namespace) -> Dict[str, Any]:
 
         # 4. Target-only update + replay
         update_samples_ns: List[int] = []
-        for rep_i in range(max(3, min(repetitions, 10))):
+        update_cap = 5 if (wl.rows * wl.features) >= 250_000_000 else 10
+        for rep_i in range(max(3, min(repetitions, update_cap))):
             next_y = y_alt if (rep_i % 2 == 0) else y
             t0 = time.perf_counter_ns()
             compiled.update_target(next_y)
@@ -530,7 +531,7 @@ def run_residency_lifecycle_worker(args: argparse.Namespace) -> Dict[str, Any]:
     precision = args.precision
     backend = args.backend
     pf = preflight_memory_check(
-        wl, precision=precision, backend=backend, host_multiplier=4.25, vram_multiplier=2.25
+        wl, precision=precision, backend=backend, host_multiplier=5.25, vram_multiplier=2.25
     )
     if not pf["ok"]:
         alloc = detect_allocation_inventory(probe_gpus=(backend == "cuda"))
@@ -554,7 +555,7 @@ def run_residency_lifecycle_worker(args: argparse.Namespace) -> Dict[str, Any]:
         }
 
     import gafime
-    from gafime import ComputeBudget, EngineConfig, GafimeEngine, GafimeEngine
+    from gafime import ComputeBudget, EngineConfig, GafimeEngine
 
     X1, y1, names, ds_sha1 = _generate_synthetic_dataset(wl.rows, wl.features, precision=precision, seed=wl.seed)
     X2, y2, _, _ = _generate_synthetic_dataset(wl.rows, wl.features, precision=precision, seed=wl.seed + 101)
@@ -707,7 +708,7 @@ def run_cuda_graph_worker(args: argparse.Namespace) -> Dict[str, Any]:
     precision = args.precision
     backend = args.backend
     pf = preflight_memory_check(
-        wl, precision=precision, backend=backend, host_multiplier=2.25, vram_multiplier=2.25
+        wl, precision=precision, backend=backend, host_multiplier=4.25, vram_multiplier=2.25
     )
     if not pf["ok"]:
         alloc = detect_allocation_inventory(probe_gpus=(backend == "cuda"))
@@ -1389,7 +1390,7 @@ def run_real_world_discovery_cv_worker(args: argparse.Namespace) -> Dict[str, An
         return _skipped_cv(str(exc))
 
     import gafime
-    from gafime import ComputeBudget, EngineConfig, GafimeEngine, GafimeEngine
+    from gafime import ComputeBudget, EngineConfig, GafimeEngine
     from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
     from sklearn.feature_selection import r_regression
     from sklearn.impute import SimpleImputer

@@ -530,6 +530,17 @@ def build_execution_plan(
                 continue
 
             # Standard scaling / v1-only capability workloads
+            is_large_matrix = (wl.rows * wl.features) >= 250_000_000
+            wl_warmups = int(
+                stat_cfg.get("large_matrix_warmups", 3)
+                if is_large_matrix
+                else stat_cfg["scaling_warmups"]
+            )
+            wl_reps = int(
+                stat_cfg.get("large_matrix_repetitions", 9)
+                if is_large_matrix
+                else stat_cfg["scaling_repetitions"]
+            )
             for prec in wl.precisions:
                 exp_id = f"scale__{wl.workload_id}__{primary_backend}__{prec}"
                 out_path = str(records_dir / f"{exp_id}.json")
@@ -552,9 +563,9 @@ def build_execution_plan(
                             "--precision",
                             prec,
                             "--warmups",
-                            str(int(stat_cfg["scaling_warmups"])),
+                            str(wl_warmups),
                             "--repetitions",
-                            str(int(stat_cfg["scaling_repetitions"])),
+                            str(wl_reps),
                             "--experiment-id",
                             exp_id,
                             "--allocation-id",

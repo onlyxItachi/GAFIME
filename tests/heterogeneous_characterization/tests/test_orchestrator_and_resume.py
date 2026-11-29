@@ -146,23 +146,23 @@ def test_preflight_memory_check_guards_transient_blackwell_allocations() -> None
         w for w in workloads.build_v1_characterization_workloads()
         if w.workload_id == "blackwell_g4_96gb_exclusive_48m_x128"
     )
-    # On a 96 GiB VRAM / 90 GiB free-host-RAM G4 VM:
-    # fp32 (24 GiB logical -> ~54.5 GiB required host, ~30.5 GiB required VRAM) fits!
+    # On a 96 GiB VRAM / 160 GiB free-host-RAM G4 VM (calibrated against T4 empirical ~4.0x VmHWM host staging):
+    # fp32 (24 GiB logical -> ~102.5 GiB required host, ~30.5 GiB required VRAM) fits!
     ok_fp32 = experiments.preflight_memory_check(
         wl_48m,
         precision="fp32",
         backend="cuda",
-        available_host_bytes=90 * (1024**3),
+        available_host_bytes=160 * (1024**3),
         available_vram_bytes=94 * (1024**3),
     )
     assert ok_fp32["ok"] is True
 
-    # fp64 (48 GiB logical -> ~108.5 GiB required host with 2.25x transient staging) MUST skip safely!
+    # fp64 (48 GiB logical -> ~204.5 GiB required host with 4.25x transient staging) MUST skip safely!
     skip_fp64 = experiments.preflight_memory_check(
         wl_48m,
         precision="fp64",
         backend="cuda",
-        available_host_bytes=90 * (1024**3),
+        available_host_bytes=160 * (1024**3),
         available_vram_bytes=94 * (1024**3),
     )
     assert skip_fp64["ok"] is False

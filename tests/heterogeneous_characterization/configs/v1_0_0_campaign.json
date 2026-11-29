@@ -16,12 +16,32 @@
     "v047_ab_repeats_per_worker": 5,
     "scaling_warmups": 5,
     "scaling_repetitions": 15,
+    "large_matrix_warmups": 3,
+    "large_matrix_repetitions": 9,
     "bootstrap_resamples": 2000,
     "bootstrap_seed": 20261129,
     "regression_investigate_pct": 1,
     "regression_blocking_pct": 3,
     "separate_profiled_from_unprofiled": true,
-    "never_fabricate_unavailable_metrics": true
+    "never_fabricate_unavailable_metrics": true,
+    "maintainer_colab_override": {
+      "approved_by": "repository_maintainer",
+      "approved_date": "2026-11-29",
+      "scope": "Colab heterogeneous characterization campaign only (zero changes to frozen production source, wheels, or bare-metal CI policy)",
+      "overrides": [
+        "Exclude bare-metal perf_13 --workload release --order-repetitions 5 (>=6.6h minimum floor from 100ms min_sample_ms x 237,600 samples) from default Colab Track A execution; explicitly record as deferred_by_maintainer_override and never mark PASS.",
+        "Use bounded large-matrix scaling repetitions (warmups=3, repetitions=9, target_updates=5) on >=1 GiB matrices (8M..48M rows) to conserve 10 CU/hr Blackwell G4 budget while preserving bootstrap CI/IQR/MAD rigor.",
+        "Calibrate preflight_memory_check host_multiplier=4.25 from empirical T4 VmHWM staging measurements (~4.0x-4.35x) to prevent host OOM kills on 48 GiB FP64 Blackwell stress workloads."
+      ],
+      "invariants_preserved": [
+        "numerical_correctness",
+        "precision_contract",
+        "backend_truthfulness",
+        "provenance",
+        "frozen_artifact_integrity",
+        "evidence_accuracy"
+      ]
+    }
   },
   "tracks": {
     "mandatory_stable_qualification": {
