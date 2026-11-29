@@ -127,15 +127,18 @@
   "artifacts": {
     "campaign_config": {
       "path": "tests/heterogeneous_characterization/configs/v1_0_0_campaign.json",
-      "sha256": "86124f7a2e718d13e9dc10582ce24a202533b23663d252511dba40ca5c5eb08b"
+      "sha256": "a6c668f9879b186d1b1bdf4e2640699012c4943f218339212a59cb43611d1339",
+      "size_bytes": 8654
     },
     "qualification_notebook": {
       "path": "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb",
-      "sha256": "73d326699c1761f0867073c075450dbe3ac88771175079b1263579c13c8b1fc0"
+      "sha256": "73d326699c1761f0867073c075450dbe3ac88771175079b1263579c13c8b1fc0",
+      "size_bytes": 29313
     },
     "kernel_profiling_notebook": {
       "path": "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb",
-      "sha256": "e4f1dd4679f385d5f887feef0050bc9f688699d7149d334ce41889b5b1d206ca"
+      "sha256": "e4f1dd4679f385d5f887feef0050bc9f688699d7149d334ce41889b5b1d206ca",
+      "size_bytes": 29390
     },
     "completed_allocation_receipts": []
   }
