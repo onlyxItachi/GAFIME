@@ -991,7 +991,7 @@ def _load_real_world_dataset(
             bunch = sk_datasets.fetch_openml(
                 data_id=int(wl.openml_data_id),
                 as_frame=False,
-                parser="auto",
+                parser="liac-arff",
                 data_home=data_home,
             )
             raw_X = bunch.data
