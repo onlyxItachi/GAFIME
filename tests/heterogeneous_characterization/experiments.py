@@ -148,7 +148,7 @@ def _generate_synthetic_dataset(
     digest = hashlib.sha256()
     # Hash bounded head/tail slices + shape/dtype for fast deterministic dataset identity
     # without allocating extra full-array copies on 16-24 GB Blackwell matrices.
-    digest.update(f"{kind}|{rows}x{features}|{dtype.name}|seed={seed}".encode("utf-8"))
+    digest.update(f"{kind}|{rows}x{features}|{X.dtype.name}|seed={seed}".encode("utf-8"))
     digest.update(memoryview(X[: min(rows, 1024)]).tobytes())
     digest.update(memoryview(X[max(0, rows - 1024) :]).tobytes())
     digest.update(memoryview(y[: min(rows, 1024)]).tobytes())
@@ -335,7 +335,7 @@ def run_scaling_worker(args: argparse.Namespace) -> Dict[str, Any]:
         }
 
     import gafime
-    from gafime import ComputeBudget, EngineConfig
+    from gafime import ComputeBudget, EngineConfig, GafimeEngine
 
     X, y, names, ds_sha = _generate_synthetic_dataset(
         wl.rows, wl.features, precision=precision, seed=wl.seed, kind=wl.dataset_kind
@@ -554,7 +554,7 @@ def run_residency_lifecycle_worker(args: argparse.Namespace) -> Dict[str, Any]:
         }
 
     import gafime
-    from gafime import ComputeBudget, EngineConfig, GafimeEngine
+    from gafime import ComputeBudget, EngineConfig, GafimeEngine, GafimeEngine
 
     X1, y1, names, ds_sha1 = _generate_synthetic_dataset(wl.rows, wl.features, precision=precision, seed=wl.seed)
     X2, y2, _, _ = _generate_synthetic_dataset(wl.rows, wl.features, precision=precision, seed=wl.seed + 101)
@@ -835,7 +835,7 @@ def run_cuda_graph_worker(args: argparse.Namespace) -> Dict[str, Any]:
 def run_numerical_oracle_worker(args: argparse.Namespace) -> Dict[str, Any]:
     """Compare GAFIME Core and CUDA fp32/mixed/fp64 against an independent NumPy FP64 oracle."""
     import gafime
-    from gafime import ComputeBudget, EngineConfig
+    from gafime import ComputeBudget, EngineConfig, GafimeEngine
 
     wl = _find_workload(args.workload_id)
     backends = [b.strip() for b in args.oracle_backends.split(",") if b.strip()]
@@ -868,7 +868,7 @@ def run_numerical_oracle_worker(args: argparse.Namespace) -> Dict[str, Any]:
                 backend=backend,
                 precision=precision,
             )
-            rep = gafime.analyze(X_in, y_in, feature_names=names, config=cfg)
+            rep = GafimeEngine(cfg).analyze(X_in, y_in, feature_names=names)
             combos = tuple(tuple(int(c) for c in item.combo) for item in rep.interactions)
             if combos not in oracle_cache:
                 oracle_cache[combos] = _independent_numpy_fp64_oracle(X64, y64, combos)
@@ -1389,7 +1389,7 @@ def run_real_world_discovery_cv_worker(args: argparse.Namespace) -> Dict[str, An
         return _skipped_cv(str(exc))
 
     import gafime
-    from gafime import ComputeBudget, EngineConfig, GafimeEngine
+    from gafime import ComputeBudget, EngineConfig, GafimeEngine, GafimeEngine
     from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
     from sklearn.feature_selection import r_regression
     from sklearn.impute import SimpleImputer
