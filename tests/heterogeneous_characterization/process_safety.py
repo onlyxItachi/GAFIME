@@ -176,6 +176,11 @@ def build_isolated_python_env(
         src.pop("LD_LIBRARY_PATH", None)
 
     scratch = Path(scratch_root)
+    tmp_dir = scratch / "tmp"
+    try:
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
     src.update(
         {
             "PYTHONNOUSERSITE": "1",
@@ -184,7 +189,7 @@ def build_isolated_python_env(
             "PIP_INDEX_URL": "https://pypi.org/simple",
             "PIP_DISABLE_PIP_VERSION_CHECK": "1",
             "DO_NOT_TRACK": "1",
-            "TMPDIR": str(scratch / "tmp"),
+            "TMPDIR": str(tmp_dir),
         }
     )
     if owner_marker:

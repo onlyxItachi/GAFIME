@@ -1,8 +1,8 @@
 {
   "schema": "gafime.heterogeneous-evidence-manifest.v1",
   "campaign_id": "gafime-v1.0.0-heterogeneous-characterization",
-  "status": "not_executed",
-  "execution_started": false,
+  "status": "partially_executed",
+  "execution_started": true,
   "prepared_utc": "2026-11-29T13:19:00+00:00",
   "qualification_branch": "qualification/v1.0.0-colab-experiments",
   "release_coordinates": {
@@ -56,16 +56,53 @@
       "platform_class": "colab_cuda",
       "expected_hardware": "NVIDIA Tesla T4 (sm_75, 16 GB GDDR6)",
       "memory_architecture": "discrete_vram",
-      "status": "not_executed",
-      "drive_subdir": "allocations/colab_t4"
+      "status": "passed",
+      "drive_subdir": "allocations/colab_cuda__nvidia_t4__4c3735af",
+      "allocation_id": "colab_cuda__nvidia_t4__4c3735af",
+      "verified_hardware": "Tesla T4 (sm_75, 15,360 MiB GDDR6) + Intel Xeon 2.00GHz (8 vCPU AVX-512, 50.99 GiB RAM)",
+      "driver_version": "580.82.07",
+      "benchmark_python_version": "3.14.8",
+      "drive_sync_receipt": {
+        "synced_utc": "2026-11-29T17:11:35.010808+00:00",
+        "file_count": 379,
+        "total_bytes": 356167108,
+        "tree_digest_sha256": "843d821339276affe2f137ab5ad8c33b410546c50e43ee959979a2e2f07cc450"
+      },
+      "post_run_vram_used_mib": 0,
+      "runtime_unassigned": true,
+      "completed_tracks": [
+        "mandatory_stable_qualification (5/5 fast/cold gates; perf_13 deferred_by_maintainer_override)",
+        "v047_legacy_comparison (43/43 CUDA A/B)",
+        "execution_and_scaling + v1_only_capabilities + memory_architecture (24/24)",
+        "real_world_discovery_and_baselines (41/41 across 5 real datasets)"
+      ]
     },
     {
       "slot_id": "colab_l4",
       "platform_class": "colab_cuda",
       "expected_hardware": "NVIDIA L4 (sm_89, 24 GB GDDR6)",
       "memory_architecture": "discrete_vram",
-      "status": "not_executed",
-      "drive_subdir": "allocations/colab_l4"
+      "status": "passed",
+      "drive_subdir": "allocations/colab_cuda__nvidia_l4__31e89451",
+      "allocation_id": "colab_cuda__nvidia_l4__31e89451",
+      "verified_hardware": "NVIDIA L4 (sm_89, 23,034 MiB GDDR6 ECC, 48 MiB L2) + Intel Xeon 2.20GHz (12 vCPU AVX-512, 52.96 GiB RAM)",
+      "driver_version": "580.82.07",
+      "benchmark_python_version": "3.14.8",
+      "drive_sync_receipt": {
+        "synced_utc": "2026-11-29T18:28:03.689162+00:00",
+        "file_count": 505,
+        "total_bytes": 389275807,
+        "tree_digest_sha256": "d2e474961c781c866f4dd6d6d284549d2a7686253ce13305a1ddea6d2b855c8e"
+      },
+      "post_run_vram_used_mib": 0,
+      "runtime_unassigned": true,
+      "completed_tracks": [
+        "mandatory_stable_qualification (5/5 fast/cold gates; perf_13 deferred_by_maintainer_override)",
+        "v047_legacy_comparison (43/43 CUDA A/B)",
+        "execution_and_scaling + v1_only_capabilities + memory_architecture (44/44 incl. 8M x 64 & 64K x 512)",
+        "real_world_discovery_and_baselines (41/41 across 5 real datasets)",
+        "kernel_characterization (Static SASS v1.0.0/v0.4.7 + nsys 6/7 + ncu 7/8 measured Roofline)"
+      ]
     },
     {
       "slot_id": "colab_a100",
@@ -73,7 +110,8 @@
       "expected_hardware": "NVIDIA A100 (sm_80, 40/80 GB HBM2e)",
       "memory_architecture": "discrete_vram",
       "status": "not_executed",
-      "drive_subdir": "allocations/colab_a100"
+      "drive_subdir": "allocations/colab_a100",
+      "status_reason": "google_colab_accelerator_capacity_unavailable_during_2026_11_29_session_window"
     },
     {
       "slot_id": "colab_h100",
@@ -81,7 +119,8 @@
       "expected_hardware": "NVIDIA H100 (sm_90, 80 GB HBM3/HBM2e)",
       "memory_architecture": "discrete_vram",
       "status": "not_executed",
-      "drive_subdir": "allocations/colab_h100"
+      "drive_subdir": "allocations/colab_h100",
+      "status_reason": "google_colab_accelerator_capacity_unavailable_during_2026_11_29_session_window"
     },
     {
       "slot_id": "colab_blackwell_g4",
@@ -89,7 +128,8 @@
       "expected_hardware": "NVIDIA RTX PRO 6000 Blackwell G4 (sm_120, 96 GB GDDR7 ECC)",
       "memory_architecture": "discrete_vram",
       "status": "not_executed",
-      "drive_subdir": "allocations/colab_blackwell_g4"
+      "drive_subdir": "allocations/colab_blackwell_g4",
+      "status_reason": "google_colab_accelerator_capacity_unavailable_during_2026_11_29_session_window"
     },
     {
       "slot_id": "colab_cpu",
@@ -141,5 +181,22 @@
       "size_bytes": 29390
     },
     "completed_allocation_receipts": []
+  },
+  "updated_utc": "2026-11-29T18:37:24.238282+00:00",
+  "merged_evidence_summary": {
+    "completed_colab_allocations": 2,
+    "merged_record_count": 150,
+    "records_by_memory_architecture": {
+      "discrete_vram": 99,
+      "host_system_ram": 51
+    },
+    "schema_validation_errors": 0,
+    "maintainer_override_deferred_gates": [
+      "gate_perf_13_cuda_public",
+      "gate_perf_13_core_public"
+    ],
+    "isolated_profiling_completed_on": [
+      "colab_cuda__nvidia_l4__31e89451"
+    ]
   }
 }

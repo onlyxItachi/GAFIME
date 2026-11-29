@@ -57,8 +57,12 @@ def test_campaign_config_and_manifest_validate_cleanly() -> None:
     manifest_path = REPO_ROOT / "docs" / "evidence" / "v1.0.0-colab" / "EVIDENCE_MANIFEST.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert schemas.validate_evidence_manifest(manifest) == []
-    assert manifest["execution_started"] is False
-    assert manifest["status"] == "not_executed"
+    assert manifest["execution_started"] is True
+    assert manifest["status"] == "partially_executed"
+    slots = {a["slot_id"]: a for a in manifest["target_allocations"]}
+    assert slots["colab_t4"]["status"] == "passed"
+    assert slots["colab_l4"]["status"] == "passed"
+    assert slots["colab_blackwell_g4"]["status"] == "not_executed"
 
     # Verify manifest artifact hashes match current files on disk.
     for key in ("campaign_config", "qualification_notebook", "kernel_profiling_notebook"):
