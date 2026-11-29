@@ -11,6 +11,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tests.heterogeneous_characterization import (  # noqa: E402
+    experiments,
     orchestrator,
     release_gates,
     schemas,
@@ -62,13 +63,111 @@ def test_real_world_baseline_and_cv_plan_separation(tmp_path: Path) -> None:
         repo_root=REPO_ROOT,
     )
     step_ids = {s["experiment_id"] for s in plan["steps"]}
-    assert "real_baseline__real_sklearn_covtype_581k_x54__sklearn_poly_r_regression__mixed" in step_ids
+    assert "real_baseline__real_sklearn_covtype_581k_x54__sklearn_poly_r_regression__fp64" in step_ids
     assert "real_baseline__real_sklearn_covtype_581k_x54__gafime_cuda_compiled__mixed" in step_ids
+    assert "real_baseline__real_sklearn_covtype_581k_x54__gafime_cuda_compiled__fp64" in step_ids
     assert "real_baseline__real_sklearn_california_housing__gafime_selector__mixed" in step_ids
     assert "real_cv__real_openml_higgs_23512__cuda__mixed" in step_ids
     cv_steps = [s for s in plan["steps"] if s["experiment_id"].startswith("real_cv__")]
     assert len(cv_steps) == 5
     assert all(s["execution_class"] == "predictive_validation" for s in cv_steps)
+
+
+def test_checkpoint_requires_valid_nonempty_evidence_and_checks_resume_artifact(tmp_path: Path) -> None:
+    layout = staging.StagingLayout.from_root(tmp_path / "scratch")
+    missing_out = layout.out_dir / "records" / "missing.json"
+    bad_json_out = layout.out_dir / "records" / "bad.json"
+    perf13_fail_out = layout.out_dir / "perf13.json"
+    stdout_log_out = layout.out_dir / "smoke.log"
+
+    plan = {
+        "allocation_id": "test_evidence_integrity",
+        "steps": [
+            {
+                "experiment_id": "step_missing_file",
+                "track": "execution_and_scaling",
+                "execution_class": "unprofiled_timing",
+                "cmd": ["fake"],
+                "expected_output_path": str(missing_out),
+            },
+            {
+                "experiment_id": "step_bad_json",
+                "track": "execution_and_scaling",
+                "execution_class": "unprofiled_timing",
+                "cmd": ["fake"],
+                "expected_output_path": str(bad_json_out),
+            },
+            {
+                "experiment_id": "step_perf13_claim_failure",
+                "track": "mandatory_stable_qualification",
+                "execution_class": "unprofiled_timing",
+                "cmd": ["fake"],
+                "expected_output_path": str(perf13_fail_out),
+            },
+            {
+                "experiment_id": "step_stdout_captured",
+                "track": "mandatory_stable_qualification",
+                "execution_class": "smoke_gate",
+                "cmd": ["fake"],
+                "expected_output_path": str(stdout_log_out),
+                "capture_stdout_to_output": True,
+            },
+        ],
+    }
+
+    call_idx = {"n": 0}
+
+    def fake_runner(cmd, *, env, timeout_s):
+        idx = call_idx["n"]
+        call_idx["n"] += 1
+        if idx == 1:
+            bad_json_out.write_text("{not valid json", encoding="utf-8")
+        elif idx == 2:
+            perf13_fail_out.write_text(
+                json.dumps({"valid_for_e2e_performance_claims": False, "claim_failures": ["order_drift"]}),
+                encoding="utf-8",
+            )
+        return {"returncode": 0, "timed_out": False, "elapsed_seconds": 0.05, "stdout": "SMOKE PASS\n", "stderr": ""}
+
+    res = orchestrator.execute_plan_resumable(plan, layout=layout, runner_fn=fake_runner)
+    store = orchestrator.CheckpointStore(layout.out_dir / "checkpoint_state.json", "test_evidence_integrity")
+    assert store.state["experiments"]["step_missing_file"]["status"] == "failed"
+    assert store.state["experiments"]["step_bad_json"]["status"] == "failed"
+    assert store.state["experiments"]["step_perf13_claim_failure"]["status"] == "inconclusive"
+    assert store.state["experiments"]["step_stdout_captured"]["status"] == "passed"
+    assert store.is_completed("step_stdout_captured") is True
+    # Deleting the evidence file must invalidate checkpoint completion on resume!
+    stdout_log_out.unlink()
+    assert store.is_completed("step_stdout_captured") is False
+
+
+def test_preflight_memory_check_guards_transient_blackwell_allocations() -> None:
+    wl_48m = next(
+        w for w in workloads.build_v1_characterization_workloads()
+        if w.workload_id == "blackwell_g4_96gb_exclusive_48m_x128"
+    )
+    # On a 96 GiB VRAM / 90 GiB free-host-RAM G4 VM:
+    # fp32 (24 GiB logical -> ~54.5 GiB required host, ~30.5 GiB required VRAM) fits!
+    ok_fp32 = experiments.preflight_memory_check(
+        wl_48m,
+        precision="fp32",
+        backend="cuda",
+        available_host_bytes=90 * (1024**3),
+        available_vram_bytes=94 * (1024**3),
+    )
+    assert ok_fp32["ok"] is True
+
+    # fp64 (48 GiB logical -> ~108.5 GiB required host with 2.25x transient staging) MUST skip safely!
+    skip_fp64 = experiments.preflight_memory_check(
+        wl_48m,
+        precision="fp64",
+        backend="cuda",
+        available_host_bytes=90 * (1024**3),
+        available_vram_bytes=94 * (1024**3),
+    )
+    assert skip_fp64["ok"] is False
+    assert "preflight_memory_guard_exceeded" in skip_fp64["reason"]
+    assert "available_host_ram" in skip_fp64["reason"]
 
 
 def test_resumable_runner_preserves_worker_skipped_status(tmp_path: Path) -> None:

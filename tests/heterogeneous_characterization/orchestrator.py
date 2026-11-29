@@ -38,6 +38,7 @@ from .hardware import (
     detect_allocation_inventory,
 )
 from .process_safety import (
+    atomic_write_bytes,
     atomic_write_json,
     build_isolated_python_env,
     new_owner_marker,
@@ -87,6 +88,7 @@ class PlannedStep:
     description: str
     cmd: List[str]
     expected_output_path: str | None = None
+    capture_stdout_to_output: bool = False
     requires_gpu: bool = False
     timeout_s: float = 1800.0
     extra_env: Dict[str, str] = field(default_factory=dict)
@@ -274,6 +276,7 @@ def build_execution_plan(
                     description=gc.description,
                     cmd=gc.cmd,
                     expected_output_path=gc.expected_output_path,
+                    capture_stdout_to_output=gc.capture_stdout_to_output,
                     requires_gpu=gc.requires_gpu,
                     timeout_s=gc.timeout_s,
                     notes=gc.notes,
@@ -586,25 +589,35 @@ def build_execution_plan(
         primary_backend = "cuda" if has_gpu else "core"
 
         for wl in real_eligible:
-            baseline_tools: List[str] = [
-                "sklearn_poly_r_regression",
-                "gafime_core_oneshot",
-                "gafime_core_compiled",
+            baseline_lanes: List[tuple[str, str]] = [
+                ("sklearn_poly_r_regression", "fp64"),
+                ("gafime_core_oneshot", "mixed"),
+                ("gafime_core_compiled", "mixed"),
+                ("gafime_core_compiled", "fp64"),
             ]
             if has_gpu:
-                baseline_tools.extend(["gafime_cuda_oneshot", "gafime_cuda_compiled"])
+                baseline_lanes.extend(
+                    [
+                        ("gafime_cuda_oneshot", "mixed"),
+                        ("gafime_cuda_compiled", "mixed"),
+                        ("gafime_cuda_compiled", "fp64"),
+                    ]
+                )
             if wl.workload_id == "real_sklearn_california_housing":
-                baseline_tools.append("gafime_selector")
+                baseline_lanes.append(("gafime_selector", "mixed"))
 
-            for tool in baseline_tools:
-                exp_id = f"real_baseline__{wl.workload_id}__{tool}__mixed"
+            for tool, prec in baseline_lanes:
+                exp_id = f"real_baseline__{wl.workload_id}__{tool}__{prec}"
                 out_path = str(records_dir / f"{exp_id}.json")
                 steps.append(
                     PlannedStep(
                         experiment_id=exp_id,
                         track="real_world_discovery_and_baselines",
                         execution_class="unprofiled_timing",
-                        description=f"Fresh-process real-world baseline [{tool}] on {wl.workload_id}.",
+                        description=(
+                            f"Fresh-process workflow-level real-world baseline [{tool}, {prec}] "
+                            f"on {wl.workload_id} (not an apples-to-apples kernel speedup)."
+                        ),
                         cmd=[
                             str(layout.v1_python),
                             "-m",
@@ -618,7 +631,7 @@ def build_execution_plan(
                             "--backend",
                             "cuda" if "cuda" in tool else "core",
                             "--precision",
-                            "mixed",
+                            prec,
                             "--warmups",
                             "2",
                             "--repetitions",
@@ -638,6 +651,10 @@ def build_execution_plan(
                         requires_gpu=("cuda" in tool),
                         extra_env={"PYTHONPATH": framework_root},
                         shuffle_group=f"real_baseline__{wl.workload_id}",
+                        notes=(
+                            "Workflow-level baseline across non-equivalent centering/materialization "
+                            "semantics; includes both mixed and fp64 GAFIME compiled lanes."
+                        ),
                     )
                 )
 
@@ -918,7 +935,14 @@ class CheckpointStore:
 
     def is_completed(self, experiment_id: str) -> bool:
         entry = self.state["experiments"].get(experiment_id)
-        return isinstance(entry, dict) and entry.get("status") == "passed"
+        if not isinstance(entry, dict) or entry.get("status") != "passed":
+            return False
+        out_path = entry.get("output_path")
+        if out_path:
+            p = Path(str(out_path))
+            if not p.is_file() or p.stat().st_size == 0:
+                return False
+        return True
 
     def record_outcome(
         self,
@@ -961,6 +985,42 @@ class CheckpointStore:
         }
 
 
+def verify_step_expected_output(step: Mapping[str, Any]) -> tuple[str, str]:
+    """Validate that a zero-exit step actually produced valid, non-empty evidence."""
+    out_path_raw = step.get("expected_output_path")
+    if not out_path_raw:
+        return "passed", ""
+    out_path = Path(str(out_path_raw))
+    if not out_path.is_file():
+        return "failed", f"expected_output_missing: {out_path}"
+    if out_path.stat().st_size == 0:
+        return "failed", f"expected_output_empty: {out_path}"
+
+    if out_path.suffix.lower() == ".json":
+        try:
+            obj = json.loads(out_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return "failed", f"expected_output_invalid_json: {type(exc).__name__}: {exc}"
+        if isinstance(obj, dict):
+            if obj.get("schema") == EXPERIMENT_RECORD_SCHEMA:
+                errs = validate_experiment_record(obj)
+                if errs:
+                    return "failed", f"experiment_record_schema_invalid: {'; '.join(errs[:4])}"
+                return str(obj["status"]), str(obj.get("status_reason", ""))
+            raw_status = str(obj.get("status", "")).lower()
+            if raw_status in {"failed", "fail", "error"}:
+                return "failed", f"output_json_reported_status_{raw_status}"
+            if obj.get("ok") is False:
+                return "failed", "output_json_reported_ok_false"
+            claim_failures = obj.get("claim_failures")
+            if isinstance(claim_failures, list) and claim_failures:
+                return (
+                    "inconclusive",
+                    f"claim_failures_present: {', '.join(str(x) for x in claim_failures[:5])}",
+                )
+    return "passed", ""
+
+
 def execute_plan_resumable(
     plan: Mapping[str, Any],
     *,
@@ -993,6 +1053,10 @@ def execute_plan_resumable(
             resumed_skipped.append(exp_id)
             continue
 
+        expected_out = step.get("expected_output_path")
+        if expected_out:
+            Path(str(expected_out)).parent.mkdir(parents=True, exist_ok=True)
+
         env = build_isolated_python_env(
             layout.scratch_root,
             extra_env=step.get("extra_env") or {},
@@ -1007,31 +1071,21 @@ def execute_plan_resumable(
         # Persist raw logs per experiment inside local scratch.
         log_dir = layout.out_dir / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
-        (log_dir / f"{exp_id}.stdout.log").write_text(res.get("stdout", ""), encoding="utf-8")
-        (log_dir / f"{exp_id}.stderr.log").write_text(res.get("stderr", ""), encoding="utf-8")
+        stdout_text = res.get("stdout", "")
+        stderr_text = res.get("stderr", "")
+        (log_dir / f"{exp_id}.stdout.log").write_text(stdout_text, encoding="utf-8")
+        (log_dir / f"{exp_id}.stderr.log").write_text(stderr_text, encoding="utf-8")
 
         if res.get("timed_out"):
             status = "failed"
             reason = f"subprocess_timed_out_after_{step.get('timeout_s')}s"
         elif res.get("returncode") == 0:
-            status = "passed"
-            reason = ""
-            out_path = step.get("expected_output_path")
-            if out_path and str(out_path).endswith(".json") and Path(out_path).is_file():
-                try:
-                    rec_obj = json.loads(Path(out_path).read_text(encoding="utf-8"))
-                    if (
-                        isinstance(rec_obj, dict)
-                        and rec_obj.get("schema") == EXPERIMENT_RECORD_SCHEMA
-                        and rec_obj.get("status") in VALID_STATUSES
-                    ):
-                        status = str(rec_obj["status"])
-                        reason = str(rec_obj.get("status_reason", ""))
-                except Exception:
-                    pass
+            if step.get("capture_stdout_to_output") and expected_out and stdout_text.strip():
+                atomic_write_bytes(Path(str(expected_out)), stdout_text.encode("utf-8"))
+            status, reason = verify_step_expected_output(step)
         else:
-            stderr_snip = (res.get("stderr") or "").strip().splitlines()
-            if "ERR_NVGPUCTRPERM" in (res.get("stderr") or "") + (res.get("stdout") or ""):
+            stderr_snip = stderr_text.strip().splitlines()
+            if "ERR_NVGPUCTRPERM" in stderr_text + stdout_text:
                 status = "unsupported"
                 reason = "ERR_NVGPUCTRPERM_gpu_counters_restricted"
             else:

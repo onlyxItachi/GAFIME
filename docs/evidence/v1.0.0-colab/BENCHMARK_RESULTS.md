@@ -58,9 +58,11 @@
 
 ## 5. Track D — Real-World Tabular Datasets (`sklearn` & OpenML), Manual CPU Baselines & Leakage-Safe 5-Fold CV
 
-### 5.1 Fresh-Process Speed & Peak RSS (`sklearn` `PolynomialFeatures` + `r_regression` vs GAFIME Core/CUDA)
+### 5.1 Fresh-Process Workflow-Level Speed & Peak RSS (`sklearn` `PolynomialFeatures` + `r_regression` vs GAFIME Core/CUDA)
 
-| Allocation | Dataset (Rows × Feats) | `sklearn` Median (ms) / Peak RSS | `GAFIME Core` One-Shot / Compiled (ms) / Peak RSS | `GAFIME CUDA` One-Shot / Compiled (ms) / Peak RSS | `GafimeSelector` (ms) | Dense Poly Matrix Size |
+> **Non-Equivalent Baseline Notice:** `sklearn` computes uncentered `float64` products via dense matrix materialization, whereas GAFIME computes centered products via fused non-materializing kernels (`mixed` and `fp64` lanes reported separately). Treat this table strictly as a **workflow-level end-to-end latency and peak-RSS comparison**, NOT a direct apples-to-apples kernel speedup.
+
+| Allocation | Dataset (Rows × Feats) | `sklearn` fp64 Median (ms) / Peak RSS | `GAFIME Core` One-Shot (`mixed`) / Compiled (`mixed` \| `fp64`) | `GAFIME CUDA` One-Shot (`mixed`) / Compiled (`mixed` \| `fp64`) | `GafimeSelector` (ms) | Dense Poly Matrix Size |
 | --- | --- | --- | --- | --- | --- | ---: |
 | `PENDING` | `california_housing` (20.6K × 8) | `PENDING` | `PENDING` | `PENDING` | `PENDING` | ~5.7 MiB |
 | `PENDING` | `covtype` (581K × 54) | `PENDING` | `PENDING` | `PENDING` | `skipped (>50K)` | ~6.43 GiB |

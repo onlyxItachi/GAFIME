@@ -35,6 +35,7 @@ class GateCommand:
     description: str
     cmd: List[str]
     expected_output_path: str | None = None
+    capture_stdout_to_output: bool = False
     requires_gpu: bool = False
     timeout_s: float = 1800.0
     notes: str = ""
@@ -83,6 +84,7 @@ def build_mandatory_stable_gate_commands(
             description="Official installed Core wheel smoke (PyO3, Arrow ingest, fp32/mixed/fp64, parity).",
             cmd=[py, str(suite / "installed_wheel_smoke.py"), "--source-root", str(source_root)],
             expected_output_path=str(Path(out_dir) / "core-smoke.log"),
+            capture_stdout_to_output=True,
             requires_gpu=False,
             timeout_s=300.0,
         ),
@@ -106,6 +108,7 @@ def build_mandatory_stable_gate_commands(
                         "--execute-profiles",
                     ],
                     expected_output_path=str(Path(out_dir) / "cuda-smoke.log"),
+                    capture_stdout_to_output=True,
                     requires_gpu=True,
                     timeout_s=300.0,
                 ),
@@ -123,6 +126,7 @@ def build_mandatory_stable_gate_commands(
                         "cuda",
                     ],
                     expected_output_path=str(Path(out_dir) / "precision-core-cuda.json"),
+                    capture_stdout_to_output=True,
                     requires_gpu=True,
                     timeout_s=600.0,
                 ),
@@ -160,6 +164,7 @@ def build_mandatory_stable_gate_commands(
                     description="Official CUDA Graph capture/replay numerical & diagnostics parity gate.",
                     cmd=[py, str(suite / "graph_01_replay_parity.py")],
                     expected_output_path=str(Path(out_dir) / "graph-01-parity.log"),
+                    capture_stdout_to_output=True,
                     requires_gpu=True,
                     timeout_s=300.0,
                 ),
@@ -178,7 +183,8 @@ def build_mandatory_stable_gate_commands(
                         "--require-topk-split",
                         "--require-no-spills",
                     ],
-                    expected_output_path=str(Path(out_dir) / "gpu-static-kernel-report.json"),
+                    expected_output_path=str(Path(out_dir) / "gpu-static-kernel-report.log"),
+                    capture_stdout_to_output=True,
                     requires_gpu=False,
                     timeout_s=300.0,
                 ),

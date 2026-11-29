@@ -221,16 +221,121 @@ def _extract_backend_facts(report: Any) -> Dict[str, Any]:
     }
 
 
+def _gpu_free_bytes() -> int | None:
+    """Query live free GPU device memory in bytes via ``nvidia-smi`` if available."""
+    if not shutil.which("nvidia-smi"):
+        return None
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.0,
+        ).strip()
+        free_mib = int(float(out.splitlines()[0].strip()))
+        return free_mib * 1024 * 1024
+    except Exception:
+        return None
+
+
+def preflight_memory_check(
+    wl: WorkloadSpec,
+    *,
+    precision: str,
+    backend: str,
+    host_multiplier: float = 2.25,
+    vram_multiplier: float = 1.25,
+    headroom_bytes: int = 512 * 1024 * 1024,
+    available_host_bytes: int | None = None,
+    available_vram_bytes: int | None = None,
+) -> Dict[str, Any]:
+    """Verify live available host RAM and free GPU VRAM before allocating large matrices.
+
+    Explicitly accounts for transient allocation/staging overhead (input array,
+    columnar staging/transpose buffers, target copies, CUDA context, and native
+    resident storage) so multi-GB Blackwell workloads never OOM-kill a Colab VM.
+    """
+    storage_est = wl.source_derived_storage_bytes(precision)
+    logical_bytes = int(storage_est["logical_input_bytes"])
+    native_bytes = int(storage_est["estimated_native_resident_bytes"])
+    required_host = int(logical_bytes * host_multiplier) + int(headroom_bytes)
+    required_vram = (
+        int(native_bytes * vram_multiplier) + int(headroom_bytes)
+        if backend == "cuda"
+        else 0
+    )
+
+    avail_host = _mem_available_bytes() if available_host_bytes is None else int(available_host_bytes)
+    avail_vram = (
+        (_gpu_free_bytes() if available_vram_bytes is None else int(available_vram_bytes))
+        if backend == "cuda"
+        else None
+    )
+
+    reasons: List[str] = []
+    if avail_host is not None and avail_host < required_host:
+        reasons.append(
+            f"available_host_ram={avail_host / (1024**3):.2f}GiB < "
+            f"required_with_transient_staging={required_host / (1024**3):.2f}GiB "
+            f"(logical_input={logical_bytes / (1024**3):.2f}GiB x {host_multiplier} + headroom)"
+        )
+    if backend == "cuda" and avail_vram is not None and avail_vram < required_vram:
+        reasons.append(
+            f"available_gpu_vram={avail_vram / (1024**3):.2f}GiB < "
+            f"required_with_transient_vram={required_vram / (1024**3):.2f}GiB "
+            f"(native_resident={native_bytes / (1024**3):.2f}GiB x {vram_multiplier} + headroom)"
+        )
+
+    return {
+        "ok": len(reasons) == 0,
+        "reason": "preflight_memory_guard_exceeded: " + "; ".join(reasons) if reasons else "",
+        "precision": precision,
+        "backend": backend,
+        "logical_input_bytes": logical_bytes,
+        "estimated_native_resident_bytes": native_bytes,
+        "host_multiplier": host_multiplier,
+        "vram_multiplier": vram_multiplier,
+        "headroom_bytes": headroom_bytes,
+        "required_host_bytes": required_host,
+        "available_host_bytes": avail_host,
+        "required_vram_bytes": required_vram,
+        "available_vram_bytes": avail_vram,
+    }
+
+
 def run_scaling_worker(args: argparse.Namespace) -> Dict[str, Any]:
     """Execute one isolated scaling workload across compile + replay + target-update."""
-    import gafime
-    from gafime import ComputeBudget, EngineConfig
-
     wl = _find_workload(args.workload_id)
     precision = args.precision
     backend = args.backend
     warmups = int(args.warmups)
     repetitions = int(args.repetitions)
+
+    # Pre-flight live available RAM/VRAM + transient staging headroom check BEFORE allocating X.
+    pf = preflight_memory_check(wl, precision=precision, backend=backend)
+    if not pf["ok"]:
+        alloc = detect_allocation_inventory(probe_gpus=(backend == "cuda"))
+        return {
+            "schema": EXPERIMENT_RECORD_SCHEMA,
+            "experiment_id": args.experiment_id or f"scaling__{wl.workload_id}__{backend}__{precision}",
+            "track": wl.track,
+            "execution_class": "unprofiled_timing",
+            "status": "skipped",
+            "status_reason": pf["reason"],
+            "recorded_utc": utc_now_iso(),
+            "allocation_id": args.allocation_id or alloc["allocation_id"],
+            "platform_class": args.platform_class or alloc["platform_class"],
+            "variant": args.variant,
+            "backend": backend,
+            "precision": precision,
+            "workload": wl.to_dict(),
+            "provenance": {"preflight_guard": "triggered_before_allocation"},
+            "preflight_memory_check": pf,
+            "memory_architecture": alloc["memory_architecture"],
+        }
+
+    import gafime
+    from gafime import ComputeBudget, EngineConfig
 
     X, y, names, ds_sha = _generate_synthetic_dataset(
         wl.rows, wl.features, precision=precision, seed=wl.seed, kind=wl.dataset_kind
@@ -366,6 +471,7 @@ def run_scaling_worker(args: argparse.Namespace) -> Dict[str, Any]:
             "total_worker_wall_seconds": round(t_wall_total, 4),
         },
         "memory_architecture": alloc["memory_architecture"],
+        "preflight_memory_check": pf,
         "memory_behavior": {
             "source_derived_storage": storage_est,
             "snapshots": {
@@ -420,12 +526,36 @@ def run_scaling_worker(args: argparse.Namespace) -> Dict[str, Any]:
 
 def run_residency_lifecycle_worker(args: argparse.Namespace) -> Dict[str, Any]:
     """Measure one-shot eager, resident LRU (miss/hit/invalidation/eviction), and explicit compiled lifecycle."""
-    import gafime
-    from gafime import ComputeBudget, EngineConfig, GafimeEngine
-
     wl = _find_workload(args.workload_id)
     precision = args.precision
     backend = args.backend
+    pf = preflight_memory_check(
+        wl, precision=precision, backend=backend, host_multiplier=4.25, vram_multiplier=2.25
+    )
+    if not pf["ok"]:
+        alloc = detect_allocation_inventory(probe_gpus=(backend == "cuda"))
+        return {
+            "schema": EXPERIMENT_RECORD_SCHEMA,
+            "experiment_id": args.experiment_id or f"residency_lifecycle__{backend}__{precision}",
+            "track": "memory_architecture",
+            "execution_class": "unprofiled_timing",
+            "status": "skipped",
+            "status_reason": pf["reason"],
+            "recorded_utc": utc_now_iso(),
+            "allocation_id": args.allocation_id or alloc["allocation_id"],
+            "platform_class": args.platform_class or alloc["platform_class"],
+            "variant": args.variant,
+            "backend": backend,
+            "precision": precision,
+            "workload": wl.to_dict(),
+            "provenance": {"preflight_guard": "triggered_before_allocation"},
+            "preflight_memory_check": pf,
+            "memory_architecture": alloc["memory_architecture"],
+        }
+
+    import gafime
+    from gafime import ComputeBudget, EngineConfig, GafimeEngine
+
     X1, y1, names, ds_sha1 = _generate_synthetic_dataset(wl.rows, wl.features, precision=precision, seed=wl.seed)
     X2, y2, _, _ = _generate_synthetic_dataset(wl.rows, wl.features, precision=precision, seed=wl.seed + 101)
     X3, y3, _, _ = _generate_synthetic_dataset(wl.rows, wl.features, precision=precision, seed=wl.seed + 202)
@@ -559,6 +689,7 @@ def run_residency_lifecycle_worker(args: argparse.Namespace) -> Dict[str, Any]:
             "explicit_target_update_plus_replay_ns": int(explicit_target_update_ns),
         },
         "memory_architecture": alloc["memory_architecture"],
+        "preflight_memory_check": pf,
         "memory_behavior": {
             "timeline": mem_timeline,
             "repeated_execution_stability": {
@@ -572,12 +703,36 @@ def run_residency_lifecycle_worker(args: argparse.Namespace) -> Dict[str, Any]:
 
 def run_cuda_graph_worker(args: argparse.Namespace) -> Dict[str, Any]:
     """Compare CUDA Graph capture & verified replay against plain launches."""
-    import gafime
-    from gafime import CompileFlags, ComputeBudget, EngineConfig
-
     wl = _find_workload(args.workload_id)
     precision = args.precision
     backend = args.backend
+    pf = preflight_memory_check(
+        wl, precision=precision, backend=backend, host_multiplier=2.25, vram_multiplier=2.25
+    )
+    if not pf["ok"]:
+        alloc = detect_allocation_inventory(probe_gpus=(backend == "cuda"))
+        return {
+            "schema": EXPERIMENT_RECORD_SCHEMA,
+            "experiment_id": args.experiment_id or f"cuda_graph__{wl.workload_id}__{precision}",
+            "track": "v1_only_capabilities",
+            "execution_class": "unprofiled_timing",
+            "status": "skipped",
+            "status_reason": pf["reason"],
+            "recorded_utc": utc_now_iso(),
+            "allocation_id": args.allocation_id or alloc["allocation_id"],
+            "platform_class": args.platform_class or alloc["platform_class"],
+            "variant": args.variant,
+            "backend": backend,
+            "precision": precision,
+            "workload": wl.to_dict(),
+            "provenance": {"preflight_guard": "triggered_before_allocation"},
+            "preflight_memory_check": pf,
+            "memory_architecture": alloc["memory_architecture"],
+        }
+
+    import gafime
+    from gafime import CompileFlags, ComputeBudget, EngineConfig
+
     X, y, names, ds_sha = _generate_synthetic_dataset(wl.rows, wl.features, precision=precision, seed=wl.seed)
 
     cfg = EngineConfig(
@@ -1154,11 +1309,28 @@ def run_sklearn_baseline_worker(args: argparse.Namespace) -> Dict[str, Any]:
             },
         },
         "top_discovered_pairs": top_pairs,
+        "comparison_class": "workflow_level_non_equivalent_baseline",
+        "comparable_as_kernel_speedup": False,
+        "semantic_and_precision_differences": {
+            "sklearn_product_semantics": "uncentered_x_i_times_x_j_with_dense_materialization",
+            "gafime_product_semantics": "centered_(x_i-mu_i)_times_(x_j-mu_j)_fused_non_materializing",
+            "tool_input_dtype": X.dtype.name,
+            "gafime_precision_profile": None if tool.startswith("sklearn") else precision,
+            "direct_kernel_speedup_claim_allowed": False,
+            "interpretation_rule": (
+                "Treat sklearn PolynomialFeatures+r_regression vs GAFIME solely as a "
+                "workflow-level end-to-end latency and peak-memory baseline across "
+                "non-equivalent centering semantics and/or storage precisions; NEVER "
+                "interpret the ratio as a direct apples-to-apples kernel speedup."
+            ),
+        },
         "comparison_notes": (
-            "sklearn PolynomialFeatures computes uncentered products x_i*x_j and materializes "
-            "a dense (rows x candidates) matrix, whereas GAFIME computes centered products "
-            "(x_i - mu_i)*(x_j - mu_j) in fused non-materializing kernels. Peak RSS values are "
-            "measured in separate fresh subprocesses per tool."
+            "Workflow-level baseline only (NOT a direct equivalent kernel speedup): "
+            "sklearn PolynomialFeatures computes uncentered float64 products x_i*x_j and "
+            "materializes a dense (rows x candidates) matrix, whereas GAFIME computes "
+            "centered products (x_i - mu_i)*(x_j - mu_j) in fused non-materializing kernels. "
+            "Both mixed and fp64 GAFIME compiled lanes are recorded separately; peak RSS is "
+            "measured in isolated fresh subprocesses per tool."
         ),
         "memory_architecture": alloc["memory_architecture"],
         "memory_behavior": {
