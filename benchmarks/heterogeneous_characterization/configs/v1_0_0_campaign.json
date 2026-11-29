@@ -1,0 +1,160 @@
+{
+  "schema": "gafime.heterogeneous-campaign-config.v1",
+  "campaign_id": "gafime-v1.0.0-heterogeneous-characterization",
+  "release_version": "1.0.0",
+  "frozen_source_sha": "06d82a4082e96f0821abe0e323ea91f4c7ee6744",
+  "frozen_source_tree": "1fd446e65ff6b2303e3d8b10e34e76c75ce6d216",
+  "pre_colab_checkpoint_sha": "85895910b48d3a5ae4205f3f5ffe220d91563451",
+  "official_build_run_id": 45857407051,
+  "frozen_bundle_artifact_id": 15136914727,
+  "drive_root_relative": "GAFIME-v1.0.0-Qualification",
+  "local_scratch_root": "/content/gafime-scratch",
+  "statistical_policy": {
+    "canonical_cold_repetitions": 30,
+    "canonical_perf13_order_repetitions": 5,
+    "v047_ab_workers_per_variant": 3,
+    "v047_ab_repeats_per_worker": 5,
+    "scaling_warmups": 5,
+    "scaling_repetitions": 15,
+    "bootstrap_resamples": 2000,
+    "bootstrap_seed": 20261129,
+    "regression_investigate_pct": 1,
+    "regression_blocking_pct": 3,
+    "separate_profiled_from_unprofiled": true,
+    "never_fabricate_unavailable_metrics": true
+  },
+  "tracks": {
+    "mandatory_stable_qualification": {
+      "required_for_stable_release": true,
+      "description": "Official GAFIME v1.0.0 Stable Colab qualification harnesses from tests/release_measure/.",
+      "separate_non_colab_gates": [
+        "Formal resident Core Stable qualification on dedicated gafime-core-stable runner + exact-head PR",
+        "Local physical CPU/Core and AMD Radeon UMA/ROCm qualification",
+        "Apple Silicon Metal runner qualification",
+        "DL Method v1 consumer compatibility and CUDA performance campaign"
+      ]
+    },
+    "v047_legacy_comparison": {
+      "required_for_stable_release": false,
+      "description": "Controlled same-allocation A/B comparison of canonical PyPI v0.4.7 vs frozen v1.0.0 on Pearson/R2."
+    },
+    "v1_only_capabilities": {
+      "required_for_stable_release": false,
+      "description": "Capabilities absent or CPU-only in v0.4.7: fp64/mixed, GPU MI, GPU Spearman (+ rank cache), CUDA Graph replay, device Top-K, maxT significance."
+    },
+    "execution_and_scaling": {
+      "required_for_stable_release": false,
+      "description": "Row, feature, arity, candidate-budget, Blackwell 96 GB large-VRAM, CPU thread scaling, and independent NumPy FP64 numerical oracle."
+    },
+    "memory_architecture": {
+      "required_for_stable_release": false,
+      "description": "UMA vs discrete VRAM taxonomy, residency, target-only updates, LRU miss/hit/invalidation/eviction, amplification, and post-close reclamation."
+    },
+    "kernel_characterization": {
+      "required_for_stable_release": false,
+      "description": "Strictly isolated Nsight Compute (ncu), Nsight Systems (nsys), static SASS inspection, and instruction-accurate FP32/FP64 Roofline analysis."
+    }
+  },
+  "hardware_profiles": {
+    "nvidia_t4": {
+      "display_name": "NVIDIA Tesla T4 (Colab)",
+      "platform_class": "colab_cuda",
+      "memory_architecture": "discrete_vram",
+      "compute_capability": "7.5",
+      "max_vram_tier_gb": 16,
+      "assumed_host_ram_floor_gb": 12,
+      "blackwell_flagship_eligible": false,
+      "notes": "Pre-Ampere 128 threads/block launch policy; 1:32 FP64 ALU pipe."
+    },
+    "nvidia_l4": {
+      "display_name": "NVIDIA L4 (Colab)",
+      "platform_class": "colab_cuda",
+      "memory_architecture": "discrete_vram",
+      "compute_capability": "8.9",
+      "max_vram_tier_gb": 24,
+      "assumed_host_ram_floor_gb": 24,
+      "blackwell_flagship_eligible": false,
+      "notes": "Ada Lovelace 48 MiB L2 cache with 300 GB/s GDDR6 and 1:64 FP64 ALU ratio."
+    },
+    "nvidia_a100_40gb": {
+      "display_name": "NVIDIA A100 40GB (Colab)",
+      "platform_class": "colab_cuda",
+      "memory_architecture": "discrete_vram",
+      "compute_capability": "8.0",
+      "max_vram_tier_gb": 40,
+      "assumed_host_ram_floor_gb": 48,
+      "blackwell_flagship_eligible": true,
+      "notes": "Ampere full-rate 1:2 FP64 ALU and HBM2e bandwidth."
+    },
+    "nvidia_a100_80gb": {
+      "display_name": "NVIDIA A100 80GB (Colab)",
+      "platform_class": "colab_cuda",
+      "memory_architecture": "discrete_vram",
+      "compute_capability": "8.0",
+      "max_vram_tier_gb": 80,
+      "assumed_host_ram_floor_gb": 64,
+      "blackwell_flagship_eligible": true,
+      "notes": "Ampere 80 GB HBM2e (2.04 TB/s) with full-rate 1:2 FP64 ALU."
+    },
+    "nvidia_h100_sxm": {
+      "display_name": "NVIDIA H100 80GB (Colab)",
+      "platform_class": "colab_cuda",
+      "memory_architecture": "discrete_vram",
+      "compute_capability": "9.0",
+      "max_vram_tier_gb": 80,
+      "assumed_host_ram_floor_gb": 64,
+      "blackwell_flagship_eligible": true,
+      "notes": "Hopper 132 SMs, 3.35 TB/s HBM3, full-rate 1:2 FP64 ALU."
+    },
+    "nvidia_rtx_pro_6000_blackwell_g4": {
+      "display_name": "NVIDIA RTX PRO 6000 Blackwell (Colab G4)",
+      "platform_class": "colab_cuda",
+      "memory_architecture": "discrete_vram",
+      "compute_capability": "12.0",
+      "max_vram_tier_gb": 96,
+      "assumed_host_ram_floor_gb": 96,
+      "blackwell_flagship_eligible": true,
+      "notes": "Flagship G4 allocation: sm_120, 96 GB GDDR7 ECC (1.792 TB/s), 188 SMs, 1:64 FP64 ALU ratio."
+    },
+    "colab_cpu_core": {
+      "display_name": "Google Colab CPU / Core",
+      "platform_class": "colab_cpu",
+      "memory_architecture": "host_system_ram",
+      "compute_capability": "cpu",
+      "max_vram_tier_gb": 0,
+      "assumed_host_ram_floor_gb": 12,
+      "blackwell_flagship_eligible": false,
+      "notes": "Supplemental Core SIMD/Rayon evidence only; does not replace gafime-core-stable runner."
+    },
+    "local_cpu_core": {
+      "display_name": "Local Physical CPU / Core (Separate Campaign Merge Slot)",
+      "platform_class": "local_cpu",
+      "memory_architecture": "host_system_ram",
+      "compute_capability": "cpu",
+      "max_vram_tier_gb": 0,
+      "assumed_host_ram_floor_gb": 16,
+      "blackwell_flagship_eligible": false,
+      "notes": "Schema-compatible merge slot for separately executed local physical CPU evidence."
+    },
+    "local_amd_rocm_uma": {
+      "display_name": "Local AMD Radeon UMA / ROCm (Separate Campaign Merge Slot)",
+      "platform_class": "local_rocm_uma",
+      "memory_architecture": "hardware_uma",
+      "compute_capability": "gfx1150",
+      "max_vram_tier_gb": 32,
+      "assumed_host_ram_floor_gb": 32,
+      "blackwell_flagship_eligible": false,
+      "notes": "Schema-compatible merge slot for separately executed physical AMD Radeon UMA/ROCm evidence."
+    },
+    "local_apple_metal_uma": {
+      "display_name": "Local Apple Silicon Metal UMA (Separate Campaign Merge Slot)",
+      "platform_class": "local_metal_uma",
+      "memory_architecture": "hardware_uma",
+      "compute_capability": "metal_fp32_only",
+      "max_vram_tier_gb": 32,
+      "assumed_host_ram_floor_gb": 32,
+      "blackwell_flagship_eligible": false,
+      "notes": "Schema-compatible merge slot for separately executed Apple Silicon Metal fp32-only UMA evidence."
+    }
+  }
+}

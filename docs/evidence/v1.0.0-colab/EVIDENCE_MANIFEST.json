@@ -1,0 +1,133 @@
+{
+  "schema": "gafime.heterogeneous-evidence-manifest.v1",
+  "campaign_id": "gafime-v1.0.0-heterogeneous-characterization",
+  "status": "not_executed",
+  "execution_started": false,
+  "prepared_utc": "2026-11-29T13:19:00+00:00",
+  "qualification_branch": "qualification/v1.0.0-colab-experiments",
+  "release_coordinates": {
+    "repository": "onlyxItachi/GAFIME",
+    "release_version": "1.0.0",
+    "release_branch": "release/v1.0.0",
+    "frozen_source_sha": "06d82a4082e96f0821abe0e323ea91f4c7ee6744",
+    "frozen_source_tree": "1fd446e65ff6b2303e3d8b10e34e76c75ce6d216",
+    "pre_colab_checkpoint_branch": "qualification/v1.0.0-pre-colab",
+    "pre_colab_checkpoint_sha": "85895910b48d3a5ae4205f3f5ffe220d91563451",
+    "official_build_run_id": 45857407051,
+    "frozen_bundle_artifact_id": 15136914727,
+    "frozen_bundle_zip_sha256": "bcb6882f3e1a8c89feb7f956cee636d84faad7229d6cc87519e2e2072c0e8ada",
+    "frozen_bundle_zip_size_bytes": 94514300,
+    "frozen_bundle_expires_utc": "2026-12-26T16:46:10Z",
+    "sha256sums_sha256": "6029a66850ff3c70f0c0193ed306678ede476c9fea7d0b904530b1e85a816eea",
+    "provenance_json_sha256": "90f5d75527fbeb3c54b8704b1326f441b63d419731c991a83971f061e1373a9f"
+  },
+  "tracks": [
+    "mandatory_stable_qualification",
+    "v047_legacy_comparison",
+    "v1_only_capabilities",
+    "execution_and_scaling",
+    "memory_architecture",
+    "kernel_characterization"
+  ],
+  "storage_architecture": {
+    "timed_execution_storage": "/content/gafime-scratch",
+    "drive_archive_root_relative": "GAFIME-v1.0.0-Qualification",
+    "drive_subdirectories": [
+      "bundles",
+      "notebooks",
+      "allocations",
+      "handoff"
+    ],
+    "github_compact_evidence_dir": "docs/evidence/v1.0.0-colab",
+    "reusable_framework_dir": "benchmarks/heterogeneous_characterization"
+  },
+  "target_allocations": [
+    {
+      "slot_id": "colab_t4",
+      "platform_class": "colab_cuda",
+      "expected_hardware": "NVIDIA Tesla T4 (sm_75, 16 GB GDDR6)",
+      "memory_architecture": "discrete_vram",
+      "status": "not_executed",
+      "drive_subdir": "allocations/colab_t4"
+    },
+    {
+      "slot_id": "colab_l4",
+      "platform_class": "colab_cuda",
+      "expected_hardware": "NVIDIA L4 (sm_89, 24 GB GDDR6)",
+      "memory_architecture": "discrete_vram",
+      "status": "not_executed",
+      "drive_subdir": "allocations/colab_l4"
+    },
+    {
+      "slot_id": "colab_a100",
+      "platform_class": "colab_cuda",
+      "expected_hardware": "NVIDIA A100 (sm_80, 40/80 GB HBM2e)",
+      "memory_architecture": "discrete_vram",
+      "status": "not_executed",
+      "drive_subdir": "allocations/colab_a100"
+    },
+    {
+      "slot_id": "colab_h100",
+      "platform_class": "colab_cuda",
+      "expected_hardware": "NVIDIA H100 (sm_90, 80 GB HBM3/HBM2e)",
+      "memory_architecture": "discrete_vram",
+      "status": "not_executed",
+      "drive_subdir": "allocations/colab_h100"
+    },
+    {
+      "slot_id": "colab_blackwell_g4",
+      "platform_class": "colab_cuda",
+      "expected_hardware": "NVIDIA RTX PRO 6000 Blackwell G4 (sm_120, 96 GB GDDR7 ECC)",
+      "memory_architecture": "discrete_vram",
+      "status": "not_executed",
+      "drive_subdir": "allocations/colab_blackwell_g4"
+    },
+    {
+      "slot_id": "colab_cpu",
+      "platform_class": "colab_cpu",
+      "expected_hardware": "Google Colab CPU / Core (supplemental only)",
+      "memory_architecture": "host_system_ram",
+      "status": "not_executed",
+      "drive_subdir": "allocations/colab_cpu"
+    },
+    {
+      "slot_id": "local_cpu_merge",
+      "platform_class": "local_cpu",
+      "expected_hardware": "Local Physical CPU / Core (separate execution track)",
+      "memory_architecture": "host_system_ram",
+      "status": "not_executed",
+      "drive_subdir": "allocations/local_cpu_merge"
+    },
+    {
+      "slot_id": "local_rocm_uma_merge",
+      "platform_class": "local_rocm_uma",
+      "expected_hardware": "Local AMD Radeon UMA / ROCm (separate execution track)",
+      "memory_architecture": "hardware_uma",
+      "status": "not_executed",
+      "drive_subdir": "allocations/local_rocm_uma_merge"
+    },
+    {
+      "slot_id": "local_metal_uma_merge",
+      "platform_class": "local_metal_uma",
+      "expected_hardware": "Apple Silicon Metal UMA fp32-only (separate execution track)",
+      "memory_architecture": "hardware_uma",
+      "status": "not_executed",
+      "drive_subdir": "allocations/local_metal_uma_merge"
+    }
+  ],
+  "artifacts": {
+    "campaign_config": {
+      "path": "benchmarks/heterogeneous_characterization/configs/v1_0_0_campaign.json",
+      "sha256": "9d05bc89450ea48bcdb361492eb8be50b98c10ab1fbd90c1b270ed634808cf6a"
+    },
+    "qualification_notebook": {
+      "path": "benchmarks/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb",
+      "sha256": "d6cc7e01b059794c0ad0e3851373325f1e2bf33a67fa043f506dfcbc51b215b5"
+    },
+    "kernel_profiling_notebook": {
+      "path": "benchmarks/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb",
+      "sha256": "7703a41cc0d83940b4cebe4e451556b8eaf3132db7cddca4d26d90ca1cea1c7f"
+    },
+    "completed_allocation_receipts": []
+  }
+}

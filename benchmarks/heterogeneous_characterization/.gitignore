@@ -1,0 +1,13 @@
+# Track deterministically generated campaign notebooks inside this package
+# while keeping runtime outputs and temporary staging files untracked.
+!notebooks/*.ipynb
+runs/
+scratch/
+*.ncu-rep
+*.nsys-rep
+*.sqlite
+*.npz
+*.whl
+*.tar.gz
+*.tar.xz
+*.zip
