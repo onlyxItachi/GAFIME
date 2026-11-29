@@ -109,9 +109,27 @@
       "platform_class": "colab_cuda",
       "expected_hardware": "NVIDIA A100 (sm_80, 40/80 GB HBM2e)",
       "memory_architecture": "discrete_vram",
-      "status": "not_executed",
-      "drive_subdir": "allocations/colab_a100",
-      "status_reason": "google_colab_accelerator_capacity_unavailable_during_2026_11_29_session_window"
+      "status": "passed",
+      "drive_subdir": "allocations/colab_cuda__nvidia_a100_80gb__afffad9b",
+      "allocation_id": "colab_cuda__nvidia_a100_80gb__afffad9b",
+      "verified_hardware": "NVIDIA A100-SXM4-80GB (sm_80, 108 SMs, 81,920 MiB HBM2e, 1:2 FP64) + Intel Xeon 2.20GHz (12 vCPU AVX-512, 167.05 GiB RAM)",
+      "driver_version": "580.82.07",
+      "benchmark_python_version": "3.14.8",
+      "drive_sync_receipt": {
+        "synced_utc": "2026-11-29T19:39:30+00:00",
+        "file_count": 451,
+        "total_bytes": 389941654,
+        "tree_digest_sha256": "8d4823a283ee6e64e8e039b9d8d9cd331cae506e0d84c74836c04d51da8161d7"
+      },
+      "runtime_unassigned": false,
+      "runtime_note": "Kept alive per maintainer instruction for post-qualification extreme stress & real-world hyperscale discovery",
+      "completed_tracks": [
+        "mandatory_stable_qualification (5/5 fast/cold gates; perf_13 deferred_by_maintainer_override)",
+        "v047_legacy_comparison (43/43 CUDA A/B)",
+        "execution_and_scaling + v1_only_capabilities + memory_architecture (50/50 incl. 8M x 64, 16M x 128, 24M x 128 24 GiB fp64, 64K x 512)",
+        "real_world_discovery_and_baselines (17/17 A100 CUDA lanes + covtype/higgs CV)",
+        "kernel_characterization (Static SASS v1.0.0/v0.4.7 + nsys 6/7 + ncu 7/8 measured Ampere sm_80 Roofline)"
+      ]
     },
     {
       "slot_id": "colab_h100",
@@ -182,13 +200,13 @@
     },
     "completed_allocation_receipts": []
   },
-  "updated_utc": "2026-11-29T18:37:24.238282+00:00",
+  "updated_utc": "2026-11-29T19:43:48.922524+00:00",
   "merged_evidence_summary": {
-    "completed_colab_allocations": 2,
-    "merged_record_count": 150,
+    "completed_colab_allocations": 3,
+    "merged_record_count": 217,
     "records_by_memory_architecture": {
-      "discrete_vram": 99,
-      "host_system_ram": 51
+      "discrete_vram": 161,
+      "host_system_ram": 56
     },
     "schema_validation_errors": 0,
     "maintainer_override_deferred_gates": [
@@ -196,7 +214,8 @@
       "gate_perf_13_core_public"
     ],
     "isolated_profiling_completed_on": [
-      "colab_cuda__nvidia_l4__31e89451"
+      "colab_cuda__nvidia_l4__31e89451",
+      "colab_cuda__nvidia_a100_80gb__afffad9b"
     ]
   }
 }
