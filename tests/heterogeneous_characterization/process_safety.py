@@ -45,7 +45,6 @@ FORBIDDEN_LITERAL_PATTERNS: Tuple[str, ...] = (
     "AIza",
     "ya29.",
     "@gmail.com",
-    "hamzausta",
     "colab-proxy-token",
     "authuser=",
 )

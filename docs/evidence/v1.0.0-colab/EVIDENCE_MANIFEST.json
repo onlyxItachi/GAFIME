@@ -27,7 +27,16 @@
     "v1_only_capabilities",
     "execution_and_scaling",
     "memory_architecture",
+    "real_world_discovery_and_baselines",
     "kernel_characterization"
+  ],
+  "target_python_version": "3.14",
+  "supported_v047_cpython_tags": [
+    "cp310",
+    "cp311",
+    "cp312",
+    "cp313",
+    "cp314"
   ],
   "storage_architecture": {
     "timed_execution_storage": "/content/gafime-scratch",
@@ -39,7 +48,7 @@
       "handoff"
     ],
     "github_compact_evidence_dir": "docs/evidence/v1.0.0-colab",
-    "reusable_framework_dir": "benchmarks/heterogeneous_characterization"
+    "reusable_framework_dir": "tests/heterogeneous_characterization"
   },
   "target_allocations": [
     {
@@ -117,16 +126,16 @@
   ],
   "artifacts": {
     "campaign_config": {
-      "path": "benchmarks/heterogeneous_characterization/configs/v1_0_0_campaign.json",
-      "sha256": "9d05bc89450ea48bcdb361492eb8be50b98c10ab1fbd90c1b270ed634808cf6a"
+      "path": "tests/heterogeneous_characterization/configs/v1_0_0_campaign.json",
+      "sha256": "86124f7a2e718d13e9dc10582ce24a202533b23663d252511dba40ca5c5eb08b"
     },
     "qualification_notebook": {
-      "path": "benchmarks/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb",
-      "sha256": "d6cc7e01b059794c0ad0e3851373325f1e2bf33a67fa043f506dfcbc51b215b5"
+      "path": "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb",
+      "sha256": "303e8779ce5d3d191764051f9c0d92b3190883dc5044f057f57e279d134b3fbc"
     },
     "kernel_profiling_notebook": {
-      "path": "benchmarks/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb",
-      "sha256": "7703a41cc0d83940b4cebe4e451556b8eaf3132db7cddca4d26d90ca1cea1c7f"
+      "path": "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb",
+      "sha256": "318a07124dd5456d5a9cb2aab0f9507c8b5c312348cf88d776d007fc2a06c76a"
     },
     "completed_allocation_receipts": []
   }

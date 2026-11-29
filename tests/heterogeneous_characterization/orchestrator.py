@@ -50,7 +50,12 @@ from .release_gates import (
     build_v047_ab_commands,
     write_uncollected_native_evidence_manifest,
 )
-from .release_pins import RELEASE_V1_0_0, verify_pins_against_checkpoint
+from .release_pins import (
+    DEFAULT_TARGET_CPYTHON_TAG,
+    LEGACY_V047_LINUX_X86_64_WHEELS,
+    RELEASE_V1_0_0,
+    verify_pins_against_checkpoint,
+)
 from .schemas import (
     CHECKPOINT_STATE_SCHEMA,
     EXPERIMENT_RECORD_SCHEMA,
@@ -106,7 +111,7 @@ def build_simulated_allocation_inventory(
     profile_key: str,
     config: Mapping[str, Any],
     *,
-    cpython_tag: str = "cp312",
+    cpython_tag: str = DEFAULT_TARGET_CPYTHON_TAG,
 ) -> Dict[str, Any]:
     """Construct a synthetic allocation inventory for offline planning & dry-run tests."""
     profiles = config["hardware_profiles"]
@@ -149,7 +154,11 @@ def build_simulated_allocation_inventory(
         "is_colab_runtime": platform_class.startswith("colab_"),
         "simulated": True,
         "python": {
-            "version": "3.12.0-simulated" if cpython_tag == "cp312" else cpython_tag,
+            "version": (
+                f"3.{cpython_tag[3:]}.0-simulated"
+                if cpython_tag.startswith("cp3") and cpython_tag[3:].isdigit()
+                else cpython_tag
+            ),
             "implementation": "cpython",
             "cpython_tag": cpython_tag,
         },
@@ -233,6 +242,7 @@ def build_execution_plan(
         "execution_and_scaling",
         "memory_architecture",
         "kernel_characterization",
+        "real_world_discovery_and_baselines",
     }
 
     steps: List[PlannedStep] = []
@@ -291,9 +301,9 @@ def build_execution_plan(
                     )
                 )
 
-    # Track 2: Controlled Published v0.4.7 vs Frozen v1.0.0 A/B (cp312 canonical lane)
+    # Track 2: Controlled Published v0.4.7 vs Frozen v1.0.0 A/B (cp310..cp314 canonical pins)
     if "v047_legacy_comparison" in selected_tracks:
-        if cpython_tag == "cp312":
+        if cpython_tag in LEGACY_V047_LINUX_X86_64_WHEELS:
             ab_backends = ("cuda", "core") if has_gpu else ("core",)
             for gc in build_v047_ab_commands(
                 v047_python=layout.v047_python,
@@ -323,7 +333,11 @@ def build_execution_plan(
                     "experiment_id": "v047_legacy_comparison_suite",
                     "track": "v047_legacy_comparison",
                     "status": "skipped",
-                    "reason": f"canonical_v047_wheels_pinned_for_cp312_but_runtime_is_{cpython_tag}",
+                    "reason": (
+                        f"canonical_v047_wheels_pinned_for_"
+                        f"{'_'.join(sorted(LEGACY_V047_LINUX_X86_64_WHEELS))}_"
+                        f"but_runtime_is_{cpython_tag}"
+                    ),
                 }
             )
 
@@ -361,7 +375,7 @@ def build_execution_plan(
                         cmd=[
                             str(layout.v1_python),
                             "-m",
-                            "benchmarks.heterogeneous_characterization.experiments",
+                            "tests.heterogeneous_characterization.experiments",
                             "--mode",
                             "numerical_oracle",
                             "--workload-id",
@@ -398,7 +412,7 @@ def build_execution_plan(
                                 cmd=[
                                     str(layout.v1_python),
                                     "-m",
-                                    "benchmarks.heterogeneous_characterization.experiments",
+                                    "tests.heterogeneous_characterization.experiments",
                                     "--mode",
                                     "scaling",
                                     "--workload-id",
@@ -445,7 +459,7 @@ def build_execution_plan(
                             cmd=[
                                 str(layout.v1_python),
                                 "-m",
-                                "benchmarks.heterogeneous_characterization.experiments",
+                                "tests.heterogeneous_characterization.experiments",
                                 "--mode",
                                 "residency_lifecycle",
                                 "--workload-id",
@@ -484,7 +498,7 @@ def build_execution_plan(
                             cmd=[
                                 str(layout.v1_python),
                                 "-m",
-                                "benchmarks.heterogeneous_characterization.experiments",
+                                "tests.heterogeneous_characterization.experiments",
                                 "--mode",
                                 "cuda_graph",
                                 "--workload-id",
@@ -525,7 +539,7 @@ def build_execution_plan(
                         cmd=[
                             str(layout.v1_python),
                             "-m",
-                            "benchmarks.heterogeneous_characterization.experiments",
+                            "tests.heterogeneous_characterization.experiments",
                             "--mode",
                             "scaling",
                             "--workload-id",
@@ -556,11 +570,126 @@ def build_execution_plan(
                     )
                 )
 
+    # Track 3b: Real-World Tabular Datasets (sklearn manual CPU baselines + leakage-safe CV)
+    if "real_world_discovery_and_baselines" in selected_tracks:
+        real_all = build_v1_characterization_workloads()
+        real_eligible, real_skipped = select_workloads_for_allocation(
+            real_all,
+            has_gpu=has_gpu,
+            vram_gb=vram_gb,
+            host_ram_gb=host_ram_gb,
+            tracks=["real_world_discovery_and_baselines"],
+        )
+        skipped_items.extend(real_skipped)
+        records_dir = layout.out_dir / "records"
+        ds_cache_dir = layout.fixtures_dir / "real_datasets"
+        primary_backend = "cuda" if has_gpu else "core"
+
+        for wl in real_eligible:
+            baseline_tools: List[str] = [
+                "sklearn_poly_r_regression",
+                "gafime_core_oneshot",
+                "gafime_core_compiled",
+            ]
+            if has_gpu:
+                baseline_tools.extend(["gafime_cuda_oneshot", "gafime_cuda_compiled"])
+            if wl.workload_id == "real_sklearn_california_housing":
+                baseline_tools.append("gafime_selector")
+
+            for tool in baseline_tools:
+                exp_id = f"real_baseline__{wl.workload_id}__{tool}__mixed"
+                out_path = str(records_dir / f"{exp_id}.json")
+                steps.append(
+                    PlannedStep(
+                        experiment_id=exp_id,
+                        track="real_world_discovery_and_baselines",
+                        execution_class="unprofiled_timing",
+                        description=f"Fresh-process real-world baseline [{tool}] on {wl.workload_id}.",
+                        cmd=[
+                            str(layout.v1_python),
+                            "-m",
+                            "tests.heterogeneous_characterization.experiments",
+                            "--mode",
+                            "sklearn_baseline",
+                            "--workload-id",
+                            wl.workload_id,
+                            "--baseline-tool",
+                            tool,
+                            "--backend",
+                            "cuda" if "cuda" in tool else "core",
+                            "--precision",
+                            "mixed",
+                            "--warmups",
+                            "2",
+                            "--repetitions",
+                            "7",
+                            "--dataset-cache-dir",
+                            str(ds_cache_dir),
+                            "--experiment-id",
+                            exp_id,
+                            "--allocation-id",
+                            allocation_id,
+                            "--platform-class",
+                            platform_class,
+                            "--output",
+                            out_path,
+                        ],
+                        expected_output_path=out_path,
+                        requires_gpu=("cuda" in tool),
+                        extra_env={"PYTHONPATH": framework_root},
+                        shuffle_group=f"real_baseline__{wl.workload_id}",
+                    )
+                )
+
+            cv_exp_id = f"real_cv__{wl.workload_id}__{primary_backend}__mixed"
+            cv_out_path = str(records_dir / f"{cv_exp_id}.json")
+            steps.append(
+                PlannedStep(
+                    experiment_id=cv_exp_id,
+                    track="real_world_discovery_and_baselines",
+                    execution_class="predictive_validation",
+                    description=f"Leakage-safe 5-fold CV (raw vs sklearn vs GAFIME) on {wl.workload_id}.",
+                    cmd=[
+                        str(layout.v1_python),
+                        "-m",
+                        "tests.heterogeneous_characterization.experiments",
+                        "--mode",
+                        "real_world_discovery_cv",
+                        "--workload-id",
+                        wl.workload_id,
+                        "--backend",
+                        primary_backend,
+                        "--precision",
+                        "mixed",
+                        "--top-k",
+                        "16",
+                        "--cv-folds",
+                        "5",
+                        "--cv-max-rows",
+                        str(wl.cv_max_rows),
+                        "--dataset-cache-dir",
+                        str(ds_cache_dir),
+                        "--experiment-id",
+                        cv_exp_id,
+                        "--allocation-id",
+                        allocation_id,
+                        "--platform-class",
+                        platform_class,
+                        "--output",
+                        cv_out_path,
+                    ],
+                    expected_output_path=cv_out_path,
+                    requires_gpu=has_gpu,
+                    extra_env={"PYTHONPATH": framework_root},
+                    notes="Bounded downstream predictive validation; strictly separate from kernel throughput claims.",
+                )
+            )
+
     # Track 4: Strictly Isolated Kernel Profiling (nsys + ncu; never mixed with unprofiled timing!)
     if "kernel_characterization" in selected_tracks and has_gpu:
         prof_dir = layout.out_dir / "profiling"
-        # 4a. Paired v0.4.7 vs v1.0.0 kernel-evolution profiling on identical Friedman fixture (cp312)
-        if cpython_tag == "cp312":
+        # 4a. Paired v0.4.7 vs v1.0.0 kernel-evolution profiling on identical Friedman fixture (cp310..cp314)
+        if cpython_tag in LEGACY_V047_LINUX_X86_64_WHEELS:
             perf08_script = str(layout.source_dir / "tests/release_measure/perf_08_v047_distribution_ab.py")
             friedman_npz = str(layout.fixtures_dir / "sklearn_friedman1_32768x24.npz")
             steps.append(
@@ -641,7 +770,7 @@ def build_execution_plan(
             target_worker = [
                 str(layout.v1_python),
                 "-m",
-                "benchmarks.heterogeneous_characterization.experiments",
+                "tests.heterogeneous_characterization.experiments",
                 "--mode",
                 "scaling",
                 "--workload-id",
@@ -696,7 +825,7 @@ def build_execution_plan(
             v1_target = [
                 str(layout.v1_python),
                 "-m",
-                "benchmarks.heterogeneous_characterization.experiments",
+                "tests.heterogeneous_characterization.experiments",
                 "--mode",
                 mode_name,
                 "--workload-id",
@@ -887,6 +1016,19 @@ def execute_plan_resumable(
         elif res.get("returncode") == 0:
             status = "passed"
             reason = ""
+            out_path = step.get("expected_output_path")
+            if out_path and str(out_path).endswith(".json") and Path(out_path).is_file():
+                try:
+                    rec_obj = json.loads(Path(out_path).read_text(encoding="utf-8"))
+                    if (
+                        isinstance(rec_obj, dict)
+                        and rec_obj.get("schema") == EXPERIMENT_RECORD_SCHEMA
+                        and rec_obj.get("status") in VALID_STATUSES
+                    ):
+                        status = str(rec_obj["status"])
+                        reason = str(rec_obj.get("status_reason", ""))
+                except Exception:
+                    pass
         else:
             stderr_snip = (res.get("stderr") or "").strip().splitlines()
             if "ERR_NVGPUCTRPERM" in (res.get("stderr") or "") + (res.get("stdout") or ""):
@@ -1025,6 +1167,7 @@ def run_offline_dry_run(
     *,
     repo_root: Path,
     config_path: Path = DEFAULT_CONFIG_PATH,
+    cpython_tag: str = DEFAULT_TARGET_CPYTHON_TAG,
     profiles: Sequence[str] = (
         "nvidia_t4",
         "nvidia_l4",
@@ -1039,12 +1182,14 @@ def run_offline_dry_run(
     checkpoint_dir = Path(repo_root) / "docs" / "evidence" / "v1.0.0-pre-colab"
     pin_report = verify_pins_against_checkpoint(checkpoint_dir)
     layout = StagingLayout.from_root(Path(cfg["local_scratch_root"]))
-    staging_steps = plan_staging_commands(layout, cpython_tag="cp312", include_cuda=True, include_v047_legacy=True)
+    staging_steps = plan_staging_commands(
+        layout, cpython_tag=cpython_tag, include_cuda=True, include_v047_legacy=True
+    )
     drive_cmds = build_workstation_gdrive_stage_commands(drive_root_name=cfg["drive_root_relative"])
 
     profile_plans: Dict[str, Any] = {}
     for prof_key in profiles:
-        inv = build_simulated_allocation_inventory(prof_key, cfg, cpython_tag="cp312")
+        inv = build_simulated_allocation_inventory(prof_key, cfg, cpython_tag=cpython_tag)
         plan = build_execution_plan(
             inventory=inv,
             layout=layout,
@@ -1056,6 +1201,7 @@ def run_offline_dry_run(
             "platform_class": plan["platform_class"],
             "has_gpu": plan["has_gpu"],
             "vram_gb": plan["vram_gb"],
+            "cpython_tag": cpython_tag,
             "step_count": plan["step_count"],
             "skipped_count": plan["skipped_count"],
             "tracks_covered": sorted({s["track"] for s in plan["steps"]}),
@@ -1064,11 +1210,15 @@ def run_offline_dry_run(
                 for s in plan["steps"]
                 if "blackwell_" in s["experiment_id"]
             ],
+            "real_world_steps_count": sum(
+                1 for s in plan["steps"] if s["track"] == "real_world_discovery_and_baselines"
+            ),
         }
 
     return {
         "status": "passed",
         "mode": "offline_dry_run_no_execution",
+        "cpython_tag": cpython_tag,
         "checked_utc": utc_now_iso(),
         "checkpoint_pin_verification": pin_report,
         "staging_step_count": len(staging_steps),
@@ -1086,11 +1236,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_dry = sub.add_parser("dry-run", help="Offline readiness check without running benchmarks.")
     p_dry.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     p_dry.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    p_dry.add_argument("--cpython-tag", default=DEFAULT_TARGET_CPYTHON_TAG)
 
     p_plan = sub.add_parser("plan", help="Generate execution plan for current or simulated hardware.")
     p_plan.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     p_plan.add_argument("--scratch-root", type=Path, default=Path("/content/gafime-scratch"))
     p_plan.add_argument("--simulate-profile", default=None)
+    p_plan.add_argument("--cpython-tag", default=DEFAULT_TARGET_CPYTHON_TAG)
     p_plan.add_argument("--tracks", default=None, help="Comma-separated track filter.")
     p_plan.add_argument("--shuffle-seed", type=int, default=20261129)
     p_plan.add_argument("--output", type=Path, default=None)
@@ -1105,13 +1257,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "dry-run":
-        report = run_offline_dry_run(repo_root=args.repo_root, config_path=args.config)
+        report = run_offline_dry_run(
+            repo_root=args.repo_root,
+            config_path=args.config,
+            cpython_tag=args.cpython_tag,
+        )
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
     if args.command == "plan":
         cfg = load_campaign_config(args.config)
         inv = (
-            build_simulated_allocation_inventory(args.simulate_profile, cfg)
+            build_simulated_allocation_inventory(
+                args.simulate_profile, cfg, cpython_tag=args.cpython_tag
+            )
             if args.simulate_profile
             else detect_allocation_inventory()
         )

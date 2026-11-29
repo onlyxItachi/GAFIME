@@ -13,6 +13,7 @@ To prevent conflating release admission gates, legacy comparisons, architectural
 | `v1_only_capabilities` | No (architectural) | `unprofiled_timing` | `experiments.py` (GPU MI, GPU Spearman cached/uncached, CUDA Graph replay, maxT permutations, `fp64`/`mixed`) |
 | `execution_and_scaling` | No (architectural) | `unprofiled_timing`, `correctness_only` | `experiments.py` (rows, features, arity 1..5, candidate budget, Blackwell 96 GB multi-GB workloads, CPU threads, independent NumPy FP64 oracle) |
 | `memory_architecture` | No (architectural) | `unprofiled_timing` | `experiments.py` (one-shot eager, resident LRU miss/hit/invalidation/eviction, explicit compiled lifecycle, amplification, post-close reclamation) |
+| `real_world_discovery_and_baselines` | No (applied & comparative) | `unprofiled_timing`, `predictive_validation` | `experiments.py` (`sklearn` `PolynomialFeatures` + `r_regression` fresh-process CPU speed/RSS baselines, `GafimeSelector` boundary audit, and leakage-safe 5-fold CV on `california_housing`, `covtype`, OpenML `higgs`/`house_16H`/`elevators`) |
 | `kernel_characterization` | No (microarchitectural) | `static_binary_inspection`, `profiled_nsys`, `profiled_ncu` | `gpu_static_kernel_report.py`, `cuobjdump`, `nsys`, `ncu`, `telemetry.py` |
 
 **Non-substitution rule:**
@@ -33,7 +34,7 @@ Colab allocations with the same GPU name frequently differ in host CPU model, vC
 ## 3. Controlled `v0.4.7` vs Frozen `v1.0.0` Protocol
 
 Strict parity rules enforced by `staging.py` and `release_gates.py`:
-- **Same physical allocation & CPython interpreter** (`cp312` for canonical PyPI `v0.4.7` pinned wheels).
+- **Same physical allocation & CPython interpreter** (`cp310`–`cp314` all pinned by exact PyPI SHA-256; default target **`cp314` / Python 3.14**, provisioned natively or via `uv` standalone CPython inside ephemeral scratch when the VM ships an older minor version).
 - **Identical shared dependencies:** `benchmark-deps.txt` frozen from `v1-venv` (`polars>=1.3,<2`, `numpy`, `scikit-learn`, `liac-arff`) and replayed verbatim into separate `v047-venv`.
 - **Cryptographic identity:** Exact SHA-256 verification of both frozen `v1.0.0` wheels and canonical PyPI `v0.4.7` wheels, plus `module.__file__`, `libgafime_cuda.so` SHA-256, `ldd` linkage, and resolved `libcudart.so.13` realpath/SHA-256.
 - **Equivalent workload boundary:** Cross-version comparison is restricted strictly to **Pearson and R²** (`--metrics pearson r2 --max-arity 3`) on `sklearn_friedman1_32768x24.npz`, `openml_cpu_act_197.npz`, and `openml_house_16h_574.npz` across 3 fresh workers per variant with rotated process execution order (A/B + B/A).
@@ -77,3 +78,23 @@ The evidence schema (`schemas.MemoryArchitectureDescriptor`) enforces strict con
    - Non-tensor **FP64 ALU peak** for `fp64` kernels (and inspected alongside FP32 counts for `mixed` kernels, which execute FP32 pointwise interaction products + FP64 reductions).
    - Where live SM clocks are observed, ceilings are scaled by actual clock; otherwise nominal architecture specs are explicitly labeled `ceiling_source = "nominal_architecture_spec"`.
 4. **No premature bottleneck labels:** Telemetry records objective hardware measurements (duration, DRAM bytes, achieved bandwidth, SM throughput, FP32/FP64 FLOPs, arithmetic intensity, L1/L2 hit rates, occupancy, registers, spills, warp stall ratios, power/energy, transfers/syncs) so bottleneck attribution is derived from evidence after collection.
+
+## 7. Real-World Tabular Datasets, Manual `scikit-learn` Baselines & Leakage-Safe Discovery CV
+
+To evaluate GAFIME v1.0.0 beyond synthetic matrices while strictly obeying GAFIME's claim-matching and leakage-safety contracts (`AGENT.md`, `.claude/skills/benchmark-vs-manual/SKILL.md`, and `tests/release_measure/dp_08_leakage_safety.py`):
+
+1. **Datasets:** Real public tabular datasets cached locally under `fixtures/real_datasets/` with SHA-256 fingerprints before timed execution:
+   - `sklearn.datasets.fetch_california_housing` (20,640 × 8, regression)
+   - `sklearn.datasets.fetch_covtype` (581,012 × 54, binary target `class == 2`, ~6.4 GiB dense pairwise float64 materialization cliff for `sklearn`)
+   - OpenML `higgs` (`data_id=23512`, ~98,050 × 28, particle physics binary classification)
+   - OpenML `house_16H` (`data_id=574`, 22,784 × 16, regression)
+   - OpenML `elevators` (`data_id=216`, 16,599 × 18, regression)
+   - Any unreachable remote fetch cleanly records `status="skipped"` with explicit reason.
+2. **Fresh-process manual `scikit-learn` baseline (`execution_class="unprofiled_timing"`):**
+   - Each tool (`sklearn_poly_r_regression`, `gafime_core_oneshot`, `gafime_core_compiled`, `gafime_cuda_oneshot`, `gafime_cuda_compiled`, and `gafime_selector` on `california_housing`) runs in its own isolated fresh Python subprocess so `VmHWM` and `ru_maxrss` peak memory readings are never cross-contaminated.
+   - An explicit `/proc/meminfo` `MemAvailable` guard protects the VM against dense `PolynomialFeatures` OOM on 581k×54 `covtype` and records exact required matrix bytes if skipped.
+   - Reports note explicitly that `PolynomialFeatures` forms uncentered products $x_i x_j$ while GAFIME forms centered products $(x_i - \mu_i)(x_j - \mu_j)$ in fused non-materializing kernels.
+3. **Leakage-safe 5-fold CV (`execution_class="predictive_validation"`):**
+   - Strictly separated from throughput claims (`claim_scope = "bounded_downstream_predictive_validation_not_kernel_throughput_proof"`).
+   - Imputation (`SimpleImputer`), scaling (`StandardScaler`), interaction ranking (`GafimeEngine` vs manual `sklearn`), and centering means are fitted **exclusively on each training fold** before transforming the held-out test fold.
+   - Evaluates both a linear model (`Ridge` / `LogisticRegression`) and a nonlinear tree model (`HistGradientBoosting`) across all 5 folds, reporting per-fold scores, mean, std, fold-local discovery time, and backend capability probe.

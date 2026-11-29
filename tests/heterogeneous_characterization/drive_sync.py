@@ -197,8 +197,8 @@ def build_workstation_gdrive_stage_commands(
     drive_root_name: str = DEFAULT_DRIVE_ROOT_RELATIVE,
     bundle_zip_local_path: str = "official-release-bundle.zip",
     notebook_paths: Sequence[str] = (
-        "benchmarks/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb",
-        "benchmarks/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb",
+        "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb",
+        "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb",
     ),
 ) -> List[Dict[str, Any]]:
     """Return ordered workstation ``gdrive`` CLI commands for staging notebooks and bundle.

@@ -56,7 +56,29 @@
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `PENDING` | `PENDING` | `PENDING` | `PENDING` | `PENDING` | `PENDING` | `PENDING` | `PENDING` | `PENDING` |
 
-## 5. Track D — Isolated Kernel Profiling & Precision-Aware Roofline
+## 5. Track D — Real-World Tabular Datasets (`sklearn` & OpenML), Manual CPU Baselines & Leakage-Safe 5-Fold CV
+
+### 5.1 Fresh-Process Speed & Peak RSS (`sklearn` `PolynomialFeatures` + `r_regression` vs GAFIME Core/CUDA)
+
+| Allocation | Dataset (Rows × Feats) | `sklearn` Median (ms) / Peak RSS | `GAFIME Core` One-Shot / Compiled (ms) / Peak RSS | `GAFIME CUDA` One-Shot / Compiled (ms) / Peak RSS | `GafimeSelector` (ms) | Dense Poly Matrix Size |
+| --- | --- | --- | --- | --- | --- | ---: |
+| `PENDING` | `california_housing` (20.6K × 8) | `PENDING` | `PENDING` | `PENDING` | `PENDING` | ~5.7 MiB |
+| `PENDING` | `covtype` (581K × 54) | `PENDING` | `PENDING` | `PENDING` | `skipped (>50K)` | ~6.43 GiB |
+| `PENDING` | `openml:higgs` (98K × 28) | `PENDING` | `PENDING` | `PENDING` | `skipped (>50K)` | ~304 MiB |
+| `PENDING` | `openml:house_16H` (22.8K × 16) | `PENDING` | `PENDING` | `PENDING` | `skipped` | ~23.6 MiB |
+| `PENDING` | `openml:elevators` (16.6K × 18) | `PENDING` | `PENDING` | `PENDING` | `skipped` | ~21.6 MiB |
+
+### 5.2 Leakage-Safe 5-Fold Predictive Discovery Validation (Bounded Downstream Study)
+
+| Allocation | Dataset | Model Family | Raw Baseline (mean ± std) | Fold-Local `sklearn` Top-16 | Fold-Local `GAFIME` Top-16 | GAFIME Discovery Time / Fold (ms) | `sklearn` Discovery Time / Fold (ms) |
+| --- | --- | --- | --- | --- | --- | ---: | ---: |
+| `PENDING` | `california_housing` | `Ridge` / `HGB` | `PENDING` | `PENDING` | `PENDING` | `PENDING` | `PENDING` |
+| `PENDING` | `covtype` (50K stratified) | `LogReg` / `HGB` | `PENDING` | `PENDING` | `PENDING` | `PENDING` | `PENDING` |
+| `PENDING` | `openml:higgs` (50K stratified) | `LogReg` / `HGB` | `PENDING` | `PENDING` | `PENDING` | `PENDING` | `PENDING` |
+| `PENDING` | `openml:house_16H` | `Ridge` / `HGB` | `PENDING` | `PENDING` | `PENDING` | `PENDING` | `PENDING` |
+| `PENDING` | `openml:elevators` | `Ridge` / `HGB` | `PENDING` | `PENDING` | `PENDING` | `PENDING` | `PENDING` |
+
+## 6. Track E — Isolated Kernel Profiling & Precision-Aware Roofline
 
 | Allocation | Variant & Profile | Kernel Operation Class | Mean Duration (us) | Achieved DRAM BW (GB/s) | Arith. Intensity (FLOP/B) | Compute Pipe Ceiling | % DRAM / % Compute Peak | L1 / L2 Hit (%) | Occupancy (%) | Regs / Spills | Top Warp Stall |
 | --- | --- | --- | ---: | ---: | ---: | --- | --- | --- | ---: | --- | --- |

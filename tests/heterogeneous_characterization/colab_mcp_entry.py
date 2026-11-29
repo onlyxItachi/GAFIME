@@ -15,7 +15,7 @@ modifying installed ``site-packages`` or global MCP client configurations:
 
 Offline verification (standard library only, zero browser/Colab allocation):
 
-    python3 benchmarks/heterogeneous_characterization/colab_mcp_entry.py --self-test
+    python3 tests/heterogeneous_characterization/colab_mcp_entry.py --self-test
 """
 
 from __future__ import annotations

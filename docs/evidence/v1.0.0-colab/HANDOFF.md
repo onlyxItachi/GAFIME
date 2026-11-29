@@ -11,7 +11,7 @@ This document defines the exact handoff boundary between:
 | Raw `.ncu-rep`, `.nsys-rep`, SQLite timelines, full `ncu`/`nsys` CSVs | Google Drive: `MyDrive/GAFIME-v1.0.0-Qualification/allocations/<allocation_id>/profiling/` | **No** | `DRIVE_SYNC_RECEIPT.json` SHA-256 + byte length |
 | Full raw stdout/stderr logs, per-worker `perf_08`/`perf_13`/`cold_lifecycle` raw JSONs, executed `.ipynb` snapshots | Google Drive: `MyDrive/GAFIME-v1.0.0-Qualification/allocations/<allocation_id>/` | **No** (compact digests in Git) | `DRIVE_SYNC_RECEIPT.json` SHA-256 + `EVIDENCE_MANIFEST.json` |
 | Official frozen `official-release-bundle.zip` (`94.5 MB`) | Google Drive: `MyDrive/GAFIME-v1.0.0-Qualification/bundles/` | **No** | Verified against `bcb6882f3e1a8c89feb7f956cee636d84faad7229d6cc87519e2e2072c0e8ada` |
-| Reproducible framework code, configs, deterministic unexecuted notebooks, unit tests | GitHub: `benchmarks/heterogeneous_characterization/` | **Yes** | Git commit SHA + `build_colab_notebooks.py --check` |
+| Reproducible framework code, configs, deterministic unexecuted notebooks, unit tests | GitHub: `tests/heterogeneous_characterization/` | **Yes** | Git commit SHA + `build_colab_notebooks.py --check` |
 | Compact evidence summaries, methodology, kernel evolution, manifest, handoff contract | GitHub: `docs/evidence/v1.0.0-colab/` | **Yes** | Git commit SHA + `EVIDENCE_MANIFEST.json` + leak audit |
 
 ## 2. Independent Verification Procedure for Linux Codex CLI
@@ -27,14 +27,14 @@ Upon receiving the completed `qualification/v1.0.0-colab-experiments` branch (an
 
 2. **Notebook & Framework Integrity:**
    ```bash
-   python3 -m benchmarks.heterogeneous_characterization.build_colab_notebooks --check
-   python3 -m benchmarks.heterogeneous_characterization.orchestrator dry-run
-   python3 -m pytest -q benchmarks/heterogeneous_characterization/tests
+   python3 -m tests.heterogeneous_characterization.build_colab_notebooks --check
+   python3 -m tests.heterogeneous_characterization.orchestrator dry-run
+   python3 -m pytest -q tests/heterogeneous_characterization/tests
    ```
 
 3. **Evidence Schema & Secret-Leak Gate:**
    ```bash
-   python3 -m benchmarks.heterogeneous_characterization.orchestrator verify-evidence \
+   python3 -m tests.heterogeneous_characterization.orchestrator verify-evidence \
      --evidence-dir docs/evidence/v1.0.0-colab \
      --manifest docs/evidence/v1.0.0-colab/EVIDENCE_MANIFEST.json
    ```

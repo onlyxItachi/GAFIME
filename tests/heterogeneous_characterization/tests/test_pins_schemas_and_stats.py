@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from benchmarks.heterogeneous_characterization import (  # noqa: E402
+from tests.heterogeneous_characterization import (  # noqa: E402
     orchestrator,
     release_pins,
     schemas,
@@ -26,9 +26,9 @@ def test_driver_imports_do_not_preload_gafime_or_numpy() -> None:
 
     code = (
         "import sys; "
-        "import benchmarks.heterogeneous_characterization.orchestrator; "
-        "import benchmarks.heterogeneous_characterization.experiments; "
-        "import benchmarks.heterogeneous_characterization.telemetry; "
+        "import tests.heterogeneous_characterization.orchestrator; "
+        "import tests.heterogeneous_characterization.experiments; "
+        "import tests.heterogeneous_characterization.telemetry; "
         "assert 'gafime' not in sys.modules; "
         "assert 'numpy' not in sys.modules"
     )
@@ -145,12 +145,22 @@ def test_trapezoidal_energy_and_unavailable_handling() -> None:
 
 def test_staging_plan_and_ldd_parser(tmp_path: Path) -> None:
     layout = staging.StagingLayout.from_root(tmp_path / "scratch")
-    plan = staging.plan_staging_commands(layout, cpython_tag="cp312", include_cuda=True, include_v047_legacy=True)
+    for py_tag in ("cp310", "cp311", "cp312", "cp313", "cp314"):
+        core_pin, cuda_pin = release_pins.legacy_wheel_pair_for_cpython_tag(py_tag)
+        assert py_tag in core_pin.filename
+        assert py_tag in cuda_pin.filename
+        assert len(core_pin.sha256) == 64
+        assert len(cuda_pin.sha256) == 64
+
+    plan = staging.plan_staging_commands(layout, cpython_tag="cp314", include_cuda=True, include_v047_legacy=True)
     step_ids = [s["step_id"] for s in plan]
     assert "checkout_frozen_sha" in step_ids
     assert "verify_bundle_provenance" in step_ids
     assert "download_v047_wheels" in step_ids
     assert "optional_cudart_13_3_29_fallback" in step_ids
+    dl_step = next(s for s in plan if s["step_id"] == "download_v047_wheels")
+    assert "gafime-0.4.7-1-cp314-cp314-manylinux_2_28_x86_64.whl" in dl_step["expected_wheels"]
+    assert "gafime_cuda-0.4.7-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" in dl_step["expected_wheels"]
 
     sample_ldd = """
         linux-vdso.so.1 (0x00007fff12345000)

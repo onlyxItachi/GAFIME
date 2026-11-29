@@ -1,48 +1,167 @@
 """Deterministic builder and validator for GAFIME v1.0.0 Colab qualification notebooks.
 
 Generates two strictly separated Google Colab notebooks:
-1. ``notebooks/gafime_v1_0_0_colab_qualification.ipynb``
-   - Dynamic hardware & memory-architecture probe (T4, L4, A100, H100, RTX PRO 6000 Blackwell G4, CPU).
-   - Cryptographically verified staging onto ephemeral local VM scratch (``/content/gafime-scratch``).
-   - Track A: Mandatory Stable qualification (``installed_wheel_smoke``, ``installed_payload_smoke``,
-     ``precision_01_end_to_end_profiles``, ``cold_lifecycle``, ``graph_01``, per-backend ``perf_13``).
-   - Track B: Controlled PyPI ``v0.4.7`` vs frozen ``v1.0.0`` A/B (``perf_08_v047_distribution_ab``).
-   - Track C: Scaling sweeps (including Blackwell 96 GB multi-GB workloads), residency/LRU/target-update,
-     CUDA Graph replay, CPU thread scaling, and independent NumPy FP64 numerical oracle.
-   - Final cell: pidfd owned-process verification, SHA-256 readback sync to Google Drive,
-     and strict CU-conserving ``google.colab.runtime.unassign()``.
+1. ``notebooks/gafime_v1_0_0_colab_qualification.ipynb`` (7 cells)
+   - Cell 0: Safety banner & verified frozen v1.0.0 release coordinates.
+   - Cell 1: Dynamic hardware & memory-architecture probe, strict no-silent-fallback
+     GPU guard, Python 3.14 (or configurable 3.10..3.14 via native/uv) venv staging,
+     and cryptographically verified frozen v1.0.0 + canonical PyPI v0.4.7 setup.
+   - Cell 2 (Track A): Mandatory Stable qualification (``installed_wheel_smoke``,
+     ``installed_payload_smoke``, ``precision_01_end_to_end_profiles``,
+     ``cold_lifecycle``, ``graph_01``, per-backend ``perf_13``).
+   - Cell 3 (Track B): Controlled PyPI ``v0.4.7`` vs frozen ``v1.0.0`` A/B
+     (``perf_08_v047_distribution_ab`` across ``cp310``..``cp314``).
+   - Cell 4 (Track C): Scaling sweeps (including Blackwell 96 GB multi-GB workloads),
+     residency/LRU/target-update, CUDA Graph replay, CPU thread scaling, and
+     independent NumPy FP64 numerical oracle.
+   - Cell 5 (Track D): Real-world tabular datasets (``sklearn`` + OpenML), fresh-process
+     manual ``scikit-learn`` CPU speed/RSS baselines, ``GafimeSelector`` boundary
+     characterization, and leakage-safe 5-fold CV discovery validation.
+   - Cell 6: Evidence audit, SHA-256 readback sync to Google Drive, and CU-conserving
+     ``google.colab.runtime.unassign()``.
 
-2. ``notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb``
-   - Strictly isolated kernel profiling notebook (NEVER mixed with unprofiled latency runs):
+2. ``notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb`` (6 cells)
+   - Strictly isolated kernel profiling notebook (NEVER mixed with unprofiled timing):
      - Static SASS/cubin kernel inspection (``gpu_static_kernel_report.py`` + ``cuobjdump``).
-     - Nsight Systems (``nsys``) transfer, synchronization, CUDA Graph, and UVM trace capture.
-     - Nsight Compute (``ncu``) microarchitecture & instruction-accurate FP32/FP64 Roofline capture
-       with runtime counter-permission probe (records ``unavailable`` if restricted; never fabricates).
+     - Nsight Systems (``nsys``) transfer, synchronization, CUDA Graph, and UVM traces.
+     - Nsight Compute (``ncu``) microarchitecture & instruction-accurate FP32/FP64 Roofline
+       with runtime counter-permission probe (records ``unavailable`` if restricted).
      - Verified Drive archival of ``.ncu-rep`` / ``.nsys-rep`` / parsed receipts + CU-safe ``unassign()``.
 
+Also supports emitting hardware-pinned Colab notebook JSON metadata presets
+(``G4``, ``H100``, ``A100``, ``L4``, ``T4``, ``CPU``) with ``machine_shape="hm"``
+and ``language_info.version="3.14"`` via ``--emit-preset``.
+
 Usage:
-    python3 -m benchmarks.heterogeneous_characterization.build_colab_notebooks
-    python3 -m benchmarks.heterogeneous_characterization.build_colab_notebooks --check
+    python3 -m tests.heterogeneous_characterization.build_colab_notebooks
+    python3 -m tests.heterogeneous_characterization.build_colab_notebooks --check
+    python3 -m tests.heterogeneous_characterization.build_colab_notebooks --emit-preset h100 --output-dir /tmp/staged
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import hashlib
 import json
 from pathlib import Path
 import sys
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Mapping, Tuple
 
 from .process_safety import assert_no_forbidden_leaks
-from .release_pins import PINNED_CUDA_CUDART_LINUX, RELEASE_V1_0_0
+from .release_pins import (
+    DEFAULT_TARGET_PYTHON_VERSION,
+    PINNED_CUDA_CUDART_LINUX,
+    RELEASE_V1_0_0,
+)
 
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 NOTEBOOKS_DIR = PACKAGE_DIR / "notebooks"
 QUAL_NOTEBOOK_PATH = NOTEBOOKS_DIR / "gafime_v1_0_0_colab_qualification.ipynb"
 PROF_NOTEBOOK_PATH = NOTEBOOKS_DIR / "gafime_v1_0_0_colab_kernel_profiling.ipynb"
+
+# Canonical Google Colab .ipynb metadata runtime presets.
+# Note: Google Colab reads top-level metadata["accelerator"] and metadata["colab"]["gpuType"]
+# + metadata["colab"]["machine_shape"] ("hm" for High-RAM) when opening a notebook.
+# Server-side capacity availability is still controlled by Colab; pairing a preset with
+# Cell 1's REQUIRE_GPU_PATTERN + UNASSIGN_ON_WRONG_GPU prevents silent fallback to a smaller GPU.
+COLAB_RUNTIME_PRESETS: Mapping[str, Mapping[str, Any]] = {
+    "g4_blackwell": {
+        "accelerator": "GPU",
+        "gpuType": "G4",
+        "machine_shape": "hm",
+        "expected_gpu_pattern": "RTX PRO 6000|Blackwell",
+        "notes": "NVIDIA RTX PRO 6000 Blackwell (96 GB GDDR7, sm_120, Colab G4 High-RAM).",
+    },
+    "h100": {
+        "accelerator": "GPU",
+        "gpuType": "H100",
+        "machine_shape": "hm",
+        "expected_gpu_pattern": "H100",
+        "notes": "NVIDIA H100 80 GB HBM3 (sm_90, High-RAM).",
+    },
+    "a100": {
+        "accelerator": "GPU",
+        "gpuType": "A100",
+        "machine_shape": "hm",
+        "expected_gpu_pattern": "A100",
+        "notes": "NVIDIA A100 40/80 GB HBM2e (sm_80, High-RAM).",
+    },
+    "l4": {
+        "accelerator": "GPU",
+        "gpuType": "L4",
+        "machine_shape": "hm",
+        "expected_gpu_pattern": "L4",
+        "notes": "NVIDIA L4 24 GB GDDR6 (sm_89, High-RAM).",
+    },
+    "t4": {
+        "accelerator": "GPU",
+        "gpuType": "T4",
+        "machine_shape": "standard",
+        "expected_gpu_pattern": "T4",
+        "notes": "NVIDIA Tesla T4 16 GB GDDR6 (sm_75).",
+    },
+    "cpu_hm": {
+        "accelerator": None,
+        "gpuType": None,
+        "machine_shape": "hm",
+        "expected_gpu_pattern": "CPU_ONLY",
+        "notes": "Google Colab CPU-only High-RAM allocation for Core SIMD/Rayon benchmarking.",
+    },
+}
+
+
+def apply_colab_runtime_preset(
+    nb: Mapping[str, Any],
+    *,
+    preset: str,
+    python_version: str = DEFAULT_TARGET_PYTHON_VERSION,
+    enforce_gpu_pattern: bool = True,
+) -> Dict[str, Any]:
+    """Return a copy of ``nb`` configured with a Colab JSON metadata runtime preset."""
+    if preset not in COLAB_RUNTIME_PRESETS:
+        supported = ", ".join(sorted(COLAB_RUNTIME_PRESETS))
+        raise ValueError(f"Unknown Colab runtime preset {preset!r}; expected one of: {supported}")
+
+    cfg = COLAB_RUNTIME_PRESETS[preset]
+    out = copy.deepcopy(dict(nb))
+    meta = out.setdefault("metadata", {})
+    colab_meta = meta.setdefault("colab", {})
+
+    meta["language_info"] = {"name": "python", "version": str(python_version)}
+    if cfg["accelerator"]:
+        meta["accelerator"] = cfg["accelerator"]
+    else:
+        meta.pop("accelerator", None)
+
+    if cfg["gpuType"]:
+        colab_meta["gpuType"] = cfg["gpuType"]
+    else:
+        colab_meta.pop("gpuType", None)
+
+    if cfg["machine_shape"] == "hm":
+        colab_meta["machine_shape"] = "hm"
+    else:
+        colab_meta.pop("machine_shape", None)
+
+    gafime_meta = meta.setdefault("gafime_characterization", {})
+    gafime_meta["runtime_preset"] = preset
+    gafime_meta["target_python_version"] = str(python_version)
+    gafime_meta["expected_gpu_pattern"] = cfg["expected_gpu_pattern"] if enforce_gpu_pattern else ""
+
+    if enforce_gpu_pattern and out.get("cells") and len(out["cells"]) > 1:
+        cell1 = out["cells"][1]
+        if cell1.get("cell_type") == "code":
+            src = "".join(cell1["source"])
+            src = src.replace(
+                'REQUIRE_GPU_PATTERN = ""  # @param {type:"string"}',
+                f'REQUIRE_GPU_PATTERN = {json.dumps(cfg["expected_gpu_pattern"])}  # @param {{type:"string"}}',
+            )
+            cell1["source"] = src.splitlines(keepends=True)
+
+    return out
 
 
 def _md_cell(source: str, cell_id: str) -> Dict[str, Any]:
@@ -75,9 +194,10 @@ def _qual_cell0_md() -> str:
 
 > **Operational Safety Rules**
 > 1. **NEVER click "Run all"**. Execute cells deliberately one by one after verifying the allocated GPU/CPU, host RAM, driver version, and Compute Unit balance.
-> 2. **Ephemeral Scratch Execution**: All timed benchmarks run exclusively under `/content/gafime-scratch`. Google Drive is mounted ONLY for out-of-band bundle staging and post-step SHA-256-verified checkpoint flushing.
-> 3. **Zero Fabrication & Strict Separation**: Mandatory Stable qualification (`tests/release_measure/`) is kept strictly separate from v0.4.7 comparison and exploratory scaling/memory characterization. Profiler runs (`ncu` / `nsys`) live exclusively in the separate profiling notebook.
-> 4. **CU Conservation**: Always finish with the final teardown cell to verify zero leaked subprocesses, verify Drive SHA-256 readback, and release the runtime via `google.colab.runtime.unassign()`.
+> 2. **Strict No-Silent-Fallback Guard**: Set `REQUIRE_GPU_PATTERN` in Cell 1 (e.g. `"H100"`, `"RTX PRO 6000|Blackwell"`, `"A100"`, `"L4"`, `"T4"`, or `"CPU_ONLY"`). If Colab assigns a fallback runtime, Cell 1 aborts immediately before staging and optionally calls `runtime.unassign()` so zero Compute Units are wasted.
+> 3. **Python 3.14 & Ephemeral Scratch**: Cell 1 targets CPython `3.14` by default (using native Python 3.14 if present, or provisioning standalone CPython 3.14 via `uv` into `/content/gafime-scratch`). All timed benchmarks run exclusively on local scratch; Google Drive is used ONLY for out-of-band bundle staging and post-step SHA-256-verified checkpoint flushing.
+> 4. **Zero Fabrication & Strict Separation**: Mandatory Stable qualification (`tests/release_measure/`) is kept strictly separate from v0.4.7 A/B, architectural scaling/memory characterization, real-world downstream predictive validation, and isolated profiler runs (`ncu` / `nsys`).
+> 5. **CU Conservation**: Always finish with the final teardown cell to audit evidence, verify Drive SHA-256 readback, and release the runtime via `google.colab.runtime.unassign()`.
 
 ### Verified Frozen Release Coordinates
 - Repository: `{RELEASE_V1_0_0.repository}`
@@ -90,11 +210,12 @@ def _qual_cell0_md() -> str:
 
 
 def _qual_cell1_setup() -> str:
-    return f"""# @title 1. Dynamic Hardware Probe, Frozen Bundle Verification & Isolated Venv Staging
+    return f"""# @title 1. Strict Hardware Guard, Python 3.14 Provisioning, Frozen Bundle & Isolated Venv Staging
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -102,6 +223,9 @@ import sys
 SCRATCH_ROOT = "/content/gafime-scratch"  # @param {{type:"string"}}
 DRIVE_ROOT_RELATIVE = "GAFIME-v1.0.0-Qualification"  # @param {{type:"string"}}
 QUALIFICATION_BRANCH = "qualification/v1.0.0-colab-experiments"  # @param {{type:"string"}}
+TARGET_PYTHON_VERSION = "3.14"  # @param ["3.14", "3.13", "3.12", "runtime_default"]
+REQUIRE_GPU_PATTERN = ""  # @param {{type:"string"}}
+UNASSIGN_ON_WRONG_GPU = True  # @param {{type:"boolean"}}
 MOUNT_GOOGLE_DRIVE = True  # @param {{type:"boolean"}}
 INCLUDE_V047_LEGACY = True  # @param {{type:"boolean"}}
 RESTORE_EXISTING_CHECKPOINT = True  # @param {{type:"boolean"}}
@@ -134,25 +258,96 @@ if not framework_repo.is_dir():
 if str(framework_repo) not in sys.path:
     sys.path.insert(0, str(framework_repo))
 
-from benchmarks.heterogeneous_characterization.drive_sync import (
+from tests.heterogeneous_characterization.drive_sync import (
     restore_checkpoint_from_drive,
     sync_directory_tree,
 )
-from benchmarks.heterogeneous_characterization.hardware import detect_allocation_inventory
-from benchmarks.heterogeneous_characterization.process_safety import atomic_write_json
-from benchmarks.heterogeneous_characterization.release_pins import (
+from tests.heterogeneous_characterization.hardware import detect_allocation_inventory
+from tests.heterogeneous_characterization.process_safety import atomic_write_json
+from tests.heterogeneous_characterization.release_pins import (
+    LEGACY_V047_LINUX_X86_64_WHEELS,
     verify_file_sha256,
     wheel_pair_for_cpython_tag,
 )
-from benchmarks.heterogeneous_characterization.staging import (
+from tests.heterogeneous_characterization.staging import (
     StagingLayout,
     plan_staging_commands,
     probe_installed_environment_provenance,
 )
 
 INVENTORY = detect_allocation_inventory()
+actual_gpu_name = str((INVENTORY.get("primary_gpu") or {{}}).get("name") or "")
+
+# Strict No-Silent-Fallback Guard: fail fast BEFORE spending time or CU on the wrong hardware tier.
+if REQUIRE_GPU_PATTERN.strip():
+    req = REQUIRE_GPU_PATTERN.strip()
+    mismatch = False
+    if req.upper() == "CPU_ONLY":
+        mismatch = INVENTORY.get("primary_gpu") is not None
+    else:
+        mismatch = (not actual_gpu_name) or (re.search(req, actual_gpu_name, re.IGNORECASE) is None)
+    if mismatch:
+        msg = (
+            f"GPU_MISMATCH_NO_FALLBACK: expected pattern={{req!r}}, "
+            f"actual_gpu={{actual_gpu_name or 'CPU_ONLY'!r}}. "
+            "Refusing to run on fallback hardware."
+        )
+        print(msg, flush=True)
+        if UNASSIGN_ON_WRONG_GPU:
+            try:
+                from google.colab import runtime as _colab_runtime
+
+                print("Unassigning fallback Colab runtime to preserve Compute Units...", flush=True)
+                _colab_runtime.unassign()
+            except ImportError:
+                pass
+        raise RuntimeError(msg)
+
 LAYOUT = StagingLayout.from_root(scratch)
 LAYOUT.out_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _create_target_venv(venv_path: Path, target_py: str) -> str:
+    \"\"\"Create an isolated venv using native Python or standalone uv-managed CPython (e.g. 3.14).\"\"\"
+    cur_minor = f"{{sys.version_info.major}}.{{sys.version_info.minor}}"
+    if target_py == "runtime_default" or target_py == cur_minor:
+        if not (venv_path / "bin" / "python").is_file():
+            subprocess.run([sys.executable, "-m", "venv", str(venv_path)], check=True)
+        return "native_kernel_python"
+    native_bin = shutil.which(f"python{{target_py}}")
+    if native_bin:
+        if not (venv_path / "bin" / "python").is_file():
+            subprocess.run([native_bin, "-m", "venv", str(venv_path)], check=True)
+        return f"system_{{native_bin}}"
+    uv_bin = shutil.which("uv")
+    if not uv_bin:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "uv"], check=True)
+        uv_bin = shutil.which("uv") or str(Path(sys.executable).parent / "uv")
+    if not (venv_path / "bin" / "python").is_file():
+        subprocess.run([uv_bin, "venv", "--seed", "--python", target_py, str(venv_path)], check=True)
+    return f"uv_standalone_python_{{target_py}}"
+
+
+# Provision target Python environment (defaults to Python 3.14!) and detect actual venv cpython_tag.
+PYTHON_PROVISIONING_METHOD = _create_target_venv(LAYOUT.v1_venv, TARGET_PYTHON_VERSION)
+venv_py_info = json.loads(
+    subprocess.check_output(
+        [
+            str(LAYOUT.v1_python),
+            "-c",
+            "import json, sys; print(json.dumps({{'version': sys.version.split()[0], 'cpython_tag': f'cp{{sys.version_info.major}}{{sys.version_info.minor}}'}}))",
+        ],
+        text=True,
+    )
+)
+INVENTORY["kernel_python"] = dict(INVENTORY["python"])
+INVENTORY["python"] = {{
+    **INVENTORY["python"],
+    "version": venv_py_info["version"],
+    "cpython_tag": venv_py_info["cpython_tag"],
+    "provisioning_method": PYTHON_PROVISIONING_METHOD,
+    "target_python_requested": TARGET_PYTHON_VERSION,
+}}
 atomic_write_json(LAYOUT.out_dir / "allocation_inventory.json", INVENTORY)
 
 DRIVE_ALLOC_DIR = None
@@ -186,7 +381,7 @@ STAGING_PLAN = plan_staging_commands(
     bundle_zip_path=BUNDLE_ZIP_PATH,
     include_cuda=has_gpu,
     include_v047_legacy=bool(INCLUDE_V047_LEGACY),
-    host_python=sys.executable,
+    host_python=str(LAYOUT.v1_python),
 )
 atomic_write_json(LAYOUT.out_dir / "staging_plan.json", STAGING_PLAN)
 
@@ -209,8 +404,6 @@ subprocess.run(
 )
 subprocess.run(STAGING_PLAN[3]["cmd"], check=True)
 
-if not LAYOUT.v1_python.is_file():
-    subprocess.run([sys.executable, "-m", "venv", str(LAYOUT.v1_venv)], check=True)
 subprocess.run(
     [str(LAYOUT.v1_python), "-m", "pip", "install", "-q", "polars>=1.3,<2", "numpy", "scikit-learn", "liac-arff"],
     check=True,
@@ -253,20 +446,17 @@ if has_gpu:
 
 atomic_write_json(LAYOUT.out_dir / "v1_environment_provenance.json", V1_PROVENANCE)
 
-# Optional canonical PyPI v0.4.7 staging (cp312 pinned baseline).
-if INCLUDE_V047_LEGACY and py_tag == "cp312":
-    from benchmarks.heterogeneous_characterization.release_pins import LEGACY_V047_LINUX_X86_64_WHEELS
-
-    if not LAYOUT.v047_python.is_file():
-        subprocess.run([sys.executable, "-m", "venv", str(LAYOUT.v047_venv)], check=True)
+# Canonical PyPI v0.4.7 staging across all pinned Linux x86_64 CPython tags (cp310..cp314).
+if INCLUDE_V047_LEGACY and py_tag in LEGACY_V047_LINUX_X86_64_WHEELS:
+    _create_target_venv(LAYOUT.v047_venv, TARGET_PYTHON_VERSION)
     LAYOUT.legacy_wheels_dir.mkdir(parents=True, exist_ok=True)
     leg_pkgs = ["gafime==0.4.7", *(["gafime-cuda==0.4.7"] if has_gpu else [])]
     subprocess.run(
         [str(LAYOUT.v047_python), "-m", "pip", "download", "--only-binary=:all:", "--no-deps", "--dest", str(LAYOUT.legacy_wheels_dir), *leg_pkgs],
         check=True,
     )
-    leg_core = LEGACY_V047_LINUX_X86_64_WHEELS["cp312"]["core"]
-    leg_cuda = LEGACY_V047_LINUX_X86_64_WHEELS["cp312"]["cuda"]
+    leg_core = LEGACY_V047_LINUX_X86_64_WHEELS[py_tag]["core"]
+    leg_cuda = LEGACY_V047_LINUX_X86_64_WHEELS[py_tag]["cuda"]
     verify_file_sha256(LAYOUT.legacy_wheels_dir / leg_core.filename, leg_core.sha256)
     leg_install = [str(LAYOUT.legacy_wheels_dir / leg_core.filename)]
     if has_gpu:
@@ -288,11 +478,14 @@ print(
         {{
             "allocation_id": INVENTORY["allocation_id"],
             "platform_class": INVENTORY["platform_class"],
-            "gpu": (INVENTORY["primary_gpu"] or {{}}).get("name"),
+            "gpu": actual_gpu_name or None,
             "vram_mib": (INVENTORY["primary_gpu"] or {{}}).get("memory_total_mib"),
             "cpu_count": INVENTORY["cpu"]["allowed_cpu_count"],
             "ram_gib": INVENTORY["cpu"]["ram_total_gib"],
+            "benchmark_python_version": INVENTORY["python"]["version"],
             "cpython_tag": py_tag,
+            "python_provisioning": PYTHON_PROVISIONING_METHOD,
+            "v047_legacy_staged": py_tag in LEGACY_V047_LINUX_X86_64_WHEELS and bool(INCLUDE_V047_LEGACY),
         }},
         indent=2,
     ),
@@ -310,13 +503,13 @@ FORCE_RERUN_IDS = ""  # @param {type:"string"}
 if "INVENTORY" not in globals() or "LAYOUT" not in globals():
     raise RuntimeError("Run Cell 1 (Setup & Staging) first.")
 
-from benchmarks.heterogeneous_characterization.orchestrator import (
+from tests.heterogeneous_characterization.orchestrator import (
     build_execution_plan,
     execute_plan_resumable,
     load_campaign_config,
 )
 
-cfg = load_campaign_config(framework_repo / "benchmarks/heterogeneous_characterization/configs/v1_0_0_campaign.json")
+cfg = load_campaign_config(framework_repo / "tests/heterogeneous_characterization/configs/v1_0_0_campaign.json")
 plan_a = build_execution_plan(
     inventory=INVENTORY,
     layout=LAYOUT,
@@ -347,13 +540,13 @@ FORCE_RERUN_IDS = ""  # @param {type:"string"}
 if "INVENTORY" not in globals() or "LAYOUT" not in globals():
     raise RuntimeError("Run Cell 1 (Setup & Staging) first.")
 
-from benchmarks.heterogeneous_characterization.orchestrator import (
+from tests.heterogeneous_characterization.orchestrator import (
     build_execution_plan,
     execute_plan_resumable,
     load_campaign_config,
 )
 
-cfg = load_campaign_config(framework_repo / "benchmarks/heterogeneous_characterization/configs/v1_0_0_campaign.json")
+cfg = load_campaign_config(framework_repo / "tests/heterogeneous_characterization/configs/v1_0_0_campaign.json")
 plan_b = build_execution_plan(
     inventory=INVENTORY,
     layout=LAYOUT,
@@ -384,13 +577,13 @@ FORCE_RERUN_IDS = ""  # @param {type:"string"}
 if "INVENTORY" not in globals() or "LAYOUT" not in globals():
     raise RuntimeError("Run Cell 1 (Setup & Staging) first.")
 
-from benchmarks.heterogeneous_characterization.orchestrator import (
+from tests.heterogeneous_characterization.orchestrator import (
     build_execution_plan,
     execute_plan_resumable,
     load_campaign_config,
 )
 
-cfg = load_campaign_config(framework_repo / "benchmarks/heterogeneous_characterization/configs/v1_0_0_campaign.json")
+cfg = load_campaign_config(framework_repo / "tests/heterogeneous_characterization/configs/v1_0_0_campaign.json")
 cu_rate = float(ESTIMATED_CU_PER_HOUR) if float(ESTIMATED_CU_PER_HOUR) > 0 else None
 plan_c = build_execution_plan(
     inventory=INVENTORY,
@@ -415,6 +608,44 @@ print(json.dumps(TRACK_C_RESULT, indent=2), flush=True)
 """
 
 
+def _qual_cell5_real_world_and_sklearn() -> str:
+    return r"""# @title 5. Track D — Real-World Tabular Datasets (sklearn & OpenML), Manual CPU Baselines & Leakage-Safe CV
+SHUFFLE_SEED = 20261129  # @param {type:"integer"}
+ONLY_EXPERIMENT_IDS = ""  # @param {type:"string"}
+FORCE_RERUN_IDS = ""  # @param {type:"string"}
+
+if "INVENTORY" not in globals() or "LAYOUT" not in globals():
+    raise RuntimeError("Run Cell 1 (Setup & Staging) first.")
+
+from tests.heterogeneous_characterization.orchestrator import (
+    build_execution_plan,
+    execute_plan_resumable,
+    load_campaign_config,
+)
+
+cfg = load_campaign_config(framework_repo / "tests/heterogeneous_characterization/configs/v1_0_0_campaign.json")
+plan_d = build_execution_plan(
+    inventory=INVENTORY,
+    layout=LAYOUT,
+    config=cfg,
+    tracks=["real_world_discovery_and_baselines"],
+    cuda_so_path=CUDA_PAYLOAD_SO,
+    shuffle_seed=int(SHUFFLE_SEED),
+    repo_root=framework_repo,
+)
+only = [x.strip() for x in ONLY_EXPERIMENT_IDS.split(",") if x.strip()] or None
+force = [x.strip() for x in FORCE_RERUN_IDS.split(",") if x.strip()] or None
+TRACK_D_RESULT = execute_plan_resumable(
+    plan_d,
+    layout=LAYOUT,
+    drive_allocation_dir=DRIVE_ALLOC_DIR,
+    only_ids=only,
+    force_rerun_ids=force,
+)
+print(json.dumps(TRACK_D_RESULT, indent=2), flush=True)
+"""
+
+
 def _cell_final_sync_and_unassign(title: str) -> str:
     return f"""# @title {title}
 UNASSIGN_COLAB_RUNTIME = True  # @param {{type:"boolean"}}
@@ -423,8 +654,8 @@ import json
 import shutil
 import subprocess
 
-from benchmarks.heterogeneous_characterization.drive_sync import sync_directory_tree
-from benchmarks.heterogeneous_characterization.orchestrator import verify_evidence_directory
+from tests.heterogeneous_characterization.drive_sync import sync_directory_tree
+from tests.heterogeneous_characterization.orchestrator import verify_evidence_directory
 
 audit = verify_evidence_directory(LAYOUT.out_dir)
 print("Evidence audit:", json.dumps(audit, indent=2), flush=True)
@@ -464,9 +695,10 @@ def _prof_cell0_md() -> str:
 
 > **Profiler Isolation Contract**
 > 1. **NEVER mix profiler-instrumented timings with unprofiled latency/throughput measurements.** All artifacts emitted by this notebook carry `execution_class` in `{{"static_binary_inspection", "profiled_nsys", "profiled_ncu"}}` and `eligible_for_performance_claims = false`.
-> 2. **Dynamic Counter Permission Check**: Colab allocations may restrict NVIDIA hardware performance counters (`ERR_NVGPUCTRPERM`). This notebook probes counter access first and records unavailable metrics explicitly as `"unavailable"` — NEVER fabricated.
-> 3. **Instruction-Accurate Roofline**: Compute ceilings use non-tensor FP32 vector ALU and non-tensor FP64 ALU ceilings matching GAFIME's actual CUDA instructions (NEVER Tensor Core peaks).
-> 4. **NEVER click "Run all"**, and always run the final teardown cell to sync `.ncu-rep` / `.nsys-rep` captures to Google Drive and call `runtime.unassign()`.
+> 2. **Strict No-Silent-Fallback Guard**: Set `REQUIRE_GPU_PATTERN` in Cell 1 to ensure profiling never runs on an unintended fallback GPU.
+> 3. **Dynamic Counter Permission Check**: Colab allocations may restrict NVIDIA hardware performance counters (`ERR_NVGPUCTRPERM`). This notebook probes counter access first and records unavailable metrics explicitly as `"unavailable"` — NEVER fabricated.
+> 4. **Instruction-Accurate Roofline**: Compute ceilings use non-tensor FP32 vector ALU and non-tensor FP64 ALU ceilings matching GAFIME's actual CUDA instructions (NEVER Tensor Core peaks).
+> 5. **NEVER click "Run all"**, and always run the final teardown cell to sync `.ncu-rep` / `.nsys-rep` captures to Google Drive and call `runtime.unassign()`.
 """
 
 
@@ -476,7 +708,7 @@ import json
 import shutil
 import subprocess
 
-from benchmarks.heterogeneous_characterization.process_safety import atomic_write_json
+from tests.heterogeneous_characterization.process_safety import atomic_write_json
 
 if "LAYOUT" not in globals() or not CUDA_PAYLOAD_SO:
     raise RuntimeError("Run Cell 1 on a CUDA allocation first.")
@@ -530,12 +762,12 @@ import json
 import shutil
 import subprocess
 
-from benchmarks.heterogeneous_characterization.orchestrator import (
+from tests.heterogeneous_characterization.orchestrator import (
     build_execution_plan,
     execute_plan_resumable,
     load_campaign_config,
 )
-from benchmarks.heterogeneous_characterization.telemetry import parse_nsys_stats_csv_sections
+from tests.heterogeneous_characterization.telemetry import parse_nsys_stats_csv_sections
 
 if "INVENTORY" not in globals() or "LAYOUT" not in globals():
     raise RuntimeError("Run Cell 1 first.")
@@ -543,7 +775,7 @@ if "INVENTORY" not in globals() or "LAYOUT" not in globals():
 if not shutil.which("nsys"):
     print(json.dumps({"status": "unavailable", "reason": "nsys_binary_not_installed"}), flush=True)
 else:
-    cfg = load_campaign_config(framework_repo / "benchmarks/heterogeneous_characterization/configs/v1_0_0_campaign.json")
+    cfg = load_campaign_config(framework_repo / "tests/heterogeneous_characterization/configs/v1_0_0_campaign.json")
     plan_prof = build_execution_plan(
         inventory=INVENTORY,
         layout=LAYOUT,
@@ -572,14 +804,14 @@ def _prof_cell4_ncu_roofline() -> str:
 import json
 import shutil
 
-from benchmarks.heterogeneous_characterization.hardware import match_gpu_roofline_reference
-from benchmarks.heterogeneous_characterization.orchestrator import (
+from tests.heterogeneous_characterization.hardware import match_gpu_roofline_reference
+from tests.heterogeneous_characterization.orchestrator import (
     build_execution_plan,
     execute_plan_resumable,
     load_campaign_config,
 )
-from benchmarks.heterogeneous_characterization.process_safety import atomic_write_json
-from benchmarks.heterogeneous_characterization.telemetry import (
+from tests.heterogeneous_characterization.process_safety import atomic_write_json
+from tests.heterogeneous_characterization.telemetry import (
     compute_roofline_point,
     parse_ncu_raw_csv,
 )
@@ -590,7 +822,7 @@ if "INVENTORY" not in globals() or "LAYOUT" not in globals():
 if not shutil.which("ncu"):
     print(json.dumps({"status": "unavailable", "reason": "ncu_binary_not_installed"}), flush=True)
 else:
-    cfg = load_campaign_config(framework_repo / "benchmarks/heterogeneous_characterization/configs/v1_0_0_campaign.json")
+    cfg = load_campaign_config(framework_repo / "tests/heterogeneous_characterization/configs/v1_0_0_campaign.json")
     plan_prof = build_execution_plan(
         inventory=INVENTORY,
         layout=LAYOUT,
@@ -642,25 +874,31 @@ else:
 """
 
 
-def build_qualification_notebook_dict() -> Dict[str, Any]:
+def build_qualification_notebook_dict(
+    *,
+    preset: str = "g4_blackwell",
+    python_version: str = DEFAULT_TARGET_PYTHON_VERSION,
+    enforce_gpu_pattern: bool = False,
+) -> Dict[str, Any]:
     cells = [
         _md_cell(_qual_cell0_md(), "gafime-v100-qual-00"),
         _code_cell(_qual_cell1_setup(), "gafime-v100-qual-01"),
         _code_cell(_qual_cell2_mandatory_gates(), "gafime-v100-qual-02"),
         _code_cell(_qual_cell3_v047_ab(), "gafime-v100-qual-03"),
         _code_cell(_qual_cell4_scaling_memory_oracle(), "gafime-v100-qual-04"),
+        _code_cell(_qual_cell5_real_world_and_sklearn(), "gafime-v100-qual-05"),
         _code_cell(
             _cell_final_sync_and_unassign(
-                "5. Final Evidence Audit, SHA-256 Verified Drive Sync & CU-Safe Runtime Unassign"
+                "6. Final Evidence Audit, SHA-256 Verified Drive Sync & CU-Safe Runtime Unassign"
             ),
-            "gafime-v100-qual-05",
+            "gafime-v100-qual-06",
         ),
     ]
-    return {
+    base = {
         "cells": cells,
         "metadata": {
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
-            "language_info": {"name": "python", "version": "3.12"},
+            "language_info": {"name": "python", "version": str(python_version)},
             "colab": {
                 "name": QUAL_NOTEBOOK_PATH.name,
                 "provenance": [],
@@ -677,9 +915,20 @@ def build_qualification_notebook_dict() -> Dict[str, Any]:
         "nbformat": 4,
         "nbformat_minor": 5,
     }
+    return apply_colab_runtime_preset(
+        base,
+        preset=preset,
+        python_version=python_version,
+        enforce_gpu_pattern=enforce_gpu_pattern,
+    )
 
 
-def build_profiling_notebook_dict() -> Dict[str, Any]:
+def build_profiling_notebook_dict(
+    *,
+    preset: str = "g4_blackwell",
+    python_version: str = DEFAULT_TARGET_PYTHON_VERSION,
+    enforce_gpu_pattern: bool = False,
+) -> Dict[str, Any]:
     cells = [
         _md_cell(_prof_cell0_md(), "gafime-v100-prof-00"),
         _code_cell(_qual_cell1_setup(), "gafime-v100-prof-01"),
@@ -693,11 +942,11 @@ def build_profiling_notebook_dict() -> Dict[str, Any]:
             "gafime-v100-prof-05",
         ),
     ]
-    return {
+    base = {
         "cells": cells,
         "metadata": {
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
-            "language_info": {"name": "python", "version": "3.12"},
+            "language_info": {"name": "python", "version": str(python_version)},
             "colab": {
                 "name": PROF_NOTEBOOK_PATH.name,
                 "provenance": [],
@@ -714,17 +963,31 @@ def build_profiling_notebook_dict() -> Dict[str, Any]:
         "nbformat": 4,
         "nbformat_minor": 5,
     }
+    return apply_colab_runtime_preset(
+        base,
+        preset=preset,
+        python_version=python_version,
+        enforce_gpu_pattern=enforce_gpu_pattern,
+    )
 
 
-def validate_notebook_dict(nb: Dict[str, Any], *, expected_name: str) -> None:
-    """Strictly validate structure, syntax, compilation, CU teardown, and zero leaks."""
+def validate_notebook_dict(
+    nb: Dict[str, Any],
+    *,
+    expected_name: str,
+    expected_cells: int | None = None,
+) -> None:
+    """Strictly validate structure, syntax, compilation, GPU guard, CU teardown, and zero leaks."""
     if nb.get("nbformat") != 4:
         raise ValueError(f"{expected_name}: expected nbformat=4")
     cells = nb.get("cells") or []
-    if len(cells) != 6:
-        raise ValueError(f"{expected_name}: expected exactly 6 cells, got {len(cells)}")
+    if expected_cells is not None and len(cells) != expected_cells:
+        raise ValueError(f"{expected_name}: expected exactly {expected_cells} cells, got {len(cells)}")
+    if len(cells) < 6:
+        raise ValueError(f"{expected_name}: expected at least 6 cells, got {len(cells)}")
 
     has_unassign = False
+    has_gpu_guard = False
     for idx, cell in enumerate(cells):
         if idx == 0:
             if cell.get("cell_type") != "markdown":
@@ -743,9 +1006,13 @@ def validate_notebook_dict(nb: Dict[str, Any], *, expected_name: str) -> None:
         compile(src, f"{expected_name}#cell{idx}", "exec")
         if "_colab_runtime.unassign()" in src:
             has_unassign = True
+        if "GPU_MISMATCH_NO_FALLBACK" in src:
+            has_gpu_guard = True
 
     if not has_unassign:
         raise ValueError(f"{expected_name}: missing CU-conserving runtime.unassign() teardown cell")
+    if not has_gpu_guard:
+        raise ValueError(f"{expected_name}: missing strict no-silent-fallback GPU guard in Cell 1")
 
     serialized = json.dumps(nb, ensure_ascii=False)
     assert_no_forbidden_leaks(serialized, context=expected_name)
@@ -757,12 +1024,12 @@ def render_notebook_bytes(nb: Dict[str, Any]) -> bytes:
 
 def build_all_notebooks(*, check_only: bool = False) -> List[Tuple[Path, str]]:
     targets = [
-        (QUAL_NOTEBOOK_PATH, build_qualification_notebook_dict()),
-        (PROF_NOTEBOOK_PATH, build_profiling_notebook_dict()),
+        (QUAL_NOTEBOOK_PATH, build_qualification_notebook_dict(), 7),
+        (PROF_NOTEBOOK_PATH, build_profiling_notebook_dict(), 6),
     ]
     results: List[Tuple[Path, str]] = []
-    for path, nb in targets:
-        validate_notebook_dict(nb, expected_name=path.name)
+    for path, nb, cell_count in targets:
+        validate_notebook_dict(nb, expected_name=path.name, expected_cells=cell_count)
         payload = render_notebook_bytes(nb)
         digest = hashlib.sha256(payload).hexdigest()
         if check_only:
@@ -775,14 +1042,78 @@ def build_all_notebooks(*, check_only: bool = False) -> List[Tuple[Path, str]]:
     return results
 
 
+def emit_preset_notebooks(
+    *,
+    preset: str,
+    output_dir: Path,
+    python_version: str = DEFAULT_TARGET_PYTHON_VERSION,
+) -> List[Tuple[Path, str]]:
+    """Emit hardware-pinned Colab notebooks with JSON metadata + strict GPU guard pre-configured."""
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    targets = [
+        (
+            out / f"gafime_v1_0_0_colab_qualification__{preset}.ipynb",
+            build_qualification_notebook_dict(
+                preset=preset, python_version=python_version, enforce_gpu_pattern=True
+            ),
+            7,
+        ),
+        (
+            out / f"gafime_v1_0_0_colab_kernel_profiling__{preset}.ipynb",
+            build_profiling_notebook_dict(
+                preset=preset, python_version=python_version, enforce_gpu_pattern=True
+            ),
+            6,
+        ),
+    ]
+    results: List[Tuple[Path, str]] = []
+    for path, nb, cell_count in targets:
+        nb["metadata"]["colab"]["name"] = path.name
+        validate_notebook_dict(nb, expected_name=path.name, expected_cells=cell_count)
+        payload = render_notebook_bytes(nb)
+        path.write_bytes(payload)
+        results.append((path, hashlib.sha256(payload).hexdigest()))
+    return results
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify generated notebooks match disk byte-for-byte without writing.",
+        help="Verify generated canonical notebooks match disk byte-for-byte without writing.",
+    )
+    parser.add_argument(
+        "--emit-preset",
+        choices=sorted(COLAB_RUNTIME_PRESETS),
+        default=None,
+        help="Emit hardware-pinned Colab notebooks for one target GPU/CPU preset.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Destination directory for --emit-preset.",
+    )
+    parser.add_argument(
+        "--python-version",
+        default=DEFAULT_TARGET_PYTHON_VERSION,
+        help="Target Python version recorded in notebook metadata (default: 3.14).",
     )
     args = parser.parse_args(argv)
+    if args.emit_preset:
+        if args.output_dir is None:
+            parser.error("--output-dir is required with --emit-preset")
+        results = emit_preset_notebooks(
+            preset=args.emit_preset,
+            output_dir=args.output_dir,
+            python_version=args.python_version,
+        )
+        for path, digest in results:
+            print(f"EMITTED[{args.emit_preset}]: {path.name} (sha256={digest[:16]})")
+        return 0
+
     results = build_all_notebooks(check_only=args.check)
     for path, digest in results:
         status = "OK" if args.check else "WROTE"

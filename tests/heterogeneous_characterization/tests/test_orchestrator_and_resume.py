@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from benchmarks.heterogeneous_characterization import (  # noqa: E402
+from tests.heterogeneous_characterization import (  # noqa: E402
     orchestrator,
     release_gates,
     schemas,
@@ -42,6 +42,78 @@ def test_offline_dry_run_covers_all_target_hardware_tiers() -> None:
         for sid in plans["nvidia_h100_sxm"]["blackwell_flagship_steps"]
     )
     assert plans["colab_cpu_core"]["has_gpu"] is False
+    assert report["cpython_tag"] == "cp314"
+    # Verify v0.4.7 A/B and real_world_discovery_and_baselines are both planned under Python 3.14!
+    for prof_key, p in plans.items():
+        assert "v047_legacy_comparison" in p["tracks_covered"], f"v0.4.7 missing on {prof_key}"
+        assert "real_world_discovery_and_baselines" in p["tracks_covered"], f"real-world missing on {prof_key}"
+        assert p["real_world_steps_count"] >= 20
+
+
+def test_real_world_baseline_and_cv_plan_separation(tmp_path: Path) -> None:
+    cfg = orchestrator.load_campaign_config()
+    inv = orchestrator.build_simulated_allocation_inventory("nvidia_h100_sxm", cfg, cpython_tag="cp314")
+    layout = staging.StagingLayout.from_root(tmp_path / "scratch")
+    plan = orchestrator.build_execution_plan(
+        inventory=inv,
+        layout=layout,
+        config=cfg,
+        tracks=["real_world_discovery_and_baselines"],
+        repo_root=REPO_ROOT,
+    )
+    step_ids = {s["experiment_id"] for s in plan["steps"]}
+    assert "real_baseline__real_sklearn_covtype_581k_x54__sklearn_poly_r_regression__mixed" in step_ids
+    assert "real_baseline__real_sklearn_covtype_581k_x54__gafime_cuda_compiled__mixed" in step_ids
+    assert "real_baseline__real_sklearn_california_housing__gafime_selector__mixed" in step_ids
+    assert "real_cv__real_openml_higgs_23512__cuda__mixed" in step_ids
+    cv_steps = [s for s in plan["steps"] if s["experiment_id"].startswith("real_cv__")]
+    assert len(cv_steps) == 5
+    assert all(s["execution_class"] == "predictive_validation" for s in cv_steps)
+
+
+def test_resumable_runner_preserves_worker_skipped_status(tmp_path: Path) -> None:
+    layout = staging.StagingLayout.from_root(tmp_path / "scratch")
+    out_file = layout.out_dir / "records" / "step_skip.json"
+    plan = {
+        "allocation_id": "test_skip_alloc",
+        "steps": [
+            {
+                "experiment_id": "step_skip",
+                "track": "real_world_discovery_and_baselines",
+                "execution_class": "unprofiled_timing",
+                "cmd": ["fake"],
+                "expected_output_path": str(out_file),
+                "timeout_s": 10.0,
+            }
+        ],
+    }
+
+    def fake_runner(cmd, *, env, timeout_s):
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(
+            json.dumps(
+                {
+                    "schema": schemas.EXPERIMENT_RECORD_SCHEMA,
+                    "experiment_id": "step_skip",
+                    "track": "real_world_discovery_and_baselines",
+                    "execution_class": "unprofiled_timing",
+                    "status": "skipped",
+                    "status_reason": "sklearn_dense_materialization_exceeds_safe_ram_guard",
+                    "recorded_utc": schemas.utc_now_iso(),
+                    "allocation_id": "test_skip_alloc",
+                    "platform_class": "colab_cuda",
+                    "variant": "sklearn_poly_r_regression",
+                    "backend": "sklearn_cpu",
+                    "workload": {},
+                    "provenance": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        return {"returncode": 0, "timed_out": False, "elapsed_seconds": 0.05, "stdout": "", "stderr": ""}
+
+    res = orchestrator.execute_plan_resumable(plan, layout=layout, runner_fn=fake_runner)
+    assert res["checkpoint_summary"]["status_counts"] == {"skipped": 1}
 
 
 def test_v047_ab_command_generation_rotates_worker_order_and_restricts_metrics(tmp_path: Path) -> None:

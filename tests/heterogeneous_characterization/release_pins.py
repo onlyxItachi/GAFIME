@@ -143,9 +143,34 @@ FROZEN_LINUX_X86_64_WHEELS: Mapping[str, Mapping[str, PinnedFile]] = {
     },
 }
 
-# Canonical published PyPI v0.4.7 Linux x86_64 CPython 3.12 baseline files
-# documented in docs/evidence/v1.0.0-pre-colab/colab.md.
+# Canonical published PyPI v0.4.7 Linux x86_64 CPython 3.10..3.14 baseline files.
+# All 10 digests are verified directly against https://pypi.org/pypi/{gafime,gafime-cuda}/0.4.7/json
+# (and cp312 cross-checked against docs/evidence/v1.0.0-pre-colab/colab.md).
 LEGACY_V047_LINUX_X86_64_WHEELS: Mapping[str, Mapping[str, PinnedFile]] = {
+    "cp310": {
+        "core": PinnedFile(
+            filename="gafime-0.4.7-1-cp310-cp310-manylinux_2_28_x86_64.whl",
+            sha256="1a85ed4d19917ce12409d9b74fde4f70893ce42664b96e0814e2d93ddacd57c5",
+            notes="Canonical PyPI gafime==0.4.7 Linux x86_64 cp310 wheel",
+        ),
+        "cuda": PinnedFile(
+            filename="gafime_cuda-0.4.7-cp310-cp310-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+            sha256="0140227cbf705e4f68b33973df0dcda08766faedf0eda3eb760484a693fd2a3d",
+            notes="Canonical PyPI gafime-cuda==0.4.7 Linux x86_64 cp310 wheel (contains sm_120)",
+        ),
+    },
+    "cp311": {
+        "core": PinnedFile(
+            filename="gafime-0.4.7-1-cp311-cp311-manylinux_2_28_x86_64.whl",
+            sha256="3579158c04f2861327af5c8c88020511e19c72bacc317156a34a9776bc47e512",
+            notes="Canonical PyPI gafime==0.4.7 Linux x86_64 cp311 wheel",
+        ),
+        "cuda": PinnedFile(
+            filename="gafime_cuda-0.4.7-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+            sha256="39fedce1ec883538f9d1270c6120dd0ac794b6c31a7ac4d84402fac84ee337c0",
+            notes="Canonical PyPI gafime-cuda==0.4.7 Linux x86_64 cp311 wheel (contains sm_120)",
+        ),
+    },
     "cp312": {
         "core": PinnedFile(
             filename="gafime-0.4.7-1-cp312-cp312-manylinux_2_28_x86_64.whl",
@@ -157,8 +182,35 @@ LEGACY_V047_LINUX_X86_64_WHEELS: Mapping[str, Mapping[str, PinnedFile]] = {
             sha256="10b4ff60894f7bed6b01674c42d2e20154ba01119964c5ae914daca71b53b3c6",
             notes="Canonical PyPI gafime-cuda==0.4.7 Linux x86_64 cp312 wheel (contains sm_120)",
         ),
-    }
+    },
+    "cp313": {
+        "core": PinnedFile(
+            filename="gafime-0.4.7-1-cp313-cp313-manylinux_2_28_x86_64.whl",
+            sha256="dcb23c26b3db9063675d6f50ade54e85557ac870af9e345f808b8b6ee0998fa8",
+            notes="Canonical PyPI gafime==0.4.7 Linux x86_64 cp313 wheel",
+        ),
+        "cuda": PinnedFile(
+            filename="gafime_cuda-0.4.7-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+            sha256="60626011d9e00daa7a0ac6e7b09b69a1c7d0df963d78f95906a5002a5b422660",
+            notes="Canonical PyPI gafime-cuda==0.4.7 Linux x86_64 cp313 wheel (contains sm_120)",
+        ),
+    },
+    "cp314": {
+        "core": PinnedFile(
+            filename="gafime-0.4.7-1-cp314-cp314-manylinux_2_28_x86_64.whl",
+            sha256="fb0b5b94f594dee03c0f38348b940b9b07db614c1938b32797e2563af7a7e3ae",
+            notes="Canonical PyPI gafime==0.4.7 Linux x86_64 cp314 wheel",
+        ),
+        "cuda": PinnedFile(
+            filename="gafime_cuda-0.4.7-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+            sha256="ac941acb6e06d2f6d948afeb5e5d1ba83bb5ee03115dba51dbbecfbe37948b9c",
+            notes="Canonical PyPI gafime-cuda==0.4.7 Linux x86_64 cp314 wheel (contains sm_120)",
+        ),
+    },
 }
+
+DEFAULT_TARGET_PYTHON_VERSION = "3.14"
+DEFAULT_TARGET_CPYTHON_TAG = "cp314"
 
 # Pinned NVIDIA CUDA 13.3.29 runtime redistributable fallback when the Colab VM
 # system library does not already provide libcudart.so.13.
@@ -284,3 +336,14 @@ def wheel_pair_for_cpython_tag(py_tag: str, *, backend: str = "cuda") -> Tuple[P
     if backend not in group:
         raise ValueError(f"Unsupported backend wheel kind {backend!r} for {py_tag}")
     return group["core"], group[backend]
+
+
+def legacy_wheel_pair_for_cpython_tag(py_tag: str) -> Tuple[PinnedFile, PinnedFile]:
+    """Return canonical PyPI ``v0.4.7`` ``(core_wheel, cuda_wheel)`` for a CPython tag."""
+    if py_tag not in LEGACY_V047_LINUX_X86_64_WHEELS:
+        supported = ", ".join(sorted(LEGACY_V047_LINUX_X86_64_WHEELS))
+        raise ValueError(
+            f"Unsupported legacy v0.4.7 CPython tag {py_tag!r}; expected one of: {supported}"
+        )
+    group = LEGACY_V047_LINUX_X86_64_WHEELS[py_tag]
+    return group["core"], group["cuda"]

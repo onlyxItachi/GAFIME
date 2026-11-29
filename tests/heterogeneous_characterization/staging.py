@@ -6,8 +6,11 @@ Follows ``docs/evidence/v1.0.0-pre-colab/colab.md`` strictly:
 - Verifies ``official-release-bundle.zip`` SHA-256, extracts it, runs strict
   ``SHA256SUMS`` verification, and invokes ``.github/scripts/release_bundle.py verify``.
 - Creates separate isolated virtualenvs (``v1-venv`` and ``v047-venv``) sharing
-  an identical frozen ``benchmark-deps.txt`` dependency snapshot.
-- Verifies canonical PyPI ``v0.4.7`` cp312 wheel digests before installing.
+  an identical frozen ``benchmark-deps.txt`` dependency snapshot (supporting
+  CPython 3.10..3.14, defaulting to Python 3.14 with optional ``uv`` standalone
+  CPython provisioning when the host VM kernel ships an older minor release).
+- Verifies canonical PyPI ``v0.4.7`` Linux x86_64 wheel digests (``cp310``..``cp314``)
+  before installing.
 - Checks ``ldd`` resolution of ``libcudart.so.13`` and supports pinned
   ``cuda_cudart-linux-x86_64-13.3.29-archive.tar.xz`` fallback when needed.
 - Records exact imported module origins and native shared-library SHA-256 digests.
@@ -77,7 +80,7 @@ class StagingLayout:
 def plan_staging_commands(
     layout: StagingLayout,
     *,
-    cpython_tag: str = "cp312",
+    cpython_tag: str = "cp314",
     bundle_zip_path: Path | None = None,
     include_cuda: bool = True,
     include_v047_legacy: bool = True,
@@ -234,7 +237,8 @@ def plan_staging_commands(
                     "cmd": [],
                     "status": "skipped",
                     "purpose": (
-                        f"Canonical pinned v0.4.7 wheel hashes are bound to cp312; "
+                        f"Canonical pinned v0.4.7 wheel hashes cover "
+                        f"{', '.join(sorted(LEGACY_V047_LINUX_X86_64_WHEELS))}; "
                         f"current tag is {cpython_tag!r}."
                     ),
                 }
@@ -382,7 +386,7 @@ print(json.dumps(out))
 def verify_staged_bundle_directory(
     bundle_dir: Path,
     *,
-    cpython_tag: str = "cp312",
+    cpython_tag: str = "cp314",
     include_cuda: bool = True,
 ) -> Dict[str, Any]:
     """Verify extracted bundle directory files against pinned SHA-256 hashes."""

@@ -38,9 +38,9 @@ Production engine code, ABI definitions, numerical contracts, `release/v1.0.0`, 
 
 All executable orchestration, hardware detection, statistical analysis, telemetry parsers, Drive checkpointing, and deterministic Colab notebooks live in the version-agnostic reusable framework:
 
-- [`benchmarks/heterogeneous_characterization/`](../../../benchmarks/heterogeneous_characterization/)
-- Qualification notebook: [`gafime_v1_0_0_colab_qualification.ipynb`](../../../benchmarks/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb)
-- Isolated kernel-profiling notebook: [`gafime_v1_0_0_colab_kernel_profiling.ipynb`](../../../benchmarks/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb)
+- [`tests/heterogeneous_characterization/`](../../../tests/heterogeneous_characterization/)
+- Qualification notebook: [`gafime_v1_0_0_colab_qualification.ipynb`](../../../tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb)
+- Isolated kernel-profiling notebook: [`gafime_v1_0_0_colab_kernel_profiling.ipynb`](../../../tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb)
 
 ## Governance & Scope Boundaries
 

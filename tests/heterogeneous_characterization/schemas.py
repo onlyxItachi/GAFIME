@@ -46,6 +46,7 @@ VALID_CAMPAIGN_TRACKS = frozenset(
         "execution_and_scaling",
         "memory_architecture",
         "kernel_characterization",
+        "real_world_discovery_and_baselines",
         "dl_method_deferred",
     }
 )
@@ -58,6 +59,7 @@ VALID_EXECUTION_CLASSES = frozenset(
         "profiled_cupti",
         "static_binary_inspection",
         "correctness_only",
+        "predictive_validation",
         "smoke_gate",
     }
 )

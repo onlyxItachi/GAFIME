@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from benchmarks.heterogeneous_characterization import (  # noqa: E402
+from tests.heterogeneous_characterization import (  # noqa: E402
     build_colab_notebooks,
     colab_mcp_entry,
     drive_sync,
@@ -71,9 +71,34 @@ def test_drive_sync_verifies_sha256_and_skips_venvs(tmp_path: Path) -> None:
     assert any(c["step"].startswith("upload_notebook_") for c in cmds)
 
 
-def test_generated_colab_notebooks_match_byte_for_byte_and_pass_audit() -> None:
+def test_generated_colab_notebooks_match_byte_for_byte_and_pass_audit(tmp_path: Path) -> None:
     results = build_colab_notebooks.build_all_notebooks(check_only=True)
     assert len(results) == 2
+
+    # Verify JSON metadata presets (G4, H100, A100, L4, T4, CPU) + strict no-fallback GPU guard.
+    for preset_name, expected in build_colab_notebooks.COLAB_RUNTIME_PRESETS.items():
+        emitted = build_colab_notebooks.emit_preset_notebooks(
+            preset=preset_name, output_dir=tmp_path / preset_name, python_version="3.14"
+        )
+        assert len(emitted) == 2
+        import json as _json
+
+        qual_nb = _json.loads(emitted[0][0].read_text(encoding="utf-8"))
+        assert qual_nb["metadata"]["language_info"]["version"] == "3.14"
+        if expected["gpuType"]:
+            assert qual_nb["metadata"]["accelerator"] == "GPU"
+            assert qual_nb["metadata"]["colab"]["gpuType"] == expected["gpuType"]
+        else:
+            assert "accelerator" not in qual_nb["metadata"]
+            assert "gpuType" not in qual_nb["metadata"]["colab"]
+        if expected["machine_shape"] == "hm":
+            assert qual_nb["metadata"]["colab"]["machine_shape"] == "hm"
+        cell1_src = "".join(qual_nb["cells"][1]["source"])
+        assert f'REQUIRE_GPU_PATTERN = "{expected["expected_gpu_pattern"]}"' in cell1_src
+        assert "GPU_MISMATCH_NO_FALLBACK" in cell1_src
+
+    # Verify strict GAFIME AGENT.md repository layout compliance (no top-level benchmarks/ dir).
+    assert not (REPO_ROOT / "benchmarks").exists()
 
     audit = orchestrator.verify_evidence_directory(
         REPO_ROOT / "docs" / "evidence" / "v1.0.0-colab",
@@ -83,7 +108,7 @@ def test_generated_colab_notebooks_match_byte_for_byte_and_pass_audit() -> None:
 
 
 def test_colab_mcp_entry_self_test_passes_offline() -> None:
-    script = REPO_ROOT / "benchmarks" / "heterogeneous_characterization" / "colab_mcp_entry.py"
+    script = REPO_ROOT / "tests" / "heterogeneous_characterization" / "colab_mcp_entry.py"
     res = subprocess.run(
         [sys.executable, str(script), "--self-test"],
         capture_output=True,

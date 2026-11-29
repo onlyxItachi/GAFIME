@@ -53,6 +53,10 @@
     "kernel_characterization": {
       "required_for_stable_release": false,
       "description": "Strictly isolated Nsight Compute (ncu), Nsight Systems (nsys), static SASS inspection, and instruction-accurate FP32/FP64 Roofline analysis."
+    },
+    "real_world_discovery_and_baselines": {
+      "required_for_stable_release": false,
+      "description": "Real tabular datasets (sklearn covtype/california_housing + OpenML higgs/house_16H/elevators): fresh-process sklearn PolynomialFeatures+r_regression CPU speed/RSS baseline, GafimeSelector boundary cost, and leakage-safe 5-fold CV discovery validation."
     }
   },
   "hardware_profiles": {
