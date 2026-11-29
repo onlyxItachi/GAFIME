@@ -131,7 +131,7 @@
     },
     "qualification_notebook": {
       "path": "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb",
-      "sha256": "1cc6b9a2ea05e4dd381e396f8a28b149db317cad23f55d9e0ceb75b9f7d37c58"
+      "sha256": "73d326699c1761f0867073c075450dbe3ac88771175079b1263579c13c8b1fc0"
     },
     "kernel_profiling_notebook": {
       "path": "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb",

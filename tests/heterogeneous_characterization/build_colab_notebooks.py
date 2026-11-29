@@ -514,6 +514,7 @@ print(
 
 def _qual_cell2_mandatory_gates() -> str:
     return r"""# @title 2. Track A — Mandatory GAFIME v1.0.0 Stable Qualification Harnesses
+INCLUDE_PERF13_FULL = False  # @param {type:"boolean"}
 INCLUDE_PERF14_INGEST = False  # @param {type:"boolean"}
 ONLY_EXPERIMENT_IDS = ""  # @param {type:"string"}
 FORCE_RERUN_IDS = ""  # @param {type:"string"}
@@ -538,6 +539,15 @@ plan_a = build_execution_plan(
     repo_root=framework_repo,
 )
 only = [x.strip() for x in ONLY_EXPERIMENT_IDS.split(",") if x.strip()] or None
+if only is None and not INCLUDE_PERF13_FULL:
+    # Full perf_13 --workload release --order-repetitions 5 enforces a >=6.6h wall-clock
+    # floor (840 fresh subprocesses x 100ms min_sample_ms) designed for dedicated bare-metal
+    # CI runners; opt in explicitly via INCLUDE_PERF13_FULL=True when desired.
+    only = [
+        s["experiment_id"]
+        for s in plan_a["steps"]
+        if not s["experiment_id"].startswith("gate_perf_13_")
+    ]
 force = [x.strip() for x in FORCE_RERUN_IDS.split(",") if x.strip()] or None
 TRACK_A_RESULT = execute_plan_resumable(
     plan_a,
