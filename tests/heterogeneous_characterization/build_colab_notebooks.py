@@ -254,9 +254,27 @@ if not framework_repo.is_dir():
         ],
         check=True,
     )
+else:
+    subprocess.run(["git", "-C", str(framework_repo), "pull", "--ff-only"], check=True)
 
 if str(framework_repo) not in sys.path:
     sys.path.insert(0, str(framework_repo))
+
+import importlib
+import types
+
+importlib.invalidate_caches()
+# Colab system dist-packages can ship a top-level 'tests' package that shadows PEP 420 namespace imports.
+_repo_tests_dir = str(framework_repo / "tests")
+_existing_tests = sys.modules.get("tests")
+if _existing_tests is None:
+    _tests_ns = types.ModuleType("tests")
+    _tests_ns.__path__ = [_repo_tests_dir]
+    sys.modules["tests"] = _tests_ns
+else:
+    _existing_paths = list(getattr(_existing_tests, "__path__", []))
+    if _repo_tests_dir not in _existing_paths:
+        _existing_tests.__path__ = [_repo_tests_dir, *_existing_paths]
 
 from tests.heterogeneous_characterization.drive_sync import (
     restore_checkpoint_from_drive,

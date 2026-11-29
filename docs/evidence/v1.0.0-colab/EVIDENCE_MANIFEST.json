@@ -131,11 +131,11 @@
     },
     "qualification_notebook": {
       "path": "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb",
-      "sha256": "303e8779ce5d3d191764051f9c0d92b3190883dc5044f057f57e279d134b3fbc"
+      "sha256": "1cc6b9a2ea05e4dd381e396f8a28b149db317cad23f55d9e0ceb75b9f7d37c58"
     },
     "kernel_profiling_notebook": {
       "path": "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb",
-      "sha256": "318a07124dd5456d5a9cb2aab0f9507c8b5c312348cf88d776d007fc2a06c76a"
+      "sha256": "e4f1dd4679f385d5f887feef0050bc9f688699d7149d334ce41889b5b1d206ca"
     },
     "completed_allocation_receipts": []
   }
