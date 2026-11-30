@@ -1,0 +1,3531 @@
+{
+  "schema_version": "gafime-v1.0.0-showcase-manifest-v1",
+  "generated_utc": "2026-11-30T00:21:07Z",
+  "frozen_release": {
+    "tag": "release/v1.0.0",
+    "commit": "06d82a4082e96f0821abe0e323ea91f4c7ee6744",
+    "bundle_zip_sha256": "bcb6882f3e1a8c89feb7f956cee636d84faad7229d6cc87519e2e2072c0e8ada",
+    "frozen_production_code_modified": false
+  },
+  "hardware": {
+    "gpu": "NVIDIA A100-SXM4-80GB",
+    "architecture": "Ampere (sm_80)",
+    "vram_gib": 80.0,
+    "host_ram_gib": 167.05,
+    "vcpus": 12
+  },
+  "dataset": {
+    "name": "Yandex Shifts Weather Prediction (full-dataset.tar)",
+    "url": "https://storage.yandexcloud.net/yandex-research/shifts/weather/full-dataset.tar",
+    "license": "CC BY-NC-SA 4.0 (non-commercial research)",
+    "total_rows": 10000000,
+    "raw_columns": 126,
+    "target": "fact_temperature",
+    "temporal_splits": {
+      "train": {
+        "start": "2018-09-01T00:00:00Z",
+        "end_exclusive": "2019-07-01T00:00:00Z",
+        "rows": 8301324
+      },
+      "val": {
+        "start": "2019-07-01T00:00:00Z",
+        "end_exclusive": "2019-08-01T00:00:00Z",
+        "rows": 849338
+      },
+      "test": {
+        "start": "2019-08-01T00:00:00Z",
+        "end_exclusive": "2019-09-01T00:00:00Z",
+        "rows": 849338
+      },
+      "total_rows": 10000000,
+      "leakage_safe_fit_scope": "All medians, OTSEncoder statistics, means, stds, and constant/duplicate checks fitted strictly on train split only."
+    },
+    "target_stats": {
+      "column": "fact_temperature",
+      "train_mean": 12.328884,
+      "train_std": 12.389693,
+      "val_mean": 22.66368,
+      "val_std": 7.40465,
+      "test_mean": 22.249558,
+      "test_std": 7.470168
+    }
+  },
+  "preprocessing": {
+    "sentinel_cleanup_audit": {
+      "gfs_soil_temperature_when_avail_0": {
+        "count": 1490737,
+        "min": -9999.0,
+        "max": -9999.0,
+        "n_unique": 1
+      },
+      "gfs_soil_temperature_when_avail_1": {
+        "count": 8509263,
+        "min": -66.04999389648435,
+        "max": 56.58638916015627,
+        "mean": 14.034,
+        "std": 11.9449
+      },
+      "other_extreme_sentinel_checks": []
+    },
+    "dropped_columns": {
+      "target_leakage": {
+        "fact_cwsm_class": "Concurrent ground-truth precipitation/weather observation class (Shifts classification target); leaks surface temperature regime (e.g. snow vs rain)."
+      },
+      "temporal_split_key_raw": {
+        "fact_time": "Monotonic Unix timestamp defining temporal holdout boundary; excluded raw to prevent temporal trend leakage, transformed into leakage-safe cyclical & synoptic time features."
+      },
+      "constant_zero_variance": {
+        "wrf_hail": {
+          "nulls_train": 609013,
+          "null_pct_train": 7.3363,
+          "min": 0.0,
+          "max": 0.0,
+          "mean": 0.0,
+          "median": 0.0,
+          "std": 0.0
+        }
+      },
+      "exact_or_near_exact_duplicates": {
+        "wrf_t2_interpolated": {
+          "duplicate_of": "wrf_t2",
+          "sample_pearson_r": 0.9999999999999993,
+          "full_train_max_abs_diff": 0.0,
+          "reason": "exact_duplicate_on_full_train"
+        }
+      },
+      "replaced_by_semantic_onehot": {
+        "gfs_timedelta_s": "Low-cardinality nominal 3-step forecast interpolation offset {0, 3600, 7200}s replaced by oh_gfs_td_{0s,3600s,7200s} (missing tracked by gfs_available)."
+      }
+    },
+    "data_quality_analyzer_summary": {
+      "sample_rows": 100000,
+      "elapsed_s": 4.28,
+      "entropy_breakdown": {
+        "categorical": 3,
+        "constant": 1,
+        "high_cardinality": 23,
+        "low_variance": 13,
+        "normal": 83
+      },
+      "recommended_drop": [
+        "cmc_0_1_11_0",
+        "cmc_0_1_68_0",
+        "cmc_available",
+        "cmc_timedelta_s",
+        "gfs_available",
+        "gfs_clouds_sea",
+        "gfs_soil_temperature_available",
+        "gfs_timedelta_s",
+        "wrf_available",
+        "wrf_graupel",
+        "wrf_hail",
+        "cmc_0_1_67_0_grad",
+        "cmc_0_1_68_0_grad",
+        "cmc_0_1_68_0_next"
+      ],
+      "detected_categorical": [
+        "cmc_0_6_1_0",
+        "cmc_horizon_h",
+        "gfs_horizon_h"
+      ]
+    },
+    "ots_encoder_diagnostics": {
+      "ots_hour_utc": {
+        "source_col": "_hour_utc",
+        "description": "24 UTC hours (diurnal nominal regime)",
+        "train_n_categories_learned": 24,
+        "prior": 12.32888412475586,
+        "prior_weight": 50.0,
+        "n_permutations": 4,
+        "train_mean": 12.3277,
+        "train_std": 1.072,
+        "val_mean": 12.3296,
+        "test_mean": 12.3219,
+        "pearson_r_train": 0.0865,
+        "pearson_r_val": 0.16416,
+        "pearson_r_test": 0.16462,
+        "elapsed_s": 3.75
+      },
+      "ots_cmc_horizon_h": {
+        "source_col": "cmc_horizon_h",
+        "description": "35 discrete CMC forecast lead-time horizons (+missing)",
+        "train_n_categories_learned": 35,
+        "prior": 12.32888412475586,
+        "prior_weight": 50.0,
+        "n_permutations": 4,
+        "train_mean": 12.3285,
+        "train_std": 0.633,
+        "val_mean": 12.3211,
+        "test_mean": 12.3806,
+        "pearson_r_train": 0.05142,
+        "pearson_r_val": -0.00351,
+        "pearson_r_test": -0.00299,
+        "elapsed_s": 3.63
+      },
+      "ots_gfs_horizon_h": {
+        "source_col": "gfs_horizon_h",
+        "description": "33 discrete GFS forecast lead-time horizons (+missing)",
+        "train_n_categories_learned": 33,
+        "prior": 12.32888412475586,
+        "prior_weight": 50.0,
+        "n_permutations": 4,
+        "train_mean": 12.3264,
+        "train_std": 1.149,
+        "val_mean": 12.2849,
+        "test_mean": 12.1865,
+        "pearson_r_train": 0.0928,
+        "pearson_r_val": -0.00289,
+        "pearson_r_test": 0.00245,
+        "elapsed_s": 4.02
+      },
+      "ots_cmc_timedelta_s": {
+        "source_col": "cmc_timedelta_s",
+        "description": "13 discrete CMC interpolation step offsets (+missing)",
+        "train_n_categories_learned": 13,
+        "prior": 12.32888412475586,
+        "prior_weight": 50.0,
+        "n_permutations": 4,
+        "train_mean": 12.3299,
+        "train_std": 0.7623,
+        "val_mean": 12.7873,
+        "test_mean": 13.2422,
+        "pearson_r_train": 0.06332,
+        "pearson_r_val": 0.00563,
+        "pearson_r_test": 0.00099,
+        "elapsed_s": 3.53
+      },
+      "ots_nwp_avail_regime": {
+        "source_col": "_nwp_avail_regime",
+        "description": "Composite 4-bit NWP feed availability regime",
+        "train_n_categories_learned": 12,
+        "prior": 12.32888412475586,
+        "prior_weight": 50.0,
+        "n_permutations": 4,
+        "train_mean": 12.3269,
+        "train_std": 1.8201,
+        "val_mean": 11.6858,
+        "test_mean": 11.5804,
+        "pearson_r_train": 0.14739,
+        "pearson_r_val": -0.00402,
+        "pearson_r_test": 0.00049,
+        "elapsed_s": 3.05
+      },
+      "ots_cmc_cloud_regime": {
+        "source_col": "cmc_0_6_1_0",
+        "description": "20 discrete okta-quantized CMC total cloud cover classes (+missing)",
+        "train_n_categories_learned": 20,
+        "prior": 12.32888412475586,
+        "prior_weight": 50.0,
+        "n_permutations": 4,
+        "train_mean": 12.3296,
+        "train_std": 1.5076,
+        "val_mean": 12.5459,
+        "test_mean": 12.5273,
+        "pearson_r_train": 0.12204,
+        "pearson_r_val": 0.14722,
+        "pearson_r_test": 0.14541,
+        "elapsed_s": 3.59
+      }
+    },
+    "feature_counts": {
+      "raw_numeric_kept": 120,
+      "onehot_nominal": 10,
+      "cyclical_temporal": 4,
+      "gafime_ots_encoded": 6,
+      "total_post_encoding_F": 140
+    },
+    "fp32_centered_product_scale_audit": {
+      "worst_case_arity5_centered_product": 2.0925220557804857e+22,
+      "overflow_safe_raw_units": true
+    },
+    "discovery_storage_budget_math": {
+      "F_post_encoding": 140,
+      "n_train_rows": 8301324,
+      "n_val_rows": 849338,
+      "n_test_rows": 849338,
+      "train_matrix_vram_f32_gib": 4.329,
+      "train_matrix_vram_f64_gib": 8.659,
+      "total_combinatorial_space": {
+        "k1": 140,
+        "k2": 9730,
+        "k3": 447580,
+        "k4": 15329615,
+        "k5": 416965528
+      },
+      "unranked_host_cap_mib": 512.0,
+      "single_call_k5_5m_mib": 655.56,
+      "single_call_k5_5m_exceeds_512mib": true,
+      "stage_a_k4_1m_mib": 81.61,
+      "stage_a_rows": 1457450,
+      "stage_b_5x1050k_per_pass_mib": 158.32,
+      "stage_b_5x1050k_rows_per_pass": 2557450,
+      "stage_b_2x2550k_per_pass_mib": 347.14,
+      "stage_b_2x2550k_rows_per_pass": 5557450
+    }
+  },
+  "mi_pilot_and_calibration": {
+    "row_scaling": [
+      {
+        "name": "mi_mixed_k3_n250k",
+        "n_rows": 250000,
+        "n_candidates": 19870,
+        "compile_s": 1.8391,
+        "analyze_s": 0.1936,
+        "arrow_export_s": 0.0009,
+        "gevals_per_s": 25.665,
+        "cands_per_s": 102660.0,
+        "overflow_candidates": 0,
+        "nan_scores": 0,
+        "peak_vram_mib": 564.0
+      },
+      {
+        "name": "mi_mixed_k3_n1000k",
+        "n_rows": 1000000,
+        "n_candidates": 19870,
+        "compile_s": 7.7714,
+        "analyze_s": 0.8044,
+        "arrow_export_s": 0.0004,
+        "gevals_per_s": 24.7028,
+        "cands_per_s": 24702.82,
+        "overflow_candidates": 0,
+        "nan_scores": 0,
+        "peak_vram_mib": 970.0
+      },
+      {
+        "name": "mi_mixed_k3_n2000k",
+        "n_rows": 2000000,
+        "n_candidates": 19870,
+        "compile_s": 15.1736,
+        "analyze_s": 1.6476,
+        "arrow_export_s": 0.0003,
+        "gevals_per_s": 24.1206,
+        "cands_per_s": 12060.3,
+        "overflow_candidates": 0,
+        "nan_scores": 0,
+        "peak_vram_mib": 1508.0
+      },
+      {
+        "name": "mi_mixed_k3_n4000k",
+        "n_rows": 4000000,
+        "n_candidates": 19870,
+        "compile_s": 30.164,
+        "analyze_s": 3.3997,
+        "arrow_export_s": 0.0006,
+        "gevals_per_s": 23.3785,
+        "cands_per_s": 5844.63,
+        "overflow_candidates": 0,
+        "nan_scores": 0,
+        "peak_vram_mib": 2584.0
+      },
+      {
+        "name": "mi_mixed_k3_n8301k",
+        "n_rows": 8301324,
+        "n_candidates": 19870,
+        "compile_s": 62.0188,
+        "analyze_s": 7.6023,
+        "arrow_export_s": 0.0003,
+        "gevals_per_s": 21.697,
+        "cands_per_s": 2613.68,
+        "overflow_candidates": 0,
+        "nan_scores": 0,
+        "peak_vram_mib": 4896.0
+      },
+      {
+        "name": "mi_mixed_k5_full8301k_10kperk",
+        "n_rows": 8301324,
+        "n_candidates": 39870,
+        "compile_s": 62.4521,
+        "analyze_s": 18.542,
+        "arrow_export_s": 0.0006,
+        "gevals_per_s": 17.8499,
+        "cands_per_s": 2150.25,
+        "overflow_candidates": 0,
+        "nan_scores": 0,
+        "peak_vram_mib": 4896.0
+      }
+    ],
+    "precision_comparison_1m": {
+      "fp32": {
+        "compile_s": 7.262,
+        "analyze_s": 0.7929,
+        "gevals_per_s": 25.0594,
+        "peak_vram_mib": 970.0,
+        "overflow_candidates": 0
+      },
+      "mixed": {
+        "compile_s": 7.6117,
+        "analyze_s": 0.8008,
+        "gevals_per_s": 24.8117,
+        "peak_vram_mib": 970.0,
+        "overflow_candidates": 0
+      },
+      "fp64": {
+        "compile_s": 9.4402,
+        "analyze_s": 0.924,
+        "gevals_per_s": 21.5042,
+        "peak_vram_mib": 1508.0,
+        "overflow_candidates": 0
+      }
+    },
+    "precision_fidelity_vs_fp64": {
+      "fp32_vs_fp64": {
+        "max_abs_diff": 0.09857927797125743,
+        "mean_abs_diff": 0.0026135487336485753,
+        "p99_abs_diff": 0.04135628943146055,
+        "spearman_rho": 0.96489732,
+        "top100_jaccard": 0.9802
+      },
+      "mixed_vs_fp64": {
+        "max_abs_diff": 0.08872886634077906,
+        "mean_abs_diff": 0.0009524509255071888,
+        "p99_abs_diff": 0.031119532864878674,
+        "spearman_rho": 0.98484491,
+        "top100_jaccard": 1.0
+      }
+    },
+    "metric_comparison_1m": {
+      "mutual_info": {
+        "analyze_s": 0.8008,
+        "gevals_per_s": 24.8117,
+        "cands_per_s": 24811.69
+      },
+      "pearson": {
+        "analyze_s": 1.0618,
+        "gevals_per_s": 18.7128,
+        "cands_per_s": 18712.77
+      },
+      "r2": {
+        "analyze_s": 1.0668,
+        "gevals_per_s": 18.6263,
+        "cands_per_s": 18626.28
+      }
+    },
+    "mi_vs_abs_pearson_spearman": 0.551991
+  },
+  "full_discovery": {
+    "engine_contract": {
+      "gafime_version": "1.0.0",
+      "backend": "cuda",
+      "precision": "mixed",
+      "metric_names": [
+        "mutual_info"
+      ],
+      "mi_bins": 96,
+      "num_repeats": 1,
+      "permutation_tests": 0,
+      "top_features_for_higher_k": 140,
+      "unranked_host_storage_cap_mib": 512.0,
+      "public_api_multi_seed_strategy": "Frozen GAFIME v1.0.0 applies max_combinations_per_k uniformly across arities and caps unranked host storage at 512 MiB (single k=5, 5M/k call requires 655.56 MiB). Using distinct random_seed passes at max_comb_size=5, max_combinations_per_k=1,100,000 (164.61 MiB/pass << 512 MiB) scans Arity 1..3 exhaustively and covers >=5,000,000 strictly distinct Arity-5 and >=5,000,000 strictly distinct Arity-4 candidates with zero private ABI edits."
+    },
+    "candidate_accounting": {
+      "total_raw_evaluated": 13287250,
+      "duplicate_across_passes": 2622264,
+      "unique_candidates_evaluated": 10664986,
+      "raw_by_arity": {
+        "1": 700,
+        "2": 48650,
+        "3": 2237900,
+        "4": 5500000,
+        "5": 5500000
+      },
+      "unique_by_arity": {
+        "1": 140,
+        "2": 9730,
+        "3": 447580,
+        "4": 4753068,
+        "5": 5454468
+      },
+      "filtered_or_nonfinite_scores": 0,
+      "overflow_candidates": 0,
+      "source_nonfinite_candidates": 0,
+      "failed_candidates": 0,
+      "reported_in_jsonl_shards": 13287250,
+      "zero_data_loss_verified": true
+    },
+    "cross_pass_reproducibility_audit": {
+      "n_shared_k1_to_k3_candidates": 457450,
+      "max_abs_mi_spread_across_passes": 0.00034444146916129403,
+      "mean_abs_mi_spread_across_passes": 6.352519077125192e-08
+    },
+    "aggregate_telemetry": {
+      "n_passes": 5,
+      "seeds": [
+        201,
+        202,
+        203,
+        204,
+        205
+      ],
+      "total_compile_s": 314.19,
+      "total_gpu_analyze_s": 6948.99,
+      "total_gpu_analyze_min": 115.82,
+      "total_candidate_rows_evaluated": 110301767319000,
+      "aggregate_gpu_gevals_per_s": 15.8731,
+      "total_gpu_analyze_energy_joules": 1768078.7,
+      "total_gpu_analyze_energy_wh": 491.133,
+      "peak_vram_mib": 5048.0,
+      "peak_gpu_power_w": 418.48,
+      "peak_gpu_temp_c": 68.0,
+      "total_jsonl_gz_shards": 30,
+      "total_jsonl_gz_mib": 485.15,
+      "gil_free_passes_mean_power_w": 298.4,
+      "calibrated_5pass_energy_joules": 2073588.26,
+      "calibrated_5pass_energy_kwh": 0.576,
+      "candidate_rows_per_joule_calibrated": 53193669.0,
+      "note_pass1_telemetry": "Pass 1 (seed=201) used an in-process Python thread starved by the GIL during native analyze(); live terminal nvidia-smi confirmed ~266-276W, 1410 MHz SM, 1593 MHz HBM, 100% GPU util. Passes 2-5 used a GIL-free 1Hz OS subprocess (5,553 samples)."
+    },
+    "per_pass_telemetry": [
+      {
+        "pass_seed": 201,
+        "compile_s": 62.6703,
+        "analyze_s": 1393.0385,
+        "arrow_export_s": 0.0564,
+        "diag_export_s": 0.6506,
+        "jsonl_gz_write_s": 8.7742,
+        "gevals_per_s": 15.8361,
+        "cands_per_s": 1907.66,
+        "n_candidates": 2657450,
+        "candidate_rows": 22060353463800,
+        "overflow_candidates": 0,
+        "nonfinite_scores": 0,
+        "jsonl_gz_mib": 97.47,
+        "sampler_mode": "python_thread_gil_affected",
+        "n_telemetry_samples": 3,
+        "power_w": {
+          "mean": 84.98,
+          "max": 96.78,
+          "min": 61.39
+        },
+        "temp_c": {
+          "mean": 52.33,
+          "max": 62.0,
+          "min": 34.0
+        },
+        "sm_clock_mhz": {
+          "mean": 1325.0,
+          "max": 1410.0,
+          "min": 1155.0
+        },
+        "mem_clock_mhz": {
+          "mean": 1593.0,
+          "max": 1593.0,
+          "min": 1593.0
+        },
+        "gpu_util_pct": {
+          "mean": 50.0,
+          "max": 75.0,
+          "min": 0.0
+        },
+        "mem_util_pct": {
+          "mean": 14.0,
+          "max": 21.0,
+          "min": 0.0
+        },
+        "vram_used_mib": {
+          "mean": 4940.0,
+          "max": 4962.0,
+          "min": 4896.0
+        },
+        "energy_joules_measured": 110173.13
+      },
+      {
+        "pass_seed": 202,
+        "compile_s": 62.5325,
+        "analyze_s": 1389.9799,
+        "arrow_export_s": 0.0585,
+        "diag_export_s": 0.6356,
+        "jsonl_gz_write_s": 8.4336,
+        "gevals_per_s": 15.871,
+        "cands_per_s": 1911.86,
+        "n_candidates": 2657450,
+        "candidate_rows": 22060353463800,
+        "overflow_candidates": 0,
+        "nonfinite_scores": 0,
+        "jsonl_gz_mib": 96.96,
+        "sampler_mode": "os_subprocess_1hz_gil_free",
+        "n_telemetry_samples": 1389,
+        "power_w": {
+          "mean": 296.0,
+          "max": 416.07,
+          "min": 76.29,
+          "p50": 269.22
+        },
+        "temp_c": {
+          "mean": 56.86,
+          "max": 68.0,
+          "min": 36.0,
+          "p50": 54.0
+        },
+        "sm_clock_mhz": {
+          "mean": 1408.46,
+          "max": 1410.0,
+          "min": 1380.0,
+          "p50": 1410.0
+        },
+        "mem_clock_mhz": {
+          "mean": 1593.0,
+          "max": 1593.0,
+          "min": 1593.0,
+          "p50": 1593.0
+        },
+        "gpu_util_pct": {
+          "mean": 99.91,
+          "max": 100.0,
+          "min": 0.0,
+          "p50": 100.0
+        },
+        "mem_util_pct": {
+          "mean": 53.63,
+          "max": 60.0,
+          "min": 0.0,
+          "p50": 55.0
+        },
+        "vram_used_mib": {
+          "mean": 4982.94,
+          "max": 5048.0,
+          "min": 4896.0,
+          "p50": 4962.0
+        },
+        "energy_joules_measured": 411436.73
+      },
+      {
+        "pass_seed": 203,
+        "compile_s": 62.7997,
+        "analyze_s": 1391.4297,
+        "arrow_export_s": 0.0542,
+        "diag_export_s": 0.6,
+        "jsonl_gz_write_s": 8.3112,
+        "gevals_per_s": 15.8545,
+        "cands_per_s": 1909.87,
+        "n_candidates": 2657450,
+        "candidate_rows": 22060353463800,
+        "overflow_candidates": 0,
+        "nonfinite_scores": 0,
+        "jsonl_gz_mib": 97.08,
+        "sampler_mode": "os_subprocess_1hz_gil_free",
+        "n_telemetry_samples": 1391,
+        "power_w": {
+          "mean": 301.1,
+          "max": 418.48,
+          "min": 61.39,
+          "p50": 275.5
+        },
+        "temp_c": {
+          "mean": 57.16,
+          "max": 68.0,
+          "min": 37.0,
+          "p50": 55.0
+        },
+        "sm_clock_mhz": {
+          "mean": 1406.91,
+          "max": 1410.0,
+          "min": 1155.0,
+          "p50": 1410.0
+        },
+        "mem_clock_mhz": {
+          "mean": 1593.0,
+          "max": 1593.0,
+          "min": 1593.0,
+          "p50": 1593.0
+        },
+        "gpu_util_pct": {
+          "mean": 99.93,
+          "max": 100.0,
+          "min": 0.0,
+          "p50": 100.0
+        },
+        "mem_util_pct": {
+          "mean": 54.6,
+          "max": 60.0,
+          "min": 0.0,
+          "p50": 56.0
+        },
+        "vram_used_mib": {
+          "mean": 4982.97,
+          "max": 5048.0,
+          "min": 4896.0,
+          "p50": 4962.0
+        },
+        "energy_joules_measured": 418964.63
+      },
+      {
+        "pass_seed": 204,
+        "compile_s": 62.7755,
+        "analyze_s": 1384.8486,
+        "arrow_export_s": 0.0591,
+        "diag_export_s": 0.6375,
+        "jsonl_gz_write_s": 10.2095,
+        "gevals_per_s": 15.9298,
+        "cands_per_s": 1918.95,
+        "n_candidates": 2657450,
+        "candidate_rows": 22060353463800,
+        "overflow_candidates": 0,
+        "nonfinite_scores": 0,
+        "jsonl_gz_mib": 96.55,
+        "sampler_mode": "os_subprocess_1hz_gil_free",
+        "n_telemetry_samples": 1384,
+        "power_w": {
+          "mean": 297.93,
+          "max": 416.95,
+          "min": 61.39,
+          "p50": 270.14
+        },
+        "temp_c": {
+          "mean": 56.85,
+          "max": 68.0,
+          "min": 35.0,
+          "p50": 54.0
+        },
+        "sm_clock_mhz": {
+          "mean": 1407.39,
+          "max": 1410.0,
+          "min": 1155.0,
+          "p50": 1410.0
+        },
+        "mem_clock_mhz": {
+          "mean": 1593.0,
+          "max": 1593.0,
+          "min": 1593.0,
+          "p50": 1593.0
+        },
+        "gpu_util_pct": {
+          "mean": 99.93,
+          "max": 100.0,
+          "min": 0.0,
+          "p50": 100.0
+        },
+        "mem_util_pct": {
+          "mean": 54.21,
+          "max": 61.0,
+          "min": 0.0,
+          "p50": 55.0
+        },
+        "vram_used_mib": {
+          "mean": 4982.96,
+          "max": 5048.0,
+          "min": 4896.0,
+          "p50": 4962.0
+        },
+        "energy_joules_measured": 412581.93
+      },
+      {
+        "pass_seed": 205,
+        "compile_s": 63.417,
+        "analyze_s": 1389.6947,
+        "arrow_export_s": 0.0547,
+        "diag_export_s": 0.5843,
+        "jsonl_gz_write_s": 8.0468,
+        "gevals_per_s": 15.8742,
+        "cands_per_s": 1912.25,
+        "n_candidates": 2657450,
+        "candidate_rows": 22060353463800,
+        "overflow_candidates": 0,
+        "nonfinite_scores": 0,
+        "jsonl_gz_mib": 97.09,
+        "sampler_mode": "os_subprocess_1hz_gil_free",
+        "n_telemetry_samples": 1389,
+        "power_w": {
+          "mean": 298.57,
+          "max": 414.87,
+          "min": 73.94,
+          "p50": 271.57
+        },
+        "temp_c": {
+          "mean": 56.87,
+          "max": 68.0,
+          "min": 37.0,
+          "p50": 54.0
+        },
+        "sm_clock_mhz": {
+          "mean": 1407.98,
+          "max": 1410.0,
+          "min": 1380.0,
+          "p50": 1410.0
+        },
+        "mem_clock_mhz": {
+          "mean": 1593.0,
+          "max": 1593.0,
+          "min": 1593.0,
+          "p50": 1593.0
+        },
+        "gpu_util_pct": {
+          "mean": 99.89,
+          "max": 100.0,
+          "min": 0.0,
+          "p50": 100.0
+        },
+        "mem_util_pct": {
+          "mean": 54.14,
+          "max": 61.0,
+          "min": 0.0,
+          "p50": 55.0
+        },
+        "vram_used_mib": {
+          "mean": 4982.94,
+          "max": 5048.0,
+          "min": 4896.0,
+          "p50": 4962.0
+        },
+        "energy_joules_measured": 414922.28
+      }
+    ],
+    "top1000_arity_distribution": {
+      "2": 113,
+      "3": 306,
+      "4": 453,
+      "5": 128
+    },
+    "top10_by_arity": {
+      "1": [
+        {
+          "global_rank": 4,
+          "arity": 1,
+          "feature_indices": [
+            89
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated"
+          ],
+          "mutual_info": 0.3076306602698029,
+          "synergy_over_max_unary": 0.0
+        },
+        {
+          "global_rank": 5,
+          "arity": 1,
+          "feature_indices": [
+            6
+          ],
+          "feature_names": [
+            "cmc_0_0_0_2_interpolated"
+          ],
+          "mutual_info": 0.3069054881643381,
+          "synergy_over_max_unary": 0.0
+        },
+        {
+          "global_rank": 8,
+          "arity": 1,
+          "feature_indices": [
+            98
+          ],
+          "feature_names": [
+            "wrf_t2"
+          ],
+          "mutual_info": 0.2945307349676188,
+          "synergy_over_max_unary": 0.0
+        },
+        {
+          "global_rank": 9,
+          "arity": 1,
+          "feature_indices": [
+            87
+          ],
+          "feature_names": [
+            "gfs_temperature_sea"
+          ],
+          "mutual_info": 0.29401518846842084,
+          "synergy_over_max_unary": 0.0
+        },
+        {
+          "global_rank": 11,
+          "arity": 1,
+          "feature_indices": [
+            8
+          ],
+          "feature_names": [
+            "cmc_0_0_0_2"
+          ],
+          "mutual_info": 0.28880398093529674,
+          "synergy_over_max_unary": 0.0
+        },
+        {
+          "global_rank": 14,
+          "arity": 1,
+          "feature_indices": [
+            99
+          ],
+          "feature_names": [
+            "wrf_t2_next"
+          ],
+          "mutual_info": 0.28124398547529,
+          "synergy_over_max_unary": 0.0
+        },
+        {
+          "global_rank": 15,
+          "arity": 1,
+          "feature_indices": [
+            7
+          ],
+          "feature_names": [
+            "cmc_0_0_0_2_next"
+          ],
+          "mutual_info": 0.26948365246987005,
+          "synergy_over_max_unary": 0.0
+        },
+        {
+          "global_rank": 17,
+          "arity": 1,
+          "feature_indices": [
+            90
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_next"
+          ],
+          "mutual_info": 0.26932370466001804,
+          "synergy_over_max_unary": 0.0
+        },
+        {
+          "global_rank": 24,
+          "arity": 1,
+          "feature_indices": [
+            4
+          ],
+          "feature_names": [
+            "cmc_0_0_0_1000"
+          ],
+          "mutual_info": 0.24809550895266086,
+          "synergy_over_max_unary": 0.0
+        },
+        {
+          "global_rank": 235,
+          "arity": 1,
+          "feature_indices": [
+            86
+          ],
+          "feature_names": [
+            "gfs_temperature_97500"
+          ],
+          "mutual_info": 0.22168353200571245,
+          "synergy_over_max_unary": 0.0
+        }
+      ],
+      "2": [
+        {
+          "global_rank": 1,
+          "arity": 2,
+          "feature_indices": [
+            6,
+            48
+          ],
+          "feature_names": [
+            "cmc_0_0_0_2_interpolated",
+            "cmc_available"
+          ],
+          "mutual_info": 0.32581309977578643,
+          "synergy_over_max_unary": 0.018908
+        },
+        {
+          "global_rank": 2,
+          "arity": 2,
+          "feature_indices": [
+            8,
+            48
+          ],
+          "feature_names": [
+            "cmc_0_0_0_2",
+            "cmc_available"
+          ],
+          "mutual_info": 0.3164158255503517,
+          "synergy_over_max_unary": 0.027612
+        },
+        {
+          "global_rank": 3,
+          "arity": 2,
+          "feature_indices": [
+            54,
+            89
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated"
+          ],
+          "mutual_info": 0.3083248044291351,
+          "synergy_over_max_unary": 0.000694
+        },
+        {
+          "global_rank": 6,
+          "arity": 2,
+          "feature_indices": [
+            97,
+            98
+          ],
+          "feature_names": [
+            "wrf_available",
+            "wrf_t2"
+          ],
+          "mutual_info": 0.29485485769191533,
+          "synergy_over_max_unary": 0.000324
+        },
+        {
+          "global_rank": 7,
+          "arity": 2,
+          "feature_indices": [
+            54,
+            87
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea"
+          ],
+          "mutual_info": 0.29455887225292027,
+          "synergy_over_max_unary": 0.000544
+        },
+        {
+          "global_rank": 10,
+          "arity": 2,
+          "feature_indices": [
+            7,
+            48
+          ],
+          "feature_names": [
+            "cmc_0_0_0_2_next",
+            "cmc_available"
+          ],
+          "mutual_info": 0.2932064223120958,
+          "synergy_over_max_unary": 0.023723
+        },
+        {
+          "global_rank": 12,
+          "arity": 2,
+          "feature_indices": [
+            4,
+            48
+          ],
+          "feature_names": [
+            "cmc_0_0_0_1000",
+            "cmc_available"
+          ],
+          "mutual_info": 0.28850745566191593,
+          "synergy_over_max_unary": 0.040412
+        },
+        {
+          "global_rank": 13,
+          "arity": 2,
+          "feature_indices": [
+            97,
+            99
+          ],
+          "feature_names": [
+            "wrf_available",
+            "wrf_t2_next"
+          ],
+          "mutual_info": 0.2814932531240402,
+          "synergy_over_max_unary": 0.000249
+        },
+        {
+          "global_rank": 16,
+          "arity": 2,
+          "feature_indices": [
+            54,
+            90
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_next"
+          ],
+          "mutual_info": 0.26947447773336436,
+          "synergy_over_max_unary": 0.000151
+        },
+        {
+          "global_rank": 19,
+          "arity": 2,
+          "feature_indices": [
+            64,
+            89
+          ],
+          "feature_names": [
+            "gfs_soil_temperature_available",
+            "gfs_temperature_sea_interpolated"
+          ],
+          "mutual_info": 0.2566502753635244,
+          "synergy_over_max_unary": -0.05098
+        }
+      ],
+      "3": [
+        {
+          "global_rank": 18,
+          "arity": 3,
+          "feature_indices": [
+            54,
+            64,
+            89
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_soil_temperature_available",
+            "gfs_temperature_sea_interpolated"
+          ],
+          "mutual_info": 0.26268912750978674,
+          "synergy_over_max_unary": -0.044942
+        },
+        {
+          "global_rank": 20,
+          "arity": 3,
+          "feature_indices": [
+            54,
+            64,
+            87
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_soil_temperature_available",
+            "gfs_temperature_sea"
+          ],
+          "mutual_info": 0.25155273828212,
+          "synergy_over_max_unary": -0.042462
+        },
+        {
+          "global_rank": 21,
+          "arity": 3,
+          "feature_indices": [
+            54,
+            89,
+            123
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z"
+          ],
+          "mutual_info": 0.2484882119596528,
+          "synergy_over_max_unary": -0.059142
+        },
+        {
+          "global_rank": 25,
+          "arity": 3,
+          "feature_indices": [
+            54,
+            89,
+            127
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_15z"
+          ],
+          "mutual_info": 0.24792450855439674,
+          "synergy_over_max_unary": -0.059706
+        },
+        {
+          "global_rank": 26,
+          "arity": 3,
+          "feature_indices": [
+            54,
+            89,
+            129
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_21z"
+          ],
+          "mutual_info": 0.2476005481243818,
+          "synergy_over_max_unary": -0.06003
+        },
+        {
+          "global_rank": 31,
+          "arity": 3,
+          "feature_indices": [
+            8,
+            48,
+            64
+          ],
+          "feature_names": [
+            "cmc_0_0_0_2",
+            "cmc_available",
+            "gfs_soil_temperature_available"
+          ],
+          "mutual_info": 0.24557346367229446,
+          "synergy_over_max_unary": -0.043231
+        },
+        {
+          "global_rank": 33,
+          "arity": 3,
+          "feature_indices": [
+            54,
+            89,
+            125
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_09z"
+          ],
+          "mutual_info": 0.24484297451050288,
+          "synergy_over_max_unary": -0.062788
+        },
+        {
+          "global_rank": 35,
+          "arity": 3,
+          "feature_indices": [
+            54,
+            89,
+            126
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_12z"
+          ],
+          "mutual_info": 0.24141235894389695,
+          "synergy_over_max_unary": -0.066218
+        },
+        {
+          "global_rank": 36,
+          "arity": 3,
+          "feature_indices": [
+            54,
+            87,
+            123
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea",
+            "oh_synoptic_03z"
+          ],
+          "mutual_info": 0.24116126634220983,
+          "synergy_over_max_unary": -0.052854
+        },
+        {
+          "global_rank": 42,
+          "arity": 3,
+          "feature_indices": [
+            54,
+            87,
+            127
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea",
+            "oh_synoptic_15z"
+          ],
+          "mutual_info": 0.23945361338495275,
+          "synergy_over_max_unary": -0.054562
+        }
+      ],
+      "4": [
+        {
+          "global_rank": 39,
+          "arity": 4,
+          "feature_indices": [
+            54,
+            89,
+            127,
+            129
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_15z",
+            "oh_synoptic_21z"
+          ],
+          "mutual_info": 0.24051122360009033,
+          "synergy_over_max_unary": -0.067119
+        },
+        {
+          "global_rank": 41,
+          "arity": 4,
+          "feature_indices": [
+            54,
+            89,
+            123,
+            129
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_21z"
+          ],
+          "mutual_info": 0.23985123197923497,
+          "synergy_over_max_unary": -0.067779
+        },
+        {
+          "global_rank": 50,
+          "arity": 4,
+          "feature_indices": [
+            54,
+            89,
+            123,
+            125
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_09z"
+          ],
+          "mutual_info": 0.23851503566555965,
+          "synergy_over_max_unary": -0.069116
+        },
+        {
+          "global_rank": 51,
+          "arity": 4,
+          "feature_indices": [
+            54,
+            89,
+            125,
+            129
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_09z",
+            "oh_synoptic_21z"
+          ],
+          "mutual_info": 0.23848292739440297,
+          "synergy_over_max_unary": -0.069148
+        },
+        {
+          "global_rank": 52,
+          "arity": 4,
+          "feature_indices": [
+            54,
+            89,
+            125,
+            127
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_09z",
+            "oh_synoptic_15z"
+          ],
+          "mutual_info": 0.2384141586566235,
+          "synergy_over_max_unary": -0.069217
+        },
+        {
+          "global_rank": 63,
+          "arity": 4,
+          "feature_indices": [
+            54,
+            89,
+            126,
+            127
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_12z",
+            "oh_synoptic_15z"
+          ],
+          "mutual_info": 0.23557913497914992,
+          "synergy_over_max_unary": -0.072052
+        },
+        {
+          "global_rank": 64,
+          "arity": 4,
+          "feature_indices": [
+            89,
+            123,
+            127,
+            129
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_15z",
+            "oh_synoptic_21z"
+          ],
+          "mutual_info": 0.2348613942450905,
+          "synergy_over_max_unary": -0.072769
+        },
+        {
+          "global_rank": 69,
+          "arity": 4,
+          "feature_indices": [
+            54,
+            89,
+            123,
+            126
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_12z"
+          ],
+          "mutual_info": 0.23422754454641398,
+          "synergy_over_max_unary": -0.073403
+        },
+        {
+          "global_rank": 70,
+          "arity": 4,
+          "feature_indices": [
+            89,
+            123,
+            125,
+            127
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_09z",
+            "oh_synoptic_15z"
+          ],
+          "mutual_info": 0.23421480487492308,
+          "synergy_over_max_unary": -0.073416
+        },
+        {
+          "global_rank": 72,
+          "arity": 4,
+          "feature_indices": [
+            89,
+            123,
+            125,
+            129
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_09z",
+            "oh_synoptic_21z"
+          ],
+          "mutual_info": 0.23400881946264832,
+          "synergy_over_max_unary": -0.073622
+        }
+      ],
+      "5": [
+        {
+          "global_rank": 90,
+          "arity": 5,
+          "feature_indices": [
+            89,
+            123,
+            124,
+            125,
+            127
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_06z",
+            "oh_synoptic_09z",
+            "oh_synoptic_15z"
+          ],
+          "mutual_info": 0.23191393722319137,
+          "synergy_over_max_unary": -0.075717
+        },
+        {
+          "global_rank": 92,
+          "arity": 5,
+          "feature_indices": [
+            89,
+            124,
+            125,
+            126,
+            127
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_06z",
+            "oh_synoptic_09z",
+            "oh_synoptic_12z",
+            "oh_synoptic_15z"
+          ],
+          "mutual_info": 0.2317583287233582,
+          "synergy_over_max_unary": -0.075872
+        },
+        {
+          "global_rank": 96,
+          "arity": 5,
+          "feature_indices": [
+            89,
+            124,
+            125,
+            127,
+            128
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_06z",
+            "oh_synoptic_09z",
+            "oh_synoptic_15z",
+            "oh_synoptic_18z"
+          ],
+          "mutual_info": 0.23154682060882556,
+          "synergy_over_max_unary": -0.076084
+        },
+        {
+          "global_rank": 99,
+          "arity": 5,
+          "feature_indices": [
+            89,
+            123,
+            124,
+            125,
+            128
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_06z",
+            "oh_synoptic_09z",
+            "oh_synoptic_18z"
+          ],
+          "mutual_info": 0.23124722752240037,
+          "synergy_over_max_unary": -0.076383
+        },
+        {
+          "global_rank": 103,
+          "arity": 5,
+          "feature_indices": [
+            89,
+            123,
+            124,
+            125,
+            129
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_06z",
+            "oh_synoptic_09z",
+            "oh_synoptic_21z"
+          ],
+          "mutual_info": 0.2311794910941909,
+          "synergy_over_max_unary": -0.076451
+        },
+        {
+          "global_rank": 105,
+          "arity": 5,
+          "feature_indices": [
+            54,
+            89,
+            124,
+            125,
+            127
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_06z",
+            "oh_synoptic_09z",
+            "oh_synoptic_15z"
+          ],
+          "mutual_info": 0.2311520179653833,
+          "synergy_over_max_unary": -0.076479
+        },
+        {
+          "global_rank": 107,
+          "arity": 5,
+          "feature_indices": [
+            54,
+            89,
+            123,
+            124,
+            125
+          ],
+          "feature_names": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_06z",
+            "oh_synoptic_09z"
+          ],
+          "mutual_info": 0.23106756160427178,
+          "synergy_over_max_unary": -0.076563
+        },
+        {
+          "global_rank": 109,
+          "arity": 5,
+          "feature_indices": [
+            89,
+            123,
+            124,
+            125,
+            126
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_06z",
+            "oh_synoptic_09z",
+            "oh_synoptic_12z"
+          ],
+          "mutual_info": 0.2309477358461022,
+          "synergy_over_max_unary": -0.076683
+        },
+        {
+          "global_rank": 110,
+          "arity": 5,
+          "feature_indices": [
+            89,
+            124,
+            125,
+            127,
+            129
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_06z",
+            "oh_synoptic_09z",
+            "oh_synoptic_15z",
+            "oh_synoptic_21z"
+          ],
+          "mutual_info": 0.2309022646869368,
+          "synergy_over_max_unary": -0.076728
+        },
+        {
+          "global_rank": 112,
+          "arity": 5,
+          "feature_indices": [
+            89,
+            124,
+            125,
+            126,
+            128
+          ],
+          "feature_names": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_06z",
+            "oh_synoptic_09z",
+            "oh_synoptic_12z",
+            "oh_synoptic_18z"
+          ],
+          "mutual_info": 0.2304879534421568,
+          "synergy_over_max_unary": -0.077143
+        }
+      ]
+    },
+    "top20_highest_synergy": [
+      {
+        "global_rank": 999,
+        "arity": 2,
+        "feature_indices": [
+          43,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_3_5_500",
+          "cmc_available"
+        ],
+        "mutual_info": 0.19176054329954859,
+        "max_member_unary_mi": 0.12291987683811952,
+        "synergy_gain": 0.06884066646142907
+      },
+      {
+        "global_rank": 29,
+        "arity": 2,
+        "feature_indices": [
+          20,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_1_0_0",
+          "cmc_available"
+        ],
+        "mutual_info": 0.2459318566533274,
+        "max_member_unary_mi": 0.19192464895249997,
+        "synergy_gain": 0.054007207700827425
+      },
+      {
+        "global_rank": 6380,
+        "arity": 2,
+        "feature_indices": [
+          44,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_3_5_700",
+          "cmc_available"
+        ],
+        "mutual_info": 0.1389830829236487,
+        "max_member_unary_mi": 0.08917284332642747,
+        "synergy_gain": 0.04981023959722122
+      },
+      {
+        "global_rank": 1392,
+        "arity": 2,
+        "feature_indices": [
+          9,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_0_0_500",
+          "cmc_available"
+        ],
+        "mutual_info": 0.17268852104644744,
+        "max_member_unary_mi": 0.12724214234265172,
+        "synergy_gain": 0.045446378703795726
+      },
+      {
+        "global_rank": 1157,
+        "arity": 2,
+        "feature_indices": [
+          10,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_0_0_700",
+          "cmc_available"
+        ],
+        "mutual_info": 0.18202981741556942,
+        "max_member_unary_mi": 0.14142260979015958,
+        "synergy_gain": 0.04060720762540984
+      },
+      {
+        "global_rank": 12,
+        "arity": 2,
+        "feature_indices": [
+          4,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_0_0_1000",
+          "cmc_available"
+        ],
+        "mutual_info": 0.28850745566191593,
+        "max_member_unary_mi": 0.24809550895266086,
+        "synergy_gain": 0.040411946709255075
+      },
+      {
+        "global_rank": 27,
+        "arity": 2,
+        "feature_indices": [
+          12,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_0_0_925",
+          "cmc_available"
+        ],
+        "mutual_info": 0.24673653737074616,
+        "max_member_unary_mi": 0.20636609571947362,
+        "synergy_gain": 0.04037044165127254
+      },
+      {
+        "global_rank": 575,
+        "arity": 2,
+        "feature_indices": [
+          11,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_0_0_850",
+          "cmc_available"
+        ],
+        "mutual_info": 0.2082024177589055,
+        "max_member_unary_mi": 0.1699288717745453,
+        "synergy_gain": 0.0382735459843602
+      },
+      {
+        "global_rank": 5022,
+        "arity": 2,
+        "feature_indices": [
+          54,
+          59
+        ],
+        "feature_names": [
+          "gfs_available",
+          "gfs_precipitable_water"
+        ],
+        "mutual_info": 0.1443658534391494,
+        "max_member_unary_mi": 0.11171484669784973,
+        "synergy_gain": 0.03265100674129967
+      },
+      {
+        "global_rank": 2,
+        "arity": 2,
+        "feature_indices": [
+          8,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_0_0_2",
+          "cmc_available"
+        ],
+        "mutual_info": 0.3164158255503517,
+        "max_member_unary_mi": 0.28880398093529674,
+        "synergy_gain": 0.027611844615054948
+      },
+      {
+        "global_rank": 10,
+        "arity": 2,
+        "feature_indices": [
+          7,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_0_0_2_next",
+          "cmc_available"
+        ],
+        "mutual_info": 0.2932064223120958,
+        "max_member_unary_mi": 0.26948365246987005,
+        "synergy_gain": 0.023722769842225766
+      },
+      {
+        "global_rank": 186599,
+        "arity": 2,
+        "feature_indices": [
+          54,
+          133
+        ],
+        "feature_names": [
+          "gfs_available",
+          "cyc_doy_cos"
+        ],
+        "mutual_info": 0.05192469135102271,
+        "max_member_unary_mi": 0.02879610145464731,
+        "synergy_gain": 0.023128589896375402
+      },
+      {
+        "global_rank": 1,
+        "arity": 2,
+        "feature_indices": [
+          6,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_0_0_2_interpolated",
+          "cmc_available"
+        ],
+        "mutual_info": 0.32581309977578643,
+        "max_member_unary_mi": 0.3069054881643381,
+        "synergy_gain": 0.018907611611448327
+      },
+      {
+        "global_rank": 272608,
+        "arity": 2,
+        "feature_indices": [
+          15,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_0_7_2",
+          "cmc_available"
+        ],
+        "mutual_info": 0.045063621766453094,
+        "max_member_unary_mi": 0.02830259834782598,
+        "synergy_gain": 0.016761023418627112
+      },
+      {
+        "global_rank": 42183,
+        "arity": 2,
+        "feature_indices": [
+          54,
+          65
+        ],
+        "feature_names": [
+          "gfs_available",
+          "gfs_temperature_10000"
+        ],
+        "mutual_info": 0.08318498407521924,
+        "max_member_unary_mi": 0.0666463600216786,
+        "synergy_gain": 0.016538624053540632
+      },
+      {
+        "global_rank": 235035,
+        "arity": 2,
+        "feature_indices": [
+          45,
+          48
+        ],
+        "feature_names": [
+          "cmc_0_3_5_850",
+          "cmc_available"
+        ],
+        "mutual_info": 0.04773423094425565,
+        "max_member_unary_mi": 0.03320282319355781,
+        "synergy_gain": 0.01453140775069784
+      },
+      {
+        "global_rank": 838074,
+        "arity": 2,
+        "feature_indices": [
+          54,
+          92
+        ],
+        "feature_names": [
+          "gfs_available",
+          "gfs_total_clouds_cover_low"
+        ],
+        "mutual_info": 0.026215604775336084,
+        "max_member_unary_mi": 0.012371908448746994,
+        "synergy_gain": 0.01384369632658909
+      },
+      {
+        "global_rank": 851128,
+        "arity": 2,
+        "feature_indices": [
+          54,
+          119
+        ],
+        "feature_names": [
+          "gfs_available",
+          "gfs_total_clouds_cover_low_next"
+        ],
+        "mutual_info": 0.025965896432986683,
+        "max_member_unary_mi": 0.012270434527866823,
+        "synergy_gain": 0.01369546190511986
+      },
+      {
+        "global_rank": 982423,
+        "arity": 3,
+        "feature_indices": [
+          54,
+          92,
+          97
+        ],
+        "feature_names": [
+          "gfs_available",
+          "gfs_total_clouds_cover_low",
+          "wrf_available"
+        ],
+        "mutual_info": 0.023662151419280037,
+        "max_member_unary_mi": 0.012371908448746994,
+        "synergy_gain": 0.011290242970533044
+      },
+      {
+        "global_rank": 1011889,
+        "arity": 3,
+        "feature_indices": [
+          54,
+          97,
+          119
+        ],
+        "feature_names": [
+          "gfs_available",
+          "wrf_available",
+          "gfs_total_clouds_cover_low_next"
+        ],
+        "mutual_info": 0.023190652916274573,
+        "max_member_unary_mi": 0.012270434527866823,
+        "synergy_gain": 0.01092021838840775
+      }
+    ]
+  },
+  "materialization": {
+    "total_rows": 10000000,
+    "total_columns": 1144,
+    "column_breakdown": {
+      "metadata_and_target": [
+        "_row_id",
+        "_split",
+        "fact_time",
+        "fact_temperature"
+      ],
+      "base_and_encoded_features": 140,
+      "materialized_gafime_interactions_k_ge_2": 1000
+    },
+    "transformation_semantics": "Left-to-right float32 product of (X_j - mu_j) using strictly train-split finite column means mu_j (exact frozen GAFIME v1.0.0 CUDA mixed-profile semantics).",
+    "semantic_verification_full_train_top1": {
+      "interaction_col_name": "gafime_int_0001_k2",
+      "arity": 2,
+      "features": [
+        "cmc_0_0_0_2_interpolated",
+        "cmc_available"
+      ],
+      "native_gafime_mi": 0.32581309977578643,
+      "materialized_unary_mi": 0.32581309977578643,
+      "abs_diff": 0.0
+    },
+    "compression": "zstd (level 3)",
+    "total_parquet_gib": 36.477,
+    "total_partitions": 21,
+    "all_10m_rows_on_drive": true
+  },
+  "scientific_validation": {
+    "temporal_holdout_mi_retention": {
+      "val_2019_07": {
+        "split": "val_2019_07",
+        "spearman_rho": 0.55917,
+        "pearson_r": 0.57836,
+        "train_mi_mean": 0.21318,
+        "holdout_mi_mean": 0.15315,
+        "median_retention_ratio": 0.7066,
+        "p10_retention_ratio": 0.6126,
+        "p90_retention_ratio": 0.8373,
+        "top100_overlap_pct": 28.0,
+        "top250_overlap_pct": 38.4,
+        "by_arity": {
+          "2": {
+            "count_in_top1000": 113,
+            "train_mi_mean": 0.22485,
+            "holdout_mi_mean": 0.1607,
+            "median_retention_ratio": 0.7046,
+            "spearman_rho": 0.4306
+          },
+          "3": {
+            "count_in_top1000": 306,
+            "train_mi_mean": 0.21338,
+            "holdout_mi_mean": 0.15495,
+            "median_retention_ratio": 0.7047,
+            "spearman_rho": 0.4861
+          },
+          "4": {
+            "count_in_top1000": 453,
+            "train_mi_mean": 0.21047,
+            "holdout_mi_mean": 0.15022,
+            "median_retention_ratio": 0.7048,
+            "spearman_rho": 0.6345
+          },
+          "5": {
+            "count_in_top1000": 128,
+            "train_mi_mean": 0.21199,
+            "holdout_mi_mean": 0.15255,
+            "median_retention_ratio": 0.7145,
+            "spearman_rho": 0.6535
+          }
+        }
+      },
+      "test_2019_08": {
+        "split": "test_2019_08",
+        "spearman_rho": 0.58544,
+        "pearson_r": 0.57376,
+        "train_mi_mean": 0.21318,
+        "holdout_mi_mean": 0.15294,
+        "median_retention_ratio": 0.6937,
+        "p10_retention_ratio": 0.583,
+        "p90_retention_ratio": 0.8486,
+        "top100_overlap_pct": 36.0,
+        "top250_overlap_pct": 52.4,
+        "by_arity": {
+          "2": {
+            "count_in_top1000": 113,
+            "train_mi_mean": 0.22485,
+            "holdout_mi_mean": 0.16191,
+            "median_retention_ratio": 0.7312,
+            "spearman_rho": 0.4308
+          },
+          "3": {
+            "count_in_top1000": 306,
+            "train_mi_mean": 0.21338,
+            "holdout_mi_mean": 0.1547,
+            "median_retention_ratio": 0.728,
+            "spearman_rho": 0.4965
+          },
+          "4": {
+            "count_in_top1000": 453,
+            "train_mi_mean": 0.21047,
+            "holdout_mi_mean": 0.14984,
+            "median_retention_ratio": 0.6811,
+            "spearman_rho": 0.6683
+          },
+          "5": {
+            "count_in_top1000": 128,
+            "train_mi_mean": 0.21199,
+            "holdout_mi_mean": 0.15182,
+            "median_retention_ratio": 0.683,
+            "spearman_rho": 0.7062
+          }
+        }
+      }
+    },
+    "shortlist_statistical_validation": {
+      "sample_rows_val_holdout": 100000,
+      "shortlist_size": 50,
+      "num_repeats": 5,
+      "permutation_tests": 25,
+      "elapsed_s": 0.34,
+      "n_significant_p_le_005": 50,
+      "max_pvalue": 0.038461538461538464,
+      "max_bootstrap_std": 0.006585,
+      "mean_bootstrap_std": 0.001627,
+      "decision": {
+        "signal_detected": true,
+        "message": "signal detected: candidate(s) passed permutation p<=0.05 and stability std<=0.1."
+      }
+    },
+    "redundancy_and_synergy_audit": {
+      "n_top1000": 1000,
+      "n_clusters_abs_r_ge_095": 234,
+      "n_redundant_variants_at_095": 766,
+      "n_clusters_abs_r_ge_090": 149,
+      "largest_cluster_size_095": 14,
+      "n_containing_nwp_avail_flag": 331,
+      "n_near_linear_copy_of_base_r_ge_095": 10,
+      "n_genuinely_nonlinear_max_base_corr_lt_085": 971,
+      "n_positive_synergy_over_max_unary": 17,
+      "top_redundant_clusters_095": [
+        {
+          "cluster_size": 14,
+          "representative_rank": 904,
+          "representative_arity": 3,
+          "representative_features": [
+            "cmc_0_0_0_1000",
+            "cmc_0_1_0_0",
+            "gfs_temperature_sea_interpolated"
+          ],
+          "representative_mi_train": 0.196,
+          "representative_mi_test": 0.11285,
+          "max_corr_to_base_feature": 0.82557,
+          "nearest_base_feature": "cmc_0_1_0_0",
+          "example_variants": [
+            [
+              "cmc_0_0_0_1000",
+              "cmc_0_1_0_0",
+              "cmc_available",
+              "gfs_temperature_sea_interpolated"
+            ],
+            [
+              "cmc_0_0_0_1000",
+              "cmc_0_0_0_2_interpolated",
+              "cmc_0_1_0_0",
+              "cmc_available"
+            ],
+            [
+              "cmc_0_0_0_1000",
+              "cmc_0_0_0_2_interpolated",
+              "cmc_0_1_0_0"
+            ],
+            [
+              "cmc_0_0_0_1000",
+              "cmc_0_0_0_2_next",
+              "cmc_0_1_0_0",
+              "cmc_available"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 13,
+          "representative_arity": 3,
+          "representative_features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z"
+          ],
+          "representative_mi_train": 0.24849,
+          "representative_mi_test": 0.18916,
+          "max_corr_to_base_feature": 0.72489,
+          "nearest_base_feature": "oh_synoptic_03z",
+          "example_variants": [
+            [
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_03z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_03z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_03z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_03z"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 15,
+          "representative_arity": 2,
+          "representative_features": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_21z"
+          ],
+          "representative_mi_train": 0.24812,
+          "representative_mi_test": 0.18472,
+          "max_corr_to_base_feature": 0.79323,
+          "nearest_base_feature": "oh_synoptic_21z",
+          "example_variants": [
+            [
+              "gfs_available",
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_21z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_21z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_21z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_21z"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 16,
+          "representative_arity": 3,
+          "representative_features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_15z"
+          ],
+          "representative_mi_train": 0.24792,
+          "representative_mi_test": 0.19581,
+          "max_corr_to_base_feature": 0.78949,
+          "nearest_base_feature": "oh_synoptic_15z",
+          "example_variants": [
+            [
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_15z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_15z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_15z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_15z"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 23,
+          "representative_arity": 2,
+          "representative_features": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_09z"
+          ],
+          "representative_mi_train": 0.24491,
+          "representative_mi_test": 0.18356,
+          "max_corr_to_base_feature": 0.76799,
+          "nearest_base_feature": "oh_synoptic_09z",
+          "example_variants": [
+            [
+              "gfs_available",
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_09z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_09z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_09z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_09z"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 26,
+          "representative_arity": 3,
+          "representative_features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_12z"
+          ],
+          "representative_mi_train": 0.24141,
+          "representative_mi_test": 0.17947,
+          "max_corr_to_base_feature": 0.75311,
+          "nearest_base_feature": "oh_synoptic_12z",
+          "example_variants": [
+            [
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_12z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_12z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_12z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_12z"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 30,
+          "representative_arity": 4,
+          "representative_features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_15z",
+            "oh_synoptic_21z"
+          ],
+          "representative_mi_train": 0.24051,
+          "representative_mi_test": 0.18459,
+          "max_corr_to_base_feature": 0.50723,
+          "nearest_base_feature": "oh_synoptic_21z",
+          "example_variants": [
+            [
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_15z",
+              "oh_synoptic_21z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_15z",
+              "oh_synoptic_21z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_15z",
+              "oh_synoptic_21z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_15z",
+              "oh_synoptic_21z"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 32,
+          "representative_arity": 4,
+          "representative_features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z",
+            "oh_synoptic_21z"
+          ],
+          "representative_mi_train": 0.23985,
+          "representative_mi_test": 0.18274,
+          "max_corr_to_base_feature": 0.55998,
+          "nearest_base_feature": "oh_synoptic_21z",
+          "example_variants": [
+            [
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_03z",
+              "oh_synoptic_21z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_03z",
+              "oh_synoptic_21z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_03z",
+              "oh_synoptic_21z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_03z",
+              "oh_synoptic_21z"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 36,
+          "representative_arity": 2,
+          "representative_features": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_18z"
+          ],
+          "representative_mi_train": 0.23897,
+          "representative_mi_test": 0.17899,
+          "max_corr_to_base_feature": 0.80486,
+          "nearest_base_feature": "oh_synoptic_18z",
+          "example_variants": [
+            [
+              "gfs_available",
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_18z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_18z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_18z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_18z"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 42,
+          "representative_arity": 4,
+          "representative_features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_09z",
+            "oh_synoptic_21z"
+          ],
+          "representative_mi_train": 0.23848,
+          "representative_mi_test": 0.1815,
+          "max_corr_to_base_feature": 0.53134,
+          "nearest_base_feature": "oh_synoptic_21z",
+          "example_variants": [
+            [
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_09z",
+              "oh_synoptic_21z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_09z",
+              "oh_synoptic_21z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_09z",
+              "oh_synoptic_21z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_09z",
+              "oh_synoptic_21z"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 43,
+          "representative_arity": 4,
+          "representative_features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_09z",
+            "oh_synoptic_15z"
+          ],
+          "representative_mi_train": 0.23841,
+          "representative_mi_test": 0.18325,
+          "max_corr_to_base_feature": 0.53412,
+          "nearest_base_feature": "oh_synoptic_15z",
+          "example_variants": [
+            [
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_09z",
+              "oh_synoptic_15z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_09z",
+              "oh_synoptic_15z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_09z",
+              "oh_synoptic_15z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_09z",
+              "oh_synoptic_15z"
+            ]
+          ]
+        },
+        {
+          "cluster_size": 10,
+          "representative_rank": 46,
+          "representative_arity": 3,
+          "representative_features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_06z"
+          ],
+          "representative_mi_train": 0.23735,
+          "representative_mi_test": 0.17572,
+          "max_corr_to_base_feature": 0.72165,
+          "nearest_base_feature": "oh_synoptic_06z",
+          "example_variants": [
+            [
+              "gfs_temperature_sea_interpolated",
+              "oh_synoptic_06z"
+            ],
+            [
+              "gfs_available",
+              "gfs_temperature_sea",
+              "oh_synoptic_06z"
+            ],
+            [
+              "gfs_temperature_sea",
+              "oh_synoptic_06z"
+            ],
+            [
+              "cmc_0_0_0_2",
+              "oh_synoptic_06z"
+            ]
+          ]
+        }
+      ],
+      "top20_genuinely_nonlinear_interactions": [
+        {
+          "interaction_rank": 1,
+          "arity": 2,
+          "features": [
+            "cmc_0_0_0_2_interpolated",
+            "cmc_available"
+          ],
+          "mi_train": 0.32581,
+          "mi_val": 0.21495,
+          "mi_test": 0.20041,
+          "synergy_over_max_unary": 0.018908,
+          "max_corr_to_any_base": 0.76302,
+          "nearest_base": "cmc_available"
+        },
+        {
+          "interaction_rank": 2,
+          "arity": 2,
+          "features": [
+            "cmc_0_0_0_2",
+            "cmc_available"
+          ],
+          "mi_train": 0.31642,
+          "mi_val": 0.2038,
+          "mi_test": 0.19763,
+          "synergy_over_max_unary": 0.027612,
+          "max_corr_to_any_base": 0.77489,
+          "nearest_base": "cmc_available"
+        },
+        {
+          "interaction_rank": 6,
+          "arity": 2,
+          "features": [
+            "cmc_0_0_0_2_next",
+            "cmc_available"
+          ],
+          "mi_train": 0.29321,
+          "mi_val": 0.18865,
+          "mi_test": 0.18328,
+          "synergy_over_max_unary": 0.023723,
+          "max_corr_to_any_base": 0.77353,
+          "nearest_base": "cmc_available"
+        },
+        {
+          "interaction_rank": 7,
+          "arity": 2,
+          "features": [
+            "cmc_0_0_0_1000",
+            "cmc_available"
+          ],
+          "mi_train": 0.28851,
+          "mi_val": 0.16349,
+          "mi_test": 0.15713,
+          "synergy_over_max_unary": 0.040412,
+          "max_corr_to_any_base": 0.80782,
+          "nearest_base": "cmc_available"
+        },
+        {
+          "interaction_rank": 10,
+          "arity": 3,
+          "features": [
+            "gfs_available",
+            "gfs_soil_temperature_available",
+            "gfs_temperature_sea_interpolated"
+          ],
+          "mi_train": 0.26269,
+          "mi_val": 0.23612,
+          "mi_test": 0.23334,
+          "synergy_over_max_unary": -0.044942,
+          "max_corr_to_any_base": 0.79371,
+          "nearest_base": "gfs_available"
+        },
+        {
+          "interaction_rank": 12,
+          "arity": 3,
+          "features": [
+            "gfs_available",
+            "gfs_soil_temperature_available",
+            "gfs_temperature_sea"
+          ],
+          "mi_train": 0.25155,
+          "mi_val": 0.21789,
+          "mi_test": 0.21527,
+          "synergy_over_max_unary": -0.042462,
+          "max_corr_to_any_base": 0.78094,
+          "nearest_base": "gfs_available"
+        },
+        {
+          "interaction_rank": 13,
+          "arity": 3,
+          "features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z"
+          ],
+          "mi_train": 0.24849,
+          "mi_val": 0.1826,
+          "mi_test": 0.18916,
+          "synergy_over_max_unary": -0.059142,
+          "max_corr_to_any_base": 0.72489,
+          "nearest_base": "oh_synoptic_03z"
+        },
+        {
+          "interaction_rank": 14,
+          "arity": 2,
+          "features": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_03z"
+          ],
+          "mi_train": 0.24841,
+          "mi_val": 0.17933,
+          "mi_test": 0.18916,
+          "synergy_over_max_unary": -0.059225,
+          "max_corr_to_any_base": 0.7694,
+          "nearest_base": "oh_synoptic_03z"
+        },
+        {
+          "interaction_rank": 15,
+          "arity": 2,
+          "features": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_21z"
+          ],
+          "mi_train": 0.24812,
+          "mi_val": 0.17793,
+          "mi_test": 0.18472,
+          "synergy_over_max_unary": -0.059507,
+          "max_corr_to_any_base": 0.79323,
+          "nearest_base": "oh_synoptic_21z"
+        },
+        {
+          "interaction_rank": 16,
+          "arity": 3,
+          "features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_15z"
+          ],
+          "mi_train": 0.24792,
+          "mi_val": 0.18305,
+          "mi_test": 0.19581,
+          "synergy_over_max_unary": -0.059706,
+          "max_corr_to_any_base": 0.78949,
+          "nearest_base": "oh_synoptic_15z"
+        },
+        {
+          "interaction_rank": 17,
+          "arity": 3,
+          "features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_21z"
+          ],
+          "mi_train": 0.2476,
+          "mi_val": 0.18129,
+          "mi_test": 0.18472,
+          "synergy_over_max_unary": -0.06003,
+          "max_corr_to_any_base": 0.7659,
+          "nearest_base": "oh_synoptic_21z"
+        },
+        {
+          "interaction_rank": 18,
+          "arity": 2,
+          "features": [
+            "cmc_0_0_0_925",
+            "cmc_available"
+          ],
+          "mi_train": 0.24674,
+          "mi_val": 0.12539,
+          "mi_test": 0.12503,
+          "synergy_over_max_unary": 0.04037,
+          "max_corr_to_any_base": 0.84612,
+          "nearest_base": "cmc_available"
+        },
+        {
+          "interaction_rank": 19,
+          "arity": 2,
+          "features": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_15z"
+          ],
+          "mi_train": 0.24664,
+          "mi_val": 0.17952,
+          "mi_test": 0.19581,
+          "synergy_over_max_unary": -0.060989,
+          "max_corr_to_any_base": 0.82211,
+          "nearest_base": "oh_synoptic_15z"
+        },
+        {
+          "interaction_rank": 22,
+          "arity": 3,
+          "features": [
+            "cmc_0_0_0_2",
+            "cmc_available",
+            "gfs_soil_temperature_available"
+          ],
+          "mi_train": 0.24557,
+          "mi_val": 0.18351,
+          "mi_test": 0.19763,
+          "synergy_over_max_unary": -0.043231,
+          "max_corr_to_any_base": 0.71003,
+          "nearest_base": "ots_nwp_avail_regime"
+        },
+        {
+          "interaction_rank": 23,
+          "arity": 2,
+          "features": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_09z"
+          ],
+          "mi_train": 0.24491,
+          "mi_val": 0.17495,
+          "mi_test": 0.18356,
+          "synergy_over_max_unary": -0.062719,
+          "max_corr_to_any_base": 0.76799,
+          "nearest_base": "oh_synoptic_09z"
+        },
+        {
+          "interaction_rank": 24,
+          "arity": 3,
+          "features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_09z"
+          ],
+          "mi_train": 0.24484,
+          "mi_val": 0.17827,
+          "mi_test": 0.18356,
+          "synergy_over_max_unary": -0.062788,
+          "max_corr_to_any_base": 0.73067,
+          "nearest_base": "oh_synoptic_09z"
+        },
+        {
+          "interaction_rank": 25,
+          "arity": 2,
+          "features": [
+            "cmc_0_0_0_2_interpolated",
+            "gfs_soil_temperature_available"
+          ],
+          "mi_train": 0.24165,
+          "mi_val": 0.19247,
+          "mi_test": 0.19805,
+          "synergy_over_max_unary": -0.06526,
+          "max_corr_to_any_base": 0.73271,
+          "nearest_base": "gfs_temperature_sea_interpolated"
+        },
+        {
+          "interaction_rank": 26,
+          "arity": 3,
+          "features": [
+            "gfs_available",
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_12z"
+          ],
+          "mi_train": 0.24141,
+          "mi_val": 0.17288,
+          "mi_test": 0.17947,
+          "synergy_over_max_unary": -0.066218,
+          "max_corr_to_any_base": 0.75311,
+          "nearest_base": "oh_synoptic_12z"
+        },
+        {
+          "interaction_rank": 27,
+          "arity": 3,
+          "features": [
+            "gfs_available",
+            "gfs_temperature_sea",
+            "oh_synoptic_03z"
+          ],
+          "mi_train": 0.24116,
+          "mi_val": 0.17331,
+          "mi_test": 0.17781,
+          "synergy_over_max_unary": -0.052854,
+          "max_corr_to_any_base": 0.72616,
+          "nearest_base": "oh_synoptic_03z"
+        },
+        {
+          "interaction_rank": 28,
+          "arity": 2,
+          "features": [
+            "gfs_temperature_sea_interpolated",
+            "oh_synoptic_12z"
+          ],
+          "mi_train": 0.24073,
+          "mi_val": 0.16961,
+          "mi_test": 0.17947,
+          "synergy_over_max_unary": -0.066904,
+          "max_corr_to_any_base": 0.78737,
+          "nearest_base": "oh_synoptic_12z"
+        }
+      ]
+    },
+    "residual_mi_discovery": {
+      "baseline_model": "HistGradientBoostingRegressor(max_iter=200, max_leaf_nodes=63) fit on early-train (2018-09..2019-03, 500K strided)",
+      "oot_residual_split": "late-train (2019-04..2019-06, 1,000,000 strided rows)",
+      "baseline_oot_rmse": {
+        "late_train": 2.3475,
+        "val_2019_07": 2.1921,
+        "test_2019_08": 2.21901
+      },
+      "n_candidates_evaluated": 509870,
+      "compile_s": 7.203,
+      "analyze_s": 22.352,
+      "gevals_per_s": 22.811,
+      "best_unary_residual_mi": {
+        "feature": "gfs_available",
+        "mi": 0.038017
+      },
+      "top30_residual_interactions": [
+        {
+          "rank": 1,
+          "arity": 2,
+          "feature_indices": [
+            64,
+            54
+          ],
+          "features": [
+            "gfs_soil_temperature_available",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.02677,
+          "resid_mi_val": 0.010155,
+          "resid_mi_test": 0.0,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.011248
+        },
+        {
+          "rank": 2,
+          "arity": 3,
+          "feature_indices": [
+            121,
+            122,
+            54
+          ],
+          "features": [
+            "oh_gfs_td_3600s",
+            "oh_gfs_td_7200s",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.024237,
+          "resid_mi_val": 0.00664,
+          "resid_mi_test": 8.6e-05,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.01378
+        },
+        {
+          "rank": 3,
+          "arity": 3,
+          "feature_indices": [
+            121,
+            122,
+            120
+          ],
+          "features": [
+            "oh_gfs_td_3600s",
+            "oh_gfs_td_7200s",
+            "oh_gfs_td_0s"
+          ],
+          "resid_mi_oot_train": 0.024237,
+          "resid_mi_val": 0.00664,
+          "resid_mi_test": 0.0001,
+          "max_member_unary_resid_mi": 0.002939,
+          "synergy_on_residuals": 0.021298
+        },
+        {
+          "rank": 4,
+          "arity": 2,
+          "feature_indices": [
+            54,
+            120
+          ],
+          "features": [
+            "gfs_available",
+            "oh_gfs_td_0s"
+          ],
+          "resid_mi_oot_train": 0.024237,
+          "resid_mi_val": 0.00664,
+          "resid_mi_test": 8.6e-05,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.01378
+        },
+        {
+          "rank": 5,
+          "arity": 2,
+          "feature_indices": [
+            122,
+            54
+          ],
+          "features": [
+            "oh_gfs_td_7200s",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.024099,
+          "resid_mi_val": 0.006476,
+          "resid_mi_test": 7.8e-05,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.013918
+        },
+        {
+          "rank": 6,
+          "arity": 2,
+          "feature_indices": [
+            121,
+            54
+          ],
+          "features": [
+            "oh_gfs_td_3600s",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.02405,
+          "resid_mi_val": 0.006492,
+          "resid_mi_test": 8.3e-05,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.013968
+        },
+        {
+          "rank": 7,
+          "arity": 2,
+          "feature_indices": [
+            97,
+            54
+          ],
+          "features": [
+            "wrf_available",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.022771,
+          "resid_mi_val": 0.006481,
+          "resid_mi_test": 0.001318,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.015246
+        },
+        {
+          "rank": 8,
+          "arity": 2,
+          "feature_indices": [
+            48,
+            54
+          ],
+          "features": [
+            "cmc_available",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.021553,
+          "resid_mi_val": 0.007155,
+          "resid_mi_test": 0.001593,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.016464
+        },
+        {
+          "rank": 9,
+          "arity": 3,
+          "feature_indices": [
+            97,
+            64,
+            54
+          ],
+          "features": [
+            "wrf_available",
+            "gfs_soil_temperature_available",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.020295,
+          "resid_mi_val": 0.006481,
+          "resid_mi_test": 0.001318,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.017723
+        },
+        {
+          "rank": 10,
+          "arity": 2,
+          "feature_indices": [
+            126,
+            54
+          ],
+          "features": [
+            "oh_synoptic_12z",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.019312,
+          "resid_mi_val": 0.005413,
+          "resid_mi_test": 0.000185,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.018705
+        },
+        {
+          "rank": 11,
+          "arity": 2,
+          "feature_indices": [
+            123,
+            54
+          ],
+          "features": [
+            "oh_synoptic_03z",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.019294,
+          "resid_mi_val": 0.005583,
+          "resid_mi_test": 0.000717,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.018724
+        },
+        {
+          "rank": 12,
+          "arity": 3,
+          "feature_indices": [
+            123,
+            54,
+            125
+          ],
+          "features": [
+            "oh_synoptic_03z",
+            "gfs_available",
+            "oh_synoptic_09z"
+          ],
+          "resid_mi_oot_train": 0.01926,
+          "resid_mi_val": 0.005921,
+          "resid_mi_test": 0.001997,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.018757
+        },
+        {
+          "rank": 13,
+          "arity": 3,
+          "feature_indices": [
+            121,
+            54,
+            120
+          ],
+          "features": [
+            "oh_gfs_td_3600s",
+            "gfs_available",
+            "oh_gfs_td_0s"
+          ],
+          "resid_mi_oot_train": 0.019218,
+          "resid_mi_val": 0.005265,
+          "resid_mi_test": 0.0001,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.018799
+        },
+        {
+          "rank": 14,
+          "arity": 2,
+          "feature_indices": [
+            124,
+            54
+          ],
+          "features": [
+            "oh_synoptic_06z",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.019187,
+          "resid_mi_val": 0.005453,
+          "resid_mi_test": 0.000783,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.01883
+        },
+        {
+          "rank": 15,
+          "arity": 2,
+          "feature_indices": [
+            54,
+            129
+          ],
+          "features": [
+            "gfs_available",
+            "oh_synoptic_21z"
+          ],
+          "resid_mi_oot_train": 0.019163,
+          "resid_mi_val": 0.005404,
+          "resid_mi_test": 0.000698,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.018855
+        },
+        {
+          "rank": 16,
+          "arity": 2,
+          "feature_indices": [
+            128,
+            54
+          ],
+          "features": [
+            "oh_synoptic_18z",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.019162,
+          "resid_mi_val": 0.005461,
+          "resid_mi_test": 0.000964,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.018855
+        },
+        {
+          "rank": 17,
+          "arity": 2,
+          "feature_indices": [
+            54,
+            127
+          ],
+          "features": [
+            "gfs_available",
+            "oh_synoptic_15z"
+          ],
+          "resid_mi_oot_train": 0.019088,
+          "resid_mi_val": 0.005211,
+          "resid_mi_test": 0.000711,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.018929
+        },
+        {
+          "rank": 18,
+          "arity": 2,
+          "feature_indices": [
+            54,
+            125
+          ],
+          "features": [
+            "gfs_available",
+            "oh_synoptic_09z"
+          ],
+          "resid_mi_oot_train": 0.019062,
+          "resid_mi_val": 0.005404,
+          "resid_mi_test": 0.001272,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.018956
+        },
+        {
+          "rank": 19,
+          "arity": 3,
+          "feature_indices": [
+            121,
+            48,
+            54
+          ],
+          "features": [
+            "oh_gfs_td_3600s",
+            "cmc_available",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.018562,
+          "resid_mi_val": 0.004934,
+          "resid_mi_test": 0.000832,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.019456
+        },
+        {
+          "rank": 20,
+          "arity": 3,
+          "feature_indices": [
+            133,
+            48,
+            54
+          ],
+          "features": [
+            "cyc_doy_cos",
+            "cmc_available",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.018551,
+          "resid_mi_val": 0.002747,
+          "resid_mi_test": 0.00066,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.019467
+        },
+        {
+          "rank": 21,
+          "arity": 3,
+          "feature_indices": [
+            121,
+            64,
+            54
+          ],
+          "features": [
+            "oh_gfs_td_3600s",
+            "gfs_soil_temperature_available",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.018315,
+          "resid_mi_val": 0.006492,
+          "resid_mi_test": 8.3e-05,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.019702
+        },
+        {
+          "rank": 22,
+          "arity": 3,
+          "feature_indices": [
+            97,
+            54,
+            120
+          ],
+          "features": [
+            "wrf_available",
+            "gfs_available",
+            "oh_gfs_td_0s"
+          ],
+          "resid_mi_oot_train": 0.017785,
+          "resid_mi_val": 0.005153,
+          "resid_mi_test": 0.000711,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.020233
+        },
+        {
+          "rank": 23,
+          "arity": 3,
+          "feature_indices": [
+            97,
+            122,
+            54
+          ],
+          "features": [
+            "wrf_available",
+            "oh_gfs_td_7200s",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.017684,
+          "resid_mi_val": 0.005052,
+          "resid_mi_test": 0.000696,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.020334
+        },
+        {
+          "rank": 24,
+          "arity": 3,
+          "feature_indices": [
+            97,
+            121,
+            54
+          ],
+          "features": [
+            "wrf_available",
+            "oh_gfs_td_3600s",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.017672,
+          "resid_mi_val": 0.005062,
+          "resid_mi_test": 0.000695,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.020345
+        },
+        {
+          "rank": 25,
+          "arity": 3,
+          "feature_indices": [
+            128,
+            64,
+            54
+          ],
+          "features": [
+            "oh_synoptic_18z",
+            "gfs_soil_temperature_available",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.017296,
+          "resid_mi_val": 0.005461,
+          "resid_mi_test": 0.000964,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.020722
+        },
+        {
+          "rank": 26,
+          "arity": 3,
+          "feature_indices": [
+            97,
+            126,
+            54
+          ],
+          "features": [
+            "wrf_available",
+            "oh_synoptic_12z",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.01677,
+          "resid_mi_val": 0.004433,
+          "resid_mi_test": 0.000779,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.021248
+        },
+        {
+          "rank": 27,
+          "arity": 3,
+          "feature_indices": [
+            128,
+            54,
+            129
+          ],
+          "features": [
+            "oh_synoptic_18z",
+            "gfs_available",
+            "oh_synoptic_21z"
+          ],
+          "resid_mi_oot_train": 0.016687,
+          "resid_mi_val": 0.005036,
+          "resid_mi_test": 0.001206,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.02133
+        },
+        {
+          "rank": 28,
+          "arity": 3,
+          "feature_indices": [
+            123,
+            64,
+            54
+          ],
+          "features": [
+            "oh_synoptic_03z",
+            "gfs_soil_temperature_available",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.016651,
+          "resid_mi_val": 0.005583,
+          "resid_mi_test": 0.000717,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.021366
+        },
+        {
+          "rank": 29,
+          "arity": 3,
+          "feature_indices": [
+            97,
+            54,
+            127
+          ],
+          "features": [
+            "wrf_available",
+            "gfs_available",
+            "oh_synoptic_15z"
+          ],
+          "resid_mi_oot_train": 0.016646,
+          "resid_mi_val": 0.004339,
+          "resid_mi_test": 0.001032,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.021372
+        },
+        {
+          "rank": 30,
+          "arity": 3,
+          "feature_indices": [
+            97,
+            124,
+            54
+          ],
+          "features": [
+            "wrf_available",
+            "oh_synoptic_06z",
+            "gfs_available"
+          ],
+          "resid_mi_oot_train": 0.016609,
+          "resid_mi_val": 0.004229,
+          "resid_mi_test": 0.001061,
+          "max_member_unary_resid_mi": 0.038017,
+          "synergy_on_residuals": -0.021409
+        }
+      ]
+    },
+    "predictive_utility_ablations": {
+      "ridge": [
+        {
+          "feature_set": "01_raw_120",
+          "n_cols": 120,
+          "fit_s": 2.89,
+          "val_rmse": 2.28566,
+          "val_mae": 1.70795,
+          "val_r2": 0.904718,
+          "test_rmse": 2.33343,
+          "test_mae": 1.73449,
+          "test_r2": 0.902427
+        },
+        {
+          "feature_set": "02_base_140_encoded",
+          "n_cols": 140,
+          "fit_s": 2.8,
+          "val_rmse": 2.28193,
+          "val_mae": 1.7096,
+          "val_r2": 0.905028,
+          "test_rmse": 2.33493,
+          "test_mae": 1.741,
+          "test_r2": 0.902302
+        },
+        {
+          "feature_set": "03_base_plus_k2",
+          "n_cols": 180,
+          "fit_s": 3.57,
+          "val_rmse": 2.24673,
+          "val_mae": 1.69024,
+          "val_r2": 0.907936,
+          "test_rmse": 2.30222,
+          "test_mae": 1.72753,
+          "test_r2": 0.90502
+        },
+        {
+          "feature_set": "04_base_plus_k2_k3",
+          "n_cols": 220,
+          "fit_s": 4.27,
+          "val_rmse": 2.24488,
+          "val_mae": 1.6893,
+          "val_r2": 0.908087,
+          "test_rmse": 2.29607,
+          "test_mae": 1.72435,
+          "test_r2": 0.905527
+        },
+        {
+          "feature_set": "05_base_plus_k2_k3_k45",
+          "n_cols": 260,
+          "fit_s": 5.01,
+          "val_rmse": 2.24449,
+          "val_mae": 1.68948,
+          "val_r2": 0.908119,
+          "test_rmse": 2.29331,
+          "test_mae": 1.72335,
+          "test_r2": 0.905753
+        },
+        {
+          "feature_set": "06_base_plus_raw_top60",
+          "n_cols": 200,
+          "fit_s": 3.71,
+          "val_rmse": 2.26581,
+          "val_mae": 1.70595,
+          "val_r2": 0.906365,
+          "test_rmse": 2.31415,
+          "test_mae": 1.73753,
+          "test_r2": 0.904033
+        },
+        {
+          "feature_set": "07_base_plus_k2345_res",
+          "n_cols": 290,
+          "fit_s": 5.35,
+          "val_rmse": 2.24513,
+          "val_mae": 1.68992,
+          "val_r2": 0.908067,
+          "test_rmse": 2.29559,
+          "test_mae": 1.72494,
+          "test_r2": 0.905566
+        }
+      ],
+      "hist_gbdt": [
+        {
+          "feature_set": "01_raw_120",
+          "n_cols": 120,
+          "fit_s": 33.15,
+          "val_rmse": 2.05482,
+          "val_mae": 1.5365,
+          "val_r2": 0.922991,
+          "test_rmse": 2.06771,
+          "test_mae": 1.54822,
+          "test_r2": 0.923384
+        },
+        {
+          "feature_set": "02_base_140_encoded",
+          "n_cols": 140,
+          "fit_s": 40.68,
+          "val_rmse": 2.04333,
+          "val_mae": 1.52335,
+          "val_r2": 0.923851,
+          "test_rmse": 2.07464,
+          "test_mae": 1.55164,
+          "test_r2": 0.92287
+        },
+        {
+          "feature_set": "03_base_plus_k2",
+          "n_cols": 180,
+          "fit_s": 49.45,
+          "val_rmse": 2.03842,
+          "val_mae": 1.52224,
+          "val_r2": 0.924216,
+          "test_rmse": 2.06733,
+          "test_mae": 1.55056,
+          "test_r2": 0.923412
+        },
+        {
+          "feature_set": "04_base_plus_k2_k3",
+          "n_cols": 220,
+          "fit_s": 57.59,
+          "val_rmse": 2.03817,
+          "val_mae": 1.52248,
+          "val_r2": 0.924235,
+          "test_rmse": 2.06529,
+          "test_mae": 1.54998,
+          "test_r2": 0.923563
+        },
+        {
+          "feature_set": "05_base_plus_k2_k3_k45",
+          "n_cols": 260,
+          "fit_s": 66.58,
+          "val_rmse": 2.04447,
+          "val_mae": 1.52653,
+          "val_r2": 0.923765,
+          "test_rmse": 2.07419,
+          "test_mae": 1.55477,
+          "test_r2": 0.922903
+        },
+        {
+          "feature_set": "06_base_plus_raw_top60",
+          "n_cols": 200,
+          "fit_s": 54.48,
+          "val_rmse": 2.04101,
+          "val_mae": 1.52258,
+          "val_r2": 0.924023,
+          "test_rmse": 2.0709,
+          "test_mae": 1.55001,
+          "test_r2": 0.923147
+        },
+        {
+          "feature_set": "07_base_plus_k2345_res",
+          "n_cols": 290,
+          "fit_s": 71.77,
+          "val_rmse": 2.03971,
+          "val_mae": 1.52363,
+          "val_r2": 0.92412,
+          "test_rmse": 2.07033,
+          "test_mae": 1.55288,
+          "test_r2": 0.92319
+        }
+      ]
+    }
+  },
+  "google_drive_archive_provenance": {
+    "drive_folder": "MyDrive/GAFIME-v1.0.0-Qualification/showcase/yandex_shifts_weather_a100_80gb",
+    "total_files": 69,
+    "total_gib": 36.953,
+    "verified_counts": {
+      "candidate_jsonl_gz_shards": 30,
+      "candidate_jsonl_gz_mib": 485.15,
+      "enriched_parquet_partitions": 21,
+      "enriched_parquet_gib": 36.477,
+      "telemetry_1hz_csvs": 4,
+      "pass_summary_jsons": 5
+    },
+    "compact_artifact_sha256": {
+      "schema_inspection.json": {
+        "bytes": 53943,
+        "sha256": "a974b2a1162a0cd80081a01655dab555906fcc6cc4469014654d2d15228bbbf9"
+      },
+      "preprocessing_manifest.json": {
+        "bytes": 32590,
+        "sha256": "26ba91b84fdf0e96951a83347152d4ddf4b10301fcc657d66f237aa8e753e3bb"
+      },
+      "mi_pilot_and_calibration.json": {
+        "bytes": 71801,
+        "sha256": "9643ab1e633960995c34fc23003946871165347e0bc36caa23d92eb2590ef2e9"
+      },
+      "candidate_archive/candidate_archive_manifest.json": {
+        "bytes": 111061,
+        "sha256": "f4b68d4f755991ad0bf3f5ab2034d34ba190daaeeff40e7d2919924f0bdc3d25"
+      },
+      "top1000_interactions_catalog.json": {
+        "bytes": 737829,
+        "sha256": "ba070371931fe9ab2a41f0c107eb8a64408447aeec4cf60e44ea2f3de7c2e596"
+      },
+      "top1000_interactions_ranking.csv": {
+        "bytes": 251613,
+        "sha256": "a5e057dadbedb89c58bf5d0fc8e9e4dc2b4437e5cfee1277b68803ca11e2bf50"
+      },
+      "enriched_top1000_parquet/enriched_parquet_manifest.json": {
+        "bytes": 8938,
+        "sha256": "4d97090eecc2a3ddaf2e49ee630a7ff78209026bb5fdc94d547ad0cb9c1734d7"
+      },
+      "scientific_validation_report.json": {
+        "bytes": 46969,
+        "sha256": "b62050093dcf13204086942f3d160c11da92bb28b4187482a0f30ae1822d8e73"
+      },
+      "showcase_compact_bundle.tar.gz": {
+        "bytes": 168529,
+        "sha256": "59c3c2f467a6e1526e4bda78037af6a1c976fb8ad2845481223c4046fe4a9d55"
+      }
+    },
+    "integrity_verified": true
+  }
+}
