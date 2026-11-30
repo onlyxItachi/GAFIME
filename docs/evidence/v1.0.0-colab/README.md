@@ -1,6 +1,6 @@
 # GAFIME v1.0.0 — Heterogeneous Hardware Benchmark & Characterization Evidence
 
-> **Campaign State:** `PARTIALLY_EXECUTED` — **4 physical NVIDIA GPU generations** completed cleanly (**Tesla T4 `sm_75`**, **NVIDIA L4 `sm_89`**, **NVIDIA A100-SXM4-80GB `sm_80`**, and **NVIDIA RTX PRO 6000 Blackwell Server Edition G4 `sm_120`, 96 GB GDDR7**): **`372` schema-validated experiment records merged**, `0` validation errors, `0` secret/path leaks, full **L4, A100 & Blackwell G4 Static SASS + `nsys` + `ncu` Hardware Roofline** captured, **Track E (`decision_path`/GBDT & `time_series`, incl. `2M×64` heavy)** executed on L4 & Blackwell G4, and multi-GB workloads validated up to **`48M × 128` (`25.3 GiB` resident VRAM in `921.9 ms`)** on Blackwell G4! **H100 (`sm_90`)** remains truthfully marked `not_executed` (queued on Google Colab).
+> **Campaign State:** `PARTIALLY_EXECUTED` — **4 physical NVIDIA GPU generations** completed cleanly (**Tesla T4 `sm_75`**, **NVIDIA L4 `sm_89`**, **NVIDIA A100-SXM4-80GB `sm_80`**, and **NVIDIA RTX PRO 6000 Blackwell Server Edition G4 `sm_120`, 96 GB GDDR7**): **`372` schema-validated experiment records merged**, `0` validation errors, `0` secret/path leaks, full **L4, A100 & Blackwell G4 Static SASS + `nsys` + `ncu` Hardware Roofline** captured, **Track E (`decision_path`/GBDT & `time_series`, incl. `2M×64` heavy)** executed on L4 & Blackwell G4, and multi-GB workloads validated up to **`48M × 128` (`25.3 GiB` resident VRAM in `921.9 ms`)** on Blackwell G4! **H100 (`sm_90`)** remains truthfully marked `not_executed` (deferred after 24 guarded Colab allocation attempts fell back to A100/Blackwell G4/L4/T4 and were cleanly auto-unassigned with zero silent fallback).
 
 This directory holds the compact, reproducible, release-note-linkable documentation, integrity manifests, and handoff records for the GAFIME v1.0.0 heterogeneous hardware benchmark and architectural characterization study.
 
@@ -39,10 +39,10 @@ Production engine code, ABI definitions, numerical contracts, `release/v1.0.0`, 
 
 | Document | Purpose |
 | --- | --- |
-| [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) | Complete 3-GPU (`T4`, `L4`, `A100-SXM4-80GB`) verified tables, L4 vs A100 `ncu` Hardware Roofline, `nsys`, Static SASS, and `v1.1` engineering roadmap |
+| [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) | Complete 4-GPU (`T4`, `L4`, `A100-SXM4-80GB`, `Blackwell G4 96 GB`) verified tables, L4/A100/Blackwell `ncu` Hardware Roofline, `nsys`, Static SASS, Track E (`decision_path` & `time_series`), and `v1.1` engineering roadmap |
 | [BENCHMARK_METHODOLOGY.md](BENCHMARK_METHODOLOGY.md) | Experimental tracks, statistical rigor, UMA vs discrete VRAM taxonomy, and instruction-accurate Roofline methodology |
 | [KERNEL_EVOLUTION.md](KERNEL_EVOLUTION.md) | Source-verified `v0.4.7` -> `v1.0.0` kernel architecture map and audit observations |
-| [EVIDENCE_MANIFEST.json](EVIDENCE_MANIFEST.json) | Machine-readable schema-validated manifest binding release pins, Drive SHA-256 sync receipts (`T4`, `L4`, `A100`), maintainer override policy, and deferred slots |
+| [EVIDENCE_MANIFEST.json](EVIDENCE_MANIFEST.json) | Machine-readable schema-validated manifest binding release pins, Drive SHA-256 sync receipts (`T4`, `L4`, `A100`, `Blackwell G4 96 GB`), maintainer override policy, and deferred slots |
 | [CAMPAIGN_RUNBOOK.md](CAMPAIGN_RUNBOOK.md) | Phased operational instructions for staging, Colab MCP operations, resume-on-interrupt, and CU-safe teardown |
 | [HANDOFF.md](HANDOFF.md) | Windows Antigravity -> Linux Codex CLI handoff contract, independent recomputation checks, and remaining formal Stable qualification gates |
 
