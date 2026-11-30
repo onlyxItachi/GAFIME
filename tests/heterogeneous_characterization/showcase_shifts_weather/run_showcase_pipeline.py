@@ -17,11 +17,12 @@ import hashlib
 import json
 import math
 import shutil
+import subprocess
 import time
 import warnings
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np
 import polars as pl
@@ -338,18 +339,160 @@ def _write_jsonl_gz_shard(args: tuple) -> Dict[str, Any]:
     }
 
 
+def _probe_gpu_identity() -> Dict[str, Any]:
+    """Capture live GPU name, driver, VRAM, and compute capability via nvidia-smi."""
+    try:
+        out = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,driver_version,memory.total,compute_cap,power.limit",
+                "--format=csv,noheader,nounits",
+            ],
+            text=True,
+            timeout=10,
+        ).strip()
+        first = out.splitlines()[0]
+        parts = [p.strip() for p in first.split(",")]
+        return {
+            "gpu_name": parts[0] if len(parts) > 0 else "unknown",
+            "driver_version": parts[1] if len(parts) > 1 else "unknown",
+            "vram_total_mib": int(float(parts[2])) if len(parts) > 2 else None,
+            "compute_capability": parts[3] if len(parts) > 3 else "unknown",
+            "power_limit_w": float(parts[4]) if len(parts) > 4 else None,
+        }
+    except Exception as exc:
+        return {"gpu_name": "unknown", "probe_error": str(exc)}
+
+
+def _compare_pass_against_reference_archive(
+    *,
+    seed: int,
+    canon: np.ndarray,
+    mi_scores: np.ndarray,
+    ref_archive_dir: Path,
+) -> Dict[str, Any]:
+    """Compare ALL evaluated candidates for a seed against archived reference (e.g., A100) shards."""
+    shards_dir = ref_archive_dir / "candidate_archive" / "shards"
+    ref_shards = sorted(shards_dir.glob(f"pass_{seed}_shard_*.jsonl.gz"))
+    ref_summary_path = ref_archive_dir / "candidate_archive" / f"pass_{seed}_summary.json"
+    ref_summary = (
+        json.loads(ref_summary_path.read_text(encoding="utf-8"))
+        if ref_summary_path.is_file()
+        else None
+    )
+
+    if not ref_shards:
+        return {
+            "status": "reference_shards_missing",
+            "reference_dir": str(ref_archive_dir),
+            "pass_seed": seed,
+        }
+
+    # Build fast lookup from current GPU canonical combo tuple -> MI score
+    cur_map: Dict[Tuple[int, ...], float] = {}
+    for i in range(len(mi_scores)):
+        row = canon[i]
+        key = tuple(int(x) for x in row if int(x) != U32_MAX)
+        cur_map[key] = float(mi_scores[i])
+
+    ref_count = 0
+    matched = 0
+    missing_in_cur = 0
+    bit_exact = 0
+    within_1e12 = 0
+    within_1e9 = 0
+    within_1e6 = 0
+    max_abs_diff = 0.0
+    max_diff_combo: Tuple[int, ...] | None = None
+    diffs: List[float] = []
+    ref_top_heap: List[Tuple[float, Tuple[int, ...]]] = []
+
+    for sp in ref_shards:
+        with gzip.open(sp, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                rec = json.loads(line)
+                ref_count += 1
+                key = tuple(sorted(int(x) for x in rec["feature_indices"]))
+                ref_mi = float(rec["metrics"]["mutual_info"])
+                if len(key) >= 2:
+                    ref_top_heap.append((ref_mi, key))
+                cur_mi = cur_map.get(key)
+                if cur_mi is None:
+                    missing_in_cur += 1
+                    continue
+                matched += 1
+                d = abs(cur_mi - ref_mi)
+                diffs.append(d)
+                if d == 0.0:
+                    bit_exact += 1
+                if d <= 1e-12:
+                    within_1e12 += 1
+                if d <= 1e-9:
+                    within_1e9 += 1
+                if d <= 1e-6:
+                    within_1e6 += 1
+                if d > max_abs_diff:
+                    max_abs_diff = d
+                    max_diff_combo = key
+
+    diffs_arr = np.asarray(diffs, dtype=np.float64) if diffs else np.zeros(1, dtype=np.float64)
+    # Top-1000 & Top-100 interaction (k >= 2) set overlap and order match
+    ref_top_heap.sort(key=lambda x: (-x[0], x[1]))
+    cur_k2 = sorted(
+        [(sc, k) for k, sc in cur_map.items() if len(k) >= 2],
+        key=lambda x: (-x[0], x[1]),
+    )
+    ref_top1000_keys = [k for _, k in ref_top_heap[:1000]]
+    cur_top1000_keys = [k for _, k in cur_k2[:1000]]
+    ref_top100_keys = ref_top1000_keys[:100]
+    cur_top100_keys = cur_top1000_keys[:100]
+
+    return {
+        "status": "verified",
+        "pass_seed": seed,
+        "reference_dir": str(ref_archive_dir),
+        "reference_candidates": ref_count,
+        "current_candidates": len(cur_map),
+        "exact_candidate_set_match": (
+            ref_count == len(cur_map) and matched == ref_count and missing_in_cur == 0
+        ),
+        "matched_candidates": matched,
+        "missing_in_current": missing_in_cur,
+        "bit_exact_mi_count": bit_exact,
+        "bit_exact_mi_ratio": round(bit_exact / max(1, matched), 8),
+        "within_1e12_count": within_1e12,
+        "within_1e9_count": within_1e9,
+        "within_1e6_count": within_1e6,
+        "max_abs_diff": float(max_abs_diff),
+        "mean_abs_diff": float(np.mean(diffs_arr)),
+        "p99_abs_diff": float(np.percentile(diffs_arr, 99.0)),
+        "max_diff_combo": list(max_diff_combo) if max_diff_combo is not None else None,
+        "top1000_k2_set_overlap": len(set(ref_top1000_keys) & set(cur_top1000_keys)),
+        "top100_k2_set_overlap": len(set(ref_top100_keys) & set(cur_top100_keys)),
+        "top100_k2_exact_rank_matches": sum(
+            1 for a, b in zip(ref_top100_keys, cur_top100_keys) if a == b
+        ),
+        "reference_analyze_s": ref_summary.get("analyze_s") if ref_summary else None,
+        "reference_gevals_per_s": ref_summary.get("gevals_per_s") if ref_summary else None,
+    }
+
+
 def stage_discover(
     work_dir: Path,
     archive_dir: Path | None,
     seeds: Sequence[int],
     max_per_k: int,
     shard_rows: int = 500_000,
+    *,
+    json_only: bool = False,
+    reference_archive_dir: Path | None = None,
 ) -> Dict[str, Any]:
     """Run multi-seed Arity 1..5 CUDA MI discovery under the 512 MiB unranked host cap."""
     prep_dir = work_dir / "preprocessed"
     manifest = json.loads((work_dir / "preprocessing_manifest.json").read_text(encoding="utf-8"))
     feature_names: List[str] = manifest["final_feature_names"]
     n_features = len(feature_names)
+    gpu_info = _probe_gpu_identity()
 
     est_bytes = unranked_host_storage_bytes(n_features, 5, max_per_k, metric_count=1, precision="mixed")
     if est_bytes > 512 * 1024 * 1024:
@@ -361,10 +504,12 @@ def stage_discover(
 
     pq_dir = work_dir / "pass_parquets"
     shard_dir = work_dir / "candidate_archive_shards"
-    pq_dir.mkdir(parents=True, exist_ok=True)
-    shard_dir.mkdir(parents=True, exist_ok=True)
+    if not json_only:
+        pq_dir.mkdir(parents=True, exist_ok=True)
+        shard_dir.mkdir(parents=True, exist_ok=True)
 
     pass_summaries = []
+    parity_reports = []
     for seed in seeds:
         cfg = EngineConfig(
             budget=ComputeBudget(
@@ -383,20 +528,27 @@ def stage_discover(
             device_id=0,
             precision="mixed",
         )
-        compiled = gafime.compile(
-            X_train, y_train, feature_names=feature_names, config=cfg, flags=CompileFlags(export=True)
-        )
+        tel_comp_csv = work_dir / f"gpu_telemetry_compile_pass_{seed}.csv"
+        with GpuTelemetrySampler(interval_s=1.0, csv_path=tel_comp_csv) as tel_comp:
+            t_c0 = time.perf_counter()
+            compiled = gafime.compile(
+                X_train, y_train, feature_names=feature_names, config=cfg, flags=CompileFlags(export=True)
+            )
+            compile_s = time.perf_counter() - t_c0
         try:
             tel_csv = work_dir / f"gpu_telemetry_pass_{seed}.csv"
             with GpuTelemetrySampler(interval_s=1.0, csv_path=tel_csv) as tel:
                 t0 = time.perf_counter()
                 report = compiled.analyze()
                 analyze_s = time.perf_counter() - t0
+            t_exp0 = time.perf_counter()
             arrow_df = pl.Series(compiled).struct.unnest()
+            arrow_export_s = time.perf_counter() - t_exp0
             native = report.interactions.native_handle
             n_cands = len(report.interactions)
             ovf = np.zeros(n_cands, dtype=np.uint64)
             nf = np.zeros(n_cands, dtype=np.bool_)
+            t_diag0 = time.perf_counter()
             if getattr(native, "interaction_diagnostics_available", False):
                 for start in range(0, n_cands, 250_000):
                     batch = native.interaction_diagnostics_batch(start, 250_000)
@@ -404,6 +556,7 @@ def stage_discover(
                         end = start + len(batch)
                         ovf[start:end] = [b[0] for b in batch]
                         nf[start:end] = [b[1] for b in batch]
+            diag_export_s = time.perf_counter() - t_diag0
         finally:
             compiled.close()
 
@@ -415,66 +568,165 @@ def stage_discover(
         arities = np.sum(combos_2d != U32_MAX, axis=1).astype(np.uint8)
         canon = np.sort(combos_2d, axis=1)
 
-        pl.DataFrame(
-            {
-                "pass_seed": np.full(n_cands, seed, dtype=np.int32),
-                "candidate_id": cand_ids,
-                "pass_rank": ranks,
-                "arity": arities,
-                "f0": canon[:, 0],
-                "f1": canon[:, 1],
-                "f2": canon[:, 2],
-                "f3": canon[:, 3],
-                "f4": canon[:, 4],
-                "mutual_info": mi_scores,
-                "overflow_row_count": ovf,
-                "source_nonfinite": nf,
-            }
-        ).write_parquet(pq_dir / f"pass_{seed}_compact.parquet", compression="zstd", compression_level=3)
-
-        tasks = []
-        for idx_sh, start in enumerate(range(0, n_cands, shard_rows)):
-            end = min(n_cands, start + shard_rows)
-            sp = shard_dir / f"pass_{seed}_shard_{idx_sh:03d}.jsonl.gz"
-            tasks.append(
-                (
-                    str(sp),
-                    cand_ids[start:end].copy(),
-                    ranks[start:end].copy(),
-                    combos_2d[start:end].copy(),
-                    mi_scores[start:end].copy(),
-                    ovf[start:end].copy(),
-                    nf[start:end].copy(),
-                    feature_names,
-                    seed,
-                    n_rows,
-                    "mixed",
-                    "cuda",
-                    96,
-                )
+        arity_counts = {str(k): int(np.sum(arities == k)) for k in range(1, 6)}
+        n_nonfinite = int(np.sum(~np.isfinite(mi_scores)))
+        n_ovf = int(np.sum(ovf > 0))
+        n_src_nf = int(np.sum(nf))
+        order_desc = np.argsort(-np.where(np.isfinite(mi_scores), mi_scores, -1.0))
+        top1000_k2: List[Dict[str, Any]] = []
+        for idx_row in order_desc:
+            if int(arities[idx_row]) < 2:
+                continue
+            cidx = [int(x) for x in canon[idx_row] if int(x) != U32_MAX]
+            top1000_k2.append(
+                {
+                    "arity": len(cidx),
+                    "combo": cidx,
+                    "features": [feature_names[j] for j in cidx],
+                    "mutual_info": float(mi_scores[idx_row]),
+                    "pass_rank": int(ranks[idx_row]),
+                }
             )
-        with ProcessPoolExecutor(max_workers=min(6, len(tasks))) as pool:
-            shards = list(pool.map(_write_jsonl_gz_shard, tasks))
+            if len(top1000_k2) >= 1000:
+                break
+
+        # Deterministic SHA-256 of canonical combo set & quantized MI vector for cross-GPU verification
+        combo_hash = hashlib.sha256(np.ascontiguousarray(canon).tobytes()).hexdigest()
+        score_hash = hashlib.sha256(np.ascontiguousarray(mi_scores, dtype=np.float64).tobytes()).hexdigest()
+
+        shards: List[Dict[str, Any]] = []
+        if not json_only:
+            pl.DataFrame(
+                {
+                    "pass_seed": np.full(n_cands, seed, dtype=np.int32),
+                    "candidate_id": cand_ids,
+                    "pass_rank": ranks,
+                    "arity": arities,
+                    "f0": canon[:, 0],
+                    "f1": canon[:, 1],
+                    "f2": canon[:, 2],
+                    "f3": canon[:, 3],
+                    "f4": canon[:, 4],
+                    "mutual_info": mi_scores,
+                    "overflow_row_count": ovf,
+                    "source_nonfinite": nf,
+                }
+            ).write_parquet(pq_dir / f"pass_{seed}_compact.parquet", compression="zstd", compression_level=3)
+
+            tasks = []
+            for idx_sh, start in enumerate(range(0, n_cands, shard_rows)):
+                end = min(n_cands, start + shard_rows)
+                sp = shard_dir / f"pass_{seed}_shard_{idx_sh:03d}.jsonl.gz"
+                tasks.append(
+                    (
+                        str(sp),
+                        cand_ids[start:end].copy(),
+                        ranks[start:end].copy(),
+                        combos_2d[start:end].copy(),
+                        mi_scores[start:end].copy(),
+                        ovf[start:end].copy(),
+                        nf[start:end].copy(),
+                        feature_names,
+                        seed,
+                        n_rows,
+                        "mixed",
+                        "cuda",
+                        96,
+                    )
+                )
+            with ProcessPoolExecutor(max_workers=min(6, len(tasks))) as pool:
+                shards = list(pool.map(_write_jsonl_gz_shard, tasks))
+
+        parity = None
+        if reference_archive_dir is not None:
+            parity = _compare_pass_against_reference_archive(
+                seed=seed,
+                canon=canon,
+                mi_scores=mi_scores,
+                ref_archive_dir=reference_archive_dir,
+            )
+            if parity.get("reference_gevals_per_s"):
+                cur_ge = (n_rows * n_cands) / max(1e-9, analyze_s) / 1e9
+                parity["speedup_vs_reference"] = round(cur_ge / float(parity["reference_gevals_per_s"]), 4)
+            parity_reports.append(parity)
+
+        gevals_per_s = (n_rows * n_cands) / max(1e-9, analyze_s) / 1e9
+        pass_rec = {
+            "gpu_identity": gpu_info,
+            "gafime_version": getattr(gafime, "__version__", None),
+            "json_only_mode": bool(json_only),
+            "pass_seed": seed,
+            "n_rows": n_rows,
+            "n_features": n_features,
+            "max_comb_size": 5,
+            "max_combinations_per_k": max_per_k,
+            "metric_names": ["mutual_info"],
+            "precision": "mixed",
+            "backend": "cuda",
+            "mi_bins": 96,
+            "n_candidates_evaluated": int(n_cands),
+            "n_candidates_nonfinite_score": n_nonfinite,
+            "n_candidates_overflow": n_ovf,
+            "n_candidates_source_nonfinite": n_src_nf,
+            "arity_counts": arity_counts,
+            "candidate_rows": int(n_rows * n_cands),
+            "compile_s": round(compile_s, 4),
+            "analyze_s": round(analyze_s, 4),
+            "arrow_export_s": round(arrow_export_s, 4),
+            "diag_export_s": round(diag_export_s, 4),
+            "gevals_per_s": round(gevals_per_s, 4),
+            "cands_per_s": round(n_cands / max(1e-9, analyze_s), 2),
+            "canonical_combo_array_sha256": combo_hash,
+            "mi_score_array_sha256": score_hash,
+            "telemetry_compile": tel_comp.summary(),
+            "telemetry_analyze": tel.summary(),
+            "top25_interactions": top1000_k2[:25],
+            "cross_gpu_parity": parity,
+            "shards": shards,
+        }
+        pass_summaries.append(pass_rec)
+
+        summary_path = work_dir / f"pass_{seed}_summary.json"
+        summary_path.write_text(json.dumps(pass_rec, indent=2) + "\n", encoding="utf-8")
+        top1k_path = work_dir / f"pass_{seed}_top1000.json"
+        top1k_path.write_text(json.dumps(top1000_k2, indent=2) + "\n", encoding="utf-8")
 
         if archive_dir is not None:
-            (archive_dir / "candidate_archive" / "shards").mkdir(parents=True, exist_ok=True)
+            (archive_dir / "candidate_archive").mkdir(parents=True, exist_ok=True)
             (archive_dir / "telemetry").mkdir(parents=True, exist_ok=True)
-            for sr in shards:
-                shutil.copy2(shard_dir / sr["filename"], archive_dir / "candidate_archive" / "shards" / sr["filename"])
+            shutil.copy2(summary_path, archive_dir / "candidate_archive" / summary_path.name)
+            shutil.copy2(top1k_path, archive_dir / "candidate_archive" / top1k_path.name)
+            if not json_only and shards:
+                (archive_dir / "candidate_archive" / "shards").mkdir(parents=True, exist_ok=True)
+                for sr in shards:
+                    shutil.copy2(shard_dir / sr["filename"], archive_dir / "candidate_archive" / "shards" / sr["filename"])
             if tel_csv.exists():
                 shutil.copy2(tel_csv, archive_dir / "telemetry" / tel_csv.name)
+            if tel_comp_csv.exists():
+                shutil.copy2(tel_comp_csv, archive_dir / "telemetry" / tel_comp_csv.name)
 
-        pass_summaries.append(
-            {
-                "pass_seed": seed,
-                "analyze_s": round(analyze_s, 4),
-                "n_candidates": int(n_cands),
-                "gevals_per_s": round((n_rows * n_cands) / max(1e-9, analyze_s) / 1e9, 4),
-                "telemetry": tel.summary(),
-                "shards": shards,
-            }
-        )
-    return {"passes": pass_summaries}
+    combined = {
+        "gpu_identity": gpu_info,
+        "gafime_version": getattr(gafime, "__version__", None),
+        "json_only_mode": bool(json_only),
+        "seeds": list(seeds),
+        "total_candidate_rows": sum(p["candidate_rows"] for p in pass_summaries),
+        "total_analyze_s": round(sum(p["analyze_s"] for p in pass_summaries), 4),
+        "aggregate_gevals_per_s": round(
+            sum(p["candidate_rows"] for p in pass_summaries)
+            / max(1e-9, sum(p["analyze_s"] for p in pass_summaries))
+            / 1e9,
+            4,
+        ),
+        "passes": pass_summaries,
+        "cross_gpu_parity_reports": parity_reports,
+    }
+    comb_path = work_dir / "cross_gpu_showcase_summary.json"
+    comb_path.write_text(json.dumps(combined, indent=2) + "\n", encoding="utf-8")
+    if archive_dir is not None:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(comb_path, archive_dir / comb_path.name)
+    return combined
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -485,6 +737,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--archive-dir", type=Path, default=None)
     parser.add_argument("--seeds", type=int, nargs="+", default=[201, 202, 203, 204, 205])
     parser.add_argument("--max-per-k", type=int, default=1_100_000)
+    parser.add_argument(
+        "--json-only",
+        action="store_true",
+        help="Skip multi-GB Parquet/JSONL.gz shards; archive compact JSON summaries, top-1000, telemetry & parity.",
+    )
+    parser.add_argument(
+        "--reference-archive-dir",
+        type=Path,
+        default=None,
+        help="Optional reference showcase archive (e.g., A100 Drive archive) for exact cross-GPU determinism parity.",
+    )
     args = parser.parse_args(argv)
 
     args.work_dir.mkdir(parents=True, exist_ok=True)
@@ -493,7 +756,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--csv-path is required for --stage preprocess")
         out = stage_preprocess(args.csv_path, args.work_dir, args.archive_dir)
     else:
-        out = stage_discover(args.work_dir, args.archive_dir, args.seeds, args.max_per_k)
+        out = stage_discover(
+            args.work_dir,
+            args.archive_dir,
+            args.seeds,
+            args.max_per_k,
+            json_only=bool(args.json_only),
+            reference_archive_dir=args.reference_archive_dir,
+        )
     print(json.dumps({"stage": args.stage, "ok": True, "summary_keys": sorted(out.keys())}))
     return 0
 
