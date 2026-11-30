@@ -77,6 +77,10 @@
     "real_world_discovery_and_baselines": {
       "required_for_stable_release": false,
       "description": "Real tabular datasets (sklearn covtype/california_housing + OpenML higgs/house_16H/elevators): fresh-process sklearn PolynomialFeatures+r_regression CPU speed/RSS baseline, GafimeSelector boundary cost, and leakage-safe 5-fold CV discovery validation."
+    },
+    "generated_families": {
+      "required_for_stable_release": false,
+      "description": "Native GAFIME v1.0.0 generated feature families across all GPUs/CPUs: decision_path (GBDT-style Rust conjunction discovery + native GPU scoring + HistGradientBoostingRegressor baseline & holdout lift) and time_series (Lag/Delta/Velocity/Acceleration/Rolling expansion + native GPU scoring + manual NumPy CPU baseline), with 2M-row heavy tiers gated for A100/H100/G4."
     }
   },
   "hardware_profiles": {

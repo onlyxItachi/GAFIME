@@ -48,7 +48,17 @@ def test_offline_dry_run_covers_all_target_hardware_tiers() -> None:
     for prof_key, p in plans.items():
         assert "v047_legacy_comparison" in p["tracks_covered"], f"v0.4.7 missing on {prof_key}"
         assert "real_world_discovery_and_baselines" in p["tracks_covered"], f"real-world missing on {prof_key}"
+        assert "generated_families" in p["tracks_covered"], f"generated_families missing on {prof_key}"
         assert p["real_world_steps_count"] >= 20
+        assert p["generated_families_steps_count"] >= 11
+
+    # Heavyweight 2M decision_path & time_series workloads run ONLY on A100 / H100 / Blackwell G4!
+    for light_prof in ("nvidia_t4", "nvidia_l4", "colab_cpu_core"):
+        assert plans[light_prof]["generated_families_heavy_steps"] == [], f"heavy step leaked to {light_prof}"
+    for heavy_prof in ("nvidia_a100_80gb", "nvidia_h100_sxm", "nvidia_rtx_pro_6000_blackwell_g4"):
+        heavy_ids = set(plans[heavy_prof]["generated_families_heavy_steps"])
+        assert "gen_decision_path__dp_heavy_2m_x64__cuda__mixed" in heavy_ids
+        assert "gen_time_series__ts_heavy_2m_x64__cuda__mixed" in heavy_ids
 
 
 def test_real_world_baseline_and_cv_plan_separation(tmp_path: Path) -> None:
@@ -370,3 +380,63 @@ def test_allowed_cpu_thread_counts_never_oversubscribes() -> None:
     assert workloads.allowed_cpu_thread_counts(2) == [1, 2]
     assert workloads.allowed_cpu_thread_counts(6) == [1, 2, 4, 6]
     assert workloads.allowed_cpu_thread_counts(12) == [1, 2, 4, 8, 12]
+
+
+def test_decision_path_label_parser_and_numpy_materializer() -> None:
+    from tests.heterogeneous_characterization import experiments
+
+    names = ["Elevation", "f1_slope", "soil_type_10"]
+    terms = experiments._parse_decision_path_label(
+        "path[Elevation>2500.5000 & f1_slope<=-0.2500 & soil_type_10>0.5]", names
+    )
+    assert terms == [(0, ">", 2500.5), (1, "<=", -0.25), (2, ">", 0.5)]
+
+    try:
+        import numpy as np
+    except ImportError:
+        return
+
+    X = np.array(
+        [
+            [2600.0, -0.5, 1.0],
+            [2600.0, 0.1, 1.0],
+            [2400.0, -0.5, 1.0],
+            [2600.0, float("nan"), 1.0],
+        ],
+        dtype=np.float32,
+    )
+    out = experiments._materialize_decision_path_numpy(X, terms)
+    assert out[0] == 1.0
+    assert out[1] == 0.0
+    assert out[2] == 0.0
+    assert np.isnan(out[3])
+
+
+def test_generated_family_synthetic_generators_and_numpy_ts_baseline() -> None:
+    from tests.heterogeneous_characterization import experiments
+
+    try:
+        import numpy as np
+    except ImportError:
+        return
+
+    X_dp, y_dp, names_dp, sha_dp = experiments._generate_synthetic_dataset(
+        2048, 12, precision="mixed", seed=7, kind="synthetic_regime_conjunctions"
+    )
+    assert X_dp.shape == (2048, 12) and y_dp.shape == (2048,) and len(names_dp) == 12 and len(sha_dp) == 64
+
+    X_ts, y_ts, names_ts, sha_ts = experiments._generate_synthetic_dataset(
+        2048, 12, precision="mixed", seed=7, kind="synthetic_multivariate_timeseries"
+    )
+    assert X_ts.shape == (2048, 12) and y_ts.shape == (2048,) and len(names_ts) == 12 and len(sha_ts) == 64
+    res = experiments._manual_numpy_time_series_baseline(
+        X_ts,
+        y_ts,
+        lags=(1, 2, 4, 8),
+        windows=(4, 8, 16),
+        top_k_features=6,
+        max_candidates=128,
+    )
+    assert res["generated_features"] > 20
+    assert res["best_abs_pearson"] > 0.35
+    assert np.isfinite(res["elapsed_ms"]) and res["elapsed_ms"] >= 0.0

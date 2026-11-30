@@ -245,6 +245,7 @@ def build_execution_plan(
         "memory_architecture",
         "kernel_characterization",
         "real_world_discovery_and_baselines",
+        "generated_families",
     }
 
     steps: List[PlannedStep] = []
@@ -712,6 +713,75 @@ def build_execution_plan(
                     notes="Bounded downstream predictive validation; strictly separate from kernel throughput claims.",
                 )
             )
+
+    # Track 3c: Native Generated Families (Track E — decision_path / GBDT & time_series)
+    if "generated_families" in selected_tracks:
+        gf_all = build_v1_characterization_workloads()
+        gf_eligible, gf_skipped = select_workloads_for_allocation(
+            gf_all,
+            has_gpu=has_gpu,
+            vram_gb=vram_gb,
+            host_ram_gb=host_ram_gb,
+            tracks=["generated_families"],
+        )
+        skipped_items.extend(gf_skipped)
+        records_dir = layout.out_dir / "records"
+        ds_cache_dir = layout.fixtures_dir / "real_datasets"
+        primary_backend = "cuda" if has_gpu else "core"
+        cu_flags = ["--cu-per-hour", str(cu_per_hour)] if cu_per_hour else []
+
+        for wl in gf_eligible:
+            mode = "time_series" if wl.category == "time_series_benchmark" else "decision_path"
+            is_heavy = wl.rows >= 1_000_000
+            warmups = 2 if is_heavy else 3
+            reps = 5 if is_heavy else 9
+            for prec in wl.precisions:
+                exp_id = f"gen_{mode}__{wl.workload_id}__{primary_backend}__{prec}"
+                out_path = str(records_dir / f"{exp_id}.json")
+                cmd = [
+                    str(layout.v1_python),
+                    "-m",
+                    "tests.heterogeneous_characterization.experiments",
+                    "--mode",
+                    mode,
+                    "--workload-id",
+                    wl.workload_id,
+                    "--backend",
+                    primary_backend,
+                    "--precision",
+                    prec,
+                    "--warmups",
+                    str(warmups),
+                    "--repetitions",
+                    str(reps),
+                    "--dataset-cache-dir",
+                    str(ds_cache_dir),
+                    "--experiment-id",
+                    exp_id,
+                    "--allocation-id",
+                    allocation_id,
+                    "--platform-class",
+                    platform_class,
+                    *cu_flags,
+                    "--output",
+                    out_path,
+                ]
+                if has_gpu:
+                    cmd.append("--sample-gpu-telemetry")
+                steps.append(
+                    PlannedStep(
+                        experiment_id=exp_id,
+                        track="generated_families",
+                        execution_class="unprofiled_timing",
+                        description=f"Native {mode} ({primary_backend}, {prec}) on {wl.workload_id}.",
+                        cmd=cmd,
+                        expected_output_path=out_path,
+                        requires_gpu=wl.requires_gpu or has_gpu,
+                        extra_env={"PYTHONPATH": framework_root},
+                        shuffle_group=f"generated_{mode}",
+                        timeout_s=1800.0 if is_heavy else 900.0,
+                    )
+                )
 
     # Track 4: Strictly Isolated Kernel Profiling (nsys + ncu; never mixed with unprofiled timing!)
     if "kernel_characterization" in selected_tracks and has_gpu:
@@ -1278,6 +1348,14 @@ def run_offline_dry_run(
             "real_world_steps_count": sum(
                 1 for s in plan["steps"] if s["track"] == "real_world_discovery_and_baselines"
             ),
+            "generated_families_steps_count": sum(
+                1 for s in plan["steps"] if s["track"] == "generated_families"
+            ),
+            "generated_families_heavy_steps": [
+                s["experiment_id"]
+                for s in plan["steps"]
+                if s["track"] == "generated_families" and "_heavy_" in s["experiment_id"]
+            ],
         }
 
     return {

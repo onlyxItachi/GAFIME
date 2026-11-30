@@ -185,12 +185,12 @@
   "artifacts": {
     "campaign_config": {
       "path": "tests/heterogeneous_characterization/configs/v1_0_0_campaign.json",
-      "sha256": "a6c668f9879b186d1b1bdf4e2640699012c4943f218339212a59cb43611d1339",
+      "sha256": "ca31e5853a4821682c185ee218efe2aefdfeef5b27ed00a9110028e7c0381e88",
       "size_bytes": 8654
     },
     "qualification_notebook": {
       "path": "tests/heterogeneous_characterization/notebooks/gafime_v1_0_0_colab_qualification.ipynb",
-      "sha256": "73d326699c1761f0867073c075450dbe3ac88771175079b1263579c13c8b1fc0",
+      "sha256": "74e6427fabf08e79813fc94a8ffdf52fe78a044d7d255ef005bca00033e75d74",
       "size_bytes": 29313
     },
     "kernel_profiling_notebook": {

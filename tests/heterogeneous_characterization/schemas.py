@@ -47,6 +47,7 @@ VALID_CAMPAIGN_TRACKS = frozenset(
         "memory_architecture",
         "kernel_characterization",
         "real_world_discovery_and_baselines",
+        "generated_families",
         "dl_method_deferred",
     }
 )

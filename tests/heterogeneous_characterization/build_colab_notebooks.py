@@ -1,7 +1,7 @@
 """Deterministic builder and validator for GAFIME v1.0.0 Colab qualification notebooks.
 
 Generates two strictly separated Google Colab notebooks:
-1. ``notebooks/gafime_v1_0_0_colab_qualification.ipynb`` (7 cells)
+1. ``notebooks/gafime_v1_0_0_colab_qualification.ipynb`` (8 cells)
    - Cell 0: Safety banner & verified frozen v1.0.0 release coordinates.
    - Cell 1: Dynamic hardware & memory-architecture probe, strict no-silent-fallback
      GPU guard, Python 3.14 (or configurable 3.10..3.14 via native/uv) venv staging,
@@ -17,7 +17,12 @@ Generates two strictly separated Google Colab notebooks:
    - Cell 5 (Track D): Real-world tabular datasets (``sklearn`` + OpenML), fresh-process
      manual ``scikit-learn`` CPU speed/RSS baselines, ``GafimeSelector`` boundary
      characterization, and leakage-safe 5-fold CV discovery validation.
-   - Cell 6: Evidence audit, SHA-256 readback sync to Google Drive, and CU-conserving
+   - Cell 6 (Track E): Native generated feature families across all GPUs/CPUs —
+     ``decision_path`` (GBDT-style Rust conjunction discovery + GPU scoring +
+     ``HistGradientBoostingRegressor`` baseline & holdout lift) and ``time_series``
+     (Lag/Delta/Velocity/Acceleration/Rolling expansion + GPU scoring + manual
+     NumPy CPU baseline), with 2M-row heavy tiers gated for A100/H100/G4.
+   - Cell 7: Evidence audit, SHA-256 readback sync to Google Drive, and CU-conserving
      ``google.colab.runtime.unassign()``.
 
 2. ``notebooks/gafime_v1_0_0_colab_kernel_profiling.ipynb`` (6 cells)
@@ -674,6 +679,46 @@ print(json.dumps(TRACK_D_RESULT, indent=2), flush=True)
 """
 
 
+def _qual_cell6_generated_families() -> str:
+    return r"""# @title 6. Track E — Native Generated Families: Decision-Path (GBDT Comparison) & Time-Series GPU Benchmarks
+SHUFFLE_SEED = 20261129  # @param {type:"integer"}
+ONLY_EXPERIMENT_IDS = ""  # @param {type:"string"}
+FORCE_RERUN_IDS = ""  # @param {type:"string"}
+
+if "INVENTORY" not in globals() or "LAYOUT" not in globals():
+    raise RuntimeError("Run Cell 1 (Setup & Staging) first.")
+
+from tests.heterogeneous_characterization.orchestrator import (
+    build_execution_plan,
+    execute_plan_resumable,
+    load_campaign_config,
+)
+
+cfg = load_campaign_config(framework_repo / "tests/heterogeneous_characterization/configs/v1_0_0_campaign.json")
+cu_rate = float(ESTIMATED_CU_PER_HOUR) if float(ESTIMATED_CU_PER_HOUR) > 0 else None
+plan_e = build_execution_plan(
+    inventory=INVENTORY,
+    layout=LAYOUT,
+    config=cfg,
+    tracks=["generated_families"],
+    cuda_so_path=CUDA_PAYLOAD_SO,
+    shuffle_seed=int(SHUFFLE_SEED),
+    repo_root=framework_repo,
+    cu_per_hour=cu_rate,
+)
+only = [x.strip() for x in ONLY_EXPERIMENT_IDS.split(",") if x.strip()] or None
+force = [x.strip() for x in FORCE_RERUN_IDS.split(",") if x.strip()] or None
+TRACK_E_RESULT = execute_plan_resumable(
+    plan_e,
+    layout=LAYOUT,
+    drive_allocation_dir=DRIVE_ALLOC_DIR,
+    only_ids=only,
+    force_rerun_ids=force,
+)
+print(json.dumps(TRACK_E_RESULT, indent=2), flush=True)
+"""
+
+
 def _cell_final_sync_and_unassign(title: str) -> str:
     return f"""# @title {title}
 UNASSIGN_COLAB_RUNTIME = True  # @param {{type:"boolean"}}
@@ -915,11 +960,12 @@ def build_qualification_notebook_dict(
         _code_cell(_qual_cell3_v047_ab(), "gafime-v100-qual-03"),
         _code_cell(_qual_cell4_scaling_memory_oracle(), "gafime-v100-qual-04"),
         _code_cell(_qual_cell5_real_world_and_sklearn(), "gafime-v100-qual-05"),
+        _code_cell(_qual_cell6_generated_families(), "gafime-v100-qual-06"),
         _code_cell(
             _cell_final_sync_and_unassign(
-                "6. Final Evidence Audit, SHA-256 Verified Drive Sync & CU-Safe Runtime Unassign"
+                "7. Final Evidence Audit, SHA-256 Verified Drive Sync & CU-Safe Runtime Unassign"
             ),
-            "gafime-v100-qual-06",
+            "gafime-v100-qual-07",
         ),
     ]
     base = {
@@ -1052,7 +1098,7 @@ def render_notebook_bytes(nb: Dict[str, Any]) -> bytes:
 
 def build_all_notebooks(*, check_only: bool = False) -> List[Tuple[Path, str]]:
     targets = [
-        (QUAL_NOTEBOOK_PATH, build_qualification_notebook_dict(), 7),
+        (QUAL_NOTEBOOK_PATH, build_qualification_notebook_dict(), 8),
         (PROF_NOTEBOOK_PATH, build_profiling_notebook_dict(), 6),
     ]
     results: List[Tuple[Path, str]] = []
@@ -1085,7 +1131,7 @@ def emit_preset_notebooks(
             build_qualification_notebook_dict(
                 preset=preset, python_version=python_version, enforce_gpu_pattern=True
             ),
-            7,
+            8,
         ),
         (
             out / f"gafime_v1_0_0_colab_kernel_profiling__{preset}.ipynb",

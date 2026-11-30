@@ -24,6 +24,12 @@ Supported experiment modes (``python3 -m tests.heterogeneous_characterization.ex
 - ``real_world_discovery_cv``: Leakage-safe 5-fold cross-validation on real
   ``scikit-learn`` and OpenML tabular datasets comparing raw baseline vs
   fold-local manual ``sklearn`` vs fold-local GAFIME interaction discovery.
+- ``decision_path``: Native GAFIME v1.0.0 ``decision_path`` (GBDT-style
+  conjunction discovery + GPU scoring) with leakage-safe holdout comparison
+  against ``HistGradientBoostingRegressor`` and ``Ridge``.
+- ``time_series``: Native GAFIME v1.0.0 ``time_series`` temporal expansion
+  (Lag/Delta/Velocity/Acceleration/Rolling) + GPU scoring vs vectorized NumPy
+  CPU baseline.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import resource
 import shutil
 import subprocess
@@ -130,6 +137,54 @@ def _generate_synthetic_dataset(
         y64 = 0.7 * delta0 + 0.5 * delta1 + 0.4 * (delta0 * delta1 * 1.0e3) + rng.standard_normal(rows) * 1.0e-4
         X = np.ascontiguousarray(X64, dtype=dtype)
         y = np.ascontiguousarray(y64, dtype=dtype)
+    elif kind == "synthetic_regime_conjunctions":
+        X = np.ascontiguousarray(rng.standard_normal((rows, features), dtype=dtype), dtype=dtype)
+        y_acc = np.zeros(rows, dtype=np.float64)
+        if features >= 7:
+            x0 = X[:, 0].astype(np.float64)
+            x1 = X[:, 1].astype(np.float64)
+            x2 = X[:, 2].astype(np.float64)
+            x3 = X[:, 3].astype(np.float64)
+            x4 = X[:, 4].astype(np.float64)
+            x5 = X[:, 5].astype(np.float64)
+            x6 = X[:, 6].astype(np.float64)
+            r1 = ((x0 > 0.30) & (x1 <= -0.20)).astype(np.float64)
+            r2 = ((x2 > 0.40) & (x3 > 0.30) & (x4 <= 0.10)).astype(np.float64)
+            r3 = ((x5 <= -0.40) & (x6 > 0.25)).astype(np.float64)
+            y_acc += 3.5 * r1 - 4.0 * r2 + 2.5 * r3 + 0.25 * x0
+        y_acc += rng.standard_normal(rows) * 0.35
+        y = np.ascontiguousarray(y_acc, dtype=dtype)
+    elif kind == "synthetic_multivariate_timeseries":
+        eps = rng.standard_normal((rows, features), dtype=np.float64)
+        X64 = np.empty((rows, features), dtype=np.float64)
+        # Stationary AR(1) processes with periodic modulation on leading channels
+        t_grid = np.arange(rows, dtype=np.float64)
+        X64[0] = eps[0]
+        # Vectorized exponential smoothing / AR(1) via bounded impulse convolution for speed on 2M rows
+        k_len = 16
+        weights = np.power(0.75, np.arange(k_len, dtype=np.float64))
+        for col in range(min(features, 8)):
+            conv = np.convolve(eps[:, col], weights, mode="full")[:rows]
+            if col < 4:
+                conv += 0.6 * np.sin(2.0 * math.pi * t_grid / (32.0 * (col + 1)))
+            X64[:, col] = conv
+        if features > 8:
+            X64[:, 8:] = eps[:, 8:]
+        y_acc = np.zeros(rows, dtype=np.float64)
+        if features >= 4:
+            # Planted lag-4, delta/velocity-8, and rolling-16 mean/energy signals
+            lag4 = np.zeros(rows, dtype=np.float64)
+            lag4[4:] = X64[:-4, 0]
+            delta8 = np.zeros(rows, dtype=np.float64)
+            delta8[8:] = X64[8:, 1] - X64[:-8, 1]
+            csum = np.cumsum(np.insert(X64[:, 2], 0, 0.0))
+            roll16 = np.zeros(rows, dtype=np.float64)
+            if rows >= 16:
+                roll16[15:] = (csum[16:] - csum[:-16]) / 16.0
+            y_acc += 1.2 * lag4 + 0.9 * delta8 + 1.1 * roll16 + 0.4 * (lag4 * X64[:, 3])
+        y_acc += rng.standard_normal(rows) * 0.30
+        X = np.ascontiguousarray(X64, dtype=dtype)
+        y = np.ascontiguousarray(y_acc, dtype=dtype)
     else:
         X = np.ascontiguousarray(rng.standard_normal((rows, features), dtype=dtype), dtype=dtype)
         y_acc = np.zeros(rows, dtype=np.float64)
@@ -1653,6 +1708,656 @@ def run_real_world_discovery_cv_worker(args: argparse.Namespace) -> Dict[str, An
     }
 
 
+def _manual_numpy_time_series_baseline(
+    X,
+    y,
+    *,
+    lags: Sequence[int],
+    windows: Sequence[int],
+    top_k_features: int,
+    max_candidates: int,
+) -> Dict[str, Any]:
+    """Fair vectorized NumPy CPU baseline expanding Lag/Delta/Velocity/Acceleration/Rolling + Pearson."""
+    import numpy as np
+
+    t0 = time.perf_counter_ns()
+    X64 = np.asarray(X, dtype=np.float64)
+    y64 = np.asarray(y, dtype=np.float64)
+    rows, cols = X64.shape
+    dy = y64 - float(np.mean(y64))
+    syy = float(np.dot(dy, dy))
+    # Screen base features by unary |Pearson| matching GAFIME's top_k_features_for_time_series
+    unary_scores = []
+    for c in range(cols):
+        dx = X64[:, c] - float(np.mean(X64[:, c]))
+        denom = math.sqrt(max(0.0, float(np.dot(dx, dx)) * syy))
+        r = abs(float(np.dot(dx, dy)) / denom) if denom > 0 else 0.0
+        unary_scores.append((r, c))
+    unary_scores.sort(reverse=True)
+    selected = [c for _, c in unary_scores[: min(cols, int(top_k_features))]]
+
+    def _score_col(arr) -> float:
+        m = np.isfinite(arr)
+        if not np.any(m):
+            return 0.0
+        xv = arr[m]
+        yv = y64[m]
+        dx = xv - float(np.mean(xv))
+        dyv = yv - float(np.mean(yv))
+        denom = math.sqrt(max(0.0, float(np.dot(dx, dx)) * float(np.dot(dyv, dyv))))
+        return float(np.dot(dx, dyv)) / denom if denom > 0 else 0.0
+
+    generated = 0
+    best_abs_r = 0.0
+    for c in selected:
+        col = X64[:, c]
+        for lag in lags:
+            k = int(lag)
+            if k <= 0 or k >= rows:
+                continue
+            for kind in ("lag", "delta", "vel", "acc"):
+                if generated >= max_candidates:
+                    break
+                if kind == "acc" and 2 * k >= rows:
+                    continue
+                buf = np.full(rows, np.nan, dtype=np.float64)
+                if kind == "lag":
+                    buf[k:] = col[:-k]
+                elif kind == "delta":
+                    buf[k:] = col[k:] - col[:-k]
+                elif kind == "vel":
+                    buf[k:] = (col[k:] - col[:-k]) / float(k)
+                else:
+                    buf[2 * k :] = (col[2 * k :] - 2.0 * col[k:-k] + col[: -2 * k]) / float(k * k)
+                best_abs_r = max(best_abs_r, abs(_score_col(buf)))
+                generated += 1
+        csum = np.cumsum(np.insert(col, 0, 0.0))
+        csum2 = np.cumsum(np.insert(col * col, 0, 0.0))
+        for w in windows:
+            wi = int(w)
+            if wi <= 1 or wi > rows:
+                continue
+            for kind in ("mean", "std", "sum"):
+                if generated >= max_candidates:
+                    break
+                buf = np.full(rows, np.nan, dtype=np.float64)
+                wsum = csum[wi:] - csum[:-wi]
+                if kind == "sum":
+                    buf[wi - 1 :] = wsum
+                elif kind == "mean":
+                    buf[wi - 1 :] = wsum / float(wi)
+                else:
+                    wmean = wsum / float(wi)
+                    wsum2 = csum2[wi:] - csum2[:-wi]
+                    buf[wi - 1 :] = np.sqrt(np.maximum(0.0, wsum2 / float(wi) - wmean * wmean))
+                best_abs_r = max(best_abs_r, abs(_score_col(buf)))
+                generated += 1
+        if generated >= max_candidates:
+            break
+
+    elapsed_ns = time.perf_counter_ns() - t0
+    return {
+        "baseline_tool": "manual_numpy_cpu_timeseries_expand_and_pearson",
+        "generated_features": generated,
+        "best_abs_pearson": round(best_abs_r, 6),
+        "elapsed_ns": int(elapsed_ns),
+        "elapsed_ms": round(elapsed_ns / 1e6, 3),
+        "memory_snapshot": _memory_snapshot(),
+    }
+
+
+_DP_TERM_RE = re.compile(
+    r"^(?P<name>.+?)(?P<op><=|>)(?P<threshold>-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$"
+)
+
+
+def _parse_decision_path_label(
+    label: str, feature_names: Sequence[str]
+) -> List[Tuple[int, str, float]]:
+    """Parse native v1.0.0 ``path[f0>0.3000 & f1<=-0.2000]`` into (col_idx, op, threshold)."""
+    if not label.startswith("path[") or not label.endswith("]"):
+        raise ValueError(f"Not a decision_path label: {label!r}")
+    name_to_idx = {str(name): idx for idx, name in enumerate(feature_names)}
+    body = label[len("path[") : -1]
+    terms: List[Tuple[int, str, float]] = []
+    for raw_term in body.split(" & "):
+        m = _DP_TERM_RE.match(raw_term.strip())
+        if m is None:
+            raise ValueError(f"Cannot parse decision_path predicate {raw_term!r} from {label!r}")
+        fname = m.group("name")
+        if fname not in name_to_idx:
+            raise ValueError(f"Feature {fname!r} from {label!r} not in feature_names")
+        terms.append((name_to_idx[fname], m.group("op"), float(m.group("threshold"))))
+    if not terms:
+        raise ValueError(f"Empty decision_path label: {label!r}")
+    return terms
+
+
+def _materialize_decision_path_numpy(X, terms: Sequence[Tuple[int, str, float]]):
+    """Vectorized NumPy evaluation of a parsed decision_path conjunction (float32 0/1/NaN)."""
+    import numpy as np
+
+    rows = X.shape[0]
+    active = np.ones(rows, dtype=bool)
+    undetermined = np.zeros(rows, dtype=bool)
+    for col_idx, op, threshold in terms:
+        col = np.asarray(X[:, col_idx], dtype=np.float64)
+        is_nan = np.isnan(col)
+        undetermined |= is_nan
+        if op == "<=":
+            cond = (col <= threshold) | is_nan
+        else:
+            cond = (col > threshold) | is_nan
+        active &= cond
+    out = active.astype(np.float32)
+    out[active & undetermined] = np.float32(np.nan)
+    return out
+
+
+def run_decision_path_worker(args: argparse.Namespace) -> Dict[str, Any]:
+    """Benchmark native GAFIME v1.0.0 decision_path (GBDT-style conjunctions) + GPU scoring & GBDT baseline."""
+    wl = _find_workload(args.workload_id)
+    precision = args.precision
+    backend = args.backend
+    expanded_wl = WorkloadSpec(
+        workload_id=wl.workload_id,
+        track=wl.track,
+        category=wl.category,
+        description=wl.description,
+        rows=wl.rows,
+        features=wl.features + wl.decision_path_max_paths,
+        max_arity=wl.max_arity,
+        max_combinations_per_k=wl.max_combinations_per_k,
+        top_features_for_higher_k=wl.top_features_for_higher_k,
+        metrics=wl.metrics,
+        precisions=(precision,),
+        min_vram_gb=wl.min_vram_gb,
+        min_host_ram_gb=wl.min_host_ram_gb,
+    )
+    pf = preflight_memory_check(
+        expanded_wl, precision=precision, backend=backend, host_multiplier=4.25, vram_multiplier=2.5
+    )
+    if not pf["ok"]:
+        alloc = detect_allocation_inventory(probe_gpus=(backend == "cuda"))
+        return {
+            "schema": EXPERIMENT_RECORD_SCHEMA,
+            "experiment_id": args.experiment_id or f"decision_path__{wl.workload_id}__{backend}__{precision}",
+            "track": wl.track,
+            "execution_class": "unprofiled_timing",
+            "status": "skipped",
+            "status_reason": pf["reason"],
+            "recorded_utc": utc_now_iso(),
+            "allocation_id": args.allocation_id or alloc["allocation_id"],
+            "platform_class": args.platform_class or alloc["platform_class"],
+            "variant": args.variant,
+            "backend": backend,
+            "precision": precision,
+            "workload": wl.to_dict(),
+            "provenance": {"preflight_guard": "triggered_before_allocation"},
+            "preflight_memory_check": pf,
+            "memory_architecture": alloc["memory_architecture"],
+        }
+
+    import numpy as np
+    import gafime
+    from gafime import ComputeBudget, EngineConfig
+
+    dtype = np.float64 if precision == "fp64" else np.float32
+    ds_meta: Dict[str, Any] = {}
+    if wl.dataset_kind.startswith("real_"):
+        try:
+            X64, y64, names, ds_meta = _load_real_world_dataset(wl, cache_dir=args.dataset_cache_dir)
+        except DatasetUnavailableError as exc:
+            alloc = detect_allocation_inventory(probe_gpus=(backend == "cuda"))
+            return {
+                "schema": EXPERIMENT_RECORD_SCHEMA,
+                "experiment_id": args.experiment_id or f"decision_path__{wl.workload_id}__{backend}__{precision}",
+                "track": wl.track,
+                "execution_class": "unprofiled_timing",
+                "status": "skipped",
+                "status_reason": str(exc),
+                "recorded_utc": utc_now_iso(),
+                "allocation_id": args.allocation_id or alloc["allocation_id"],
+                "platform_class": args.platform_class or alloc["platform_class"],
+                "variant": args.variant,
+                "backend": backend,
+                "precision": precision,
+                "workload": wl.to_dict(),
+                "provenance": {"dataset_fetch_error": str(exc)},
+                "memory_architecture": alloc["memory_architecture"],
+            }
+        X64, _ = _impute_medians_for_timing_baseline(X64)
+        if X64.shape[0] > wl.rows:
+            idx = np.linspace(0, X64.shape[0] - 1, wl.rows, dtype=np.int64)
+            X64 = X64[idx]
+            y64 = y64[idx]
+        X = np.ascontiguousarray(X64, dtype=dtype)
+        y = np.ascontiguousarray(y64, dtype=dtype)
+        ds_sha = ds_meta.get("dataset_fingerprint_sha256", "")
+    else:
+        X, y, names, ds_sha = _generate_synthetic_dataset(
+            wl.rows, wl.features, precision=precision, seed=wl.seed, kind=wl.dataset_kind
+        )
+
+    cfg = EngineConfig(
+        budget=ComputeBudget(
+            max_comb_size=wl.max_arity,
+            max_combinations_per_k=wl.max_combinations_per_k,
+            top_features_for_higher_k=wl.top_features_for_higher_k,
+            keep_in_vram=True,
+            vram_budget_mb=wl.vram_budget_mb,
+        ),
+        metric_names=wl.metrics,
+        num_repeats=1,
+        permutation_tests=0,
+        random_seed=wl.seed,
+        mi_bins=96,
+        backend=backend,
+        precision=precision,
+        enable_decision_path_functions=True,
+        decision_path_max_depth=wl.decision_path_max_depth,
+        decision_path_rounds=wl.decision_path_rounds,
+        decision_path_max_paths=wl.decision_path_max_paths,
+        decision_path_max_bins=wl.decision_path_max_bins,
+        decision_path_min_leaf=wl.decision_path_min_leaf,
+        decision_path_learning_rate=wl.decision_path_learning_rate,
+        decision_path_top_k_features=min(wl.decision_path_top_k_features, X.shape[1]),
+    )
+
+    mem_before = _memory_snapshot()
+    sampler = None
+    if args.sample_gpu_telemetry and backend == "cuda":
+        sampler = GpuTelemetrySampler(interval_s=0.1)
+        sampler.start()
+
+    compiled = None
+    gpu_telem = None
+    try:
+        t_c0 = time.perf_counter_ns()
+        compiled = gafime.compile(X, y, feature_names=names, config=cfg)
+        compile_ns = time.perf_counter_ns() - t_c0
+
+        warmups = max(1, int(args.warmups))
+        reps = max(3, int(args.repetitions))
+        last_report = None
+        for _ in range(warmups):
+            last_report = compiled.analyze()
+        analyze_ns: List[int] = []
+        for _ in range(reps):
+            t0 = time.perf_counter_ns()
+            last_report = compiled.analyze()
+            analyze_ns.append(time.perf_counter_ns() - t0)
+        mem_peak = _memory_snapshot()
+    finally:
+        if compiled is not None:
+            compiled.close()
+        if sampler is not None:
+            gpu_telem = sampler.stop()
+
+    assert last_report is not None
+    primary_metric = wl.metrics[0]
+    base_unary = [
+        item for item in last_report.interactions
+        if item.family == "interaction" and len(item.combo) == 1
+    ]
+    dp_items = [
+        item for item in last_report.interactions
+        if item.family == "decision_path" and len(item.combo) == 1
+    ]
+    dp_items_sorted = sorted(
+        dp_items,
+        key=lambda it: abs(float(it.metrics.get(primary_metric, 0.0))),
+        reverse=True,
+    )
+    best_base_score = max(
+        (abs(float(it.metrics.get(primary_metric, 0.0))) for it in base_unary),
+        default=0.0,
+    )
+    best_dp_score = (
+        abs(float(dp_items_sorted[0].metrics.get(primary_metric, 0.0)))
+        if dp_items_sorted
+        else 0.0
+    )
+    top_paths = []
+    for it in dp_items_sorted[:8]:
+        label = str(it.feature_names[0]) if it.feature_names else ""
+        try:
+            depth = len(_parse_decision_path_label(label, names))
+        except ValueError:
+            depth = None
+        entry: Dict[str, Any] = {
+            "label": label,
+            "depth": depth,
+            "metrics": {k: round(float(v), 6) for k, v in it.metrics.items()},
+        }
+        if it.params:
+            entry["gain"] = float(it.params.get("gain", 0.0))
+            entry["support"] = int(it.params.get("support", 0))
+            entry["round_id"] = int(it.params.get("round_id", 0))
+        top_paths.append(entry)
+
+    # Controlled GBDT & Ridge holdout benchmark on <= 120K rows at mixed precision
+    gbdt_comparison: Dict[str, Any] | None = None
+    if precision == "mixed" and X.shape[0] <= 120_000:
+        try:
+            from sklearn.ensemble import HistGradientBoostingRegressor
+            from sklearn.linear_model import Ridge
+            from sklearn.metrics import r2_score, root_mean_squared_error
+            from sklearn.preprocessing import StandardScaler
+
+            rng_split = np.random.default_rng(wl.seed)
+            perm = rng_split.permutation(X.shape[0])
+            split_at = int(X.shape[0] * 0.8)
+            tr_idx, te_idx = perm[:split_at], perm[split_at:]
+            X_tr, y_tr = np.ascontiguousarray(X[tr_idx]), np.ascontiguousarray(y[tr_idx])
+            X_te, y_te = np.ascontiguousarray(X[te_idx]), np.ascontiguousarray(y[te_idx])
+
+            # Leakage-safe decision_path discovery strictly on X_tr
+            t_dp_tr = time.perf_counter_ns()
+            tr_rep = gafime.GafimeEngine(cfg).analyze(X_tr, y_tr, feature_names=names)
+            dp_fit_tr_ns = time.perf_counter_ns() - t_dp_tr
+            tr_dp = [
+                it for it in tr_rep.interactions
+                if it.family == "decision_path" and len(it.combo) == 1
+            ]
+            tr_dp.sort(key=lambda it: abs(float(it.metrics.get(primary_metric, 0.0))), reverse=True)
+            parsed_paths: List[List[Tuple[int, str, float]]] = []
+            seen_labels: set[str] = set()
+            for it in tr_dp:
+                if len(parsed_paths) >= 24:
+                    break
+                label = str(it.feature_names[0]) if it.feature_names else ""
+                if not label or label in seen_labels:
+                    continue
+                try:
+                    terms = _parse_decision_path_label(label, names)
+                except ValueError:
+                    continue
+                seen_labels.add(label)
+                parsed_paths.append(terms)
+            if parsed_paths:
+                P_tr = np.column_stack([_materialize_decision_path_numpy(X_tr, t) for t in parsed_paths])
+                P_te = np.column_stack([_materialize_decision_path_numpy(X_te, t) for t in parsed_paths])
+                X_tr_enr = np.hstack([X_tr, P_tr])
+                X_te_enr = np.hstack([X_te, P_te])
+            else:
+                X_tr_enr, X_te_enr = X_tr, X_te
+
+            # HistGBDT timing & holdout accuracy: raw vs raw + GAFIME decision_paths
+            t_g0 = time.perf_counter_ns()
+            gbdt_raw = HistGradientBoostingRegressor(max_iter=100, max_leaf_nodes=31, random_state=wl.seed)
+            gbdt_raw.fit(X_tr, y_tr)
+            gbdt_raw_fit_ns = time.perf_counter_ns() - t_g0
+            pred_gr = gbdt_raw.predict(X_te)
+
+            t_g1 = time.perf_counter_ns()
+            gbdt_enr = HistGradientBoostingRegressor(max_iter=100, max_leaf_nodes=31, random_state=wl.seed)
+            gbdt_enr.fit(X_tr_enr, y_tr)
+            gbdt_enr_fit_ns = time.perf_counter_ns() - t_g1
+            pred_ge = gbdt_enr.predict(X_te_enr)
+
+            sc_r = StandardScaler()
+            ridge_raw = Ridge(alpha=10.0).fit(sc_r.fit_transform(X_tr), y_tr)
+            pred_rr = ridge_raw.predict(sc_r.transform(X_te))
+            sc_e = StandardScaler()
+            ridge_enr = Ridge(alpha=10.0).fit(sc_e.fit_transform(X_tr_enr), y_tr)
+            pred_re = ridge_enr.predict(sc_e.transform(X_te_enr))
+
+            gbdt_comparison = {
+                "train_rows": int(X_tr.shape[0]),
+                "holdout_rows": int(X_te.shape[0]),
+                "n_paths_appended": len(parsed_paths),
+                "gafime_dp_train_discover_ms": round(dp_fit_tr_ns / 1e6, 3),
+                "sklearn_hist_gbdt_raw_fit_ms": round(gbdt_raw_fit_ns / 1e6, 3),
+                "sklearn_hist_gbdt_enriched_fit_ms": round(gbdt_enr_fit_ns / 1e6, 3),
+                "ridge_raw_rmse": round(float(root_mean_squared_error(y_te, pred_rr)), 5),
+                "ridge_enriched_rmse": round(float(root_mean_squared_error(y_te, pred_re)), 5),
+                "ridge_raw_r2": round(float(r2_score(y_te, pred_rr)), 5),
+                "ridge_enriched_r2": round(float(r2_score(y_te, pred_re)), 5),
+                "hist_gbdt_raw_rmse": round(float(root_mean_squared_error(y_te, pred_gr)), 5),
+                "hist_gbdt_enriched_rmse": round(float(root_mean_squared_error(y_te, pred_ge)), 5),
+                "hist_gbdt_raw_r2": round(float(r2_score(y_te, pred_gr)), 5),
+                "hist_gbdt_enriched_r2": round(float(r2_score(y_te, pred_ge)), 5),
+            }
+        except Exception as exc:
+            gbdt_comparison = {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}"}
+
+    analyze_summary = summarize_samples(analyze_ns, unit="ns")
+    n_cands = len(last_report.interactions)
+    med_s = analyze_summary["median"] / 1e9 if analyze_summary["median"] > 0 else float("nan")
+    gevals_s = (X.shape[0] * n_cands) / med_s / 1e9 if med_s > 0 else float("nan")
+    alloc = detect_allocation_inventory(probe_gpus=(backend == "cuda"))
+
+    return {
+        "schema": EXPERIMENT_RECORD_SCHEMA,
+        "experiment_id": args.experiment_id or f"decision_path__{wl.workload_id}__{backend}__{precision}",
+        "track": wl.track,
+        "execution_class": "unprofiled_timing",
+        "status": "passed",
+        "recorded_utc": utc_now_iso(),
+        "allocation_id": args.allocation_id or alloc["allocation_id"],
+        "platform_class": args.platform_class or alloc["platform_class"],
+        "variant": args.variant,
+        "backend": backend,
+        "precision": precision,
+        "workload": {**wl.to_dict(), "dataset_fingerprint_sha256": ds_sha, "dataset_meta": ds_meta},
+        "provenance": {
+            "gafime_version": getattr(gafime, "__version__", None),
+            "backend_facts": _extract_backend_facts(last_report),
+            "warnings": list(last_report.warnings),
+        },
+        "decision_path_summary": {
+            "base_features": int(X.shape[1]),
+            "expanded_features": len(last_report.feature_names),
+            "discovered_paths": len(dp_items),
+            "total_scored_candidates": n_cands,
+            "primary_metric": primary_metric,
+            "best_base_unary_score": round(best_base_score, 6),
+            "best_decision_path_score": round(best_dp_score, 6),
+            "top_discovered_paths": top_paths,
+        },
+        "gbdt_comparison": gbdt_comparison,
+        "timing": {
+            "eligible_for_performance_claims": True,
+            "compile_discover_and_upload_ns": int(compile_ns),
+            "compile_discover_and_upload_ms": round(compile_ns / 1e6, 3),
+            "steady_state_analyze": analyze_summary,
+            "median_gevals_per_s": round(gevals_s, 4) if math.isfinite(gevals_s) else None,
+        },
+        "memory": {
+            "before": mem_before,
+            "peak_after_analyze": mem_peak,
+        },
+        "gpu_telemetry": gpu_telem,
+        "memory_architecture": alloc["memory_architecture"],
+    }
+
+
+def run_time_series_worker(args: argparse.Namespace) -> Dict[str, Any]:
+    """Benchmark native GAFIME v1.0.0 time_series expansion + GPU scoring vs manual NumPy CPU baseline."""
+    wl = _find_workload(args.workload_id)
+    precision = args.precision
+    backend = args.backend
+    est_ts_cols = min(
+        wl.max_time_series_candidates,
+        wl.top_k_features_for_time_series * (4 * len(wl.time_series_lags) + 3 * len(wl.time_series_windows)),
+    )
+    expanded_wl = WorkloadSpec(
+        workload_id=wl.workload_id,
+        track=wl.track,
+        category=wl.category,
+        description=wl.description,
+        rows=wl.rows,
+        features=wl.features + est_ts_cols,
+        max_arity=wl.max_arity,
+        max_combinations_per_k=wl.max_combinations_per_k,
+        top_features_for_higher_k=wl.top_features_for_higher_k,
+        metrics=wl.metrics,
+        precisions=(precision,),
+        min_vram_gb=wl.min_vram_gb,
+        min_host_ram_gb=wl.min_host_ram_gb,
+    )
+    pf = preflight_memory_check(
+        expanded_wl, precision=precision, backend=backend, host_multiplier=4.25, vram_multiplier=2.5
+    )
+    if not pf["ok"]:
+        alloc = detect_allocation_inventory(probe_gpus=(backend == "cuda"))
+        return {
+            "schema": EXPERIMENT_RECORD_SCHEMA,
+            "experiment_id": args.experiment_id or f"time_series__{wl.workload_id}__{backend}__{precision}",
+            "track": wl.track,
+            "execution_class": "unprofiled_timing",
+            "status": "skipped",
+            "status_reason": pf["reason"],
+            "recorded_utc": utc_now_iso(),
+            "allocation_id": args.allocation_id or alloc["allocation_id"],
+            "platform_class": args.platform_class or alloc["platform_class"],
+            "variant": args.variant,
+            "backend": backend,
+            "precision": precision,
+            "workload": wl.to_dict(),
+            "provenance": {"preflight_guard": "triggered_before_allocation"},
+            "preflight_memory_check": pf,
+            "memory_architecture": alloc["memory_architecture"],
+        }
+
+    import gafime
+    from gafime import ComputeBudget, EngineConfig
+
+    X, y, names, ds_sha = _generate_synthetic_dataset(
+        wl.rows, wl.features, precision=precision, seed=wl.seed, kind=wl.dataset_kind
+    )
+
+    cfg = EngineConfig(
+        budget=ComputeBudget(
+            max_comb_size=wl.max_arity,
+            max_combinations_per_k=wl.max_combinations_per_k,
+            top_features_for_higher_k=wl.top_features_for_higher_k,
+            keep_in_vram=True,
+            vram_budget_mb=wl.vram_budget_mb,
+            max_time_series_candidates=wl.max_time_series_candidates,
+            top_k_features_for_time_series=min(wl.top_k_features_for_time_series, X.shape[1]),
+        ),
+        metric_names=wl.metrics,
+        num_repeats=1,
+        permutation_tests=0,
+        random_seed=wl.seed,
+        mi_bins=96,
+        backend=backend,
+        precision=precision,
+        enable_time_series_functions=True,
+        time_series_lags=wl.time_series_lags,
+        time_series_windows=wl.time_series_windows,
+    )
+
+    mem_before = _memory_snapshot()
+    sampler = None
+    if args.sample_gpu_telemetry and backend == "cuda":
+        sampler = GpuTelemetrySampler(interval_s=0.1)
+        sampler.start()
+
+    compiled = None
+    gpu_telem = None
+    try:
+        t_c0 = time.perf_counter_ns()
+        compiled = gafime.compile(X, y, feature_names=names, config=cfg)
+        compile_ns = time.perf_counter_ns() - t_c0
+
+        warmups = max(1, int(args.warmups))
+        reps = max(3, int(args.repetitions))
+        last_report = None
+        for _ in range(warmups):
+            last_report = compiled.analyze()
+        analyze_ns: List[int] = []
+        for _ in range(reps):
+            t0 = time.perf_counter_ns()
+            last_report = compiled.analyze()
+            analyze_ns.append(time.perf_counter_ns() - t0)
+        mem_peak = _memory_snapshot()
+    finally:
+        if compiled is not None:
+            compiled.close()
+        if sampler is not None:
+            gpu_telem = sampler.stop()
+
+    assert last_report is not None
+    primary_metric = wl.metrics[0]
+    ts_items = [it for it in last_report.interactions if it.family == "time_series"]
+    ts_ranked = sorted(
+        ts_items,
+        key=lambda it: abs(float(it.metrics.get(primary_metric, 0.0))),
+        reverse=True,
+    )
+    top_ts = [
+        {
+            "arity": len(it.combo),
+            "feature_names": list(it.feature_names),
+            "metrics": {k: round(float(v), 6) for k, v in it.metrics.items()},
+        }
+        for it in ts_ranked[:10]
+    ]
+
+    manual_baseline = None
+    if precision == "mixed" and X.shape[0] <= 262_144:
+        manual_baseline = _manual_numpy_time_series_baseline(
+            X,
+            y,
+            lags=wl.time_series_lags,
+            windows=wl.time_series_windows,
+            top_k_features=min(wl.top_k_features_for_time_series, X.shape[1]),
+            max_candidates=wl.max_time_series_candidates,
+        )
+
+    analyze_summary = summarize_samples(analyze_ns, unit="ns")
+    n_cands = len(last_report.interactions)
+    med_s = analyze_summary["median"] / 1e9 if analyze_summary["median"] > 0 else float("nan")
+    gevals_s = (X.shape[0] * n_cands) / med_s / 1e9 if med_s > 0 else float("nan")
+    alloc = detect_allocation_inventory(probe_gpus=(backend == "cuda"))
+
+    return {
+        "schema": EXPERIMENT_RECORD_SCHEMA,
+        "experiment_id": args.experiment_id or f"time_series__{wl.workload_id}__{backend}__{precision}",
+        "track": wl.track,
+        "execution_class": "unprofiled_timing",
+        "status": "passed",
+        "recorded_utc": utc_now_iso(),
+        "allocation_id": args.allocation_id or alloc["allocation_id"],
+        "platform_class": args.platform_class or alloc["platform_class"],
+        "variant": args.variant,
+        "backend": backend,
+        "precision": precision,
+        "workload": {**wl.to_dict(), "dataset_fingerprint_sha256": ds_sha},
+        "provenance": {
+            "gafime_version": getattr(gafime, "__version__", None),
+            "backend_facts": _extract_backend_facts(last_report),
+            "warnings": list(last_report.warnings),
+        },
+        "time_series_summary": {
+            "base_features": int(X.shape[1]),
+            "expanded_features": len(last_report.feature_names),
+            "generated_ts_columns": max(0, len(last_report.feature_names) - int(X.shape[1])),
+            "total_scored_candidates": n_cands,
+            "time_series_family_candidates": len(ts_items),
+            "primary_metric": primary_metric,
+            "top_time_series_candidates": top_ts,
+        },
+        "manual_cpu_baseline": manual_baseline,
+        "timing": {
+            "eligible_for_performance_claims": True,
+            "compile_expand_and_upload_ns": int(compile_ns),
+            "compile_expand_and_upload_ms": round(compile_ns / 1e6, 3),
+            "steady_state_analyze": analyze_summary,
+            "median_gevals_per_s": round(gevals_s, 4) if math.isfinite(gevals_s) else None,
+        },
+        "memory": {
+            "before": mem_before,
+            "peak_after_analyze": mem_peak,
+        },
+        "gpu_telemetry": gpu_telem,
+        "memory_architecture": alloc["memory_architecture"],
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Isolated GAFIME characterization worker")
     parser.add_argument(
@@ -1665,6 +2370,8 @@ def build_parser() -> argparse.ArgumentParser:
             "numerical_oracle",
             "sklearn_baseline",
             "real_world_discovery_cv",
+            "decision_path",
+            "time_series",
         ),
     )
     parser.add_argument("--workload-id", required=True)
@@ -1709,6 +2416,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "numerical_oracle": run_numerical_oracle_worker,
         "sklearn_baseline": run_sklearn_baseline_worker,
         "real_world_discovery_cv": run_real_world_discovery_cv_worker,
+        "decision_path": run_decision_path_worker,
+        "time_series": run_time_series_worker,
     }
     record = dispatch[args.mode](args)
     atomic_write_json(args.output, record)
