@@ -28,6 +28,7 @@
     "execution_and_scaling",
     "memory_architecture",
     "real_world_discovery_and_baselines",
+    "generated_families",
     "kernel_characterization"
   ],
   "target_python_version": "3.14",
@@ -89,10 +90,11 @@
       "driver_version": "580.82.07",
       "benchmark_python_version": "3.14.8",
       "drive_sync_receipt": {
-        "synced_utc": "2026-11-29T18:28:03.689162+00:00",
-        "file_count": 505,
-        "total_bytes": 389275807,
-        "tree_digest_sha256": "d2e474961c781c866f4dd6d6d284549d2a7686253ce13305a1ddea6d2b855c8e"
+        "synced_utc": "2026-11-30T14:11:10.706262+00:00",
+        "file_count": 128,
+        "total_bytes": 270994460,
+        "tree_digest_sha256": "cd9efda9c75b7218d33463807be18cfcae90bbf5cc9576f7fb20b235d78ba30c",
+        "phase1_baseline_tree_digest_sha256": "d2e474961c781c866f4dd6d6d284549d2a7686253ce13305a1ddea6d2b855c8e"
       },
       "post_run_vram_used_mib": 0,
       "runtime_unassigned": true,
@@ -101,6 +103,7 @@
         "v047_legacy_comparison (43/43 CUDA A/B)",
         "execution_and_scaling + v1_only_capabilities + memory_architecture (44/44 incl. 8M x 64 & 64K x 512)",
         "real_world_discovery_and_baselines (41/41 across 5 real datasets)",
+        "generated_families (11/11 universal decision_path/GBDT & time_series)",
         "kernel_characterization (Static SASS v1.0.0/v0.4.7 + nsys 6/7 + ncu 7/8 measured Roofline)"
       ]
     },
@@ -121,8 +124,9 @@
         "total_bytes": 389941654,
         "tree_digest_sha256": "8d4823a283ee6e64e8e039b9d8d9cd331cae506e0d84c74836c04d51da8161d7"
       },
-      "runtime_unassigned": false,
-      "runtime_note": "Kept alive per maintainer instruction for post-qualification extreme stress & real-world hyperscale discovery",
+      "post_run_vram_used_mib": 0,
+      "runtime_unassigned": true,
+      "runtime_note": "Unassigned cleanly via runtime.unassign() after completing the 110.30T Yandex Shifts Weather Showcase",
       "completed_tracks": [
         "mandatory_stable_qualification (5/5 fast/cold gates; perf_13 deferred_by_maintainer_override)",
         "v047_legacy_comparison (43/43 CUDA A/B)",
@@ -138,16 +142,35 @@
       "memory_architecture": "discrete_vram",
       "status": "not_executed",
       "drive_subdir": "allocations/colab_h100",
-      "status_reason": "google_colab_accelerator_capacity_unavailable_during_2026_11_29_session_window"
+      "status_reason": "google_colab_h100_queue_pending_during_2026_11_30_session_window"
     },
     {
       "slot_id": "colab_blackwell_g4",
       "platform_class": "colab_cuda",
       "expected_hardware": "NVIDIA RTX PRO 6000 Blackwell G4 (sm_120, 96 GB GDDR7 ECC)",
       "memory_architecture": "discrete_vram",
-      "status": "not_executed",
-      "drive_subdir": "allocations/colab_blackwell_g4",
-      "status_reason": "google_colab_accelerator_capacity_unavailable_during_2026_11_29_session_window"
+      "status": "passed",
+      "drive_subdir": "allocations/colab_cuda__nvidia_rtx_pro_6000_blackwell_g4__0c569a81",
+      "allocation_id": "colab_cuda__nvidia_rtx_pro_6000_blackwell_g4__0c569a81",
+      "verified_hardware": "NVIDIA RTX PRO 6000 Blackwell Server Edition (sm_120, 188 SMs, 96 MiB L2, 97,887 MiB GDDR7 ECC, PCIe Gen5 x16, 600 W TDP, 1:64 FP64) + AMD EPYC 9B45 (24C/48T AVX-512, 176.885 GiB RAM)",
+      "driver_version": "580.82.07",
+      "benchmark_python_version": "3.14.8",
+      "drive_sync_receipt": {
+        "synced_utc": "2026-11-30T16:43:25.199633+00:00",
+        "file_count": 807,
+        "total_bytes": 681475962,
+        "tree_digest_sha256": "34de4a76d256ca49662c5db18b04b13a44916f7bb313c7d01b5a708c25f06e11"
+      },
+      "post_run_vram_used_mib": 0,
+      "runtime_unassigned": true,
+      "completed_tracks": [
+        "mandatory_stable_qualification (5/5 fast/cold gates; perf_13 deferred_by_maintainer_override)",
+        "v047_legacy_comparison (85/85 CUDA & 48-core EPYC A/B)",
+        "execution_and_scaling + v1_only_capabilities + memory_architecture (87/88 incl. 48M x 128 96GB Exclusive fp32/mixed & 1..48t EPYC scaling; 48M x 128 fp64 cleanly preflight-skipped)",
+        "real_world_discovery_and_baselines (41/41 across 5 real datasets)",
+        "generated_families (15/15 universal + heavyweight 2M x 64 decision_path & time_series)",
+        "kernel_characterization (Static SASS 0 spills + nsys 6/7 + ncu 7/8 measured Blackwell sm_120 counters)"
+      ]
     },
     {
       "slot_id": "colab_cpu",
@@ -200,22 +223,27 @@
     },
     "completed_allocation_receipts": []
   },
-  "updated_utc": "2026-11-29T19:43:48.922524+00:00",
+  "updated_utc": "2026-11-30T17:55:00+00:00",
   "merged_evidence_summary": {
-    "completed_colab_allocations": 3,
-    "merged_record_count": 217,
+    "completed_colab_allocations": 4,
+    "merged_record_count": 372,
     "records_by_memory_architecture": {
-      "discrete_vram": 161,
-      "host_system_ram": 56
+      "discrete_vram": 274,
+      "host_system_ram": 98
     },
     "schema_validation_errors": 0,
     "maintainer_override_deferred_gates": [
       "gate_perf_13_cuda_public",
       "gate_perf_13_core_public"
     ],
+    "generated_families_track_e_completed_on": [
+      "colab_cuda__nvidia_l4__31e89451",
+      "colab_cuda__nvidia_rtx_pro_6000_blackwell_g4__0c569a81"
+    ],
     "isolated_profiling_completed_on": [
       "colab_cuda__nvidia_l4__31e89451",
-      "colab_cuda__nvidia_a100_80gb__afffad9b"
+      "colab_cuda__nvidia_a100_80gb__afffad9b",
+      "colab_cuda__nvidia_rtx_pro_6000_blackwell_g4__0c569a81"
     ]
   }
 }

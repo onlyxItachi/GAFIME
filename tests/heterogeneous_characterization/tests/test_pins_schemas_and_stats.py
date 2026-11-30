@@ -63,7 +63,8 @@ def test_campaign_config_and_manifest_validate_cleanly() -> None:
     assert slots["colab_t4"]["status"] == "passed"
     assert slots["colab_l4"]["status"] == "passed"
     assert slots["colab_a100"]["status"] == "passed"
-    assert slots["colab_blackwell_g4"]["status"] == "not_executed"
+    assert slots["colab_blackwell_g4"]["status"] == "passed"
+    assert slots["colab_h100"]["status"] == "not_executed"
 
     # Verify manifest artifact hashes match current files on disk.
     for key in ("campaign_config", "qualification_notebook", "kernel_profiling_notebook"):

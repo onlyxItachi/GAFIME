@@ -170,3 +170,37 @@ Fitting a baseline `HistGradientBoostingRegressor` strictly on early training mo
   - `docs/evidence/v1.0.0-showcase-shifts-weather/SHOWCASE_MANIFEST.json`
   - `docs/evidence/v1.0.0-showcase-shifts-weather/top100_interactions_summary.csv`
   - `tests/heterogeneous_characterization/showcase_shifts_weather/` (reusable pipeline scripts + telemetry module)
+
+---
+
+## 7. Cross-Architecture Replication & Bit-Exact Determinism Proof: `A100-SXM4-80GB (sm_80)` vs `RTX PRO 6000 Blackwell G4 (sm_120)` (`220.60 Trillion` Combined Candidate-Rows!)
+
+To prove both **hardware-independent numerical determinism** and **multi-seed stochastic discovery** across distinct GPU architectures, we replicated the exact 5-pass `110.30 Trillion` Yandex Shifts Weather campaign on an **`NVIDIA RTX PRO 6000 Blackwell Server Edition`** (`sm_120`, 188 SMs, 96 MiB L2, 97,887 MiB GDDR7 ECC, 600 W TDP, AMD EPYC 9B45 48T, 176.9 GiB RAM) using `--json-only` mode (zero redundant 36 GiB Parquet materialization) reading the bit-identical `8,301,324 × 140` `float32` training matrix via columnar Parquet projection from the A100 archive.
+
+### 7.1 Seed `201` Cross-Architecture Parity Audit (`sm_80` Ampere vs `sm_120` Blackwell — `22.06 Trillion` Candidate-Rows)
+
+| Cross-Architecture Verification Metric (Seed `201`, Arity 1..5, `bins=96` MI) | **A100-SXM4-80GB (`sm_80`)** | **RTX PRO 6000 Blackwell G4 (`sm_120`)** | **Parity / Speedup** |
+|---|---:|---:|---:|
+| Evaluated Candidates / Candidate-Rows | `2,657,450` / `22.06T` | `2,657,450` / `22.06T` | **`exact_candidate_set_match = true`** |
+| **Bit-Exact MI Score Matches (`abs_diff == 0.0`)** | Reference (`6` `.jsonl.gz` shards) | **`2,657,450 / 2,657,450`** | **`100.000000%` (`max_abs_diff = 0.0`!)** |
+| Top-1,000 (`k≥2`) Set Overlap / Top-100 Exact Rank Order | Reference | **`1,000 / 1,000`** / **`100 / 100`** | **Exact** |
+| Compile + Upload Time | `62.67 s` | **`14.82 s`** | **`4.23×` faster** |
+| **GPU Analyze Time** | `1,393.04 s` (`23.22 min`) | **`584.31 s` (`9.74 min`)** | **`2.384×` faster** |
+| **Sustained Throughput** | `15.836 GEval/s` | **`37.755 GEval/s`** | **`2.384×` faster** |
+| Mean / Peak Power (1Hz GIL-Free Subprocess) | `~298.4 W` / `418.5 W` | **`376.7 W` / `607.1 W`** | Peak at `600 W` TDP ceiling |
+| Compute Energy per `22.06T` Pass | `~115.5 Wh` (`~415.7 kJ`) | **`61.13 Wh` (`220.1 kJ`)** | **`1.89×` less energy** |
+| Peak Temp / SM Clock / GPU Util / Peak VRAM | `68 °C` / `1,410 MHz` / `99.9%` / `5,048 MiB` | **`79 °C` / `2,422 MHz` / `99.83%` / `5,179 MiB`** | `0` overflows, `0` non-finite |
+
+### 7.2 Full 5-Pass Blackwell G4 Sweep (`201` + Fresh Unseen Seeds `301..304` = `110.30 Trillion` Candidate-Rows)
+
+| Pass (`seed`) | Role | Compile (s) | Analyze (s) | Throughput | Energy (Wh) | Mean / Peak Power (W) | Peak °C | Canonical Combo SHA-256 (16) | `ovf/nf` |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|
+| **Pass 1 (`201`)** | Cross-GPU parity vs A100 | `14.82` | `584.31` | `37.755 GEval/s` | `61.13` | `376.7 / 607.1` | `79.0` | `4cd5091069e06d17` | `0 / 0` |
+| **Pass 2 (`301`)** | Fresh stochastic exploration | `14.77` | `584.25` | `37.758 GEval/s` | `60.43` | `372.3 / 606.7` | `79.0` | `bebdd2a6be7d8428` | `0 / 0` |
+| **Pass 3 (`302`)** | Fresh stochastic exploration | `14.49` | `583.57` | `37.802 GEval/s` | `60.43` | `372.8 / 602.4` | `79.0` | `21e61a082a91cd10` | `0 / 0` |
+| **Pass 4 (`303`)** | Fresh stochastic exploration | `14.53` | `584.00` | `37.775 GEval/s` | `59.59` | `367.3 / 604.5` | `79.0` | `c53a67afcfcf0acd` | `0 / 0` |
+| **Pass 5 (`304`)** | Fresh stochastic exploration | `14.43` | `584.26` | `37.758 GEval/s` | `60.30` | `371.5 / 605.6` | `79.0` | `d06a595782628742` | `0 / 0` |
+| **Total (`110.30T`)** | **`5/5` distinct combo hashes** | **`73.04`** | **`2,920.39` (`48.67 min`)** | **`37.770 GEval/s`** | **`301.88 Wh` (`1.91×` vs A100)** | **`372.1 / 607.1 W`** | **`79.0 °C`** | **`<0.74 s` spread across 5 runs** | **`0 / 0`** |
+
+- **Multi-Seed Stochastic Exploration Proof (`Seeds 301..304` vs A100's `201..205` Top-1,000):** All 5 passes produced `5/5` distinct `canonical_combo_array_sha256` digests while preserving exact exhaustive `k=1..3` leaders (`cmc_0_0_0_2_interpolated * cmc_available = 0.325813`). Fresh seeds `301..304` surfaced **`668` interactions not present in A100's `201..205` Top-1,000**, including **`90` brand-new `k=4` discoveries** peaking at **`MI = 0.240713`** (`gfs_available * gfs_temperature_sea_interpolated * oh_synoptic_03z * oh_synoptic_15z`, discovered in Seed `301`).
+- **Google Drive JSON-Only Archive:** `MyDrive/GAFIME-v1.0.0-Qualification/showcase/yandex_shifts_weather_g4_blackwell_96gb/` (`g4_blackwell_5seed_summary.json`, `pass_{201,301..304}_summary.json`, `pass_{201,301..304}_top1000.json`, and 1Hz GIL-free telemetry CSVs).
