@@ -9,4 +9,4 @@ The frozen release source is `06d82a4082e96f0821abe0e323ea91f4c7ee6744` with tre
 - [Readiness decisions, open gates and release procedure](READINESS.md)
 - [Post-Stable v1.1 maintainer direction](POST-STABLE-V1.1.md)
 
-The readiness record captures the maintainer's release-specific security and Core decisions and the DL Method deferral. Signed-in PyPI confirmation is pending before the authorized freeze lock, admission and publication procedure. The pre-Colab verification record retains the frozen artifact receipts. Private security and downstream records stay in their original locations. [Pre-Colab receipts](../v1.0.0-pre-colab/README.md)
+The readiness record captures the maintainer's release-specific security and Core decisions, DL Method deferral and signed-in PyPI confirmation. The exact release ref is locked and admission checks are in progress. The pre-Colab verification record retains the frozen artifact receipts. Private security and downstream records stay in their original locations. [Admission PR](https://github.com/onlyxItachi/GAFIME/pull/129) · [Pre-Colab receipts](../v1.0.0-pre-colab/README.md)
