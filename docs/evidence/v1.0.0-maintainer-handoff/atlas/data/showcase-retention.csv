@@ -1,0 +1,3 @@
+split,spearman_rho,pearson_r,train_mi_mean,holdout_mi_mean,median_retention_ratio,p10_retention_ratio,p90_retention_ratio,top100_overlap_pct,top250_overlap_pct
+val_2019_07,0.55917,0.57836,0.21318,0.15315,0.7066,0.6126,0.8373,28.0,38.4
+test_2019_08,0.58544,0.57376,0.21318,0.15294,0.6937,0.583,0.8486,36.0,52.4

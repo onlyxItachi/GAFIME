@@ -1,0 +1,31 @@
+device_context,source_sha,backend,precision,family,graph,input_rows,interaction_rows,permutation_rows,stability_rows,seconds,cross_backend_comparisons,source
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp32,continuous,0,48,25,8,8,0.019395,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp32,time_series,0,56,298,8,8,0.136776,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp32,decision_path,0,48,218,8,8,0.143133,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,mixed,continuous,0,48,25,8,8,0.018557,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,mixed,time_series,0,56,298,8,8,0.130514,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,mixed,decision_path,0,48,218,8,8,0.133384,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp64,continuous,0,48,25,8,8,0.016573,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp64,time_series,0,56,298,8,8,0.126614,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp64,decision_path,0,48,218,8,8,0.138967,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,rocm,fp32,continuous,1,48,25,8,8,0.051942,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,rocm,fp32,time_series,1,56,298,8,8,0.303276,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,rocm,fp32,decision_path,1,48,218,8,8,0.270787,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,rocm,mixed,continuous,1,48,25,8,8,0.060182,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,rocm,mixed,time_series,1,56,298,8,8,0.284165,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,rocm,mixed,decision_path,1,48,218,8,8,0.293026,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,rocm,fp64,continuous,1,48,25,8,8,0.06043,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,rocm,fp64,time_series,1,56,298,8,8,0.300241,18,radeon-890m
+AMD Radeon 890M (local),06d82a4082e96f0821abe0e323ea91f4c7ee6744,rocm,fp64,decision_path,1,48,218,8,8,0.333404,18,radeon-890m
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp32,continuous,0,48,25,8,8,0.020197,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp32,time_series,0,56,298,8,8,0.070302,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp32,decision_path,0,48,218,8,8,0.067741,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,mixed,continuous,0,48,25,8,8,0.008147,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,mixed,time_series,0,56,298,8,8,0.06189,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,mixed,decision_path,0,48,218,8,8,0.066881,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp64,continuous,0,48,25,8,8,0.007803,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp64,time_series,0,56,298,8,8,0.069409,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,core,fp64,decision_path,0,48,218,8,8,0.069136,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,metal,fp32,continuous,0,48,25,8,8,0.524333,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,metal,fp32,time_series,0,56,298,8,8,6.695673,6,apple-silicon
+Apple Silicon (hosted macOS 26),06d82a4082e96f0821abe0e323ea91f4c7ee6744,metal,fp32,decision_path,0,48,218,8,8,5.928963,6,apple-silicon

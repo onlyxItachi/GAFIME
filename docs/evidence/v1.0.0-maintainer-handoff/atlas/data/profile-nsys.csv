@@ -1,0 +1,73 @@
+gpu,device_name,compute_capability,nsys_reported_l2_bytes,sm_count,precision,rows,features,activity,name,events,sum_activity_ns,bytes_moved,source
+l4,NVIDIA L4,8.9,50331648,58,fp32,262144,32,kernel,continuous_kernel,6,22183614,,l4-nsys-fp32
+l4,NVIDIA L4,8.9,50331648,58,fp32,262144,32,kernel,continuous_unary_kernel,4,658465,,l4-nsys-fp32
+l4,NVIDIA L4,8.9,50331648,58,fp32,262144,32,kernel,interaction_diagnostics_kernel,4,7564939,,l4-nsys-fp32
+l4,NVIDIA L4,8.9,50331648,58,fp32,262144,32,kernel,target_stats_kernel,4,1248866,,l4-nsys-fp32
+l4,NVIDIA L4,8.9,50331648,58,fp32,262144,32,kernel,unary_feature_stats_kernel,1,324864,,l4-nsys-fp32
+l4,NVIDIA L4,8.9,50331648,58,fp32,262144,32,copy,Device-to-Host,18,24416,50176,l4-nsys-fp32
+l4,NVIDIA L4,8.9,50331648,58,fp32,262144,32,copy,Host-to-Device,26,7330953,37782208,l4-nsys-fp32
+l4,NVIDIA L4,8.9,50331648,58,fp32,262144,32,memset,Memory set,10,7200,24832,l4-nsys-fp32
+l4,NVIDIA L4,8.9,50331648,58,mixed,262144,32,kernel,continuous_kernel,6,47419845,,l4-nsys-mixed
+l4,NVIDIA L4,8.9,50331648,58,mixed,262144,32,kernel,continuous_unary_kernel,4,1550882,,l4-nsys-mixed
+l4,NVIDIA L4,8.9,50331648,58,mixed,262144,32,kernel,interaction_diagnostics_kernel,4,7565930,,l4-nsys-mixed
+l4,NVIDIA L4,8.9,50331648,58,mixed,262144,32,kernel,target_stats_kernel,4,1772225,,l4-nsys-mixed
+l4,NVIDIA L4,8.9,50331648,58,mixed,262144,32,kernel,unary_feature_stats_kernel,1,454400,,l4-nsys-mixed
+l4,NVIDIA L4,8.9,50331648,58,mixed,262144,32,copy,Device-to-Host,18,24928,75008,l4-nsys-mixed
+l4,NVIDIA L4,8.9,50331648,58,mixed,262144,32,copy,Host-to-Device,26,7389802,37782208,l4-nsys-mixed
+l4,NVIDIA L4,8.9,50331648,58,mixed,262144,32,memset,Memory set,10,8864,49664,l4-nsys-mixed
+l4,NVIDIA L4,8.9,50331648,58,fp64,262144,32,kernel,continuous_kernel,6,125827763,,l4-nsys-fp64
+l4,NVIDIA L4,8.9,50331648,58,fp64,262144,32,kernel,continuous_unary_kernel,4,1674947,,l4-nsys-fp64
+l4,NVIDIA L4,8.9,50331648,58,fp64,262144,32,kernel,interaction_diagnostics_kernel,4,35913651,,l4-nsys-fp64
+l4,NVIDIA L4,8.9,50331648,58,fp64,262144,32,kernel,target_stats_kernel,4,1905059,,l4-nsys-fp64
+l4,NVIDIA L4,8.9,50331648,58,fp64,262144,32,kernel,unary_feature_stats_kernel,1,840354,,l4-nsys-fp64
+l4,NVIDIA L4,8.9,50331648,58,fp64,262144,32,copy,Device-to-Host,18,27776,75008,l4-nsys-fp64
+l4,NVIDIA L4,8.9,50331648,58,fp64,262144,32,copy,Host-to-Device,26,15362357,75531072,l4-nsys-fp64
+l4,NVIDIA L4,8.9,50331648,58,fp64,262144,32,memset,Memory set,10,11008,49664,l4-nsys-fp64
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp32,262144,32,kernel,continuous_kernel,6,23191595,,a100-nsys-fp32
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp32,262144,32,kernel,continuous_unary_kernel,4,2072952,,a100-nsys-fp32
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp32,262144,32,kernel,interaction_diagnostics_kernel,4,6389864,,a100-nsys-fp32
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp32,262144,32,kernel,target_stats_kernel,4,1960121,,a100-nsys-fp32
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp32,262144,32,kernel,unary_feature_stats_kernel,1,924540,,a100-nsys-fp32
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp32,262144,32,copy,Device-to-Host,18,55040,50176,a100-nsys-fp32
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp32,262144,32,copy,Host-to-Device,26,8496161,37782208,a100-nsys-fp32
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp32,262144,32,memset,Memory set,10,13376,24832,a100-nsys-fp32
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,mixed,262144,32,kernel,continuous_kernel,6,25662689,,a100-nsys-mixed
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,mixed,262144,32,kernel,continuous_unary_kernel,4,2354776,,a100-nsys-mixed
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,mixed,262144,32,kernel,interaction_diagnostics_kernel,4,7158629,,a100-nsys-mixed
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,mixed,262144,32,kernel,target_stats_kernel,4,2387383,,a100-nsys-mixed
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,mixed,262144,32,kernel,unary_feature_stats_kernel,1,1083100,,a100-nsys-mixed
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,mixed,262144,32,copy,Device-to-Host,18,50944,75008,a100-nsys-mixed
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,mixed,262144,32,copy,Host-to-Device,26,8032833,37782208,a100-nsys-mixed
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,mixed,262144,32,memset,Memory set,10,22144,49664,a100-nsys-mixed
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp64,262144,32,kernel,continuous_kernel,6,26647356,,a100-nsys-fp64
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp64,262144,32,kernel,continuous_unary_kernel,4,2142136,,a100-nsys-fp64
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp64,262144,32,kernel,interaction_diagnostics_kernel,4,7401509,,a100-nsys-fp64
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp64,262144,32,kernel,target_stats_kernel,4,2168920,,a100-nsys-fp64
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp64,262144,32,kernel,unary_feature_stats_kernel,1,1085596,,a100-nsys-fp64
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp64,262144,32,copy,Device-to-Host,18,41152,75008,a100-nsys-fp64
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp64,262144,32,copy,Host-to-Device,26,16490339,75531072,a100-nsys-fp64
+a100,NVIDIA A100-SXM4-80GB,8.0,41943040,108,fp64,262144,32,memset,Memory set,10,19680,49664,a100-nsys-fp64
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp32,262144,32,kernel,continuous_kernel,6,8184036,,blackwell-nsys-fp32
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp32,262144,32,kernel,continuous_unary_kernel,4,756515,,blackwell-nsys-fp32
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp32,262144,32,kernel,interaction_diagnostics_kernel,4,2627820,,blackwell-nsys-fp32
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp32,262144,32,kernel,target_stats_kernel,4,1341605,,blackwell-nsys-fp32
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp32,262144,32,kernel,unary_feature_stats_kernel,1,370337,,blackwell-nsys-fp32
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp32,262144,32,copy,Device-to-Host,18,10240,50176,blackwell-nsys-fp32
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp32,262144,32,copy,Host-to-Device,26,1318374,37782208,blackwell-nsys-fp32
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp32,262144,32,memset,Memory set,10,6272,24832,blackwell-nsys-fp32
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,mixed,262144,32,kernel,continuous_kernel,6,15970346,,blackwell-nsys-mixed
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,mixed,262144,32,kernel,continuous_unary_kernel,4,1335302,,blackwell-nsys-mixed
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,mixed,262144,32,kernel,interaction_diagnostics_kernel,4,2635500,,blackwell-nsys-mixed
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,mixed,262144,32,kernel,target_stats_kernel,4,1871721,,blackwell-nsys-mixed
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,mixed,262144,32,kernel,unary_feature_stats_kernel,1,502914,,blackwell-nsys-mixed
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,mixed,262144,32,copy,Device-to-Host,18,10144,75008,blackwell-nsys-mixed
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,mixed,262144,32,copy,Host-to-Device,26,1318790,37782208,blackwell-nsys-mixed
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,mixed,262144,32,memset,Memory set,10,6816,49664,blackwell-nsys-mixed
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp64,262144,32,kernel,continuous_kernel,6,30054863,,blackwell-nsys-fp64
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp64,262144,32,kernel,continuous_unary_kernel,4,1060294,,blackwell-nsys-fp64
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp64,262144,32,kernel,interaction_diagnostics_kernel,4,10745043,,blackwell-nsys-fp64
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp64,262144,32,kernel,target_stats_kernel,4,1893897,,blackwell-nsys-fp64
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp64,262144,32,kernel,unary_feature_stats_kernel,1,523267,,blackwell-nsys-fp64
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp64,262144,32,copy,Device-to-Host,18,10432,75008,blackwell-nsys-fp64
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp64,262144,32,copy,Host-to-Device,26,2718765,75531072,blackwell-nsys-fp64
+blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,12.0,134217728,188,fp64,262144,32,memset,Memory set,10,6880,49664,blackwell-nsys-fp64

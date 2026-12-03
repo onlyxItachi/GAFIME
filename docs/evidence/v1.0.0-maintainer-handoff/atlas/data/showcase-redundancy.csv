@@ -1,0 +1,10 @@
+metric,count
+n_top1000,1000
+n_clusters_abs_r_ge_095,234
+n_redundant_variants_at_095,766
+n_clusters_abs_r_ge_090,149
+largest_cluster_size_095,14
+n_containing_nwp_avail_flag,331
+n_near_linear_copy_of_base_r_ge_095,10
+n_genuinely_nonlinear_max_base_corr_lt_085,971
+n_positive_synergy_over_max_unary,17

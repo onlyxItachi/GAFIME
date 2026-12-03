@@ -1,0 +1,5 @@
+device,label,architecture,compute_capability,driver_version,vram_mib,host_ram_bytes,allowed_cpu_count,host_cpu,cpython,polars,numpy
+t4,Tesla T4,Turing,7.5,580.82.07,15360,54750392320,8,Intel(R) Xeon(R) CPU @ 2.00GHz,3.14.8,1.44.2,2.5.5
+l4,NVIDIA L4,Ada Lovelace,8.9,580.82.07,23034,56863301632,12,Intel(R) Xeon(R) CPU @ 2.20GHz,3.14.8,1.44.2,2.5.5
+a100,A100-SXM4-80GB,Ampere,8.0,580.82.07,81920,179370455040,12,Intel(R) Xeon(R) CPU @ 2.20GHz,3.14.8,1.44.2,2.5.5
+blackwell,RTX PRO 6000 Blackwell,Blackwell,12.0,580.82.07,97887,189928583168,48,AMD EPYC 9B45,3.14.8,1.44.2,2.5.5
