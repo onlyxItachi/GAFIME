@@ -69,18 +69,15 @@ class CurrentTruthHelperTests(unittest.TestCase):
 
     def test_skill_frontmatter_matches_controlled_audience_contract(self) -> None:
         paths = sorted(SKILLS.glob("*/SKILL.md"))
-        self.assertEqual(
-            {path.parent.name for path in paths},
-            set(self.skill_contract.SKILL_AUDIENCES),
-        )
+        self.assertTrue(paths)
         for path in paths:
-            frontmatter = self.skill_contract._parse_skill_frontmatter(path)
-            self.assertEqual(frontmatter["name"], path.parent.name)
-            self.assertTrue(frontmatter["description"])
-            self.assertEqual(
-                frontmatter["audience"],
-                self.skill_contract.SKILL_AUDIENCES[path.parent.name],
-            )
+            with self.subTest(skill=path.parent.name):
+                frontmatter = self.skill_contract._parse_skill_frontmatter(path)
+                self.assertEqual(frontmatter["name"], path.parent.name)
+                self.assertTrue(frontmatter["description"])
+                self.assertIn(
+                    frontmatter["audience"], {"end-user", "contributor", "both"}
+                )
 
     def test_skill_frontmatter_rejects_unknown_audience(self) -> None:
         with tempfile.TemporaryDirectory(

@@ -358,16 +358,13 @@ def test_documentation_hierarchy_and_local_links_are_valid() -> None:
             assert resolved.exists(), f"broken local link in {source_path}: {target}"
 
 
-def test_reference_distinguishes_source_target_from_publication() -> None:
+def test_reference_routes_to_release_status_and_installs_stable() -> None:
     source = " ".join(_source_text(_notebook()).split())
     for required in (
-        "targets the `1.0.0` source identity",
-        "not proof of publication or final qualification",
         "python -m pip install gafime",
         "python -m pip install --pre gafime",
-        "Until v1 stable is published, use the prerelease commands",
-        "python -m pip install --pre 'gafime[sklearn]'",
-        "check release status, GitHub Releases, and PyPI",
+        "python -m pip install 'gafime[sklearn]'",
+        "(../releases/STATUS.md)",
     ):
         assert required in source
 
@@ -375,7 +372,7 @@ def test_reference_distinguishes_source_target_from_publication() -> None:
     assert "gafime==1.0.0" in readme
     assert "gafime-cuda==1.0.0" in readme
     assert "gafime-rocm==1.0.0" in readme
-    assert "Until v1 stable is published, use these prerelease commands" in readme
+    assert "(docs/releases/STATUS.md)" in readme
 
 
 def test_reference_records_current_non_api_boundaries() -> None:

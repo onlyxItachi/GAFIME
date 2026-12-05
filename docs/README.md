@@ -28,7 +28,8 @@ documents that own each subject.
 
 ## Maintainer Architecture
 
-- [Normative v1 contract](contract.md)
+- [Engineering governance and contract amendments](governance.md)
+- [Current technical contract](contract.md)
 - [ABI evolution and compatibility](abi-evolution.md)
 - [Correctness-boundary hardening](correctness-boundary-hardening.md)
 - [CPU fused continuous accumulation](cpu-fused-continuous-accumulation.md)
@@ -40,7 +41,7 @@ documents that own each subject.
 
 - [Source builds and toolchains](../BUILD.md)
 - [Contribution and review governance](../CONTRIBUTING.md)
-- [Agent repository contract](../AGENT.md)
+- [Agent guidance](../AGENT.md)
 - [Agent skill audiences and bootstrap](agent-skills.md)
 
 ## Security
@@ -61,6 +62,7 @@ documents that own each subject.
 ## Evidence and History
 
 - [Evidence index](evidence/README.md)
+- [v1.1 governance reform and historical rationale](evidence/v1.1-governance-reform.md)
 - [Historical pre-v1 API notebook](notebooks/gafime_full_api_reference_notebook.ipynb)
 - [Historical release records](releases/README.md#release-history)
 - Historical investigations and platform records remain under `docs/`; their

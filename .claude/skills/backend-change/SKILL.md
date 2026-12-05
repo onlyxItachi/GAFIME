@@ -7,12 +7,12 @@ metadata:
 
 # Backend Changes
 
-Use the active checkout's `AGENT.md` or `CLAUDE.md` as the ownership map. Read
-the affected portions of `docs/contract.md`, `docs/abi-evolution.md`,
+Use the [technical contract](../../../docs/contract.md) as the current ownership
+map. Read the affected portions of `docs/abi-evolution.md`,
 `docs/backend-selection.md`, `docs/capabilities.md`, and the manifest-derived
 release artifact policy rather than copying their mutable details here.
 
-Preserve the boundary:
+Review the current boundary:
 
 - Rust owns validation, planning, scheduling, backend selection, and safe public
   lifecycle policy.
@@ -39,18 +39,11 @@ static architecture targets do not prove runtime execution. Test the public API,
 the native boundary, affected lifecycle paths, numerical parity, error
 propagation, and artifact/package composition proportionately.
 
-Apply the contract's performance evidence and boundary-cost rule to every
-affected public workflow. Keep kernel, resident production, boundary/component
-and installed end-to-end evidence distinct. Cover default/realistic configs and
-cold/hit lifecycle where affected; account for latency, CPU, fresh-process peak
-RSS, owned copies and transfers without claiming resident zero-copy from Arrow
-import alone. Preserve exact wheel/native and input/configuration provenance,
-independent numerical/error parity, and honest unobservable/combined phase
-labels. Do not let a fast native executor hide costly Python materialization at
-its input boundary or require unrelated comparative GPU campaigns.
+Apply the [evidence rules](../../../docs/governance.md#changes-and-evidence) to
+affected public workflows and material boundary costs. Report the measured
+scope, including acquisition and transfers when they belong to that scope.
 
-Check the live release manifest before making distribution claims. Experimental
-or local-only paths must remain isolated unless the task explicitly authorizes
-a reviewed promotion. A change that needs another ownership model, public ABI,
-package identity, or fallback policy is an architecture decision, not a bounded
-backend patch.
+Check the active release manifest before making distribution claims. A new
+ownership model, public ABI, package identity or fallback policy needs a
+reviewed transition with the corresponding evidence. Experimental paths need
+an explicit opt-in and evidence before promotion.

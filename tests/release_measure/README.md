@@ -98,7 +98,9 @@ measured here is v1.
 
 ## Public Workflow And Boundary Evidence
 
-> Every kernel must earn its performance claim. Every boundary must earn its cost. Every public workflow must pass end-to-end validation.
+Use the [engineering evidence rules](../../docs/governance.md#changes-and-evidence)
+to select cases for the affected route. This guide describes measurement
+profiles and the retained thresholds for their stated purposes.
 
 The ingestion collector's optional component probes retain process RSS/HWM at
 entry and exit as well as inclusive wall times. They are cumulative,
@@ -180,7 +182,7 @@ for provenance, anti-self-normalization guards and historical verdicts.
 
 | script | validates | needs |
 |---|---|---|
-| `contract_00_policy_files.py` | contract docs, agent docs, compiler/safety policy text | CPU |
+| `contract_00_policy_files.py` | authoritative policy links, protected CI coverage, declared Rust support and safety lints | CPU |
 | `contract_01_top_level_numpy_parity.py` | top-level API bit parity against NumPy reference for base metrics | CPU |
 | `contract_02_feature_generation_reference.py` | continuous, compile, time-series, decision-path, and dataload reference checks | CPU |
 | `contract_03_family_metric_backend_surface.py` | all configured backends across continuous, time-series, decision-path, and all metric ids | CPU/GPU |
@@ -188,7 +190,7 @@ for provenance, anti-self-normalization guards and historical verdicts.
 | `contract_06_release_facing_artifacts.py` | current README/release runbook links, documented CLI parsing, support-skill API guidance, deterministic v1 practice notebook, and generated pipeline syntax/default dependencies | CPU |
 | `artifact_01_release_composition.py --scope source-tree` | manifest-owned release identities, precision profiles, ABI, platforms, artifact names, workflow globs, optional extras, and generated matrix | CPU |
 | `gafime-gpu-sys::tests::metal::metal_continuous_metrics_match_cpu_on_high_dynamic_and_nonfinite_inputs_when_available` | current Rust host ABI 1.0 execution against both older same-ABI Metal payloads, including CPU-oracle parity and immutable-protocol capability negotiation, without labeling the legacy arithmetic as a canonical precision profile | Apple GPU plus older payload |
-| `v1_architecture_gate.py` | package layout, forbidden legacy imports, native report view, CPU/GPU payload structure | CPU/GPU |
+| `v1_architecture_gate.py` | current compatibility and safety checks, including public and ABI boundaries. `--check-current-layout` additionally checks private v1 implementation details | CPU/GPU |
 | `installed_wheel_smoke.py` | clean installed-package import, PyO3 symbols, typed Arrow ingest, all three Core profiles, adversarial fp64 preservation, significance identity, and eager/compiled value parity | installed Core wheel |
 | `installed_payload_smoke.py` | payload separation, RT exclusion, exact additive precision ABI exports, optional hash-bound CUDA/ROCm device-code evidence, exact capability masks, Metal fp32-only behavior, and optional physical execution of every supported profile | installed Core/payload pair; device only for `--execute-profiles` |
 

@@ -37,7 +37,9 @@ contract is [`.github/release-artifacts.json`](../../.github/release-artifacts.j
 Its generated human-readable view is the
 [release artifact matrix](release-artifact-matrix.md).
 
-Permanent rules:
+Current distribution requirements follow. A future distribution transition
+must update the manifest, workflows and qualification together under the
+[engineering governance](../governance.md).
 
 - Python's Stable ABI and `abi3` are not used.
 - Core has no CUDA or ROCm dependency or extra.
@@ -50,9 +52,9 @@ Permanent rules:
 - Every Core, CUDA, and ROCm wheel contains `fp32`, `mixed`, and `fp64` in its
   existing binary; the macOS arm64 Core wheel's embedded Metal payload contains
   `fp32` only.
-- Precision profiles never create another distribution or wheel family.
-- RT/OptiX is locally buildable through CMake only and never enters release
-  artifacts or workflow caches.
+- Precision profiles share the existing distribution and wheel families.
+- RT/OptiX is locally buildable through CMake only and stays outside the
+  current release artifacts and workflow caches.
 - Artifact counts come from the manifest's CPython/platform matrix and are not
   copied into workflow logic.
 
@@ -240,8 +242,12 @@ Before tagging a release candidate:
 - retain the current-head AI Review Record, required checks, and resolved review
   threads.
 
-The later stable-release deep security qualification is separate from this
-pre-RC baseline.
+Stable security qualification is separate from this pre-RC baseline. Use the
+security requirements and recorded decisions for the exact Stable candidate.
+The v1.0.0 cycle specified a separate Deep Scan and recorded a release-specific
+exception with independently reviewed remediation evidence. The exception
+applies only to v1.0.0. See the
+[v1.0.0 readiness record](https://github.com/onlyxItachi/GAFIME/blob/d014207aa33f199c9eafed63a3a9c58277009fca/docs/evidence/v1.0.0-maintainer-handoff/READINESS.md).
 
 ## Lock The Accepted Candidate
 
