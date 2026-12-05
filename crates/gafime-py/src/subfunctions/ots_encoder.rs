@@ -1,219 +1,274 @@
-//! CatBoost Ordered Target Statistics (OTS) Encoder
-//!
-//! Prevents target leakage by using only preceding samples in a random permutation.
-//! Supports multiple permutations with averaging for robustness (like CatBoost).
+//! Explicit ordered target statistics preprocessing for numerical GAFIME inputs.
 
+use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
-use rayon::prelude::*;
 use rustc_hash::FxHashMap;
+use std::collections::hash_map::Entry;
+use std::collections::TryReserveError;
 
-/// Ordered Target Statistics Encoder
-///
-/// Encodes categorical features using target statistics computed from
-/// only preceding samples in a random permutation, preventing target leakage.
-pub struct OTSEncoder {
-    /// Prior value (typically global target mean)
+#[derive(Debug)]
+enum OtsError {
+    LengthMismatch,
+    NonFiniteTarget(usize),
+    WorkOverflow,
+    Allocation(TryReserveError),
+}
+
+impl From<TryReserveError> for OtsError {
+    fn from(error: TryReserveError) -> Self {
+        Self::Allocation(error)
+    }
+}
+
+impl From<OtsError> for PyErr {
+    fn from(error: OtsError) -> Self {
+        match error {
+            OtsError::LengthMismatch => {
+                PyValueError::new_err("categories and targets must have same length")
+            }
+            OtsError::NonFiniteTarget(row) => {
+                PyValueError::new_err(format!("target at row {row} must be finite"))
+            }
+            OtsError::WorkOverflow => PyValueError::new_err("row/permutation count overflows"),
+            OtsError::Allocation(error) => {
+                PyMemoryError::new_err(format!("could not allocate OTS data: {error}"))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct TargetStatistics {
+    sum: f64,
+    count: usize,
+}
+
+impl TargetStatistics {
+    fn observe(&mut self, target: f32) {
+        self.sum += f64::from(target);
+        self.count += 1;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Settings {
     prior: f32,
-    /// Regularization weight for prior smoothing
     prior_weight: f32,
-    /// Random seed for reproducibility
     seed: u64,
-    /// Number of permutations to average (more = more robust)
     n_permutations: usize,
 }
 
-impl OTSEncoder {
-    pub fn new(prior: f32, prior_weight: f32, seed: u64, n_permutations: usize) -> Self {
-        Self {
-            prior,
-            prior_weight,
-            seed,
-            n_permutations: n_permutations.max(1),
+impl Settings {
+    fn smooth(self, statistics: TargetStatistics) -> f64 {
+        let prior = f64::from(self.prior);
+        if statistics.count == 0 {
+            return prior;
         }
+        let weight = f64::from(self.prior_weight);
+        (statistics.sum + prior * weight) / (statistics.count as f64 + weight)
     }
 
-    /// Generate a random permutation with a specific seed
-    fn random_permutation(&self, n: usize, perm_seed: u64) -> Vec<usize> {
-        let mut rng = Xoshiro256PlusPlus::seed_from_u64(perm_seed);
-        let mut indices: Vec<usize> = (0..n).collect();
-        indices.shuffle(&mut rng);
-        indices
-    }
-
-    /// Encode categories using single permutation OTS
-    fn encode_single_permutation(
-        &self,
+    fn ordered_training(
+        self,
+        fitted: &FittedStatistics,
         categories: &[u32],
         targets: &[f32],
-        perm_seed: u64,
-    ) -> Vec<f32> {
-        let n = categories.len();
-        let mut result = vec![0.0f32; n];
-
-        // Generate permutation
-        let perm = self.random_permutation(n, perm_seed);
-
-        // Cumulative stats per category
-        let mut cat_sum: FxHashMap<u32, f32> = FxHashMap::default();
-        let mut cat_count: FxHashMap<u32, u32> = FxHashMap::default();
-
-        // Process in permutation order
-        for &original_idx in &perm {
-            let cat = categories[original_idx];
-            let target = targets[original_idx];
-
-            // Get current stats (BEFORE adding this sample)
-            let sum = *cat_sum.get(&cat).unwrap_or(&0.0);
-            let count = *cat_count.get(&cat).unwrap_or(&0);
-
-            // Compute encoded value with prior smoothing
-            // Formula: (sum + prior * prior_weight) / (count + prior_weight)
-            result[original_idx] =
-                (sum + self.prior * self.prior_weight) / (count as f32 + self.prior_weight);
-
-            // Update cumulative stats for next samples
-            *cat_sum.entry(cat).or_insert(0.0) += target;
-            *cat_count.entry(cat).or_insert(0) += 1;
+    ) -> Result<Vec<f32>, OtsError> {
+        let rows = categories.len();
+        if rows == 0 {
+            return Ok(Vec::new());
         }
-
-        result
-    }
-
-    /// Encode with multiple permutations and average (recommended)
-    pub fn fit_transform(&self, categories: &[u32], targets: &[f32]) -> Vec<f32> {
-        let n = categories.len();
-
-        if self.n_permutations == 1 {
-            return self.encode_single_permutation(categories, targets, self.seed);
+        if rows == fitted.full_training.len() {
+            // No permutation can expose a preceding row with the same category.
+            return filled_vec(rows, self.prior);
         }
+        rows.checked_mul(self.n_permutations)
+            .ok_or(OtsError::WorkOverflow)?;
 
-        // Parallel computation of multiple permutations
-        let all_encodings: Vec<Vec<f32>> = (0..self.n_permutations)
-            .into_par_iter()
-            .map(|p| {
-                // Different seed for each permutation
-                let perm_seed = self
-                    .seed
-                    .wrapping_add((p as u64).wrapping_mul(0x9E3779B97F4A7C15_u64));
-                self.encode_single_permutation(categories, targets, perm_seed)
-            })
-            .collect();
+        let mut row_categories = Vec::new();
+        row_categories.try_reserve_exact(rows)?;
+        row_categories.extend(categories.iter().map(|id| fitted.indices[id]));
 
-        // Average across permutations
-        let mut result = vec![0.0f32; n];
-        for encoding in &all_encodings {
-            for (i, &val) in encoding.iter().enumerate() {
-                result[i] += val;
+        let mut indices = Vec::new();
+        indices.try_reserve_exact(rows)?;
+        indices.extend(0..rows);
+
+        let mut preceding = filled_vec(fitted.full_training.len(), TargetStatistics::default())?;
+        let mut training_sums = filled_vec(rows, 0.0_f64)?;
+        for permutation in 0..self.n_permutations {
+            // Always shuffle original row order with the historical seed schedule.
+            let seed = self
+                .seed
+                .wrapping_add((permutation as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+            indices.iter_mut().zip(0..rows).for_each(|(index, row)| {
+                *index = row;
+            });
+            indices.shuffle(&mut rng);
+            preceding.fill(TargetStatistics::default());
+
+            for &row in &indices {
+                let statistics = &mut preceding[row_categories[row]];
+                training_sums[row] += self.smooth(*statistics);
+                statistics.observe(targets[row]);
             }
         }
 
-        let scale = 1.0 / self.n_permutations as f32;
-        for val in &mut result {
-            *val *= scale;
-        }
-
-        result
-    }
-
-    /// Transform new data using learned category statistics (for inference)
-    /// Uses leave-one-out mean for categories seen during training
-    pub fn transform(
-        &self,
-        categories: &[u32],
-        cat_stats: &FxHashMap<u32, (f32, u32)>, // (sum, count) per category
-    ) -> Vec<f32> {
-        categories
-            .par_iter()
-            .map(|&cat| {
-                if let Some(&(sum, count)) = cat_stats.get(&cat) {
-                    (sum + self.prior * self.prior_weight) / (count as f32 + self.prior_weight)
-                } else {
-                    // Unseen category: use prior
-                    self.prior
-                }
-            })
-            .collect()
+        let mut output = Vec::new();
+        output.try_reserve_exact(rows)?;
+        let count = self.n_permutations as f64;
+        output.extend(training_sums.into_iter().map(|sum| (sum / count) as f32));
+        Ok(output)
     }
 }
 
-// ============================================================================
-// Python Bindings
-// ============================================================================
+fn filled_vec<T: Clone>(size: usize, value: T) -> Result<Vec<T>, OtsError> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(size)?;
+    buffer.resize(size, value);
+    Ok(buffer)
+}
 
+#[derive(Default)]
+struct FittedStatistics {
+    indices: FxHashMap<u32, usize>,
+    full_training: Vec<TargetStatistics>,
+}
+
+impl FittedStatistics {
+    fn learn(categories: &[u32], targets: &[f32]) -> Result<Self, OtsError> {
+        if categories.len() != targets.len() {
+            return Err(OtsError::LengthMismatch);
+        }
+        let mut fitted = Self::default();
+        for (row, (&id, &target)) in categories.iter().zip(targets).enumerate() {
+            if !target.is_finite() {
+                return Err(OtsError::NonFiniteTarget(row));
+            }
+            if fitted.indices.len() == fitted.indices.capacity() {
+                fitted.indices.try_reserve(1)?;
+            }
+            let index = match fitted.indices.entry(id) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let index = fitted.full_training.len();
+                    fitted.full_training.try_reserve(1)?;
+                    fitted.full_training.push(TargetStatistics::default());
+                    entry.insert(index);
+                    index
+                }
+            };
+            fitted.full_training[index].observe(target);
+        }
+        Ok(fitted)
+    }
+
+    fn statistics_for(&self, category: u32) -> Option<TargetStatistics> {
+        self.indices
+            .get(&category)
+            .map(|&index| self.full_training[index])
+    }
+}
+
+/// Explicit native categorical target encoding with reproducible training order.
 #[pyclass(name = "OTSEncoder")]
 pub struct PyOTSEncoder {
-    inner: OTSEncoder,
-    /// Learned category statistics: {category: (sum, count)}
-    cat_stats: FxHashMap<u32, (f32, u32)>,
+    settings: Settings,
+    fitted: Option<FittedStatistics>,
 }
 
 #[pymethods]
 impl PyOTSEncoder {
-    /// Create a new OTS Encoder
-    ///
-    /// Args:
-    ///     prior: Prior value (typically global target mean)
-    ///     prior_weight: Regularization strength (default: 1.0)
-    ///     seed: Random seed for reproducibility
-    ///     n_permutations: Number of permutations to average (default: 4)
+    /// Configure the smoothing prior, its positive weight and the training permutations.
     #[new]
     #[pyo3(signature = (prior=0.5, prior_weight=1.0, seed=42, n_permutations=4))]
-    fn new(prior: f32, prior_weight: f32, seed: u64, n_permutations: usize) -> Self {
-        Self {
-            inner: OTSEncoder::new(prior, prior_weight, seed, n_permutations),
-            cat_stats: FxHashMap::default(),
+    fn new(prior: f32, prior_weight: f32, seed: u64, n_permutations: usize) -> PyResult<Self> {
+        if !prior.is_finite() {
+            return Err(PyValueError::new_err("prior must be finite"));
         }
-    }
-
-    /// Fit and transform categories using OTS encoding
-    ///
-    /// Args:
-    ///     categories: Category IDs (u32 array)
-    ///     targets: Target values (f32 array)
-    ///
-    /// Returns:
-    ///     Encoded values (f32 array)
-    fn fit_transform(&mut self, categories: Vec<u32>, targets: Vec<f32>) -> PyResult<Vec<f32>> {
-        if categories.len() != targets.len() {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                "categories and targets must have same length",
+        if !prior_weight.is_finite() || prior_weight <= 0.0 {
+            return Err(PyValueError::new_err(
+                "prior_weight must be finite and positive",
             ));
         }
-
-        // Learn category statistics for later transform
-        self.cat_stats.clear();
-        for (&cat, &target) in categories.iter().zip(targets.iter()) {
-            let entry = self.cat_stats.entry(cat).or_insert((0.0, 0));
-            entry.0 += target;
-            entry.1 += 1;
-        }
-
-        // Encode with OTS
-        Ok(self.inner.fit_transform(&categories, &targets))
+        Ok(Self {
+            settings: Settings {
+                prior,
+                prior_weight,
+                seed,
+                n_permutations: n_permutations.max(1),
+            },
+            fitted: None,
+        })
     }
 
-    /// Transform new categories using learned statistics
-    ///
-    /// Args:
-    ///     categories: Category IDs (u32 array)
-    ///
-    /// Returns:
-    ///     Encoded values (f32 array)
-    fn transform(&self, categories: Vec<u32>) -> Vec<f32> {
-        self.inner.transform(&categories, &self.cat_stats)
+    /// Learn inference statistics from training rows without generating training encodings.
+    fn fit(&mut self, py: Python<'_>, categories: Vec<u32>, targets: Vec<f32>) -> PyResult<()> {
+        let fitted = py.detach(move || FittedStatistics::learn(&categories, &targets))?;
+        self.fitted = Some(fitted);
+        Ok(())
     }
 
-    /// Get the number of unique categories learned
+    /// Encode training rows using preceding samples and learn inference statistics.
+    fn fit_transform(
+        &mut self,
+        py: Python<'_>,
+        categories: Vec<u32>,
+        targets: Vec<f32>,
+    ) -> PyResult<Vec<f32>> {
+        let settings = self.settings;
+        let (fitted, output) = py.detach(move || {
+            let fitted = FittedStatistics::learn(&categories, &targets)?;
+            let output = settings.ordered_training(&fitted, &categories, &targets)?;
+            Ok::<_, OtsError>((fitted, output))
+        })?;
+        self.fitted = Some(fitted);
+        Ok(output)
+    }
+
+    /// Encode inference rows using training statistics and prior fallback for unseen IDs.
+    fn transform(&self, py: Python<'_>, categories: Vec<u32>) -> PyResult<Vec<f32>> {
+        py.detach(move || {
+            let mut output = Vec::new();
+            output
+                .try_reserve_exact(categories.len())
+                .map_err(OtsError::from)?;
+            output.extend(categories.into_iter().map(|category| {
+                let statistics = self
+                    .fitted
+                    .as_ref()
+                    .and_then(|fitted| fitted.statistics_for(category))
+                    .unwrap_or_default();
+                self.settings.smooth(statistics) as f32
+            }));
+            Ok::<_, OtsError>(output)
+        })
+        .map_err(Into::into)
+    }
+
+    /// Discard the fitted training statistics while keeping encoder configuration.
+    fn reset(&mut self) {
+        self.fitted = None;
+    }
+
+    /// Report whether the most recent fit succeeded and has not been reset.
+    fn is_fitted(&self) -> bool {
+        self.fitted.is_some()
+    }
+
+    /// Return the number of distinct learned category IDs.
     fn n_categories(&self) -> usize {
-        self.cat_stats.len()
+        self.fitted
+            .as_ref()
+            .map_or(0, |fitted| fitted.indices.len())
     }
 
-    /// Get prior value
+    /// Return the configured prior.
     fn get_prior(&self) -> f32 {
-        self.inner.prior
+        self.settings.prior
     }
 }
 
@@ -222,33 +277,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ots_encoding() {
-        let encoder = OTSEncoder::new(0.5, 1.0, 42, 1);
+    fn ordered_outputs_match_direct_reference() {
+        let settings = Settings {
+            prior: 0.375,
+            prior_weight: 2.0,
+            seed: 137,
+            n_permutations: 5,
+        };
+        let categories = [1, 5, 5, 1, 9, 5, 1];
+        let targets = [1.25, -4.0, 2.25, 9.5, 2.0, 0.5, -0.75];
+        let fitted = FittedStatistics::learn(&categories, &targets).unwrap();
+        let output = settings
+            .ordered_training(&fitted, &categories, &targets)
+            .unwrap();
 
-        // Simple test: 3 samples, 2 categories
-        let categories = vec![0, 0, 1];
-        let targets = vec![1.0, 0.0, 1.0];
-
-        let encoded = encoder.fit_transform(&categories, &targets);
-
-        // First sample of cat 0: uses only prior (no preceding cat 0 samples)
-        // Will be: (0 + 0.5 * 1) / (0 + 1) = 0.5
-        assert!((encoded[0] - 0.5).abs() < 0.01 || encoded.len() == 3);
+        let orders: Vec<_> = (0_u64..5)
+            .map(|permutation| {
+                let mut rows: Vec<_> = (0..categories.len()).collect();
+                let seed = 137_u64.wrapping_add(permutation.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                rows.shuffle(&mut Xoshiro256PlusPlus::seed_from_u64(seed));
+                rows
+            })
+            .collect();
+        let expected: Vec<f32> = (0..categories.len())
+            .map(|row| {
+                let means = orders.iter().map(|order| {
+                    let preceding: Vec<f64> = order
+                        .iter()
+                        .copied()
+                        .take_while(|&other| other != row)
+                        .filter(|&other| categories[other] == categories[row])
+                        .map(|other| f64::from(targets[other]))
+                        .collect();
+                    (preceding.iter().sum::<f64>() + 0.75) / (preceding.len() as f64 + 2.0)
+                });
+                (means.sum::<f64>() / 5.0) as f32
+            })
+            .collect();
+        assert_eq!(output, expected);
     }
 
     #[test]
-    fn test_multi_permutation() {
-        let encoder = OTSEncoder::new(0.5, 1.0, 42, 4);
-
-        let categories: Vec<u32> = (0..100).map(|i| (i % 5) as u32).collect();
-        let targets: Vec<f32> = (0..100)
-            .map(|i| if i % 2 == 0 { 1.0 } else { 0.0 })
-            .collect();
-
-        let encoded = encoder.fit_transform(&categories, &targets);
-
-        assert_eq!(encoded.len(), 100);
-        // Encoded values should be between 0 and 1
-        assert!(encoded.iter().all(|&x| (0.0..=1.0).contains(&x)));
+    fn full_training_sums_allow_large_finite_targets() {
+        let settings = Settings {
+            prior: f32::MAX,
+            prior_weight: f32::MAX,
+            seed: 1,
+            n_permutations: 2,
+        };
+        let targets = [f32::MAX; 3];
+        let categories = [u32::MAX; 3];
+        let fitted = FittedStatistics::learn(&categories, &targets).unwrap();
+        assert_eq!(
+            settings
+                .ordered_training(&fitted, &categories, &targets)
+                .unwrap(),
+            targets
+        );
+        assert_eq!(
+            settings.smooth(fitted.statistics_for(u32::MAX).unwrap()) as f32,
+            f32::MAX
+        );
     }
 }

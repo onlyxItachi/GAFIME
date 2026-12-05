@@ -149,9 +149,11 @@ DataQualityAnalyzer retains its current f32 column-oriented methods and
 constructor parameters; construction emits `DeprecationWarning`, while import
 and attribute lookup do not. The future caller-opt-in Polars replacement is
 tracked under #87 for v1.1/v1.2; there is no silent cleaning/deletion/mutation.
-OTSEncoder retains its current constructor and `fit_transform`, `transform`,
-`n_categories`, `get_prior` behavior unchanged. Backend-neutral integration is
-deferred to #119. See [the pruning disposition](legacy-pruning.md).
+`OTSEncoder` is opt-in [ordered target statistics preprocessing](ordered-target-statistics.md).
+It preserves the existing constructor and seeded `fit_transform`, `transform`,
+`n_categories`, and `get_prior` entry points. `fit`, `reset` and `is_fitted`
+expose its training and inference lifecycle. Its float32 outputs can be
+passed to the ordinary numeric input boundary.
 
 The supported CLI entry points are `gafime` and `python -m gafime`, with
 `--version` and `--check --backend ... --device-id ... --precision ...`.
