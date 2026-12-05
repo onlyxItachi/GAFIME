@@ -34,7 +34,7 @@ Coverage classes:
 | `gafime.FamilyCapability` | result model | class, fields, properties | family/capability sections | family smoke | separates generation from scoring placement |
 | `gafime.FamilySignificanceSupport` | result model | class and fields | family/significance sections | family smoke | family-specific significance truth |
 | `gafime.dataload` | integration | arguments, formats, return/failures | input section | installed Polars profiles and Arrow-IPC smoke | reads and analyzes one file through Polars |
-| `gafime.GafimeEngine` | primary | constructor, `analyze`, `compile` | execution sections | Core/compiled smokes | safe public execution boundary |
+| `gafime.GafimeEngine` | primary | constructor, `analyze`, `compile`, `compile_arrow_batches` | execution sections | Core/compiled smokes and paired Polars/PyArrow compilation tests | safe public execution boundary |
 | `gafime.GafimeSelector` | integration | constructor and estimator methods | sklearn section | sklearn smoke | `n_jobs`/`verbose` are stored compatibility parameters; negative `k` fails validation |
 | `gafime.GafimeStreamer` | integration | constructor, list and frame batch methods | input/streaming section | installed Polars profiles and ordered-batch regression tests | `stream_frames()` preserves source dtypes. Non-positive `batch_size` fails before evaluating the row count. |
 | `gafime.GafimeV1Error` | result model | exception purpose | fail-closed section | expected-error smoke | base explicit v1 runtime error |

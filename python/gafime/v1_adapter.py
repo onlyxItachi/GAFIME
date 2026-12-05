@@ -1167,6 +1167,37 @@ def _analyze_prepared_frame_acquisition(
             config, boundary, coerced, payload=payload
         )
         return report
+    handle, all_names, report_warnings, generated_feature_start = (
+        _compile_prepared_frame_handle(config, boundary, prepared)
+    )
+    try:
+        # Eager family/uncached calls use the one seed already parsed above.
+        # Resident cached calls keep their established per-analysis reseeding.
+        report = _diagnostic_from_native_report(
+            config,
+            handle.analyze(),
+            all_names,
+            report_warnings,
+            generated_feature_start=generated_feature_start,
+        )
+        if legacy_arrow_report:
+            report.decision = Decision(
+                bool(report.interactions), "v1 continuous Arrow ingest path executed."
+            )
+        return report
+    finally:
+        handle.close()
+
+
+def _compile_prepared_frame_handle(
+    config: EngineConfig,
+    boundary: ModuleType,
+    prepared: _PreparedFrameAcquisition,
+) -> tuple[object, list[str], list[str], int | None]:
+    payload = prepared.payload
+    acquired = prepared.acquired
+    names = prepared.names
+    cols = int(acquired.cols)
     generated_feature_start = None
     if config.enable_time_series_functions:
         handle, all_names = boundary._compile_acquired_time_series(
@@ -1203,23 +1234,54 @@ def _analyze_prepared_frame_acquisition(
         handle = boundary._compile_acquired_continuous(payload, acquired)
         all_names = names
         report_warnings = _continuous_cap_warnings(config, cols)
-    try:
-        # Eager family/uncached calls use the one seed already parsed above.
-        # Resident cached calls keep their established per-analysis reseeding.
-        report = _diagnostic_from_native_report(
-            config,
-            handle.analyze(),
-            all_names,
-            report_warnings,
-            generated_feature_start=generated_feature_start,
+    return handle, all_names, report_warnings, generated_feature_start
+
+
+def compile_paired_arrow_batches_with_v1_boundary(
+    config: EngineConfig,
+    batches: Iterable[object],
+    feature_names: Iterable[str],
+    target: str,
+    *,
+    flags=None,
+) -> "NativeCompiledGafime":
+    _validate_precision_config(config)
+    graph, export = _compile_flag_values(flags)
+    _validate_graph_request(config, graph)
+    payload = _frame_execution_payload(config)
+    payload["compile_flags"] = {"graph": graph, "export": export}
+
+    if isinstance(feature_names, (str, bytes)) or not isinstance(target, str):
+        raise TypeError(
+            "Arrow feature_names must be an iterable of strings and target a string."
         )
-        if legacy_arrow_report:
-            report.decision = Decision(
-                bool(report.interactions), "v1 continuous Arrow ingest path executed."
-            )
-        return report
-    finally:
-        handle.close()
+    names = list(feature_names)
+    if any(not isinstance(name, str) for name in names):
+        raise TypeError("Arrow feature_names must contain only strings.")
+
+    boundary = _load_boundary_for_backend(config.backend)
+    acquire = getattr(boundary, "_acquire_paired_arrow_batches", None)
+    if not callable(acquire):
+        raise V1UnsupportedError(
+            "native boundary lacks paired Arrow batch acquisition."
+        )
+    acquired = acquire(payload, batches, [*names, target])
+    prepared = _PreparedFrameAcquisition(payload, acquired, names, False)
+    handle, names, warnings, generated_feature_start = _compile_prepared_frame_handle(
+        config, boundary, prepared
+    )
+    if graph:
+        _require_native_graph_activation(handle)
+    return NativeCompiledGafime(
+        config=config,
+        feature_names=names,
+        native_handle=handle,
+        boundary_name=str(getattr(boundary, "BOUNDARY_NAME", "gafime-py")),
+        graph_requested=graph,
+        export=export,
+        warnings=warnings,
+        _generated_feature_start=generated_feature_start,
+    )
 
 
 def _analyze_frames_with_native_acquisition(
