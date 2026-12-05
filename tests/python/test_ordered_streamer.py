@@ -193,6 +193,30 @@ def test_bounded_diagnostic_only_requests_the_requested_batches(
     assert closed == [True]
 
 
+def test_provider_chunk_boundaries_do_not_change_public_batch_sizes(
+    tmp_path, polars, monkeypatch
+):
+    path = tmp_path / "source.csv"
+    frame = polars.DataFrame({"x": list(range(7)), "y": list(range(20, 27))})
+    frame.write_csv(path)
+
+    def collecting(reader, *, chunk_size, maintain_order, lazy, engine):
+        projected = frame.select(reader.collect_schema().names())
+        return iter([projected.slice(0, 2), projected.slice(2, 4), projected.slice(6)])
+
+    monkeypatch.setattr(polars.LazyFrame, "collect_batches", collecting, raising=False)
+    streamer = GafimeStreamer(path, y_col="y")
+    frames = list(streamer.stream_frames(3, include_target=True))
+    assert [part.height for part in frames] == [3, 3, 1]
+    assert polars.concat(frames).equals(frame)
+    assert [len(batch) for batch in streamer.stream(3)] == [3, 3, 1]
+    assert [len(target) for _, target in streamer.stream_with_target(3)] == [3, 3, 1]
+    assert benchmark_streaming(path, batch_size=3, n_batches=1) == {
+        "batches": 1,
+        "rows": 3,
+    }
+
+
 def test_frame_handoff_preserves_finite_source_values_for_checked_ingestion(
     tmp_path, polars
 ):

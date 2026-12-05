@@ -117,15 +117,17 @@ claimed. Full-config calls use the normal configured decision/report constructio
 
 `GafimeStreamer.stream_frames(batch_size=..., include_target=True)` yields
 Polars frames in file order with the requested features followed by the target.
-Each batch has at most the requested number of rows and preserves the reader's
-inferred dtypes for checked numeric ingestion. Literal column selection keeps
+Each batch has the requested number of rows except the final partial batch.
+Reader dtypes are preserved for checked numeric ingestion. Literal selection keeps
 features and target together in one projection. The legacy `stream` and
 `stream_with_target` methods convert these batches to Python lists at the
 streamer's selected precision.
 
 When Polars exposes the ordered batch API, a file traversal starts one streaming
 projection and does not run a separate total-row query. Older Polars versions
-retain the counted slice fallback. Closing the iterator drops the Polars
+retain the counted slice fallback. Oversized provider frames are sliced, and
+fragments spanning a public batch are joined without a forced rechunk.
+Closing the iterator drops the Polars
 receiver for a short traversal. Polars controls parsing, buffering and
 prefetch. The row limit bounds the yielded frame size. It cannot bound
 Polars' total parser memory or give an atomic snapshot of a file being

@@ -155,11 +155,13 @@ class GafimeStreamer:
         *,
         include_target: bool = False,
     ) -> Generator[pl.DataFrame, None, None]:
-        """Yield Polars frames of at most ``batch_size`` rows in source order.
+        """Yield Polars frames in source order with up to ``batch_size`` rows.
 
         When requested, the target is the last column in the same projection
         as the features. The file reader's inferred dtypes are preserved for
-        checked ingestion. Polars owns frame storage and parser buffering.
+        checked ingestion. For a nonempty projection, only the final frame
+        may have fewer rows than the requested size. Polars owns frame
+        storage and parser buffering.
         """
         if batch_size is None:
             batch_size = self.estimate_optimal_batch_size(vram_budget_gb)
@@ -189,12 +191,7 @@ class GafimeStreamer:
             ordered = self._ordered_batches(reader, batch_size)
             if ordered is not None:
                 with closing(ordered) as batches:
-                    for frame in batches:
-                        if frame.columns != columns:
-                            raise ValueError("stream column layout changed")
-                        for chunk in frame.iter_slices(n_rows=batch_size):
-                            if chunk.height:
-                                yield chunk
+                    yield from self._bounded_frames(batches, columns, batch_size)
                 return
 
         # Preserve sliced collection for old Polars and empty projections.
@@ -204,6 +201,33 @@ class GafimeStreamer:
             if columns and frame.columns != columns:
                 raise ValueError("stream column layout changed")
             yield frame
+
+    @staticmethod
+    def _bounded_frames(batches, columns: List[str], batch_size: int):
+        pending = []
+        rows_pending = 0
+        for frame in batches:
+            if frame.columns != columns:
+                raise ValueError("stream column layout changed")
+            offset = 0
+            while offset < frame.height:
+                size = min(batch_size - rows_pending, frame.height - offset)
+                pending.append(
+                    frame if size == frame.height else frame.slice(offset, size)
+                )
+                offset += size
+                rows_pending += size
+                if rows_pending == batch_size:
+                    output = (
+                        pending[0]
+                        if len(pending) == 1
+                        else pl.concat(pending, rechunk=False)
+                    )
+                    pending = []
+                    rows_pending = 0
+                    yield output
+        if pending:
+            yield pending[0] if len(pending) == 1 else pl.concat(pending, rechunk=False)
 
     @staticmethod
     def _ordered_batches(reader, batch_size: int):
