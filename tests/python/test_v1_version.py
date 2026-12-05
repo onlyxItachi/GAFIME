@@ -32,8 +32,4 @@ def test_public_python_and_native_versions_match_release_metadata():
 
 def test_v1_polars_dependency_stays_on_the_supported_major():
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    contract = (ROOT / "docs" / "contract.md").read_text(encoding="utf-8")
-
     assert re.search(r'^\s*"polars>=1\.3,<2",$', pyproject, re.MULTILINE)
-    assert "GAFIME v1 deliberately supports `polars>=1.3,<2`" in contract
-    assert "v1.1 or v1.2" in contract

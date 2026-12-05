@@ -17,7 +17,7 @@ owns its device-local execution.
 
 ## Installation
 
-Stable releases (for v1, only after v1 stable publication):
+Install Stable from PyPI:
 
 ```bash
 python -m pip install gafime
@@ -25,10 +25,7 @@ python -m pip install gafime gafime-cuda  # Linux/Windows x86_64 + CUDA
 python -m pip install gafime gafime-rocm  # Linux x86_64 + system ROCm
 ```
 
-Until v1 stable is published, use these prerelease commands for the v1 API;
-plain installation can select the legacy v0.x stable line instead.
-
-Beta and release-candidate versions:
+Use `--pre` to allow beta or release-candidate versions:
 
 ```bash
 python -m pip install --pre gafime "polars>=1.3,<2"
@@ -36,11 +33,8 @@ python -m pip install --pre gafime gafime-cuda "polars>=1.3,<2"  # Linux/Windows
 python -m pip install --pre gafime gafime-rocm "polars>=1.3,<2"  # Linux x86_64 + system ROCm
 ```
 
-Ordinary `pip install` prefers a stable release; `--pre` permits beta and RC
-versions. This source targets stable `1.0.0`; its source identity does not
-establish publication or final qualification. Check [release status](docs/releases/STATUS.md),
-GitHub Releases, and PyPI before using these exact-version pins, and pin Core
-and any vendor payload to the same version:
+For the published v1.0.0 release, pin Core and any vendor payload to the
+same version:
 
 ```bash
 python -m pip install gafime==1.0.0 "polars>=1.3,<2"
@@ -118,7 +112,8 @@ never silently substitute Core. RT/OptiX remains experimental and local-only.
 ### Architecture and Development
 
 - [Documentation index](docs/README.md)
-- [Normative v1 architecture contract](docs/contract.md)
+- [Engineering governance](docs/governance.md)
+- [Current technical contract](docs/contract.md)
 - [Agent skill audiences and bootstrap](docs/agent-skills.md)
 - [Build guide](BUILD.md)
 - [Contribution guide](CONTRIBUTING.md)

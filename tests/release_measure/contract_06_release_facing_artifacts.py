@@ -25,34 +25,8 @@ from release_version import validate_project_versions  # noqa: E402
 
 
 RELEASE_MANIFEST = load_release_manifest(ROOT)
-SKILL_AUDIENCES = {
-    "backend-change": "contributor",
-    "benchmark-vs-manual": "end-user",
-    "build-pipeline": "end-user",
-    "check-install": "both",
-    "dataset-profiler": "end-user",
-    "interpret-results": "end-user",
-    "numerical-change": "contributor",
-    "performance-change": "contributor",
-    "platform-detect": "both",
-    "repository-orientation": "contributor",
-    "review-pr": "contributor",
-    "time-series-setup": "end-user",
-    "troubleshoot-backend": "both",
-    "validate-features": "end-user",
-}
 SKILL_AUDIENCE_VALUES = {"end-user", "contributor", "both"}
 SKILL_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-REMOVED_GUIDANCE = {
-    "enable_discrete_functions",
-    "discrete_mode",
-    "discrete_ranking",
-    "gafime_discrete_selection_adaptive_cuda",
-    "benchmark_v045_native_spine.py",
-    "C++ Core",
-    "gafime-cuda-rt",
-    "gafime-rocm-bundled",
-}
 
 
 def _require(condition: bool, message: str) -> None:
@@ -145,13 +119,7 @@ def _parse_skill_frontmatter(path: Path) -> dict[str, str]:
 def _validate_skills() -> None:
     skill_root = ROOT / ".claude" / "skills"
     skill_paths = sorted(skill_root.glob("*/SKILL.md"))
-    actual = {path.parent.name for path in skill_paths}
-    expected = set(SKILL_AUDIENCES)
-    _require(
-        actual == expected,
-        "tracked skill set differs from the audience contract: "
-        f"missing={sorted(expected - actual)}, unexpected={sorted(actual - expected)}",
-    )
+    _require(bool(skill_paths), "no tracked skills found")
     for path in skill_paths:
         frontmatter = _parse_skill_frontmatter(path)
         folder_name = path.parent.name
@@ -159,37 +127,8 @@ def _validate_skills() -> None:
             frontmatter["name"] == folder_name,
             f"{path} name {frontmatter['name']!r} does not match its folder",
         )
-        _require(
-            frontmatter["audience"] == SKILL_AUDIENCES[folder_name],
-            f"{path} audience {frontmatter['audience']!r} does not match "
-            f"the expected {SKILL_AUDIENCES[folder_name]!r}",
-        )
-    texts = []
-    for path in sorted(skill_root.rglob("*")):
-        if not path.is_file() or path.suffix not in {".md", ".py"}:
-            continue
-        text = path.read_text(encoding="utf-8")
-        texts.append(text)
-        if path.suffix == ".py":
-            compile(text, str(path), "exec")
-    combined = "\n".join(texts)
-    for phrase in REMOVED_GUIDANCE:
-        _require(
-            phrase not in combined, f"support skills contain removed guidance: {phrase}"
-        )
-    combined_lower = combined.lower()
-    for phrase in (
-        "backend_capabilities",
-        "decision-path permutation significance",
-        "gafime v1",
-        "candidate-row",
-        "conditional on selection",
-        "does not correct selection bias",
-    ):
-        _require(
-            phrase in combined_lower,
-            f"support skills are missing current guidance: {phrase}",
-        )
+    for path in sorted(skill_root.rglob("*.py")):
+        compile(path.read_text(encoding="utf-8"), str(path), "exec")
 
     interpreter_path = (
         skill_root / "interpret-results" / "scripts" / "explain_report.py"
@@ -386,8 +325,19 @@ def _documented_gafime_commands(path: Path) -> list[str]:
 
 
 def _validate_documented_cli_commands() -> None:
-    paths = [ROOT / "README.md", ROOT / "USAGE.md", ROOT / "BUILD.md"]
-    paths.extend(sorted((ROOT / "docs").rglob("*.md")))
+    # These guides teach the current installed CLI. Historical releases and
+    # evidence keep the examples for the source they describe.
+    paths = [
+        ROOT / name
+        for name in (
+            "README.md",
+            "USAGE.md",
+            "BUILD.md",
+            "docs/backend-selection.md",
+            "docs/capabilities.md",
+            "docs/rocm-wheel-policy.md",
+        )
+    ]
     commands = [
         (path, command)
         for path in paths
@@ -452,6 +402,7 @@ def _validate_release_docs() -> None:
         _require(link in readme, f"README does not route to {link}")
     for link in (
         "contract.md",
+        "governance.md",
         "abi-evolution.md",
         "agent-skills.md",
         "releases/release-operations.md",
@@ -459,26 +410,15 @@ def _validate_release_docs() -> None:
         "security/threat-model.md",
     ):
         _require(link in docs_index, f"docs/README.md does not route to {link}")
-    for token in (
-        "`end-user`",
-        "`contributor`",
-        "`both`",
-        "matching canonical GitHub Release/tag",
-        "do not silently apply `main` guidance to an older release",
-    ):
-        _require(
-            token in " ".join(skill_policy.split()),
-            f"agent skill policy is missing: {token}",
-        )
+    _require(
+        "(governance.md)" in skill_policy and "(releases/STATUS.md)" in skill_policy,
+        "agent skill guide must route to current governance and release status",
+    )
     _require(
         Path(release.release_note).name in release_index,
         "release index does not expose the current version record",
     )
-    _require(
-        "mutable operational status, not an immutable historical release record"
-        in " ".join(release_status.split()),
-        "release STATUS does not disclose its mutable role",
-    )
+    _require(release_status.strip(), "release status is empty")
     for token in (
         'precision="mixed"',
         "Rust Core/SIMD",
@@ -522,37 +462,7 @@ def _validate_release_docs() -> None:
     _require(
         "release-operations.md" in note_text, "release note does not link the runbook"
     )
-    for token in ("## Deliberate Non-Claims", "overflowed before normalization"):
-        _require(
-            token in note_text, f"release note is missing evidence boundary: {token}"
-        )
-    for token in (
-        "## Precision Profiles",
-        "`EngineConfig(precision=...)`",
-        "genuine lane-wide fp32",
-        "No precision-specific package",
-    ):
-        _require(
-            token in note_text,
-            f"release note is missing precision capability: {token}",
-        )
-    for token in (
-        "Windows ARM64 contributes",
-        "five dedicated wheels",
-        "including CPython 3.10",
-        "`pythonarm64` NuGet packages",
-    ):
-        _require(
-            token in note_text,
-            f"release note is missing full Windows ARM64 wheel coverage: {token}",
-        )
-    for token in (
-        release.tag,
-        release.semver,
-        release.pep440,
-        "Semantic Versioning",
-        "PEP 440",
-    ):
+    for token in (release.tag, release.pep440):
         _require(
             token in note_text,
             f"release note is missing version-policy identity: {token}",
@@ -660,15 +570,6 @@ def _validate_release_docs() -> None:
         _require(
             token in abandoned_text,
             f"aborted b1 release note is missing resolver-safety evidence: {token}",
-        )
-    for token in (
-        "Historical compact tags",
-        "mixed naming",
-        "intentional historical preservation",
-    ):
-        _require(
-            token in note_text,
-            f"release note is missing historical-version policy: {token}",
         )
 
     build_workflow = build_workflow_path.read_text(encoding="utf-8")

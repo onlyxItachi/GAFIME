@@ -7,10 +7,9 @@ metadata:
 
 # Numerical Changes
 
-Resolve the current contract from `docs/precision-contract.md`, the Numerical
-Policy in `AGENT.md` or `CLAUDE.md`, and the affected ABI and backend documents.
-Do not infer a numerical promise from an implementation detail or an old
-benchmark.
+Resolve current semantics from the [precision contract](../../../docs/precision-contract.md),
+[numerical policy](../../../docs/contract.md#numerical-policy), and the
+affected ABI or backend specification.
 
 Identify every affected lane before editing:
 
@@ -34,17 +33,11 @@ difference, and fast-math or reassociation behavior must not be introduced
 through a compiler flag, intrinsic, or convenience refactor without the
 required contract decision.
 
-Apply the contract's performance evidence and boundary-cost rule when numerical
-acquisition or execution changes. Preserve independent parity while measuring
-the affected components and installed public workflow, including default and
-realistic configs, cold/hit behavior, latency/CPU, fresh-process peak RSS and
-justified copies. Do not move checked narrowing into Python, lose source NaN/Inf
-distinctions, or stage fp64 through fp32 to improve a benchmark. Exact artifact
-and input/configuration identities, and combined/not-observable phase labels,
-keep cost evidence separate from numerical guarantees.
+Use the [governance evidence rules](../../../docs/governance.md#changes-and-evidence)
+for affected acquisition, execution and cost boundaries. Preserve checked
+narrowing, source NaN/Inf distinctions and the declared lane arithmetic.
 
 Report which profiles, metrics, backends, data shapes, and public fields were
 validated, along with the oracle and tolerance rationale. If a proposed change
-needs a new precision meaning, public selector, ABI route, or fallback policy,
-stop treating it as an internal numerical patch and surface the required design
-decision.
+needs a new precision meaning, public selector, ABI route or fallback policy,
+record the proposed compatibility transition and evidence for its review.

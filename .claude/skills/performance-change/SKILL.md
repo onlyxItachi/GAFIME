@@ -7,24 +7,11 @@ metadata:
 
 # Performance Changes
 
-Read the active checkout's regression and numerical policy in `AGENT.md` or
-`CLAUDE.md`, the relevant execution contract, and
-`tests/release_measure/README.md`. Treat historical measurements as context,
-not current-head proof.
-
-> Every kernel must earn its performance claim. Every boundary must earn its cost. Every public workflow must pass end-to-end validation.
-
-Apply the active contract's affected-surface evidence matrix. Cover the real
-entry point with default and realistic configurations, not only a prepared
-resident or no-significance shortcut. For affected acquisition/conversion paths,
-measure component and installed public end-to-end latency, relevant CPU usage,
-fresh-process peak RSS, and a justified allocation/copy ledger; distinguish
-cold/cache misses from repeat/cache hits. File workflows include reading and
-parsing. Guard optimized paths against whole-dataset Python row/scalar
-materialization. Keep measured counters separate from estimates, inseparable
-stages combined, and unavailable phases not observable. Arrow import does not
-prove resident zero-copy. Independent numerical/error parity and exact
-wheel/native/input/configuration provenance precede any performance claim.
+Read the [performance policy](../../../docs/governance.md#performance-and-resource-claims),
+the affected execution specification and the [measurement guide](../../../tests/release_measure/README.md).
+Choose evidence for the claim and affected public cost boundaries. A change
+made for maintenance or preparation can be reviewed on its own objective
+with focused regression evidence.
 
 Match evidence to the claim:
 
@@ -36,10 +23,9 @@ Match evidence to the claim:
   code but do not replace runtime evidence; and
 - a GPU performance claim requires execution on the named physical device.
 
-For Core product throughput, exercise the production executor with its normal
-candidate-level Rayon parallelism and per-candidate SIMD/native arithmetic.
-Single-worker or leaf-kernel measurements are supplemental diagnostics. Do not
-substitute them for the production claim.
+For Core product throughput, exercise the installed production executor
+under its workload's normal worker and backend policy. Single-worker and
+leaf-kernel measurements establish only the corresponding diagnostics.
 
 Compare an exact base and exact candidate under the same controlled environment,
 workload, affinity, worker policy, toolchain, and measurement method. Preserve

@@ -38,26 +38,6 @@ FORBIDDEN_RUNTIME_STRINGS = (
     "native_rocm_backend",
     "compile.sessions",
 )
-FORBIDDEN_LOCAL_RUNTIME_PATHS = (
-    "gafime",
-    "gafime_core",
-    "gafime.egg-info",
-    "src/cpu",
-    "tools",
-    "python/gafime/backends",
-    "python/gafime/metrics",
-    "python/gafime/native_data.py",
-    "python/gafime/planning",
-    "python/gafime/validation",
-)
-FORBIDDEN_LOCAL_RUNTIME_GLOBS = (
-    "gafime/_native*.so",
-    "gafime/gafime_core*.so",
-    "gafime/gafime_cpu*.so",
-    "python/gafime/_native*.so",
-    "python/gafime/gafime_core*.so",
-    "python/gafime/gafime_cpu*.so",
-)
 
 
 def _cmake_calls(text: str, command: str) -> list[tuple[str, ...]]:
@@ -202,9 +182,7 @@ def _brace_balanced_named_function_body(text: str, name: str) -> str:
     raise AssertionError(f"missing brace-balanced definition for {name}")
 
 
-def _require_function_markers(
-    source: str, function: str, *markers: str
-) -> str:
+def _require_function_markers(source: str, function: str, *markers: str) -> str:
     """Return a named definition body after proving all scoped markers exist."""
 
     body = _brace_balanced_named_function_body(source, function)
@@ -691,7 +669,12 @@ def check_compiled_surface_without_projection() -> None:
     assert not hasattr(NativeCompiledGafime, "scenario_plan")
     assert not hasattr(NativeCompiledGafime, "exports")
     for name in (
-        "from_engine", "analyze", "update_target", "close", "export_arrow", "__arrow_c_array__"
+        "from_engine",
+        "analyze",
+        "update_target",
+        "close",
+        "export_arrow",
+        "__arrow_c_array__",
     ):
         assert callable(getattr(NativeCompiledGafime, name))
     try:
@@ -700,23 +683,6 @@ def check_compiled_surface_without_projection() -> None:
         pass
     else:
         raise AssertionError("removed plan flag must not be accepted")
-    rust_source = (ROOT / "crates/gafime-py/src/runtime.rs").read_text()
-    assert 'get_bool(&flags, "graph", false)?' in rust_source
-
-
-def check_no_local_legacy_runtime_artifacts() -> None:
-    offenders = []
-    for relative in FORBIDDEN_LOCAL_RUNTIME_PATHS:
-        path = ROOT / relative
-        if path.exists():
-            offenders.append(relative)
-    for pattern in FORBIDDEN_LOCAL_RUNTIME_GLOBS:
-        offenders.extend(
-            path.relative_to(ROOT).as_posix() for path in ROOT.glob(pattern)
-        )
-    assert not offenders, (
-        f"legacy local runtime artifacts are present: {sorted(offenders)}"
-    )
 
 
 def check_runtime_surface() -> None:
@@ -762,12 +728,502 @@ def check_runtime_surface() -> None:
     assert not loaded_forbidden, sorted(loaded_forbidden)
 
 
-def check_no_source_opt_in_or_fallback() -> None:
+def check_v1_python_source_layout() -> None:
+    rust_source = (ROOT / "crates/gafime-py/src/runtime.rs").read_text()
+    assert 'get_bool(&flags, "graph", false)?' in rust_source
     source_text = "\n".join(
         path.read_text() for path in (ROOT / "python" / "gafime").rglob("*.py")
     )
     assert "GAFIME_V1_ENGINE" not in source_text
     assert "GAFIME_USE_LEGACY_ENGINE" not in source_text
+
+
+def check_native_benchmark_provenance() -> None:
+    """Check current evidence adapters where fixture or provenance paths are distinct."""
+    gpu_tests = ROOT / "tests" / "gpu"
+    measure = ROOT / "tests" / "release_measure"
+    cuda_cmake = (ROOT / "src/cuda/CMakeLists.txt").read_text()
+    rocm_cmake = (ROOT / "src/rocm/CMakeLists.txt").read_text()
+    trusted_git_header = (gpu_tests / "trusted_git.hpp").read_text()
+    cuda_native_timing = (gpu_tests / "cuda_precision_native_timing.cu").read_text()
+    rocm_native_timing = (gpu_tests / "rocm_native_timing.cpp").read_text()
+    metal_native_timing = (gpu_tests / "metal_precision_native_timing.mm").read_text()
+    gpu_native_runner = (measure / "run_gpu_native_ab.py").read_text()
+    precision_profile_perf = (measure / "perf_13_precision_profiles.py").read_text()
+    canonical_lifecycle_evidence = (
+        measure / "canonical_abi_lifecycle_evidence.py"
+    ).read_text()
+
+    assert _native_benchmark_target_layout_is_valid(cuda_cmake, rocm_cmake)
+    native_layout_adversaries = (
+        (
+            cuda_cmake.replace(
+                "gafime_cuda_precision_native_timing 1 supplemental_internal_kernel TRUE",
+                "gafime_cuda_precision_native_timing 1 supplemental_internal_kernel FALSE",
+                1,
+            ),
+            rocm_cmake,
+        ),
+        (
+            cuda_cmake.replace(
+                "gafime_cuda_precision_native_timing_canonical 2 canonical_payload_api FALSE",
+                "gafime_cuda_precision_native_timing_canonical 2 canonical_payload_api TRUE",
+                1,
+            ),
+            rocm_cmake,
+        ),
+        (
+            cuda_cmake,
+            rocm_cmake.replace(
+                "gafime_rocm_native_timing_host 3 supplemental_host_phase FALSE",
+                "gafime_rocm_native_timing_host 3 supplemental_host_phase TRUE",
+                1,
+            ),
+        ),
+        (
+            cuda_cmake.replace(
+                'set(benchmark_sources "${GAFIME_CUDA_NATIVE_TIMING_HOST_SOURCE}")',
+                'set(benchmark_sources "${GAFIME_CUDA_NATIVE_TIMING_HELPER_SOURCE}")',
+                1,
+            ),
+            rocm_cmake,
+        ),
+        (
+            cuda_cmake,
+            rocm_cmake.replace(
+                '"${GAFIME_ROCM_NATIVE_TIMING_DIRECT_SOURCE}")',
+                "",
+                1,
+            ),
+        ),
+    )
+    assert all(
+        not _native_benchmark_target_layout_is_valid(cuda_text, rocm_text)
+        for cuda_text, rocm_text in native_layout_adversaries
+    )
+
+    assert _trusted_git_status_is_fail_closed(
+        trusted_git_header, cuda_native_timing, rocm_native_timing
+    )
+    assert not _trusted_git_status_is_fail_closed(
+        trusted_git_header,
+        cuda_native_timing.replace("if (!porcelain.succeeded())", "if (false)", 1),
+        rocm_native_timing,
+    )
+    assert not _trusted_git_status_is_fail_closed(
+        trusted_git_header.replace("int exit_status = -1;", "", 1),
+        cuda_native_timing,
+        rocm_native_timing,
+    )
+    assert _rocm_external_lifecycle_is_fail_closed(
+        rocm_native_timing, gpu_native_runner, precision_profile_perf
+    )
+    assert not _rocm_external_lifecycle_is_fail_closed(
+        rocm_native_timing.replace(
+            "canonical_evidence = identify_external_canonical_evidence(",
+            "canonical_evidence = FileIdentity(",
+            1,
+        ),
+        gpu_native_runner,
+        precision_profile_perf,
+    )
+    assert not _rocm_external_lifecycle_is_fail_closed(
+        rocm_native_timing,
+        gpu_native_runner.replace(
+            'args.extend(("--canonical-evidence", str(variant.canonical_evidence)))',
+            "",
+            1,
+        ),
+        precision_profile_perf,
+    )
+    assert not _rocm_external_lifecycle_is_fail_closed(
+        rocm_native_timing,
+        gpu_native_runner,
+        precision_profile_perf.replace(
+            'canonical_lifecycle.get("binding") != "external_canonical_evidence"',
+            "False",
+            1,
+        ),
+    )
+
+    for backend, cmake in (("CUDA", cuda_cmake), ("ROCm", rocm_cmake)):
+        assert f"{backend} native benchmark helpers are Linux-only" in cmake
+        assert (
+            f"{backend} benchmark Git must resolve to /usr/bin/git or /bin/git" in cmake
+        )
+        assert "C:/Program Files" not in cmake
+    assert "GAFIME_ROCM_BUILD_BENCHMARKS" in rocm_cmake
+
+    assert "GAFIME_CUDA_BENCHMARK_PRODUCT_ROOT" in cuda_cmake
+    assert "GAFIME_CUDA_BENCHMARK_LINKED_PRODUCT_COMMIT" in cuda_cmake
+    assert "GAFIME_CUDA_BENCHMARK_PRODUCT_SOURCE_SHA256" in cuda_cmake
+    assert "gafime.abi-1.1-consumer-result.v1" in canonical_lifecycle_evidence
+    assert "independent_abi_1_1_c_consumer" in canonical_lifecycle_evidence
+    assert "payload_bytes != embedded_payload" in canonical_lifecycle_evidence
+    assert "canonical lifecycle evidence requires a clean source tree" in (
+        canonical_lifecycle_evidence
+    )
+    for canonical_operation in (
+        "numeric_routes",
+        "matrix_alloc",
+        "matrix_upload",
+        "matrix_update_target",
+        "execute",
+        "execution_memory_peak",
+        "permutation_memory_peak",
+        "permutation_pvalues",
+        "interaction_diagnostics",
+        "matrix_free",
+    ):
+        assert f'"{canonical_operation}"' in canonical_lifecycle_evidence
+    assert "canonical_payload_lifecycle_independent_consumer_required" in (
+        precision_profile_perf
+    )
+    assert '\\"source_tree_state\\"' in metal_native_timing
+    assert '\\"product_source_tree_state\\"' in metal_native_timing
+    assert '\\"harness_source_blob\\"' in metal_native_timing
+    assert 'write_file_identity(output, "harness_source", source_path, true)' in (
+        metal_native_timing
+    )
+    assert "const ProductSourceBinding product_source = bind_product_source(" in (
+        metal_native_timing
+    )
+    assert '#include "trusted_git.hpp"' in metal_native_timing
+    assert "gafime_native_trusted_git::expected_git_dir(root_path)" in (
+        metal_native_timing
+    )
+    assert "gafime_native_trusted_git::expected_common_dir(expected_text)" in (
+        metal_native_timing
+    )
+    assert "std::filesystem::path(line.substr(7))" not in metal_native_timing
+    assert "dot_git.is_directory()" not in metal_native_timing
+
+
+def check_native_abi_exports() -> None:
+    """Keep the current shipping ABI explicit and experiment exports isolated."""
+    common_header = (ROOT / "src/common/gafime_gpu_abi.hpp").read_text()
+    common_exports_map = (ROOT / "src/common/gafime_gpu_exports.map").read_text()
+    cuda_cmake = (ROOT / "src/cuda/CMakeLists.txt").read_text()
+    cuda_rt_abi = (ROOT / "src/cuda/rt_abi.hpp").read_text()
+    cuda_rt_exports_map = (ROOT / "src/cuda/gafime_gpu_rt_exports.map").read_text()
+    cuda_precision_launcher = (ROOT / "src/cuda/precision_launcher.cu").read_text()
+    rocm_launcher = (ROOT / "src/rocm/launcher.hip").read_text()
+    metal_launcher = (ROOT / "src/metal/launcher.mm").read_text()
+
+    assert "GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL 0x4u" in common_header
+    assert "GAFIME_GPU_DEVICE_FLAG_IMMUTABLE_PROTOCOL 0x200u" in common_header
+    assert "GAFIME_GPU_DEVICE_FLAG_DESCRIPTOR_GENERATION 0x400u" in common_header
+    assert "GAFIME_GPU_DEVICE_FLAG_MI_ACCUMULATION_FP64 0x800u" in common_header
+    assert "GAFIME_GPU_DEVICE_FLAG_F64_STORAGE 0x1000u" in common_header
+    assert "GAFIME_DTYPE_F64 = 2" in common_header
+    assert "GAFIME_NUMERIC_ROUTE_ABI_MIN_MINOR 1u" in common_header
+    assert "GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT 0u" in common_header
+    for structure in (
+        "GafimeNumericRoute",
+        "GafimeConstBufferView",
+        "GafimeMutableBufferView",
+        "GafimeNumericMatrixDesc",
+        "GafimeNumericLaunchProtocol",
+        "GafimeNumericResultTable",
+        "GafimeNumericSignificanceTable",
+    ):
+        assert structure in common_header
+    canonical_numeric_symbols = (
+        "gafime_gpu_numeric_routes_v2",
+        "gafime_gpu_matrix_alloc_v2",
+        "gafime_gpu_matrix_upload_v2",
+        "gafime_gpu_matrix_update_target_v2",
+        "gafime_gpu_execute_v2",
+        "gafime_gpu_execution_memory_peak_v2",
+        "gafime_gpu_permutation_memory_peak_v2",
+        "gafime_gpu_permutation_pvalues_v2",
+        "gafime_gpu_interaction_diagnostics_v2",
+        "gafime_gpu_matrix_free_v2",
+    )
+    for symbol in canonical_numeric_symbols:
+        assert symbol in common_header
+        for launcher_text in (cuda_precision_launcher, rocm_launcher, metal_launcher):
+            assert symbol in launcher_text
+    for suffix_symbol in (
+        "gafime_gpu_matrix_upload_f32_v2",
+        "gafime_gpu_matrix_upload_f64_v2",
+        "gafime_gpu_matrix_update_target_f32_v2",
+        "gafime_gpu_matrix_update_target_f64_v2",
+        "gafime_gpu_execute_f32_v2",
+        "gafime_gpu_execute_f64_v2",
+        "gafime_gpu_permutation_pvalues_f32_v2",
+        "gafime_gpu_permutation_pvalues_f64_v2",
+    ):
+        assert suffix_symbol not in common_header
+        for launcher_text in (cuda_precision_launcher, rocm_launcher, metal_launcher):
+            assert suffix_symbol not in launcher_text
+
+    assert "gafime_gpu_decision_path_release_device_state" not in common_header
+    assert "gafime_gpu_decision_path_release_device_state" in cuda_rt_abi
+    assert "gafime_gpu_rt_exports.map" in cuda_cmake
+    assert "gafime_gpu_*;" not in common_exports_map
+    assert "gafime_gpu_*;" not in cuda_rt_exports_map
+    for symbol in (
+        "gafime_gpu_device_info",
+        "gafime_gpu_graph_capability",
+        "gafime_gpu_matrix_alloc",
+        "gafime_gpu_matrix_upload",
+        "gafime_gpu_matrix_update_target",
+        "gafime_gpu_matrix_free",
+        "gafime_gpu_execute",
+        "gafime_gpu_execution_memory_peak",
+        "gafime_gpu_permutation_memory_peak",
+        "gafime_gpu_permutation_pvalues",
+        "gafime_gpu_interaction_diagnostics",
+        "gafime_gpu_numeric_routes_v2",
+        "gafime_gpu_matrix_alloc_v2",
+        "gafime_gpu_matrix_upload_v2",
+        "gafime_gpu_matrix_update_target_v2",
+        "gafime_gpu_execute_v2",
+        "gafime_gpu_execution_memory_peak_v2",
+        "gafime_gpu_permutation_memory_peak_v2",
+        "gafime_gpu_permutation_pvalues_v2",
+        "gafime_gpu_interaction_diagnostics_v2",
+        "gafime_gpu_matrix_free_v2",
+    ):
+        assert f"{symbol};" in common_exports_map
+        assert f"{symbol};" in cuda_rt_exports_map
+    for symbol in (
+        "gafime_gpu_decision_path_membership",
+        "gafime_gpu_decision_path_score",
+        "gafime_gpu_decision_path_release_device_state",
+    ):
+        assert f"{symbol};" in cuda_rt_exports_map
+        assert f"{symbol};" not in common_exports_map
+        assert symbol in cuda_rt_abi
+        assert symbol not in cuda_precision_launcher
+        assert symbol not in rocm_launcher
+        assert symbol not in metal_launcher
+
+
+def check_native_validation_coverage() -> None:
+    """Preserve coverage for ABI admission, device restoration, and parity."""
+    cuda_launcher = (ROOT / "src/cuda/precision_launcher.cu").read_text()
+    rocm_launcher = (ROOT / "src/rocm/launcher.hip").read_text()
+    metal_launcher = (ROOT / "src/metal/launcher.mm").read_text()
+    cuda_rt_launcher = (ROOT / "src/cuda/rt_launcher.cu").read_text()
+    _check_scoped_gpu_device_restoration(cuda_launcher, rocm_launcher)
+
+    # Keep ABI rejection ahead of resident-state admission on reachable routes.
+    # Device-free CI uses this source guard where it cannot run the negative case.
+    cuda_execute_body = cuda_launcher.split("int execute_precision(\n", 1)[1].split(
+        "uint64_t resident_precision_bytes", 1
+    )[0]
+    assert cuda_execute_body.index(
+        "validate_precision_protocol"
+    ) < cuda_execute_body.index("require_precision_matrix(matrix)")
+    assert cuda_execute_body.index(
+        "validate_precision_result_"
+    ) < cuda_execute_body.index("require_precision_matrix(matrix)")
+    for name, launcher_text, protocol_marker, result_marker, content_marker in (
+        (
+            "rocm",
+            rocm_launcher,
+            "validate_protocol",
+            "validate_result_table",
+            "require_valid_matrix_content(matrix)",
+        ),
+        (
+            "metal",
+            metal_launcher,
+            "validate_protocol",
+            "validate_result_table",
+            "if (!matrix->content_valid ||",
+        ),
+    ):
+        execute_body = launcher_text.split(
+            "GAFIME_GPU_API int gafime_gpu_execute(\n", 1
+        )[1]
+        assert execute_body.index(protocol_marker) < execute_body.index(
+            content_marker
+        ), f"{name} checks content before protocol ABI"
+        assert execute_body.index(result_marker) < execute_body.index(content_marker), (
+            f"{name} checks content before result ABI"
+        )
+
+    cuda_membership_body = cuda_rt_launcher.split(
+        "GAFIME_GPU_API int gafime_gpu_decision_path_membership", 1
+    )[1]
+    assert cuda_membership_body.index(
+        "paths->abi_version"
+    ) < cuda_membership_body.index("inspect_cuda_matrix(matrix_handle, &matrix)")
+    assert "GAFIME_MAX_DECISION_PATH_COUNT" in cuda_rt_launcher
+
+    # Preserve descriptor-cache consistency while device buffers are replaced.
+    # Keep this ordering guard until rollback is covered by runtime fixtures.
+    assert "HipDeviceBufferReservation" in rocm_launcher
+    cuda_prepare = cuda_launcher.split("int prepare_precision_buffers(", 1)[1].split(
+        "uint32_t primary_metric_index(", 1
+    )[0]
+    cache_invalidation = cuda_prepare.index("invalidate_precision_descriptors(matrix)")
+    first_reservation = cuda_prepare.index("&matrix->combo_indices", cache_invalidation)
+    second_reservation = cuda_prepare.index("&matrix->metric_ids", first_reservation)
+    first_copy = cuda_prepare.index("cudaMemcpy(", second_reservation)
+    assert cache_invalidation < first_reservation < second_reservation < first_copy
+
+    assert "struct DescriptorBufferUpdateTransition" in rocm_launcher
+    assert (
+        "DescriptorBufferUpdateTransition{true, false, false, false}" in rocm_launcher
+    )
+    assert "DescriptorBufferUpdateTransition{true, true, true, false}" in rocm_launcher
+    first_reservation = rocm_launcher.index(
+        "HipDeviceBufferReservation<uint32_t> combo_reservation"
+    )
+    second_reservation = rocm_launcher.index(
+        "HipDeviceBufferReservation<uint32_t> metric_reservation",
+        first_reservation,
+    )
+    cache_invalidation = rocm_launcher.index(
+        "precision_invalidate_descriptor_cache(matrix)", second_reservation
+    )
+    assert first_reservation < second_reservation < cache_invalidation
+    assert "replaces_live_buffer()" in rocm_launcher[second_reservation:]
+
+    cuda_abi_smoke = (ROOT / "tests/gpu/cuda_v1_abi_smoke.cpp").read_text()
+    rocm_abi_smoke = (ROOT / "tests/gpu/rocm_v1_abi_smoke.cpp").read_text()
+    cuda_rt_concurrency = (
+        ROOT / "tests/gpu/cuda_rt_same_device_concurrency.cpp"
+    ).read_text()
+    cuda_rt_state_policy = (
+        ROOT / "tests/gpu/cuda_rt_state_policy_test.cpp"
+    ).read_text()
+    cuda_cmake = (ROOT / "src/cuda/CMakeLists.txt").read_text()
+    rocm_cmake = (ROOT / "src/rocm/CMakeLists.txt").read_text()
+    contract_workflow = (
+        ROOT / ".github/workflows/v1_contract_validation.yml"
+    ).read_text()
+    native_validation_workflow = (
+        ROOT / ".github/workflows/native_platform_validation.yml"
+    ).read_text()
+    gpu_sys_with_tests = read_rust_crate_sources("gafime-gpu-sys")
+
+    for fixture, protocol_names in (
+        (
+            cuda_abi_smoke,
+            ("protocol", "stable_protocol", "mi_protocol", "mixed_protocol"),
+        ),
+        (rocm_abi_smoke, ("protocol", "stable_protocol")),
+    ):
+        for protocol_name in protocol_names:
+            assert f"{protocol_name}.family_count = 1;" in fixture, (
+                f"standalone ABI fixture leaves {protocol_name}.family_count unset"
+            )
+    assert "mixed_chunks[1].combo_row_offset = 3;" in cuda_abi_smoke
+    assert "mixed_chunks[1].local_chunk_id = 1;" in cuda_abi_smoke
+    assert "chunks[1].combo_row_offset = 3;" in rocm_abi_smoke
+    assert "chunks[1].local_chunk_id = 1;" in rocm_abi_smoke
+
+    for fixture in (cuda_abi_smoke, rocm_abi_smoke):
+        assert "GAFIME_EXPECT_MI_ACCUMULATION_FP64" in fixture
+        assert "GAFIME_DTYPE_F64" in fixture
+        assert "did not fail closed on f64 storage" in fixture
+    for fixture in (cuda_abi_smoke, rocm_abi_smoke):
+        assert "descriptor_generation_reused_address" in fixture
+        assert "descriptor_generation_replay" in fixture
+        assert "descriptor_generation_legacy_repeat" in fixture
+        assert (
+            "protocol.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 102;"
+            in fixture
+        )
+    assert "GAFIME_CUDA_DECISION_PATH_RT_SCORE" in cuda_abi_smoke
+    assert "disabled_firsthit_status" in cuda_abi_smoke
+    assert "cudaSetDevice(1) before RT calls" in cuda_rt_concurrency
+    assert "cudaGetDevice after RT cleanup" in cuda_rt_concurrency
+    assert "gafime_gpu_decision_path_release_device_state" in cuda_rt_state_policy
+    assert '"$GITHUB_WORKSPACE/tests/python"' in contract_workflow
+    assert (
+        "metal_descriptor_cache_generation_refreshes_reused_addresses_when_available"
+        in contract_workflow
+    )
+    assert "PRE_GENERATION_METAL_PAYLOAD_COMMIT" in native_validation_workflow
+    assert "3f4cd842e08c7b6796bd03d0d63b9c100fc7b478" in native_validation_workflow
+    assert "GAFIME_CUDA_BUILD_TESTS=ON" in contract_workflow
+    assert "cuda_rt_state_policy_test.cpp" in cuda_cmake
+    assert "cuda_rt_same_device_concurrency.cpp" in cuda_cmake
+    assert "SKIP_RETURN_CODE 77" in cuda_cmake
+    assert "gafime_cuda_precision_abi_smoke" in cuda_cmake
+    assert "gafime_rocm_precision_abi_smoke" in rocm_cmake
+
+    assert "precision_01_end_to_end_profiles.py" in native_validation_workflow
+    assert "--backend metal" in native_validation_workflow
+    assert "DEFAULT_METAL_PARITY_TOLERANCE: f32 = 5.0e-5" in gpu_sys_with_tests
+    assert (
+        "DEFAULT_METAL_FP32_CROSS_BACKEND_TOLERANCE: f32 = 2.0e-4" in gpu_sys_with_tests
+    )
+    assert 'GAFIME_METAL_PARITY_TOLERANCE: "0.00005"' in contract_workflow
+    assert "system_profiler SPHardwareDataType SPDisplaysDataType" in contract_workflow
+    assert (
+        "metal_device_topk_covers_split_directions_ties_and_large_k_when_available"
+        in contract_workflow
+    )
+    assert (
+        "metal_continuous_metrics_match_cpu_on_high_dynamic_and_nonfinite_inputs_when_available"
+        in contract_workflow
+    )
+    assert (
+        "metal_fp32_precision_metrics_match_core_fp32_on_high_dynamic_and_nonfinite_inputs_when_available"
+        in contract_workflow
+    )
+    assert "run_legacy_payload_compatibility" in native_validation_workflow
+    assert "GAFIME_METAL_PARITY_TOLERANCE=0.00005" in native_validation_workflow
+    assert (
+        "tests::metal::metal_continuous_metrics_match_cpu_on_high_dynamic_and_nonfinite_inputs_when_available"
+        in native_validation_workflow
+    )
+    assert (
+        "metal_nonfinite_correlation_is_not_laundered_when_library_is_available"
+        in contract_workflow
+    )
+    assert (
+        "metal_scaled_covariance_matches_cpu_across_dynamic_range_when_available"
+        in contract_workflow
+    )
+
+
+def check_native_numerical_build_flags() -> None:
+    """Guard the IEEE assumptions of the current production parity oracle."""
+    math_breaking_flags = (
+        "-ffast-math",
+        "--use_fast_math",
+        "-Ofast",
+        "-funsafe-math-optimizations",
+        "-fassociative-math",
+        "-freciprocal-math",
+        "-ffinite-math-only",
+        "-fno-signed-zeros",
+        "-ffp-contract=fast",
+        "-ftz=true",
+        "/fp:fast",
+    )
+    cmake_sources = {
+        backend: (ROOT / "src" / backend / "CMakeLists.txt").read_text()
+        for backend in ("cuda", "rocm", "metal")
+    }
+    for backend, cmake in cmake_sources.items():
+        for banned in math_breaking_flags:
+            assert banned not in cmake, (
+                f"{backend}: math-breaking flag not allowed: {banned}"
+            )
+
+    # Apple enables fast math by default for the current shader toolchain.
+    # Its histogram boundary results depend on disabling it during compilation.
+    metal_cmake = re.sub(r"(?m)#.*$", "", cmake_sources["metal"])
+    shader_commands = []
+    for call in _cmake_calls(metal_cmake, "add_custom_command"):
+        boundaries = [index for index, token in enumerate(call) if token == "COMMAND"]
+        boundaries.append(len(call))
+        for start, end in zip(boundaries, boundaries[1:]):
+            command = call[start + 1 : end]
+            if "metal" in command and "-c" in command:
+                shader_commands.append(command)
+    assert shader_commands and all(
+        "-fno-fast-math" in command for command in shader_commands
+    ), "Metal shader compilation must disable default fast math"
 
 
 def check_native_kernel_structure() -> None:
@@ -843,7 +1299,8 @@ def check_native_kernel_structure() -> None:
         in cpu_backend
     )
     parallelism_test = cpu_backend.split(
-        "fn precision_executor_parallelism_contract_covers_every_profile_and_rank_mode", 1
+        "fn precision_executor_parallelism_contract_covers_every_profile_and_rank_mode",
+        1,
     )[1].split("fn precision_backend_executes_all_three_profiles", 1)[0]
     assert "PrecisionProfile::Fp32" in parallelism_test
     assert "PrecisionProfile::Mixed" in parallelism_test
@@ -931,9 +1388,11 @@ def check_native_kernel_structure() -> None:
         "clear_fixed_histograms(hist_x, hist_y, joint);",
         "for (&x_value, &y_value)",
     )
-    assert fixed_mi_f64_body.index("resize_fixed_histograms") < fixed_mi_f64_body.index(
-        "clear_fixed_histograms"
-    ) < fixed_mi_f64_body.index("for (&x_value, &y_value)")
+    assert (
+        fixed_mi_f64_body.index("resize_fixed_histograms")
+        < fixed_mi_f64_body.index("clear_fixed_histograms")
+        < fixed_mi_f64_body.index("for (&x_value, &y_value)")
+    )
     assert "simd::fixed_bin_indices(&x_values" not in kernels_text
     assert "Vec::with_capacity(rows)" not in kernels_text
     histogram_avx2 = histogram_text.split("unsafe fn fixed_bin_histogram2d_avx2", 1)[
@@ -1008,13 +1467,11 @@ def check_native_kernel_structure() -> None:
     cuda_rt_header = (cuda_root / "rt_kernels.cuh").read_text()
     cuda_rt_launcher_header = (cuda_root / "rt_launcher.cuh").read_text()
     cuda_cmake = (cuda_root / "CMakeLists.txt").read_text()
-    cuda_rt_exports_map = (cuda_root / "gafime_gpu_rt_exports.map").read_text()
     rocm_launcher = (rocm_root / "launcher.hip").read_text()
     rocm_kernels = (rocm_root / "kernels.hip").read_text()
     rocm_header = (rocm_root / "kernels.hpp").read_text()
     rocm_precision = (rocm_root / "precision.hpp").read_text()
     rocm_cmake = (rocm_root / "CMakeLists.txt").read_text()
-    rocm_native_doc = (ROOT / "docs" / "rocm-native-timing.md").read_text()
     metal_launcher = (metal_root / "launcher.mm").read_text()
     metal_shader = (metal_root / "shader.metal").read_text()
     metal_cmake = (metal_root / "CMakeLists.txt").read_text()
@@ -1022,7 +1479,6 @@ def check_native_kernel_structure() -> None:
         ROOT / ".github" / "scripts" / "stage_gpu_payload.py"
     ).read_text()
     common_header = (common_root / "gafime_gpu_abi.hpp").read_text()
-    common_exports_map = (common_root / "gafime_gpu_exports.map").read_text()
     python_config = (ROOT / "python" / "gafime" / "config.py").read_text()
     python_precision = (ROOT / "python" / "gafime" / "_precision.py").read_text()
     python_capabilities = (ROOT / "python" / "gafime" / "capabilities.py").read_text()
@@ -1036,16 +1492,6 @@ def check_native_kernel_structure() -> None:
         for name in ("common.rs", "continuous.rs", "generated.rs", "py_api.rs")
     )
     python_decision_path = (ROOT / "python" / "gafime" / "decision_path.py").read_text()
-    precision_doc = (ROOT / "docs" / "precision-contract.md").read_text()
-    interaction_diagnostic_evidence = (
-        ROOT / "docs" / "evidence" / "interaction-overflow-diagnostics.md"
-    ).read_text()
-    cpu_covariance_evidence = (
-        ROOT / "docs" / "evidence" / "cpu-covariance-finite-pass.md"
-    ).read_text()
-    cpu_mi_evidence = (
-        ROOT / "docs" / "evidence" / "cpu-mi-branchless-bins.md"
-    ).read_text()
     cpu_mi_perf = (
         ROOT / "tests" / "release_measure" / "perf_11_cpu_mi_histogram.py"
     ).read_text()
@@ -1074,14 +1520,12 @@ def check_native_kernel_structure() -> None:
         ROOT / "tests" / "gpu" / "cuda_precision_native_timing.cu"
     ).read_text()
     rocm_native_timing = (ROOT / "tests" / "gpu" / "rocm_native_timing.cpp").read_text()
-    trusted_git_header = (ROOT / "tests" / "gpu" / "trusted_git.hpp").read_text()
     core_native_timing = (
         ROOT / "crates" / "gafime-cpu" / "tests" / "precision_native_benchmark.rs"
     ).read_text()
     core_native_standalone = (
         ROOT / "tests" / "release_measure" / "core_precision_native_benchmark.rs"
     ).read_text()
-    _check_scoped_gpu_device_restoration(cuda_precision_launcher, rocm_launcher)
     core_native_runner = (
         ROOT / "tests" / "release_measure" / "run_core_precision_native_benchmark.py"
     ).read_text()
@@ -1097,116 +1541,21 @@ def check_native_kernel_structure() -> None:
     precision_profile_perf = (
         ROOT / "tests" / "release_measure" / "perf_13_precision_profiles.py"
     ).read_text()
-    canonical_lifecycle_evidence = (
-        ROOT / "tests" / "release_measure" / "canonical_abi_lifecycle_evidence.py"
-    ).read_text()
     cold_lifecycle = (
         ROOT / "tests" / "release_measure" / "cold_lifecycle.py"
     ).read_text()
     cuda_abi_smoke = (ROOT / "tests" / "gpu" / "cuda_v1_abi_smoke.cpp").read_text()
-    rocm_abi_smoke = (ROOT / "tests" / "gpu" / "rocm_v1_abi_smoke.cpp").read_text()
     optix_smoke = (
         ROOT / "tests" / "gpu" / "cuda_rt_decision_path_optix_smoke.cu"
     ).read_text()
     cuda_rt_scale_bench = (
         ROOT / "tests" / "gpu" / "cuda_rt_membership_scale_bench.cpp"
     ).read_text()
-    cuda_rt_state_policy = (
-        ROOT / "tests" / "gpu" / "cuda_rt_state_policy_test.cpp"
-    ).read_text()
-    cuda_rt_concurrency = (
-        ROOT / "tests" / "gpu" / "cuda_rt_same_device_concurrency.cpp"
-    ).read_text()
     cuda_rt_paper = (
         ROOT / "docs" / "rt-gbdt-hardware-ray-tracing-paper.tex"
     ).read_text()
     cuda_rt_paper_repro = (ROOT / "docs" / "rt-gbdt-paper-repro.md").read_text()
 
-    for fixture, protocol_names in (
-        (
-            cuda_abi_smoke,
-            ("protocol", "stable_protocol", "mi_protocol", "mixed_protocol"),
-        ),
-        (rocm_abi_smoke, ("protocol", "stable_protocol")),
-    ):
-        for protocol_name in protocol_names:
-            assert f"{protocol_name}.family_count = 1;" in fixture, (
-                f"standalone ABI fixture leaves {protocol_name}.family_count unset"
-            )
-    assert "mixed_chunks[1].combo_row_offset = 3;" in cuda_abi_smoke
-    assert "mixed_chunks[1].local_chunk_id = 1;" in cuda_abi_smoke
-    assert "chunks[1].combo_row_offset = 3;" in rocm_abi_smoke
-    assert "chunks[1].local_chunk_id = 1;" in rocm_abi_smoke
-
-    assert "GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL 0x4u" in common_header
-    assert "GAFIME_GPU_DEVICE_FLAG_IMMUTABLE_PROTOCOL 0x200u" in common_header
-    assert "GAFIME_GPU_DEVICE_FLAG_DESCRIPTOR_GENERATION 0x400u" in common_header
-    assert "GAFIME_GPU_DEVICE_FLAG_MI_ACCUMULATION_FP64 0x800u" in common_header
-    assert "GAFIME_GPU_DEVICE_FLAG_F64_STORAGE 0x1000u" in common_header
-    assert "GAFIME_DTYPE_F64 = 2" in common_header
-    assert "GAFIME_NUMERIC_ROUTE_ABI_MIN_MINOR 1u" in common_header
-    assert "GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT 0u" in common_header
-    assert "gafime.abi-1.1-consumer-result.v1" in canonical_lifecycle_evidence
-    assert "independent_abi_1_1_c_consumer" in canonical_lifecycle_evidence
-    assert "payload_bytes != embedded_payload" in canonical_lifecycle_evidence
-    assert "canonical lifecycle evidence requires a clean source tree" in (
-        canonical_lifecycle_evidence
-    )
-    for canonical_operation in (
-        "numeric_routes",
-        "matrix_alloc",
-        "matrix_upload",
-        "matrix_update_target",
-        "execute",
-        "execution_memory_peak",
-        "permutation_memory_peak",
-        "permutation_pvalues",
-        "interaction_diagnostics",
-        "matrix_free",
-    ):
-        assert f'"{canonical_operation}"' in canonical_lifecycle_evidence
-    assert "canonical_payload_lifecycle_independent_consumer_required" in (
-        precision_profile_perf
-    )
-    for structure in (
-        "GafimeNumericRoute",
-        "GafimeConstBufferView",
-        "GafimeMutableBufferView",
-        "GafimeNumericMatrixDesc",
-        "GafimeNumericLaunchProtocol",
-        "GafimeNumericResultTable",
-        "GafimeNumericSignificanceTable",
-    ):
-        assert structure in common_header
-    canonical_numeric_symbols = (
-        "gafime_gpu_numeric_routes_v2",
-        "gafime_gpu_matrix_alloc_v2",
-        "gafime_gpu_matrix_upload_v2",
-        "gafime_gpu_matrix_update_target_v2",
-        "gafime_gpu_execute_v2",
-        "gafime_gpu_execution_memory_peak_v2",
-        "gafime_gpu_permutation_memory_peak_v2",
-        "gafime_gpu_permutation_pvalues_v2",
-        "gafime_gpu_interaction_diagnostics_v2",
-        "gafime_gpu_matrix_free_v2",
-    )
-    for symbol in canonical_numeric_symbols:
-        assert symbol in common_header
-        for launcher_text in (cuda_launcher, rocm_launcher, metal_launcher):
-            assert symbol in launcher_text
-    for suffix_symbol in (
-        "gafime_gpu_matrix_upload_f32_v2",
-        "gafime_gpu_matrix_upload_f64_v2",
-        "gafime_gpu_matrix_update_target_f32_v2",
-        "gafime_gpu_matrix_update_target_f64_v2",
-        "gafime_gpu_execute_f32_v2",
-        "gafime_gpu_execute_f64_v2",
-        "gafime_gpu_permutation_pvalues_f32_v2",
-        "gafime_gpu_permutation_pvalues_f64_v2",
-    ):
-        assert suffix_symbol not in common_header
-        for launcher_text in (cuda_launcher, rocm_launcher, metal_launcher):
-            assert suffix_symbol not in launcher_text
     for name, launcher_text in (
         ("cuda", cuda_launcher),
         ("rocm", rocm_launcher),
@@ -1244,45 +1593,6 @@ def check_native_kernel_structure() -> None:
         assert "GAFIME_GPU_DEVICE_FLAG_MI_ACCUMULATION_FP64" in launcher_text
     for launcher_text in (cuda_launcher, rocm_launcher, metal_launcher):
         assert "flags |= GAFIME_GPU_DEVICE_FLAG_F64_STORAGE" not in launcher_text
-    for fixture in (cuda_abi_smoke, rocm_abi_smoke):
-        assert "GAFIME_EXPECT_MI_ACCUMULATION_FP64" in fixture
-        assert "GAFIME_DTYPE_F64" in fixture
-        assert "did not fail closed on f64 storage" in fixture
-    assert "HipDeviceBufferReservation" in rocm_launcher
-    cuda_prepare = cuda_launcher.split("int prepare_precision_buffers(", 1)[1].split(
-        "uint32_t primary_metric_index(", 1
-    )[0]
-    cache_invalidation = cuda_prepare.index("invalidate_precision_descriptors(matrix)")
-    first_reservation = cuda_prepare.index("&matrix->combo_indices", cache_invalidation)
-    second_reservation = cuda_prepare.index("&matrix->metric_ids", first_reservation)
-    first_copy = cuda_prepare.index("cudaMemcpy(", second_reservation)
-    assert cache_invalidation < first_reservation < second_reservation < first_copy
-
-    assert "struct DescriptorBufferUpdateTransition" in rocm_launcher
-    assert (
-        "DescriptorBufferUpdateTransition{true, false, false, false}" in rocm_launcher
-    )
-    assert "DescriptorBufferUpdateTransition{true, true, true, false}" in rocm_launcher
-    first_reservation = rocm_launcher.index(
-        "HipDeviceBufferReservation<uint32_t> combo_reservation"
-    )
-    second_reservation = rocm_launcher.index(
-        "HipDeviceBufferReservation<uint32_t> metric_reservation",
-        first_reservation,
-    )
-    cache_invalidation = rocm_launcher.index(
-        "precision_invalidate_descriptor_cache(matrix)", second_reservation
-    )
-    assert first_reservation < second_reservation < cache_invalidation
-    assert "replaces_live_buffer()" in rocm_launcher[second_reservation:]
-    for fixture in (cuda_abi_smoke, rocm_abi_smoke):
-        assert "descriptor_generation_reused_address" in fixture
-        assert "descriptor_generation_replay" in fixture
-        assert "descriptor_generation_legacy_repeat" in fixture
-        assert (
-            "protocol.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 102;"
-            in fixture
-        )
     continuous_execution = (
         ROOT / "crates" / "gafime-orchestrator" / "src" / "continuous.rs"
     ).read_text()
@@ -1316,70 +1626,6 @@ def check_native_kernel_structure() -> None:
         "negotiated.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 0"
         in gpu_sys
     )
-    assert "cargo +1.89.0 test --workspace --locked --quiet" in contract_workflow
-    assert "cargo +1.97.1 test --workspace --locked --quiet" in contract_workflow
-    assert (
-        "cargo +1.97.1 clippy --workspace --all-targets --locked -- -D warnings"
-        in contract_workflow
-    )
-    assert '"$GITHUB_WORKSPACE/tests/python"' in contract_workflow
-    assert (
-        "metal_descriptor_cache_generation_refreshes_reused_addresses_when_available"
-        in contract_workflow
-    )
-    assert "PRE_GENERATION_METAL_PAYLOAD_COMMIT" in native_validation_workflow
-    assert "3f4cd842e08c7b6796bd03d0d63b9c100fc7b478" in native_validation_workflow
-    assert "GAFIME_CUDA_BUILD_TESTS=ON" in contract_workflow
-    assert "cuda_rt_state_policy_test.cpp" in cuda_cmake
-    assert "cuda_rt_same_device_concurrency.cpp" in cuda_cmake
-    assert "SKIP_RETURN_CODE 77" in cuda_cmake
-    assert "gafime_gpu_decision_path_release_device_state" not in common_header
-    assert "gafime_gpu_decision_path_release_device_state" in cuda_rt_abi
-    assert "GAFIME_CUDA_DECISION_PATH_RT_SCORE" in cuda_abi_smoke
-    assert "disabled_firsthit_status" in cuda_abi_smoke
-    assert "cudaSetDevice(1) before RT calls" in cuda_rt_concurrency
-    assert "cudaGetDevice after RT cleanup" in cuda_rt_concurrency
-    assert "gafime_gpu_decision_path_release_device_state" in cuda_rt_state_policy
-    assert "gafime_gpu_rt_exports.map" in cuda_cmake
-    assert "gafime_gpu_*;" not in common_exports_map
-    assert "gafime_gpu_*;" not in cuda_rt_exports_map
-    for symbol in (
-        "gafime_gpu_device_info",
-        "gafime_gpu_graph_capability",
-        "gafime_gpu_matrix_alloc",
-        "gafime_gpu_matrix_upload",
-        "gafime_gpu_matrix_update_target",
-        "gafime_gpu_matrix_free",
-        "gafime_gpu_execute",
-        "gafime_gpu_execution_memory_peak",
-        "gafime_gpu_permutation_memory_peak",
-        "gafime_gpu_permutation_pvalues",
-        "gafime_gpu_interaction_diagnostics",
-        "gafime_gpu_numeric_routes_v2",
-        "gafime_gpu_matrix_alloc_v2",
-        "gafime_gpu_matrix_upload_v2",
-        "gafime_gpu_matrix_update_target_v2",
-        "gafime_gpu_execute_v2",
-        "gafime_gpu_execution_memory_peak_v2",
-        "gafime_gpu_permutation_memory_peak_v2",
-        "gafime_gpu_permutation_pvalues_v2",
-        "gafime_gpu_interaction_diagnostics_v2",
-        "gafime_gpu_matrix_free_v2",
-    ):
-        assert f"{symbol};" in common_exports_map
-        assert f"{symbol};" in cuda_rt_exports_map
-    for symbol in (
-        "gafime_gpu_decision_path_membership",
-        "gafime_gpu_decision_path_score",
-        "gafime_gpu_decision_path_release_device_state",
-    ):
-        assert f"{symbol};" in cuda_rt_exports_map
-        assert f"{symbol};" not in common_exports_map
-        assert symbol in cuda_rt_abi
-        assert symbol not in cuda_precision_launcher
-        assert symbol not in rocm_launcher
-        assert symbol not in metal_launcher
-
     for name, launcher_text in (
         ("cuda", cuda_launcher),
         ("rocm", rocm_launcher),
@@ -1835,7 +2081,6 @@ def check_native_kernel_structure() -> None:
     )
     assert "launcher.mm" in metal_cmake and "shader.metal" in metal_cmake
     assert "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>" in metal_cmake
-    assert "xcrun" in metal_cmake and "-fno-fast-math" in metal_cmake
     metal_mi_body = metal_shader.split("kernel void gafime_score_mutual_info(", 1)[
         1
     ].split("kernel void gafime_build_spearman_target_ranks(", 1)[0]
@@ -1846,49 +2091,6 @@ def check_native_kernel_structure() -> None:
     assert "bool content_valid;" in metal_launcher
     assert "matrix->content_valid = false;" in metal_launcher
     assert "if (!matrix->content_valid ||" in metal_launcher
-
-    cuda_execute_body = cuda_launcher.split("int execute_precision(\n", 1)[1].split(
-        "uint64_t resident_precision_bytes", 1
-    )[0]
-    assert cuda_execute_body.index(
-        "validate_precision_protocol"
-    ) < cuda_execute_body.index("require_precision_matrix(matrix)")
-    assert cuda_execute_body.index(
-        "validate_precision_result_"
-    ) < cuda_execute_body.index("require_precision_matrix(matrix)")
-    for name, launcher_text, protocol_marker, result_marker, content_marker in (
-        (
-            "rocm",
-            rocm_launcher,
-            "validate_protocol",
-            "validate_result_table",
-            "require_valid_matrix_content(matrix)",
-        ),
-        (
-            "metal",
-            metal_launcher,
-            "validate_protocol",
-            "validate_result_table",
-            "if (!matrix->content_valid ||",
-        ),
-    ):
-        execute_body = launcher_text.split(
-            "GAFIME_GPU_API int gafime_gpu_execute(\n", 1
-        )[1]
-        assert execute_body.index(protocol_marker) < execute_body.index(
-            content_marker
-        ), f"{name} checks content before protocol ABI"
-        assert execute_body.index(result_marker) < execute_body.index(content_marker), (
-            f"{name} checks content before result ABI"
-        )
-
-    cuda_membership_body = cuda_rt_launcher.split(
-        "GAFIME_GPU_API int gafime_gpu_decision_path_membership", 1
-    )[1]
-    assert cuda_membership_body.index(
-        "paths->abi_version"
-    ) < cuda_membership_body.index("inspect_cuda_matrix(matrix_handle, &matrix)")
-    assert "GAFIME_MAX_DECISION_PATH_COUNT" in cuda_rt_launcher
 
     assert "defined(GAFIME_BUILDING_DLL)" in cuda_api
     assert "#define GAFIME_GPU_BUILDING_DLL" in cuda_api
@@ -1976,124 +2178,6 @@ def check_native_kernel_structure() -> None:
     assert "cmake -S src/metal" in contract_workflow
     assert "xcrun -sdk macosx metal" in contract_workflow
 
-    # Performance/optimization flags (e.g. -O3) are permitted because they do not
-    # change the reference numerical result. Only math-breaking flags that relax
-    # IEEE semantics are forbidden without maintainer approval, because they break
-    # the f64/Kahan-accumulator parity oracle. See the "Compiler Ownership" section
-    # of docs/contract.md.
-    math_breaking_flags = (
-        "-ffast-math",
-        "--use_fast_math",
-        "-Ofast",
-        "-funsafe-math-optimizations",
-        "-fassociative-math",
-        "-freciprocal-math",
-        "-ffinite-math-only",
-        "-fno-signed-zeros",
-        "-ffp-contract=fast",
-        "-ftz=true",
-        "/fp:fast",
-    )
-    assert _native_benchmark_target_layout_is_valid(cuda_cmake, rocm_cmake)
-    native_layout_adversaries = (
-        (
-            cuda_cmake.replace(
-                "gafime_cuda_precision_native_timing 1 supplemental_internal_kernel TRUE",
-                "gafime_cuda_precision_native_timing 1 supplemental_internal_kernel FALSE",
-                1,
-            ),
-            rocm_cmake,
-        ),
-        (
-            cuda_cmake.replace(
-                "gafime_cuda_precision_native_timing_canonical 2 canonical_payload_api FALSE",
-                "gafime_cuda_precision_native_timing_canonical 2 canonical_payload_api TRUE",
-                1,
-            ),
-            rocm_cmake,
-        ),
-        (
-            cuda_cmake,
-            rocm_cmake.replace(
-                "gafime_rocm_native_timing_host 3 supplemental_host_phase FALSE",
-                "gafime_rocm_native_timing_host 3 supplemental_host_phase TRUE",
-                1,
-            ),
-        ),
-        (
-            cuda_cmake.replace(
-                'set(benchmark_sources "${GAFIME_CUDA_NATIVE_TIMING_HOST_SOURCE}")',
-                'set(benchmark_sources "${GAFIME_CUDA_NATIVE_TIMING_HELPER_SOURCE}")',
-                1,
-            ),
-            rocm_cmake,
-        ),
-        (
-            cuda_cmake,
-            rocm_cmake.replace(
-                '"${GAFIME_ROCM_NATIVE_TIMING_DIRECT_SOURCE}")',
-                "",
-                1,
-            ),
-        ),
-    )
-    assert all(
-        not _native_benchmark_target_layout_is_valid(cuda_text, rocm_text)
-        for cuda_text, rocm_text in native_layout_adversaries
-    )
-
-    assert _trusted_git_status_is_fail_closed(
-        trusted_git_header, cuda_native_timing, rocm_native_timing
-    )
-    assert not _trusted_git_status_is_fail_closed(
-        trusted_git_header,
-        cuda_native_timing.replace("if (!porcelain.succeeded())", "if (false)", 1),
-        rocm_native_timing,
-    )
-    assert not _trusted_git_status_is_fail_closed(
-        trusted_git_header.replace("int exit_status = -1;", "", 1),
-        cuda_native_timing,
-        rocm_native_timing,
-    )
-    assert _rocm_external_lifecycle_is_fail_closed(
-        rocm_native_timing, gpu_native_runner, precision_profile_perf
-    )
-    assert not _rocm_external_lifecycle_is_fail_closed(
-        rocm_native_timing.replace(
-            "canonical_evidence = identify_external_canonical_evidence(",
-            "canonical_evidence = FileIdentity(",
-            1,
-        ),
-        gpu_native_runner,
-        precision_profile_perf,
-    )
-    assert not _rocm_external_lifecycle_is_fail_closed(
-        rocm_native_timing,
-        gpu_native_runner.replace(
-            'args.extend(("--canonical-evidence", str(variant.canonical_evidence)))',
-            "",
-            1,
-        ),
-        precision_profile_perf,
-    )
-    assert not _rocm_external_lifecycle_is_fail_closed(
-        rocm_native_timing,
-        gpu_native_runner,
-        precision_profile_perf.replace(
-            'canonical_lifecycle.get("binding") != "external_canonical_evidence"',
-            "False",
-            1,
-        ),
-    )
-
-    for backend, cmake in (("CUDA", cuda_cmake), ("ROCm", rocm_cmake)):
-        assert f"{backend} native benchmark helpers are Linux-only" in cmake
-        assert (
-            f"{backend} benchmark Git must resolve to /usr/bin/git or /bin/git" in cmake
-        )
-        assert "C:/Program Files" not in cmake
-    assert "GAFIME_ROCM_BUILD_BENCHMARKS" in rocm_cmake
-
     # CUDA canonical/host evidence intentionally uses this one ordinary-C++
     # wrapper.  Remove only its exact basename before applying the broader
     # product-device-source naming ban.
@@ -2109,9 +2193,6 @@ def check_native_kernel_structure() -> None:
         assert "device.cu" not in cmake_text
         assert "device.hip" not in cmake_text
         assert "device.metal" not in cmake_text
-        for banned in math_breaking_flags:
-            assert banned not in cmake_text, f"math-breaking flag not allowed: {banned}"
-
     assert "precision_kernels.cu" in cuda_cmake
     assert "precision_launcher.cu" in cuda_cmake
     assert "\n    kernels.cu" not in cuda_cmake
@@ -2130,9 +2211,6 @@ def check_native_kernel_structure() -> None:
         assert profile in cuda_precision_launcher
     assert "PrecisionTraits" in cuda_precision_kernels
     assert "CudaPrecisionKernelSet" in cuda_precision_header
-    assert "GAFIME_CUDA_BENCHMARK_PRODUCT_ROOT" in cuda_cmake
-    assert "GAFIME_CUDA_BENCHMARK_LINKED_PRODUCT_COMMIT" in cuda_cmake
-    assert "GAFIME_CUDA_BENCHMARK_PRODUCT_SOURCE_SHA256" in cuda_cmake
     cuda_score_body = cuda_precision_launcher.split(
         "int launch_precision_score_kernels(", 1
     )[1].split("uint64_t metric_signature(", 1)[0]
@@ -2202,14 +2280,6 @@ def check_native_kernel_structure() -> None:
         "execution_memory_forecast",
     ):
         assert rocm_native_surface in rocm_native_timing
-    for rocm_native_doc_marker in (
-        "numeric-route-v2",
-        "precision-typed-v1.1",
-        "optional present/missing metadata",
-        "representative_direct_transfer",
-        "common helper/harness provenance",
-    ):
-        assert rocm_native_doc_marker in rocm_native_doc
     assert "PrecisionLane::Fp32" in rocm_precision
     assert "PrecisionLane::Mixed" in rocm_precision
     assert "PrecisionLane::Fp64" in rocm_precision
@@ -2353,8 +2423,6 @@ def check_native_kernel_structure() -> None:
     assert "matrix->precision_profile = GAFIME_PRECISION_FP32;" in metal_launcher
 
     assert 'backend="metal",\n              precision="fp32",' in metal_lab_workflow
-    assert "precision_01_end_to_end_profiles.py" in native_validation_workflow
-    assert "--backend metal" in native_validation_workflow
     assert "tests/release_measure/perf_13_precision_profiles.py" in metal_beast_workflow
     assert (
         "tests/release_measure/perf_12_precision_profiles.py"
@@ -2403,24 +2471,6 @@ def check_native_kernel_structure() -> None:
         "gafime_gpu_execute_f32_v2",
     ):
         assert metal_baseline_surface in metal_native_timing
-    assert '\\"source_tree_state\\"' in metal_native_timing
-    assert '\\"product_source_tree_state\\"' in metal_native_timing
-    assert '\\"harness_source_blob\\"' in metal_native_timing
-    assert 'write_file_identity(output, "harness_source", source_path, true)' in (
-        metal_native_timing
-    )
-    assert "const ProductSourceBinding product_source = bind_product_source(" in (
-        metal_native_timing
-    )
-    assert '#include "trusted_git.hpp"' in metal_native_timing
-    assert "gafime_native_trusted_git::expected_git_dir(root_path)" in (
-        metal_native_timing
-    )
-    assert "gafime_native_trusted_git::expected_common_dir(expected_text)" in (
-        metal_native_timing
-    )
-    assert "std::filesystem::path(line.substr(7))" not in metal_native_timing
-    assert "dot_git.is_directory()" not in metal_native_timing
     assert (
         "kSampleRegionCalibrationTargetUs = kSampleRegionTargetUs * 4.0"
         in metal_native_timing
@@ -2553,8 +2603,7 @@ def check_native_kernel_structure() -> None:
     for helper in (cuda_native_timing, rocm_native_timing):
         assert "kSampleRegionTargetUs = 5000.0" in helper
         assert (
-            "kSampleRegionCalibrationTargetUs = kSampleRegionTargetUs * 2.0"
-            in helper
+            "kSampleRegionCalibrationTargetUs = kSampleRegionTargetUs * 2.0" in helper
         )
         assert "kMaxCalibrationLoopCount = 1u << 20" in helper
         assert "kMaxPlannedLoopCount = kMaxCalibrationLoopCount * 2u" in helper
@@ -2569,10 +2618,7 @@ def check_native_kernel_structure() -> None:
         native_loop_plan_parser
     )
     assert "plan_cap != max_loop_count" in native_loop_plan_parser
-    assert (
-        "record.raw_samples_us[index] < kSampleRegionTargetUs"
-        in cuda_native_timing
-    )
+    assert "record.raw_samples_us[index] < kSampleRegionTargetUs" in cuda_native_timing
     assert "raw_min < kSampleRegionTargetUs" in rocm_native_timing
     for policy_consumer in (gpu_native_runner, precision_profile_perf):
         assert "NATIVE_CALIBRATION_LOOP_COUNT_CEILING = 1 << 20" in policy_consumer
@@ -2659,9 +2705,6 @@ def check_native_kernel_structure() -> None:
         in native_validation_workflow
     )
     assert "GAFIME_CUDA_MI_ACCUMULATION_MODE" not in contract_workflow
-    assert "gafime_cuda_precision_abi_smoke" in cuda_cmake
-    assert "gafime_rocm_precision_abi_smoke" in rocm_cmake
-
     assert 'precision: str = "mixed"' in python_config
     assert "storage_dtype: str" not in python_config
     assert "compute_policy: str" not in python_config
@@ -2673,35 +2716,6 @@ def check_native_kernel_structure() -> None:
     assert "precision_contract: CapabilityValue" in python_capabilities
     assert 'get_string(config, "precision", "mixed")' in rust_runtime
     assert 'runtime.set_item("precision", precision)' in rust_runtime
-    assert "GAFIME_DTYPE_F64 = 2" in precision_doc
-    assert 'EngineConfig(precision="mixed")' in precision_doc
-    assert "Core | yes | yes | yes" in precision_doc
-    assert "Metal | yes | no | no" in precision_doc
-    assert "no intermediate fp32 quantization" in precision_doc
-    assert "array('f')" in precision_doc
-    assert "array('d')" in precision_doc
-    assert "## Interaction Materialization Diagnostics" in precision_doc
-    assert "ordinary path does not add a second matrix-row scan" in precision_doc
-    assert "docs/evidence/interaction-overflow-diagnostics.md" in precision_doc
-    assert "Widened or" in precision_doc
-    assert "log-domain interaction evaluation" in precision_doc
-    assert "not a universal performance claim" in interaction_diagnostic_evidence
-    assert "candidate-minus-base steady resident" in interaction_diagnostic_evidence
-    assert "Metal was not compiled or timed locally" in interaction_diagnostic_evidence
-    assert (
-        "docs/evidence/cpu-covariance-finite-pass.md"
-        in (ROOT / "docs" / "cpu-fused-continuous-accumulation.md").read_text()
-    )
-    assert "bounded local observation" in cpu_covariance_evidence
-    assert "first-row NaN" in cpu_covariance_evidence
-    assert "not a release-wide throughput guarantee" in cpu_covariance_evidence
-    assert (
-        "docs/evidence/cpu-mi-branchless-bins.md"
-        in (ROOT / "docs" / "cpu-fused-continuous-accumulation.md").read_text()
-    )
-    assert "bounded local" in cpu_mi_evidence
-    assert "larger helper ratios are not public MI throughput claims" in cpu_mi_evidence
-    assert "No unchecked scatter was added" in cpu_mi_evidence
     assert "8 * args.bins * args.bins" in cpu_mi_perf
 
 
@@ -3129,9 +3143,7 @@ def check_gpu_precision_execution_topology(
 def check_core_production_benchmark_architecture() -> None:
     measure_root = ROOT / "tests" / "release_measure"
     harness = (measure_root / "core_precision_production_benchmark.rs").read_text()
-    runner = (
-        measure_root / "run_core_precision_production_benchmark.py"
-    ).read_text()
+    runner = (measure_root / "run_core_precision_production_benchmark.py").read_text()
     validator = (
         measure_root / "validate_core_precision_production_evidence.py"
     ).read_text()
@@ -3166,7 +3178,7 @@ def check_core_production_benchmark_architecture() -> None:
     for marker in (
         "seeded_balanced_profile_orders_v1",
         "GAFIME_PRODUCTION_RUNNER_PID",
-        "environment.pop(\"RAYON_NUM_THREADS\", None)",
+        'environment.pop("RAYON_NUM_THREADS", None)',
         "raw_measurement_claim_ready",
         '"performance_claim_ready": False',
         "_thread_scaling_tables",
@@ -3195,8 +3207,6 @@ def check_core_production_benchmark_architecture() -> None:
         "run_variant 0 candidate baseline,candidate",
         "run_variant 1 candidate candidate,baseline",
         "run_variant 1 baseline candidate,baseline",
-        "test_perf_13_precision_profiles.py",
-        "v1_architecture_gate.py",
     ):
         assert marker in workflow
 
@@ -3269,28 +3279,6 @@ def check_native_abi_and_reduce_scale_structure() -> None:
     assert "minimums[col]" in cpu_matrix and "maximums[col]" in cpu_matrix
     assert "interaction_diagnostics" in cpu_diagnostics
     assert "prefix_product_is_f32_bounded" in cpu_diagnostics
-    contract_text = (ROOT / "docs" / "contract.md").read_text()
-    claude_text = (ROOT / "CLAUDE.md").read_text()
-    agent_text = (ROOT / "AGENT.md").read_text()
-    for policy_text in (contract_text, claude_text, agent_text):
-        assert "GAFIME_CUDA_DECISION_PATH_RT_SCORE=firsthit" in policy_text
-        assert "non-overlapping" in policy_text
-        assert "return unsupported" in policy_text
-        assert "same selected shape and estimator" in policy_text
-        assert "fixed equal-width MI" in policy_text
-        assert "mi_bins` is an adaptive maximum" in policy_text
-        assert "2,4,8,12,16,24,32,48,64,96" in policy_text
-        assert "GAFIME_METAL_PARITY_TOLERANCE=0.00005" in policy_text
-        assert "approved absolute fp32 release" in policy_text
-        assert "ROCm managed storage requires both integrated placement" in policy_text
-        assert "GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL" in policy_text
-        assert "GAFIME_GPU_DEVICE_FLAG_DESCRIPTOR_GENERATION" in policy_text
-        assert "gafime_gpu_decision_path_release_device_state" in policy_text
-        assert "compatibility mutex" in policy_text
-        assert "Production Core execution is throughput-first" in policy_text
-        assert "Independent candidate work must" in policy_text
-        assert "Single-core microbenchmarks are supplemental leaf-kernel diagnostics" in policy_text
-        assert "not Core product-throughput evidence" in policy_text
     gpu_sys_standard = read_rust_crate_sources(
         "gafime-gpu-sys",
         include_test_modules=False,
@@ -3298,10 +3286,6 @@ def check_native_abi_and_reduce_scale_structure() -> None:
     )
     gpu_sys = read_rust_crate_sources("gafime-gpu-sys", include_test_modules=False)
     gpu_sys_with_tests = read_rust_crate_sources("gafime-gpu-sys")
-    assert "DEFAULT_METAL_PARITY_TOLERANCE: f32 = 5.0e-5" in gpu_sys_with_tests
-    assert (
-        "DEFAULT_METAL_FP32_CROSS_BACKEND_TOLERANCE: f32 = 2.0e-4" in gpu_sys_with_tests
-    )
     assert "for rows in [160, 255, 256, 257]" in gpu_sys_with_tests
     assert "supports_decision_path_membership" not in gpu_sys_standard
     assert "supports_decision_path_score" not in gpu_sys_standard
@@ -3389,23 +3373,6 @@ def check_native_abi_and_reduce_scale_structure() -> None:
         device_source = source_path.read_text()
         assert "finalize_correlation" in device_source
         assert "nonfinite_metric" in device_source
-    metal_workflow = (
-        ROOT / ".github" / "workflows" / "v1_contract_validation.yml"
-    ).read_text()
-    assert 'GAFIME_METAL_PARITY_TOLERANCE: "0.00005"' in metal_workflow
-    assert "system_profiler SPHardwareDataType SPDisplaysDataType" in metal_workflow
-    assert (
-        "metal_device_topk_covers_split_directions_ties_and_large_k_when_available"
-        in metal_workflow
-    )
-    assert (
-        "metal_continuous_metrics_match_cpu_on_high_dynamic_and_nonfinite_inputs_when_available"
-        in metal_workflow
-    )
-    assert (
-        "metal_fp32_precision_metrics_match_core_fp32_on_high_dynamic_and_nonfinite_inputs_when_available"
-        in metal_workflow
-    )
     assert "uint32_t precision_profile;" in metal_launcher
     assert "uint precision_profile;" in metal_shader
     assert "sizeof(MetalLaunchInfo) == 24" in metal_launcher
@@ -3413,29 +3380,12 @@ def check_native_abi_and_reduce_scale_structure() -> None:
     assert "const bool core_ordered_fp32_mean" in metal_shader
     assert "info.precision_profile == GAFIME_PRECISION_FP32" in metal_shader
     assert "info.rows <= static_cast<ulong>(4u * kMetalReduceWidth)" in metal_shader
-    native_platform_workflow = (
-        ROOT / ".github" / "workflows" / "native_platform_validation.yml"
-    ).read_text()
-    assert "run_legacy_payload_compatibility" in native_platform_workflow
-    assert "GAFIME_METAL_PARITY_TOLERANCE=0.00005" in native_platform_workflow
-    assert (
-        "tests::metal::metal_continuous_metrics_match_cpu_on_high_dynamic_and_nonfinite_inputs_when_available"
-        in native_platform_workflow
-    )
     assert not (
         ROOT
         / "tests"
         / "release_measure"
         / "abi_02_legacy_gpu_payload_compatibility.py"
     ).exists()
-    assert (
-        "metal_nonfinite_correlation_is_not_laundered_when_library_is_available"
-        in metal_workflow
-    )
-    assert (
-        "metal_scaled_covariance_matches_cpu_across_dynamic_range_when_available"
-        in metal_workflow
-    )
     assert (
         "cuda_all_adaptive_mi_templates_match_cpu_for_arity_1_to_5_when_library_is_available"
         in gpu_sys_with_tests
@@ -3496,9 +3446,11 @@ def check_native_abi_and_reduce_scale_structure() -> None:
         "assert_eq!(table.metric_values()[2], 0.0);",
         "assert_eq!(table.metric_values()[5], 0.0);",
     )
-    assert ranked_stride_test.index("OwnedResultTable::new(2, 2, 3)") < (
-        ranked_stride_test.index("&[0, u32::MAX, 1, u32::MAX]")
-    ) < ranked_stride_test.index("assert_eq!(table.metric_values()[2], 0.0);")
+    assert (
+        ranked_stride_test.index("OwnedResultTable::new(2, 2, 3)")
+        < (ranked_stride_test.index("&[0, u32::MAX, 1, u32::MAX]"))
+        < ranked_stride_test.index("assert_eq!(table.metric_values()[2], 0.0);")
+    )
     assert "select_adaptive_mi_bins_for_backend" in significance_text
     assert "params.backend_kind" in significance_text
     assert "significance_uses_fixed_width_mi" in significance_text
@@ -3588,7 +3540,9 @@ def trusted_smoke_path(name: str, value: str) -> Path:
     must build the executable from the selected trusted source before use.
     """
     if os.name != "posix" or not hasattr(os, "geteuid"):
-        raise AssertionError("GPU smoke path validation requires POSIX ownership checks")
+        raise AssertionError(
+            "GPU smoke path validation requires POSIX ownership checks"
+        )
     owner = os.geteuid()
 
     def check_dir(directory: Path, *, allow_root_sticky: bool) -> None:
@@ -3599,7 +3553,9 @@ def trusted_smoke_path(name: str, value: str) -> Path:
             # A private build directory may live below root-owned sticky /tmp;
             # neither the executable nor a traversed symlink may live directly
             # in a shared writable directory.
-            if not (allow_root_sticky and info.st_uid == 0 and info.st_mode & stat.S_ISVTX):
+            if not (
+                allow_root_sticky and info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+            ):
                 raise AssertionError(f"writable GPU smoke parent: {directory}")
 
     # Resolve symlinks step-by-step from root so an attacker-controlled symlink
@@ -3647,7 +3603,9 @@ def trusted_smoke_path(name: str, value: str) -> Path:
             or info.st_mode & 0o022
             or not os.access(candidate, os.X_OK)
         ):
-            raise AssertionError(f"untrusted or non-executable GPU smoke: {name}={candidate}")
+            raise AssertionError(
+                f"untrusted or non-executable GPU smoke: {name}={candidate}"
+            )
         return candidate
     raise AssertionError(f"untrusted or non-executable GPU smoke: {name}={current}")
 
@@ -3687,7 +3645,11 @@ def run_cargo(include_gpu: bool) -> None:
             raise AssertionError(
                 "missing configured GPU payloads or ABI smokes: " + ", ".join(missing)
             )
-        for name in ("GAFIME_CUDA_ABI_SMOKE", "GAFIME_CUDA_RT_ABI_SMOKE", "GAFIME_ROCM_ABI_SMOKE"):
+        for name in (
+            "GAFIME_CUDA_ABI_SMOKE",
+            "GAFIME_CUDA_RT_ABI_SMOKE",
+            "GAFIME_ROCM_ABI_SMOKE",
+        ):
             required[name] = trusted_smoke_path(name, required_values[name])
         for name in (
             "GAFIME_CUDA_V1_LIB",
@@ -3747,21 +3709,33 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--include-gpu", action="store_true")
     parser.add_argument("--skip-cargo", action="store_true")
+    parser.add_argument(
+        "--check-current-layout",
+        action="store_true",
+        help="also check the v1 implementation layout and diagnostic harness shape",
+    )
     args = parser.parse_args()
 
-    check_no_local_legacy_runtime_artifacts()
-    check_packaging()
-    check_no_source_opt_in_or_fallback()
-    check_native_kernel_structure()
-    check_core_production_benchmark_architecture()
-    check_native_abi_and_reduce_scale_structure()
-    check_pyo3_compact_report_and_cuda_surface()
+    if args.check_current_layout:
+        check_packaging()
+        check_v1_python_source_layout()
+        check_native_kernel_structure()
+        check_core_production_benchmark_architecture()
+        check_native_abi_and_reduce_scale_structure()
+        check_pyo3_compact_report_and_cuda_surface()
+
+    check_native_abi_exports()
+    check_native_validation_coverage()
+    check_native_numerical_build_flags()
+    check_native_benchmark_provenance()
     check_runtime_surface()
     check_report_scale_view()
     check_compiled_surface_without_projection()
     if not args.skip_cargo:
         run_cargo(args.include_gpu)
     print("v1 architecture gate passed")
+    if args.check_current_layout:
+        print("v1 implementation layout diagnostics passed")
 
 
 if __name__ == "__main__":

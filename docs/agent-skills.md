@@ -2,7 +2,7 @@
 
 GAFIME's tracked skills provide repository-specific decision guidance and
 bounded helper tools for users and contributors. They do not replace the
-[repository contract](contract.md), expand a task's authorization, or create a
+[engineering governance](governance.md) or [technical contract](contract.md), expand a task's authorization, or create a
 second source of product truth.
 
 ## Audience classes
@@ -20,8 +20,8 @@ in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Resolve guidance from the right source
 
-Contributor skills travel with the checkout. Use the skill, `AGENT.md` or
-`CLAUDE.md`, contracts, tests, and specialist documentation from the same
+Contributor skills travel with the checkout. Use the skill, [agent guidance](../AGENT.md),
+contracts, tests, and specialist documentation from the same
 branch and commit being changed. Do not combine an implementation from one ref
 with contributor guidance fetched from another ref.
 
@@ -49,16 +49,15 @@ contract instead of copying a dated snapshot.
 
 ## Contributor use
 
-Select only the skill whose description matches the task. Contributor skills
-state frozen boundaries, decision criteria, and the evidence needed to support
-a claim while leaving file traversal, hypotheses, and reversible implementation
-choices to the contributor. A fixed sequence belongs in a skill only when the
-sequence is itself contractual.
+Select the skill whose description matches the task. Contributor skills route
+to the active boundary and evidence rules. Their workflow suggestions leave
+file traversal, hypotheses and reversible implementation choices to the
+contributor.
 
 The repository currently separates orientation, performance, numerical,
 backend, and pull-request review guidance so that unrelated doctrine is not
-loaded for every change. The active checkout's contract remains authoritative
-if a skill and that contract disagree.
+loaded for every change. Resolve contradictions by reviewing the governing
+policy and updating stale skill guidance.
 
 ## Helper boundary
 
