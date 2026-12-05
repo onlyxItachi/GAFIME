@@ -1070,13 +1070,7 @@ class _PreparedFrameAcquisition:
     legacy_arrow_report: bool
 
 
-def _prepare_frames_with_native_acquisition(
-    config: EngineConfig,
-    boundary: ModuleType,
-    feature_frame: object,
-    target_frame: object,
-    feature_names: Sequence[str],
-) -> _PreparedFrameAcquisition:
+def _frame_execution_payload(config: EngineConfig) -> dict[str, object]:
     if config.enable_decision_path_functions:
         _validate_decision_path_config(config)
     # Existing family entrypoints receive the continuous execution config and
@@ -1093,7 +1087,33 @@ def _prepare_frames_with_native_acquisition(
         and not config.enable_time_series_functions
     ):
         execution_config = replace(config, enable_decision_path_functions=False)
-    payload = _config_payload(execution_config)
+    return _config_payload(execution_config)
+
+
+def _prepare_paired_frames_with_native_acquisition(
+    config: EngineConfig,
+    boundary: ModuleType,
+    batches: object,
+    columns: list[str],
+    dtypes: Sequence[object],
+) -> _PreparedFrameAcquisition:
+    payload = _frame_execution_payload(config)
+    acquired = boundary._acquire_paired_arrow_batches(payload, batches, columns)
+    names = _coerce_feature_names(columns[:-1], int(acquired.cols))
+    legacy_arrow_report = _raw_arrow_config_supported(
+        config
+    ) and _raw_arrow_columns_supported(config.precision, dtypes)
+    return _PreparedFrameAcquisition(payload, acquired, names, legacy_arrow_report)
+
+
+def _prepare_frames_with_native_acquisition(
+    config: EngineConfig,
+    boundary: ModuleType,
+    feature_frame: object,
+    target_frame: object,
+    feature_names: Sequence[str],
+) -> _PreparedFrameAcquisition:
+    payload = _frame_execution_payload(config)
     if _native_arrow_dtypes_supported(feature_frame, target_frame):
         # Frame height is allocation metadata only; Rust still validates the
         # complete stream counts before publishing the owned acquisition.
@@ -2042,22 +2062,30 @@ def _raw_arrow_dtypes_supported(precision: str, *frames: object) -> bool:
     This inspects schema metadata, never numeric values. Missing or unknown
     metadata takes the configured ingest route instead of guessing a dtype.
     """
-    expected = {"Float64", "double"} if precision == "fp64" else {"Float32", "float"}
     for frame in frames:
-        dtypes = getattr(frame, "dtypes", None)
-        if dtypes is None:
-            schema = getattr(frame, "schema", None)
-            if schema is None:
-                return False
-            dtypes = getattr(schema, "types", None)
-        if not dtypes or any(str(dtype) not in expected for dtype in dtypes):
+        if not _raw_arrow_columns_supported(precision, _frame_dtypes(frame)):
             return False
     return True
 
 
-def _native_arrow_dtypes_supported(*frames: object) -> bool:
-    """Select primitive acquisition by schema, without inspecting values."""
-    supported = {
+def _frame_dtypes(frame: object):
+    dtypes = getattr(frame, "dtypes", None)
+    return (
+        dtypes
+        if dtypes is not None
+        else getattr(getattr(frame, "schema", None), "types", None)
+    )
+
+
+def _raw_arrow_columns_supported(
+    precision: str, dtypes: Sequence[object] | None
+) -> bool:
+    expected = ("Float64", "double") if precision == "fp64" else ("Float32", "float")
+    return bool(dtypes) and all(str(dtype) in expected for dtype in dtypes)
+
+
+_NATIVE_ARROW_DTYPES = frozenset(
+    {
         "Float32",
         "Float64",
         "float",
@@ -2069,15 +2097,20 @@ def _native_arrow_dtypes_supported(*frames: object) -> bool:
         *(f"int{width}" for width in (8, 16, 32, 64)),
         *(f"uint{width}" for width in (8, 16, 32, 64)),
     }
-    for frame in frames:
-        if not callable(getattr(frame, "__arrow_c_stream__", None)):
-            return False
-        dtypes = getattr(frame, "dtypes", None)
-        if dtypes is None:
-            dtypes = getattr(getattr(frame, "schema", None), "types", None)
-        if not dtypes or any(str(dtype) not in supported for dtype in dtypes):
-            return False
-    return True
+)
+
+
+def _native_arrow_columns_supported(dtypes: Sequence[object] | None) -> bool:
+    return bool(dtypes) and all(str(dtype) in _NATIVE_ARROW_DTYPES for dtype in dtypes)
+
+
+def _native_arrow_dtypes_supported(*frames: object) -> bool:
+    """Select primitive acquisition by schema, without inspecting values."""
+    return all(
+        callable(getattr(frame, "__arrow_c_stream__", None))
+        and _native_arrow_columns_supported(_frame_dtypes(frame))
+        for frame in frames
+    )
 
 
 def _raw_arrow_config_supported(config: EngineConfig) -> bool:

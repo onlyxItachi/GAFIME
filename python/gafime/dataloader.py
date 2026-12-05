@@ -14,6 +14,8 @@ snapshot; acquisition is not a promise of zero-copy resident storage.
 
 from __future__ import annotations
 
+from contextlib import closing
+from glob import has_magic
 from pathlib import Path
 from typing import Any, List, Sequence
 
@@ -23,6 +25,8 @@ from .reporting import DiagnosticReport
 _PARQUET = {".parquet", ".pq"}
 _CSV = {".csv", ".tsv", ".txt"}
 _ARROW = {".ipc", ".arrow", ".feather"}
+# Request about 8 MiB of maximum-width primitive values per collected batch.
+_ARROW_BATCH_VALUES = 1 << 20
 
 
 def _resolve_feature_columns(
@@ -67,6 +71,53 @@ def _read_frame(path: Path, **read_kwargs: Any):
     raise ValueError(
         f"unsupported file type {suffix!r}; use parquet, csv, or arrow/ipc"
     )
+
+
+def _load_paired_file(
+    path: Path,
+    config: EngineConfig,
+    target: str,
+    features: Sequence[str] | None,
+) -> DiagnosticReport | None:
+    import polars as pl
+
+    from .io import GafimeStreamer
+    from .v1_adapter import (
+        _analyze_prepared_frame_acquisition,
+        _load_boundary_for_backend,
+        _native_arrow_columns_supported,
+        _prepare_paired_frames_with_native_acquisition,
+    )
+
+    if not callable(getattr(pl.LazyFrame, "collect_batches", None)) or not callable(
+        getattr(pl.DataFrame, "__arrow_c_stream__", None)
+    ):
+        return None
+    boundary = _load_boundary_for_backend(config.backend)
+    if not callable(getattr(boundary, "_acquire_paired_arrow_batches", None)):
+        return None
+
+    streamer = GafimeStreamer(path, precision=config.precision)
+    schema = streamer._schema
+    columns = [*_resolve_feature_columns(schema.names(), target, features), target]
+    # A CSV projection can hide a parse error in an omitted column. Keep the
+    # eager validator when the requested columns do not cover its full schema.
+    if path.suffix.lower() == ".csv" and len(set(columns)) != len(schema):
+        return None
+    dtypes = [schema[name] for name in columns]
+    if not _native_arrow_columns_supported(dtypes):
+        return None
+    query = streamer._project_columns(columns)
+    batches = streamer._ordered_batches(
+        query, max(1, _ARROW_BATCH_VALUES // len(columns))
+    )
+    if batches is None:
+        return None
+    with closing(batches):
+        prepared = _prepare_paired_frames_with_native_acquisition(
+            config, boundary, batches, columns, dtypes
+        )
+    return _analyze_prepared_frame_acquisition(config, boundary, prepared)
 
 
 def dataload(
@@ -115,7 +166,19 @@ def dataload(
     # fail closed without an fp32 intermediate.
     _validate_precision_config(effective_config)
 
-    frame = _read_frame(Path(path), **read_kwargs)
+    path = Path(path)
+    # Reader options belong to the eager Polars API. Only the default-options
+    # single-file route can substitute the matching lazy reader.
+    if (
+        not read_kwargs
+        and path.suffix.lower() in {".csv", ".parquet"}
+        and not has_magic(str(path))
+        and path.is_file()
+    ):
+        paired = _load_paired_file(path, effective_config, target, features)
+        if paired is not None:
+            return paired
+    frame = _read_frame(path, **read_kwargs)
     feature_cols = _resolve_feature_columns(frame.columns, target, features)
 
     # Preserve finite f64 values until checked ingest. A Polars Float32 cast

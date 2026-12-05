@@ -2,7 +2,7 @@
 //! owners are released while attached to Python; only validated, owned numeric
 //! storage crosses into the existing planner and resident artifact lifecycle.
 
-use std::{ffi::CStr, sync::Arc};
+use std::{collections::HashSet, ffi::CStr, sync::Arc};
 
 use arrow::{
     array::{
@@ -442,17 +442,14 @@ fn copy_numeric_column(
     Ok(())
 }
 
-fn append_batch(
+fn append_columns(
     output: &mut NumericStorage,
-    batch: &RecordBatch,
-    rows: &mut usize,
-    cols: usize,
+    columns: &[ArrayRef],
+    batch_rows: usize,
+    rows: usize,
     label: &str,
-) -> PyResult<()> {
-    if batch.num_columns() != cols {
-        return Err(PyValueError::new_err("Arrow batch column count changed"));
-    }
-    for column in batch.columns() {
+) -> PyResult<usize> {
+    for column in columns {
         if column.null_count() != 0 {
             return Err(PyValueError::new_err(if label == "X" {
                 "null feature values are not supported"
@@ -462,17 +459,29 @@ fn append_batch(
         }
     }
     let new_rows = rows
-        .checked_add(batch.num_rows())
+        .checked_add(batch_rows)
         .ok_or_else(|| PyValueError::new_err("Arrow row count exceeds host address space"))?;
+    let cols = columns.len();
     let count = new_rows
         .checked_mul(cols)
         .ok_or_else(|| PyValueError::new_err("rows*cols exceed host address space"))?;
     let base = output.len();
     output.resize(count)?;
-    for (index, column) in batch.columns().iter().enumerate() {
+    for (index, column) in columns.iter().enumerate() {
         copy_numeric_column(output, column, base, cols, index, label)?;
     }
-    *rows = new_rows;
+    Ok(new_rows)
+}
+
+fn validate_numeric_schema(schema: &Schema) -> PyResult<()> {
+    for field in schema.fields() {
+        if !supported_dtype(field.data_type()) {
+            return Err(PyNotImplementedError::new_err(format!(
+                "native Arrow acquisition does not support {:?}",
+                field.data_type()
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -494,14 +503,7 @@ fn read_stream(
     }
     u32::try_from(cols)
         .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
-    for field in schema.fields() {
-        if !supported_dtype(field.data_type()) {
-            return Err(PyNotImplementedError::new_err(format!(
-                "native Arrow acquisition does not support {:?}",
-                field.data_type()
-            )));
-        }
-    }
+    validate_numeric_schema(&schema)?;
     let mut rows = 0;
     let mut storage = NumericStorage::empty(profile);
     if let Some(expected_rows) = expected_rows {
@@ -523,7 +525,10 @@ fn read_stream(
                 "Arrow {label} row count exceeds expected_rows"
             )));
         }
-        append_batch(&mut storage, &batch, &mut rows, cols, label)?;
+        if batch.num_columns() != cols {
+            return Err(PyValueError::new_err("Arrow batch column count changed"));
+        }
+        rows = append_columns(&mut storage, batch.columns(), batch.num_rows(), rows, label)?;
         // The previous batch's foreign owner is released here, while attached;
         // do not retain every chunk or concatenate/rechunk the Arrow source.
     }
@@ -585,6 +590,76 @@ pub(crate) fn acquire_arrow_input(
         .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
     let input = owned_input(config.precision, features, target)?;
     PyAcquiredNumericInput::new(config.precision, rows, cols, input)
+}
+
+/// Capture ordered feature and target columns from the same projected batches.
+#[pyfunction(name = "_acquire_paired_arrow_batches")]
+pub(crate) fn acquire_paired_arrow_batches(
+    config: &Bound<'_, PyDict>,
+    providers: &Bound<'_, PyAny>,
+    columns: Vec<String>,
+) -> PyResult<PyAcquiredNumericInput> {
+    let config = parse_engine_config(config)?;
+    if columns.len() < 2 || columns.iter().collect::<HashSet<_>>().len() != columns.len() {
+        return Err(PyValueError::new_err(
+            "paired Arrow input requires unique features followed by one target column",
+        ));
+    }
+    let cols = columns.len() - 1;
+    let width = u32::try_from(cols)
+        .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
+    let mut features = NumericStorage::empty(config.precision);
+    let mut target = NumericStorage::empty(config.precision);
+    let mut rows = 0;
+    let mut initial_schema: Option<SchemaRef> = None;
+
+    for provider in providers.try_iter()? {
+        let provider = provider?;
+        let mut reader = import_stream(&provider)?;
+        let schema = reader.schema();
+        let fields = schema.fields();
+        if fields.len() != columns.len()
+            || fields
+                .iter()
+                .zip(&columns)
+                .any(|(field, name)| field.name() != name)
+        {
+            return Err(PyValueError::new_err("paired Arrow column layout changed"));
+        }
+        if let Some(initial) = &initial_schema {
+            if fields
+                .iter()
+                .zip(initial.fields())
+                .any(|(field, prior)| field.data_type() != prior.data_type())
+            {
+                return Err(PyValueError::new_err("paired Arrow column dtype changed"));
+            }
+        } else {
+            validate_numeric_schema(&schema)?;
+            initial_schema = Some(schema);
+        }
+        for batch in &mut reader {
+            let batch = batch
+                .map_err(|error| PyValueError::new_err(format!("paired Arrow batch: {error}")))?;
+            if batch.num_columns() != columns.len() {
+                return Err(PyValueError::new_err(
+                    "paired Arrow batch column count changed",
+                ));
+            }
+            let (feature_columns, target_column) = batch.columns().split_at(cols);
+            let feature_rows =
+                append_columns(&mut features, feature_columns, batch.num_rows(), rows, "X")?;
+            rows = append_columns(&mut target, target_column, batch.num_rows(), rows, "y")?;
+            debug_assert_eq!(feature_rows, rows);
+        }
+        // Readers and their producer are released before asking Python for the
+        // next provider. Accumulated storage contains only owned numeric values.
+    }
+
+    let rows = u64::try_from(rows)
+        .map_err(|_| PyValueError::new_err("X row count exceeds supported range"))?;
+    let input = owned_input(config.precision, features, target)?;
+    PyAcquiredNumericInput::new(config.precision, rows, width, input)
 }
 
 fn compatibility_float(

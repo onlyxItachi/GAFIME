@@ -159,12 +159,14 @@ def test_dataload_shortcut_matches_direct_cap_warnings_and_metric_bits(
 
     monkeypatch.setenv("GAFIME_V1_ANALYZE_CACHE_SIZE", "0")
     arrow_calls = []
-    acquire_arrow = getattr(boundary, "_acquire_arrow_input", None)
-    arrow_entrypoint = (
-        "_acquire_arrow_input"
-        if callable(acquire_arrow)
-        else "analyze_continuous_arrow"
-    )
+    if callable(getattr(boundary, "_acquire_paired_arrow_batches", None)) and callable(
+        getattr(native.LazyFrame, "collect_batches", None)
+    ):
+        arrow_entrypoint = "_acquire_paired_arrow_batches"
+    elif callable(getattr(boundary, "_acquire_arrow_input", None)):
+        arrow_entrypoint = "_acquire_arrow_input"
+    else:
+        arrow_entrypoint = "analyze_continuous_arrow"
     raw_analyze = getattr(boundary, arrow_entrypoint)
 
     def record_arrow_call(*args, **kwargs):
