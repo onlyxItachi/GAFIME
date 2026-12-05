@@ -132,6 +132,10 @@ unexplained import accident.
 | `gafime.io` | `GafimeStreamer`, `benchmark_streaming`, `create_streamer` | streamer is supported integration; functions are compatibility/diagnostic helpers |
 | `gafime.compile` | `compile`, `CompileFlags`, `CompiledGafime`, `NativeCompiledGafime` | callable module and top-level aliases |
 
+`NativeContinuousInteractions.metric_snapshot()` returns a typed CPU buffer
+and its logical shape for the full native result sequence. See the [host metric
+snapshot contract](eager-resident-compiled-execution.md#host-metric-snapshots).
+
 `gafime.subfunctions` lazily forwards this explicit allowlist from
 `gafime.gafime_py`: `BOUNDARY_NAME`, `CompiledContinuousArtifact`,
 `ContinuousRecord`, `ContinuousReport`, `DataQualityAnalyzer`, `OTSEncoder`,

@@ -76,6 +76,40 @@ Python report remains readable because it owns its report view independently.
 The artifact records its creation thread and rejects cross-thread analysis,
 target updates, export access, and closure before calling the native boundary.
 
+## Host metric snapshots
+
+`report.interactions.metric_snapshot()` returns `(values, shape)` from the full
+native interaction sequence. `values` is a writable, contiguous, one-dimensional
+CPU `memoryview`. `shape` is `(candidate_count, metric_count)`. Values follow
+the interaction sequence's row order and `report.config.metric_names` column
+order. The native-endian floating type is `f` (float32) for `fp32` and `d`
+(float64) for `mixed` and `fp64`. The shape preserves the metric count even
+when there are no candidate rows.
+
+```python
+import numpy as np
+
+values, shape = report.interactions.metric_snapshot()
+scores = np.asarray(values).reshape(shape)
+```
+
+Each call copies the active metric region once into Python-owned storage.
+The NumPy view shares that snapshot without a second data copy. Writes affect
+only the snapshot. Existing views remain valid after the report is dropped,
+the compiled target is replaced, or the artifact is closed. Each call creates
+independent storage. Consumers coordinate any concurrent access to a snapshot
+they share. The buffer contains completed host results and performs no additional
+device transfer. It works with the standard native report backing, including
+results originally computed by a GPU. Ranked and subset sequence views raise
+`ValueError`. Advanced wrappers backed by an older native report without the
+snapshot method raise `TypeError` on this explicit request.
+
+The snapshot contains scores. Candidate identities, feature definitions and
+other result fields remain available on the report and in its existing Arrow
+export where applicable. Device-resident tensor export, DLPack and native
+execution primitives have separate ownership and validation requirements.
+Focused coverage lives in `tests/python/test_native_metric_snapshot.py`.
+
 ## Python thread and signal limitation
 
 The current PyO3 analysis, compilation, replay, target-update, and reseeding
