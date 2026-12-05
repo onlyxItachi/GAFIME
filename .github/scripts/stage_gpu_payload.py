@@ -316,7 +316,7 @@ class RocmPayloadBuildExt(build_ext):
                 "-fvisibility=hidden",
                 "-fvisibility-inlines-hidden",
                 "-pthread",
-                f"-Wl,--version-script={{src_dir / 'common' / 'gafime_gpu_exports.map'}}",
+                f"-Wl,--version-script={{src_dir / 'rocm' / 'gafime_rocm_exports.map'}}",
             ]
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
@@ -465,6 +465,7 @@ def stage_payload(
             "kernels.hip",
             "launcher.hip",
             "precision.hpp",
+            "gafime_rocm_exports.map",
         ]
     )
     setup_template = CUDA_SETUP if kind == "cuda" else ROCM_SETUP
@@ -503,10 +504,11 @@ def stage_payload(
         "covariance_policy.hpp",
         "gafime_gpu_abi.hpp",
         "gafime_gpu_internal_abi.hpp",
-        "gafime_gpu_exports.map",
         "gpu_abi_impl.hpp",
         "gpu_execution_gate.hpp",
     )
+    if kind == "cuda":
+        common_source_names += ("gafime_gpu_exports.map",)
     for source_name in common_source_names:
         shutil.copy2(
             gpu_src_root / "common" / source_name,
