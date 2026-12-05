@@ -1,10 +1,13 @@
 #include "cuda_resident_recipe_apply.h"
+#include "cuda_resident_recipe_pearson.h"
 
 #include <dlfcn.h>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -41,6 +44,7 @@ class Library {
 using Allocate = decltype(&gafime_gpu_matrix_alloc_v2);
 using Upload = decltype(&gafime_gpu_matrix_upload_v2);
 using Free = decltype(&gafime_gpu_matrix_free_v2);
+using UpdateTarget = decltype(&gafime_gpu_matrix_update_target_v2);
 using NumericRoutes = decltype(&gafime_gpu_numeric_routes_v2);
 
 struct Matrix {
@@ -57,8 +61,33 @@ void check_result(GafimeLocalRecipeResultV1 actual, int status, uint32_t row) {
 }
 
 template <typename T>
+long double expected_pearson(const std::vector<T>& features, const std::vector<T>& target) {
+    std::array<T, kRows> signal{};
+    long double mean_x = 0;
+    long double mean_y = 0;
+    for (uint32_t row = 0; row < kRows; ++row) {
+        signal[row] = (features[2 * row] - T(0.5)) * features[2 * row + 1];
+        mean_x += signal[row];
+        mean_y += target[row];
+    }
+    mean_x /= kRows;
+    mean_y /= kRows;
+    long double xx = 0;
+    long double xy = 0;
+    long double yy = 0;
+    for (uint32_t row = 0; row < kRows; ++row) {
+        const long double x = signal[row] - mean_x;
+        const long double y = target[row] - mean_y;
+        xx += x * x;
+        xy += x * y;
+        yy += y * y;
+    }
+    return xy / std::sqrt(xx * yy);
+}
+
+template <typename T>
 void test_profile(const Library& library, const GafimeLocalRecipeApiV1* api,
-                  const GafimeNumericRoute& route) {
+                  const GafimeLocalRecipePearsonApiV1* pearson, const GafimeNumericRoute& route) {
     const auto allocate = library.symbol<Allocate>("gafime_gpu_matrix_alloc_v2");
     const auto upload = library.symbol<Upload>("gafime_gpu_matrix_upload_v2");
     const auto release = library.symbol<Free>("gafime_gpu_matrix_free_v2");
@@ -70,6 +99,7 @@ void test_profile(const Library& library, const GafimeLocalRecipeApiV1* api,
     for (uint32_t row = 0; row < kRows; ++row) {
         features[2 * row] = row == 3 ? -T(0) : row == 257 ? T(-1) : T(row % 9 + 1);
         features[2 * row + 1] = T(row % 5 + 1) * T(0.5);
+        if (pearson != nullptr) target[row] = T(static_cast<int>(row % 7) - 3);
     }
     GafimeNumericMatrixDesc spec{
         GAFIME_PRECISION_ABI_VERSION, sizeof(spec), route, GAFIME_MATRIX_ROW_MAJOR, 0,
@@ -152,6 +182,79 @@ void test_profile(const Library& library, const GafimeLocalRecipeApiV1* api,
                 == GAFIME_STATUS_OK,
             "resident reupload failed");
     check_valid();
+
+    if (pearson == nullptr) return;
+    const auto update = library.symbol<UpdateTarget>("gafime_gpu_matrix_update_target_v2");
+    require(update != nullptr, "ordinary target replacement route is missing");
+    const auto check_pearson = [&]<typename Result>(Result canary) {
+        Result result = canary;
+        GafimeMutableBufferView scalar{
+            GAFIME_PRECISION_ABI_VERSION, sizeof(scalar), route.result_dtype, kHost,
+            &result, 1, sizeof(Result), sizeof(Result), {}
+        };
+        check_result(pearson->score(matrix.handle, &recipe, &scalar), GAFIME_STATUS_OK, no_row);
+        const long double expected = expected_pearson(features, target);
+        require(std::isfinite(result) &&
+                    std::abs(result - expected) <= 128 * std::numeric_limits<Result>::epsilon(),
+                "resident Pearson differs from the independent host calculation");
+        const Result first_result = result;
+
+        result = canary;
+        check_result(pearson->score(matrix.handle, &invalid, &scalar), GAFIME_STATUS_OK, 3);
+        auto wrong_dtype = scalar;
+        wrong_dtype.dtype = route.result_dtype == GAFIME_DTYPE_F32
+            ? GAFIME_DTYPE_F64 : GAFIME_DTYPE_F32;
+        check_result(pearson->score(matrix.handle, &recipe, &wrong_dtype),
+                     GAFIME_STATUS_INVALID_ARGUMENT, no_row);
+        check_result(pearson->score(matrix.handle, &recipe, &result_view),
+                     GAFIME_STATUS_INVALID_ARGUMENT, no_row);
+        require(result == canary, "an invalid Pearson call changed the output");
+        check_result(pearson->score(matrix.handle, &recipe, &scalar), GAFIME_STATUS_OK, no_row);
+        require(result == first_result, "invalid-to-valid score replay differed");
+
+        auto constant = recipe;
+        constant.terms[0] = constant.terms[1];
+        constant.combiners[0] = 3;  // Divide a positive value by itself.
+        check_result(pearson->score(matrix.handle, &constant, &scalar), GAFIME_STATUS_OK, no_row);
+        require(result == Result(0), "zero-variance feature should give a zero score");
+
+        std::fill(target.begin(), target.end(), T(0));
+        require(update(matrix.handle, &route, &target_view, kRows) == GAFIME_STATUS_OK,
+                "constant target setup failed");
+        check_result(pearson->score(matrix.handle, &recipe, &scalar), GAFIME_STATUS_OK, no_row);
+        require(result == Result(0), "zero-variance target should give a zero score");
+
+        target[3] = std::numeric_limits<T>::quiet_NaN();
+        require(update(matrix.handle, &route, &target_view, kRows) == GAFIME_STATUS_OK,
+                "nonfinite target setup failed");
+        result = canary;
+        check_result(pearson->score(matrix.handle, &recipe, &scalar),
+                     GAFIME_STATUS_INVALID_ARGUMENT, no_row);
+        require(result == canary, "a nonfinite target changed the score output");
+
+        const auto high = std::numeric_limits<T>::max() / T(4);
+        for (uint32_t row = 0; row < kRows; ++row) {
+            features[2 * row] = row % 2 == 0 ? high : -high;
+            target[row] = features[2 * row] / T(2);
+        }
+        require(upload(matrix.handle, &route, &input_view, &target_view, kRows, kColumns)
+                    == GAFIME_STATUS_OK,
+                "extreme resident input setup failed");
+        auto unary = recipe;
+        unary.term_count = 1;
+        unary.terms[0].flags = 0;
+        unary.terms[0].fitted_mean = 0.0;
+        check_result(pearson->score(matrix.handle, &unary, &scalar), GAFIME_STATUS_OK, no_row);
+        require(std::isfinite(result) &&
+                    std::abs(result - Result(1)) <= 8 * std::numeric_limits<Result>::epsilon(),
+                "scaled resident Pearson lost a finite extreme correlation");
+    };
+    if (route.result_dtype == GAFIME_DTYPE_F32) {
+        check_pearson(-17.0F);
+    } else {
+        require(route.result_dtype == GAFIME_DTYPE_F64, "unexpected pointwise score type");
+        check_pearson(-17.0);
+    }
 }
 
 }  // namespace
@@ -159,12 +262,18 @@ void test_profile(const Library& library, const GafimeLocalRecipeApiV1* api,
 int main(int argc, char** argv) {
     try {
         const bool absent = argc == 3 && std::string_view(argv[2]) == "--expect-absent";
-        require(argc == 2 || absent, "provide a GPU payload path and optional --expect-absent");
+        const bool expect_pearson = argc == 3 && std::string_view(argv[2]) == "--expect-pearson";
+        require(argc == 2 || absent || expect_pearson,
+                "provide a GPU payload path and optional --expect-absent or --expect-pearson");
         const Library library(argv[1]);
         const auto query = library.symbol<GafimeLocalRecipeQueryFnV1>(
             "gafime_gpu_query_recipe_apply_v1");
         require((query == nullptr) == absent, "unexpected optional local recipe symbol availability");
+        const auto pearson_query = library.symbol<GafimeLocalRecipePearsonQueryFnV1>(
+            "gafime_gpu_query_recipe_pearson_v1");
+        require((pearson_query != nullptr) == expect_pearson, "unexpected local Pearson availability");
         const GafimeLocalRecipeApiV1* api = nullptr;
+        const GafimeLocalRecipePearsonApiV1* pearson = nullptr;
         if (query != nullptr) {
             api = query(GAFIME_LOCAL_RECIPE_APPLY_V1, sizeof(GafimeLocalRecipeApiV1));
             constexpr uint32_t profiles = GAFIME_PRECISION_PROFILE_MASK_FP32 |
@@ -173,6 +282,16 @@ int main(int argc, char** argv) {
                     "unexpected optional local recipe route table");
             require(query(2, sizeof(*api)) == nullptr && query(api->version, sizeof(*api) - 1) == nullptr,
                     "unknown recipe version or table size admitted");
+        }
+        if (pearson_query != nullptr) {
+            pearson = pearson_query(GAFIME_LOCAL_RECIPE_PEARSON_V1,
+                                    sizeof(GafimeLocalRecipePearsonApiV1));
+            require(pearson != nullptr && pearson->score != nullptr &&
+                        pearson->profile_mask == api->profile_mask,
+                    "unexpected optional local Pearson route table");
+            require(pearson_query(2, sizeof(*pearson)) == nullptr &&
+                        pearson_query(pearson->version, sizeof(*pearson) - 1) == nullptr,
+                    "unknown Pearson version or table size admitted");
         }
         const auto routes = library.symbol<NumericRoutes>("gafime_gpu_numeric_routes_v2");
         std::array<GafimeNumericRoute, 3> profiles{};
@@ -183,14 +302,15 @@ int main(int argc, char** argv) {
                 "ordinary ABI numeric discovery unavailable");
         for (const auto& route : profiles) {
             if (route.storage_dtype == GAFIME_DTYPE_F64) {
-                test_profile<double>(library, api, route);
+                test_profile<double>(library, api, pearson, route);
             } else {
                 require(route.storage_dtype == GAFIME_DTYPE_F32, "unexpected storage type");
-                test_profile<float>(library, api, route);
+                test_profile<float>(library, api, pearson, route);
             }
         }
         std::puts(absent ? "Local recipe route absent; ordinary resident path passed"
                          : "Local recipe apply fp32, mixed and fp64 passed");
+        if (expect_pearson) std::puts("Resident recipe Pearson fp32, mixed and fp64 passed");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;
