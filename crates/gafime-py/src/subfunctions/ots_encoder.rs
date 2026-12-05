@@ -7,7 +7,7 @@ use arrow::{
 };
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyBytes, PyList};
+use pyo3::types::{PyAny, PyBytes, PyCapsule, PyList};
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 use std::collections::hash_map::Entry;
 use std::collections::TryReserveError;
 
-use crate::acquisition::import_stream;
+use crate::{acquisition::import_stream, py_api::export_arrow_array};
 
 const FITTED_STATE_TAG: &[u8; 8] = b"GAFOTS\x00\x01";
 const FITTED_STATE_HEADER_BYTES: usize = 24;
@@ -292,6 +292,34 @@ pub struct PyOTSEncoder {
     fitted: Option<FittedStatistics>,
 }
 
+impl PyOTSEncoder {
+    fn inference_value(&self, category: u32) -> f32 {
+        let statistics = self
+            .fitted
+            .as_ref()
+            .and_then(|fitted| fitted.statistics_for(category))
+            .unwrap_or_default();
+        self.settings.smooth(statistics) as f32
+    }
+}
+
+/// An independently owned Float32 inference column.
+#[pyclass(name = "_OTSArrowColumn")]
+pub(crate) struct PyOTSArrowColumn(Float32Array);
+
+#[pymethods]
+impl PyOTSArrowColumn {
+    #[pyo3(signature = (requested_schema=None))]
+    fn __arrow_c_array__<'py>(
+        &self,
+        py: Python<'py>,
+        requested_schema: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<(Bound<'py, PyCapsule>, Bound<'py, PyCapsule>)> {
+        let _ = requested_schema; // OTS maintains its fixed Float32 result dtype.
+        export_arrow_array(py, &self.0.to_data())
+    }
+}
+
 #[pymethods]
 impl PyOTSEncoder {
     /// Configure the smoothing prior, its positive weight and the training permutations.
@@ -432,17 +460,51 @@ impl PyOTSEncoder {
             output
                 .try_reserve_exact(categories.len())
                 .map_err(OtsError::from)?;
-            output.extend(categories.into_iter().map(|category| {
-                let statistics = self
-                    .fitted
-                    .as_ref()
-                    .and_then(|fitted| fitted.statistics_for(category))
-                    .unwrap_or_default();
-                self.settings.smooth(statistics) as f32
-            }));
+            output.extend(categories.into_iter().map(|id| self.inference_value(id)));
             Ok::<_, OtsError>(output)
         })
         .map_err(Into::into)
+    }
+
+    /// Encode one caller-bounded Arrow batch as an owned Float32 Arrow column.
+    #[pyo3(signature = (batch, *, category))]
+    fn transform_arrow_batch(
+        &self,
+        py: Python<'_>,
+        batch: &Bound<'_, PyAny>,
+        category: &str,
+    ) -> PyResult<PyOTSArrowColumn> {
+        let stream = import_stream(batch)?;
+        let schema = stream.schema();
+        let fields = schema.fields();
+        if fields.len() != 1
+            || fields[0].name() != category
+            || fields[0].data_type() != &DataType::UInt32
+        {
+            return Err(PyValueError::new_err(format!(
+                "expected one Arrow field {category:?}: UInt32"
+            )));
+        }
+        let mut output = Vec::new();
+        for batch in stream {
+            let batch =
+                batch.map_err(|error| PyValueError::new_err(format!("Arrow batch: {error}")))?;
+            let values = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<UInt32Array>()
+                .ok_or_else(|| PyValueError::new_err("Arrow category batch must be UInt32"))?;
+            if values.null_count() != 0 {
+                return Err(PyValueError::new_err(
+                    "OTS Arrow category values must be non-null",
+                ));
+            }
+            output.try_reserve(values.len()).map_err(OtsError::from)?;
+            output.extend(values.values().iter().map(|&id| self.inference_value(id)));
+            drop(batch);
+            py.check_signals()?;
+        }
+        Ok(PyOTSArrowColumn(Float32Array::from(output)))
     }
 
     /// Export fitted inference statistics as deterministic versioned bytes.

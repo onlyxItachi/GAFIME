@@ -38,6 +38,9 @@ validation_encoded = encoder.transform([1, 0, 3])
 - `transform(categories)` accepts no targets. Each known category uses
   `(training_sum + prior * prior_weight) / (training_count + prior_weight)`.
   An unseen category, or an unfitted encoder, returns the configured prior.
+- `transform_arrow_batch(batch, *, category)` encodes a caller-sized
+  one-column Arrow batch as a Float32 Arrow column. It uses the same
+  training totals and prior as `transform`.
 - `is_fitted()`, `n_categories()` and `get_prior()` expose the lifecycle
   and configuration. A successful fit replaces the previous model, including
   an empty fit. `fit_transform` constructs the Python output before installing
@@ -104,6 +107,29 @@ are folded in arrival order, yielding the same inference bytes as sequence
 schema differences fail the fit. The previous model stays usable after a
 failed fit. Supply fresh providers for a retry because the failing call
 can already have consumed part of its input.
+
+## Encode an inference batch as an Arrow column
+
+Use a Polars frame with one explicitly selected UInt32 ID column, or a
+PyArrow Table or RecordBatchReader with the same schema. Pass one input
+provider at a time. Rust consumes its record batches in order, checks
+for null IDs and writes the encoded Float32 values directly into an
+owned Arrow column. The returned Arrow C Data provider retains its
+results independently from the encoder and input.
+
+```python
+inference = pl.DataFrame({"id": pl.Series([1, 0, 3], dtype=pl.UInt32)})
+encoded = encoder.transform_arrow_batch(inference.select("id"), category="id")
+assert pl.Series("encoded", encoded).to_list() == [0.75, 0.5, 0.5]
+```
+
+Use `pl.Series` or, if installed, `pyarrow.array` to import the column.
+Supply one finite, caller-sized batch per call. The provider can contain
+multiple Arrow record batches. GAFIME materializes the Float32 result for
+the whole provider before returning. To process live input, bound each
+batch in the caller. The returned Arrow buffers are independent of the
+producer and remain valid after a refit. Keep source buffers stable
+during the synchronous call.
 
 ## Save and reload fitted inference state
 

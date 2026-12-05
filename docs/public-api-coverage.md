@@ -154,6 +154,8 @@ It preserves the existing constructor and seeded `fit_transform`, `transform`,
 `n_categories`, and `get_prior` entry points. `fit`, `reset` and `is_fitted`
 expose its training and inference lifecycle. `fit_arrow_batches()` accepts
 paired CPU Arrow category and target columns for inference-only fitting.
+`transform_arrow_batch()` provides a Float32 Arrow column from a caller-sized
+UInt32 category batch.
 `export_fitted_state()` and
 `from_fitted_state()` save and restore versioned inference aggregates. Its
 float32 outputs can be passed to the ordinary numeric input boundary.
