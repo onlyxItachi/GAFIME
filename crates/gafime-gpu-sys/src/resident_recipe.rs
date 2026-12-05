@@ -220,6 +220,25 @@ impl OwnedGpuMatrix {
         self.local_recipe_apply_fn().is_some()
     }
 
+    /// Required host output elements after capability and matrix-shape admission.
+    pub fn local_recipe_output_len(&self) -> Result<usize, GpuSysError> {
+        if !self.supports_local_recipe_apply() {
+            return Err(GpuSysError::MissingFunction(QUERY));
+        }
+        self.local_recipe_rows()
+    }
+
+    fn local_recipe_rows(&self) -> Result<usize, GpuSysError> {
+        let rows = self.rows();
+        let columns = u64::from(self.cols());
+        if rows == 0 || columns == 0 || rows > MAX_INPUT_VALUES / columns {
+            return Err(GpuSysError::InvalidInput(
+                "local recipe matrix exceeds its supported shape",
+            ));
+        }
+        usize::try_from(rows).map_err(|_| GpuSysError::SizeOverflow)
+    }
+
     /// Materialize one fitted recipe into an owned binary32 host slice.
     /// A returned row rejects the recipe without touching the output slice.
     pub fn apply_local_recipe_f32(
@@ -249,19 +268,14 @@ impl OwnedGpuMatrix {
         let apply = self
             .local_recipe_apply_fn()
             .ok_or(GpuSysError::MissingFunction(QUERY))?;
-        let rows = self.rows();
-        let columns = self.cols();
-        if dtype != self.precision().storage_dtype()
-            || rows == 0
-            || columns == 0
-            || output.len() as u64 != rows
-            || rows > MAX_INPUT_VALUES / u64::from(columns)
-        {
+        let rows = self.local_recipe_rows()?;
+        if dtype != self.precision().storage_dtype() || output.len() != rows {
             return Err(GpuSysError::InvalidInput(
                 "local recipe output or matrix shape mismatch",
             ));
         }
-        let request = request(recipe, columns, self.precision())?;
+        let request = request(recipe, self.cols(), self.precision())?;
+        let rows = rows as u64;
         let stride = size_of::<T>() as u64;
         let view = GafimeMutableBufferView {
             dtype,

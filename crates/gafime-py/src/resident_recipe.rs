@@ -1,0 +1,174 @@
+//! Source-build-only adapter between a Python-owned compiled artifact and its
+//! resident CUDA/ROCm recipe capability. Normal wheels omit this method.
+
+use gafime_gpu_sys::{
+    resident_recipe::{Combiner, Operation, Recipe, Term, Transform},
+    GpuSysError, OwnedGpuMatrix,
+};
+use gafime_types::PrecisionProfile;
+use pyo3::{
+    exceptions::{PyMemoryError, PyValueError},
+    prelude::*,
+    types::{PyBytes, PyTuple},
+};
+
+use crate::{
+    artifact::PyCompiledContinuousArtifact, common::PyBoundaryError,
+    continuous::CompiledContinuousBackend,
+};
+
+const TRANSFORMS: [Transform; 16] = [
+    Transform::Identity,
+    Transform::Log,
+    Transform::Exp,
+    Transform::Sqrt,
+    Transform::Tanh,
+    Transform::Sigmoid,
+    Transform::Square,
+    Transform::Negate,
+    Transform::Abs,
+    Transform::Inverse,
+    Transform::Cube,
+    Transform::Relu,
+    Transform::LeakyRelu,
+    Transform::GeluTanh,
+    Transform::Silu,
+    Transform::Softplus,
+];
+
+const COMBINERS: [Combiner; 6] = [
+    Combiner::Multiply,
+    Combiner::Add,
+    Combiner::Subtract,
+    Combiner::Divide,
+    Combiner::Maximum,
+    Combiner::Minimum,
+];
+
+fn operation(id: usize, parameter: f64) -> PyResult<Operation> {
+    let transform = TRANSFORMS
+        .get(id)
+        .copied()
+        .ok_or_else(|| PyValueError::new_err("unknown local recipe transform"))?;
+    Ok(Operation {
+        transform,
+        parameter,
+    })
+}
+
+pub(crate) fn apply<'py>(
+    artifact: &mut PyCompiledContinuousArtifact,
+    py: Python<'py>,
+    terms: &Bound<'_, PyTuple>,
+    combiners: &Bound<'_, PyTuple>,
+    output: (usize, f64),
+) -> PyResult<Bound<'py, PyBytes>> {
+    if artifact.closed {
+        return Err(PyValueError::new_err("compiled artifact is closed"));
+    }
+    if artifact.time_series_state.is_some() || artifact.decision_path_state.is_some() {
+        return Err(PyValueError::new_err(
+            "local resident recipes require a continuous artifact",
+        ));
+    }
+    if !(1..=5).contains(&terms.len()) || combiners.len() != terms.len() - 1 {
+        return Err(PyValueError::new_err("invalid local recipe arity"));
+    }
+    let terms = terms
+        .iter()
+        .map(|item| {
+            let (column, id, parameter, fitted_mean) =
+                item.extract::<(u32, usize, f64, Option<f64>)>()?;
+            Ok(Term {
+                column,
+                operation: operation(id, parameter)?,
+                fitted_mean,
+            })
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let combiners = combiners
+        .iter()
+        .map(|item| {
+            COMBINERS
+                .get(item.extract::<usize>()?)
+                .copied()
+                .ok_or_else(|| PyValueError::new_err("unknown local recipe combiner"))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let recipe = Recipe {
+        terms: &terms,
+        combiners: &combiners,
+        output: operation(output.0, output.1)?,
+    };
+    let matrix = match artifact.state.as_mut().map(|state| &mut state.backend) {
+        Some(
+            CompiledContinuousBackend::Cuda { matrix, .. }
+            | CompiledContinuousBackend::Rocm { matrix, .. },
+        ) => matrix,
+        _ => {
+            return Err(PyValueError::new_err(
+                "local resident recipe backend is unavailable",
+            ))
+        }
+    };
+    let rows = matrix
+        .local_recipe_output_len()
+        .map_err(PyBoundaryError::from)?;
+    // The artifact is thread-affine. Keep its exclusive Python borrow for the
+    // synchronous native call and expose only detached immutable result bytes.
+    let result = if matrix.precision() == PrecisionProfile::Fp64 {
+        materialize(
+            py,
+            matrix,
+            recipe,
+            rows,
+            OwnedGpuMatrix::apply_local_recipe_f64,
+            f64::to_le_bytes,
+        )
+    } else {
+        materialize(
+            py,
+            matrix,
+            recipe,
+            rows,
+            OwnedGpuMatrix::apply_local_recipe_f32,
+            f32::to_le_bytes,
+        )
+    };
+    if matches!(&result, Ok(Err(GpuSysError::BackendStatus { .. }))) {
+        artifact.state = None;
+        artifact.closed = true;
+    }
+    result?.map_err(|error| PyBoundaryError::from(error).into())
+}
+
+fn materialize<'py, T, const WIDTH: usize>(
+    py: Python<'py>,
+    matrix: &mut OwnedGpuMatrix,
+    recipe: Recipe<'_>,
+    rows: usize,
+    apply: impl FnOnce(&mut OwnedGpuMatrix, Recipe<'_>, &mut [T]) -> Result<Option<u32>, GpuSysError>,
+    to_bytes: impl Fn(T) -> [u8; WIDTH],
+) -> PyResult<Result<Bound<'py, PyBytes>, GpuSysError>>
+where
+    T: Copy + Default,
+{
+    let mut values = Vec::new();
+    values.try_reserve_exact(rows).map_err(|error| {
+        PyMemoryError::new_err(format!("could not allocate local recipe output: {error}"))
+    })?;
+    values.resize(rows, T::default());
+    match apply(matrix, recipe, &mut values) {
+        Ok(None) => PyBytes::new_with(py, rows * WIDTH, |bytes| {
+            for (value, destination) in values.into_iter().zip(bytes.chunks_exact_mut(WIDTH)) {
+                destination.copy_from_slice(&to_bytes(value));
+            }
+            Ok(())
+        })
+        .map(Ok),
+        Ok(Some(row)) => Err(PyValueError::new_err(format!(
+            "local recipe rejected row {row}"
+        ))),
+        Err(error) => Ok(Err(error)),
+    }
+}
