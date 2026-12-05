@@ -9,8 +9,6 @@ use rustc_hash::FxHashMap;
 use std::collections::hash_map::Entry;
 use std::collections::TryReserveError;
 
-const DEFAULT_MAX_ORDERED_UPDATES: usize = 100_000_000;
-
 #[derive(Debug)]
 enum OtsError {
     LengthMismatch,
@@ -198,7 +196,7 @@ pub struct PyOTSEncoder {
 impl PyOTSEncoder {
     /// Configure the smoothing prior, its positive weight and the training permutations.
     #[new]
-    #[pyo3(signature = (prior=0.5, prior_weight=1.0, seed=42, n_permutations=4, *, max_ordered_updates=DEFAULT_MAX_ORDERED_UPDATES))]
+    #[pyo3(signature = (prior=0.5, prior_weight=1.0, seed=42, n_permutations=4, *, max_ordered_updates=100_000_000))]
     fn new(
         prior: f32,
         prior_weight: f32,
@@ -309,7 +307,7 @@ mod tests {
             prior_weight: 2.0,
             seed: 137,
             n_permutations: 5,
-            max_ordered_updates: DEFAULT_MAX_ORDERED_UPDATES,
+            max_ordered_updates: 100,
         };
         let categories = [1, 5, 5, 1, 9, 5, 1];
         let targets = [1.25, -4.0, 2.25, 9.5, 2.0, 0.5, -0.75];
@@ -351,7 +349,7 @@ mod tests {
             prior_weight: f32::MAX,
             seed: 1,
             n_permutations: 2,
-            max_ordered_updates: DEFAULT_MAX_ORDERED_UPDATES,
+            max_ordered_updates: 100,
         };
         let targets = [f32::MAX; 3];
         let categories = [u32::MAX; 3];

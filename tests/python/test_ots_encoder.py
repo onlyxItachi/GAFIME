@@ -1,5 +1,6 @@
 """Validate the supported ordered target statistics lifecycle and numeric handoff."""
 
+import inspect
 import math
 
 import pytest
@@ -127,6 +128,9 @@ def test_refitting_with_larger_work_does_not_leave_partial_state(encoder_type):
 
 
 def test_default_and_caller_ordered_work_budgets_are_enforced(encoder_type):
+    limit = inspect.signature(encoder_type).parameters["max_ordered_updates"]
+    assert limit.kind is inspect.Parameter.KEYWORD_ONLY
+    assert limit.default == 100_000_000
     default = encoder_type(n_permutations=60_000_000)
     with pytest.raises(ValueError, match="exceeding max_ordered_updates=100000000"):
         default.fit_transform([37, 37], [2.0, 3.0])
