@@ -24,6 +24,9 @@
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_APPLY
 #include "device_resident_recipe_private.hpp"
 #endif
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
+#include "cuda_resident_recipe_pearson_private.cuh"
+#endif
 
 #ifndef GAFIME_GPU_MI_ACCUMULATION_FP64
 #define GAFIME_GPU_MI_ACCUMULATION_FP64 0
@@ -238,6 +241,41 @@ GafimeLocalRecipeResultV1 apply_local_recipe_cuda(
     if (device.status() != cudaSuccess) return {cuda_status(device.status()), no_row};
     return recipe_experiment::apply_cuda_resident(
         matrix->features, static_cast<uint32_t>(matrix->rows), matrix->cols, snapshot, destination);
+}
+#endif
+
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
+GafimeLocalRecipeResultV1 score_local_recipe_pearson_cuda(
+    GafimeGpuMatrix matrix_handle,
+    const GafimeLocalRecipeRequestV1* request,
+    const GafimeMutableBufferView* output
+) noexcept {
+    constexpr uint32_t no_row = GAFIME_LOCAL_RECIPE_NO_ROW;
+    gafime_gpu::PayloadExecutionGuard execution_guard(payload_execution_mutex);
+    if (!execution_guard.acquired()) return {GAFIME_STATUS_DEVICE_ERROR, no_row};
+    const auto* matrix = static_cast<const PrecisionCudaMatrix*>(matrix_handle);
+    if (matrix == nullptr || matrix->magic != kPrecisionCudaMatrixMagic ||
+        matrix->legacy_abi10 || !matrix->content_valid || !matrix->target_is_finite ||
+        matrix->features == nullptr || matrix->target == nullptr ||
+        matrix->rows > std::numeric_limits<uint32_t>::max()) {
+        return {GAFIME_STATUS_INVALID_ARGUMENT, no_row};
+    }
+    GafimeLocalRecipeRequestV1 snapshot{};
+    int status = recipe_experiment::snapshot_local_request(request, matrix->profile, snapshot);
+    if (status != GAFIME_STATUS_OK) return {status, no_row};
+    const auto dtype = matrix->profile == GAFIME_PRECISION_FP32 ? GAFIME_DTYPE_F32 : GAFIME_DTYPE_F64;
+    status = gafime_gpu_abi::validate_mutable_buffer(output, dtype, 1);
+    if (status != GAFIME_STATUS_OK) return {status, no_row};
+    if (matrix->kernels == nullptr || matrix->kernels->continuous == nullptr ||
+        matrix->kernels->result_bytes != gafime_gpu_abi::dtype_size(dtype)) {
+        return {GAFIME_STATUS_UNSUPPORTED_BACKEND, no_row};
+    }
+    void* const destination = output->data;
+    ScopedCudaDevice device(matrix->device_id);
+    if (device.status() != cudaSuccess) return {cuda_status(device.status()), no_row};
+    return recipe_experiment::score_cuda_resident_pearson(
+        matrix->features, matrix->target, static_cast<uint32_t>(matrix->rows), matrix->cols,
+        snapshot, destination, *matrix->kernels, matrix->launch_policy);
 }
 #endif
 
@@ -2934,6 +2972,22 @@ GAFIME_GPU_API const GafimeLocalRecipeApiV1* gafime_gpu_query_recipe_apply_v1(
             GAFIME_PRECISION_PROFILE_MASK_FP64,
         0,
         apply_local_recipe_cuda,
+    };
+    return version == api.version && api_size == api.struct_size ? &api : nullptr;
+}
+#endif
+
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
+GAFIME_GPU_API const GafimeLocalRecipePearsonApiV1* gafime_gpu_query_recipe_pearson_v1(
+    uint32_t version, uint32_t api_size
+) {
+    static const GafimeLocalRecipePearsonApiV1 api = {
+        GAFIME_LOCAL_RECIPE_PEARSON_V1,
+        sizeof(GafimeLocalRecipePearsonApiV1),
+        GAFIME_PRECISION_PROFILE_MASK_FP32 | GAFIME_PRECISION_PROFILE_MASK_MIXED |
+            GAFIME_PRECISION_PROFILE_MASK_FP64,
+        0,
+        score_local_recipe_pearson_cuda,
     };
     return version == api.version && api_size == api.struct_size ? &api : nullptr;
 }

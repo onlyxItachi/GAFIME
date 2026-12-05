@@ -7,10 +7,9 @@
 
 namespace recipe_experiment {
 
-inline int validate_local_request(
-    const GafimeLocalRecipeRequestV1* source, uint32_t profile, uint64_t rows,
-    const GafimeMutableBufferView* output, GafimeLocalRecipeRequestV1& snapshot,
-    void*& destination
+inline int snapshot_local_request(
+    const GafimeLocalRecipeRequestV1* source, uint32_t profile,
+    GafimeLocalRecipeRequestV1& snapshot
 ) {
     if (source == nullptr || !gafime_gpu_abi::naturally_aligned(source)) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
@@ -21,7 +20,16 @@ inline int validate_local_request(
         return GAFIME_STATUS_ABI_MISMATCH;
     }
     std::memcpy(&snapshot, source, sizeof(snapshot));
-    if (snapshot.profile != profile) return GAFIME_STATUS_INVALID_ARGUMENT;
+    return snapshot.profile == profile ? GAFIME_STATUS_OK : GAFIME_STATUS_INVALID_ARGUMENT;
+}
+
+inline int validate_local_request(
+    const GafimeLocalRecipeRequestV1* source, uint32_t profile, uint64_t rows,
+    const GafimeMutableBufferView* output, GafimeLocalRecipeRequestV1& snapshot,
+    void*& destination
+) {
+    const int request_status = snapshot_local_request(source, profile, snapshot);
+    if (request_status != GAFIME_STATUS_OK) return request_status;
     const auto dtype = profile == GAFIME_PRECISION_FP64 ? GAFIME_DTYPE_F64 : GAFIME_DTYPE_F32;
     const int status = gafime_gpu_abi::validate_mutable_buffer(output, dtype, rows);
     if (status == GAFIME_STATUS_OK) destination = output->data;
