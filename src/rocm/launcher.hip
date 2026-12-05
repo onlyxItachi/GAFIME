@@ -19,6 +19,9 @@
 #ifdef GAFIME_ROCM_LOCAL_RECIPE_APPLY
 #include "device_resident_recipe_private.hpp"
 #endif
+#ifdef GAFIME_ROCM_LOCAL_RECIPE_PEARSON
+#include "rocm_resident_recipe_pearson_private.hpp"
+#endif
 #include "../common/gafime_gpu_internal_abi.hpp"
 
 #ifndef GAFIME_GPU_MI_ACCUMULATION_FP64
@@ -3214,6 +3217,59 @@ GafimeLocalRecipeResultV1 apply_local_recipe_hip(
 }
 #endif
 
+#ifdef GAFIME_ROCM_LOCAL_RECIPE_PEARSON
+template <typename Storage, typename Accumulation, typename Result>
+hipError_t launch_local_recipe_pearson(
+    const void* signal, const void* target, uint32_t rows, const uint32_t* ids,
+    void* result, hipStream_t stream
+) {
+    // The Arity=1 scorer reads the column directly. The materialized signal
+    // has no host exponent bound, so select the existing Scaled=true path.
+    return gafime_rocm_v1::launch_precision_continuous_static<
+        Storage, Accumulation, Result, 1, true>(
+            static_cast<const Storage*>(signal), static_cast<const Storage*>(target),
+            nullptr, ids, rows, 0, 1, ids + 1, 1, static_cast<Result*>(result), stream);
+}
+
+GafimeLocalRecipeResultV1 score_local_recipe_pearson_hip(
+    GafimeGpuMatrix matrix_handle,
+    const GafimeLocalRecipeRequestV1* request,
+    const GafimeMutableBufferView* output
+) noexcept {
+    constexpr uint32_t no_row = GAFIME_LOCAL_RECIPE_NO_ROW;
+    gafime_gpu::PayloadExecutionGuard execution_guard(payload_execution_mutex);
+    if (!execution_guard.acquired()) return {GAFIME_STATUS_DEVICE_ERROR, no_row};
+    const auto* matrix = precision_matrix_from_handle(matrix_handle);
+    if (matrix == nullptr || matrix->legacy_abi10 || !matrix->content_valid ||
+        !matrix->target_is_finite || matrix->features == nullptr || matrix->target == nullptr ||
+        matrix->rows > std::numeric_limits<uint32_t>::max()) {
+        return {GAFIME_STATUS_INVALID_ARGUMENT, no_row};
+    }
+    if (matrix->dispatch == nullptr || matrix->dispatch->profile != matrix->profile) {
+        return {GAFIME_STATUS_UNSUPPORTED_BACKEND, no_row};
+    }
+    GafimeLocalRecipeRequestV1 snapshot{};
+    int status = recipe_experiment::snapshot_local_request(request, matrix->profile, snapshot);
+    if (status != GAFIME_STATUS_OK) return {status, no_row};
+    status = gafime_gpu_abi::validate_mutable_buffer(output, matrix->dispatch->result_dtype, 1);
+    if (status != GAFIME_STATUS_OK) return {status, no_row};
+
+    recipe_experiment::HipPearsonLaunch launch = nullptr;
+    switch (matrix->profile) {
+        case GAFIME_PRECISION_FP32: launch = launch_local_recipe_pearson<float, float, float>; break;
+        case GAFIME_PRECISION_MIXED: launch = launch_local_recipe_pearson<float, double, double>; break;
+        case GAFIME_PRECISION_FP64: launch = launch_local_recipe_pearson<double, double, double>; break;
+        default: return {GAFIME_STATUS_UNSUPPORTED_BACKEND, no_row};
+    }
+    void* const destination = output->data;
+    ScopedHipDevice device(matrix->device_id);
+    if (device.status() != hipSuccess) return {hip_status(device.status()), no_row};
+    return recipe_experiment::score_hip_resident_pearson(
+        matrix->features, matrix->target, static_cast<uint32_t>(matrix->rows), matrix->cols,
+        snapshot, destination, matrix->dispatch->result_bytes, launch);
+}
+#endif
+
 void precision_matrix_free(PrecisionHipMatrix* matrix) {
     if (matrix == nullptr) {
         return;
@@ -4135,6 +4191,21 @@ GAFIME_GPU_API const GafimeLocalRecipeApiV1* gafime_gpu_query_recipe_apply_v1(
         GAFIME_HIP_PRECISION_PROFILE_MASK,
         0,
         apply_local_recipe_hip,
+    };
+    return version == api.version && api_size == api.struct_size ? &api : nullptr;
+}
+#endif
+
+#ifdef GAFIME_ROCM_LOCAL_RECIPE_PEARSON
+GAFIME_GPU_API const GafimeLocalRecipePearsonApiV1* gafime_gpu_query_recipe_pearson_v1(
+    uint32_t version, uint32_t api_size
+) {
+    static const GafimeLocalRecipePearsonApiV1 api = {
+        GAFIME_LOCAL_RECIPE_PEARSON_V1,
+        sizeof(GafimeLocalRecipePearsonApiV1),
+        GAFIME_HIP_PRECISION_PROFILE_MASK,
+        0,
+        score_local_recipe_pearson_hip,
     };
     return version == api.version && api_size == api.struct_size ? &api : nullptr;
 }
