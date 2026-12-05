@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -30,6 +32,55 @@ struct Moments {
     double pearson;
 };
 
+template <unsigned Threads>
+__device__ VectorMoments reduce_vector_block(VectorMoments value) {
+    __shared__ VectorMoments local[Threads];
+    local[threadIdx.x] = value;
+    __syncthreads();
+    for (unsigned stride = Threads / 2; stride > 0; stride >>= 1) {
+        if (threadIdx.x < stride) {
+            local[threadIdx.x].sum += local[threadIdx.x + stride].sum;
+            local[threadIdx.x].squared_sum += local[threadIdx.x + stride].squared_sum;
+        }
+        __syncthreads();
+    }
+    return local[0];
+}
+
+constexpr unsigned kPlanesQ34 = kPlanes<kFraction>;
+constexpr unsigned kWordRows = 4;
+constexpr unsigned kWordsPerChunk = kChunk / kWordRows;
+
+// Each block owns one vector chunk. The threads write the same packed words
+// as split_inputs and retain the already decoded integers for row statistics.
+__global__ void pack_and_reduce_rows(const float* input, Shape shape, unsigned stride,
+    unsigned* invalid, std::uint32_t* packed, VectorMoments* partials) {
+    const unsigned vectors = shape.candidates + shape.targets;
+    const unsigned vector = blockIdx.x % vectors;
+    const unsigned word = (blockIdx.x / vectors) * kWordsPerChunk + threadIdx.x;
+    const unsigned first = word * kWordRows;
+    std::uint32_t digits[kPlanesQ34]{};
+    VectorMoments value{};
+    bool rejected = false;
+    for (unsigned byte = 0; byte < kWordRows && first + byte < shape.rows; ++byte) {
+        long long fixed = 0;
+        if (!fixed_input<kFraction>(input[vector * shape.rows + first + byte], false, fixed)) {
+            rejected = true;
+            continue;
+        }
+        pack_fixed(fixed, byte, digits);
+        value.sum += fixed;
+        value.squared_sum += Wide(fixed) * fixed;
+    }
+    if (rejected) atomicOr(invalid, 1U);
+#pragma unroll
+    for (unsigned plane = 0; plane < kPlanesQ34; ++plane) {
+        packed[(plane * vectors + vector) * stride + word] = digits[plane];
+    }
+    const auto reduced = reduce_vector_block<kWordsPerChunk>(value);
+    if (threadIdx.x == 0) partials[blockIdx.x] = reduced;
+}
+
 __global__ void row_moments(const float* input, Shape shape, const unsigned* invalid,
                              VectorMoments* partials) {
     if (*invalid != 0) return;
@@ -39,17 +90,8 @@ __global__ void row_moments(const float* input, Shape shape, const unsigned* inv
     const long long fixed = row < shape.rows
         ? __double2ll_rn(static_cast<double>(input[vector * shape.rows + row]) * 0x1p34) : 0;
 
-    __shared__ VectorMoments local[kChunk];
-    local[threadIdx.x] = {fixed, Wide(fixed) * fixed};
-    __syncthreads();
-    for (unsigned stride = kChunk / 2; stride > 0; stride >>= 1) {
-        if (threadIdx.x < stride) {
-            local[threadIdx.x].sum += local[threadIdx.x + stride].sum;
-            local[threadIdx.x].squared_sum += local[threadIdx.x + stride].squared_sum;
-        }
-        __syncthreads();
-    }
-    if (threadIdx.x == 0) partials[blockIdx.x] = local[0];
+    const auto reduced = reduce_vector_block<kChunk>({fixed, Wide(fixed) * fixed});
+    if (threadIdx.x == 0) partials[blockIdx.x] = reduced;
 }
 
 __global__ void merge_row_moments(const VectorMoments* partials, unsigned chunks, unsigned vectors,
@@ -112,15 +154,42 @@ class GraphStream {
     cudaGraphExec_t exec = nullptr;
 };
 
+template <unsigned Cells>
 struct RunResult {
     bool valid = false;
-    std::array<Moments, kShape.candidates * kShape.targets> cells{};
+    std::array<Moments, Cells> cells{};
 };
 
-class MomentRunner {
+class GraphEvent {
   public:
-    RunResult execute(const std::vector<float>& input, bool graph) {
-        checked_shape(kShape, input.size());
+    GraphEvent() { CUDA_CHECK(cudaEventCreate(&event)); }
+    ~GraphEvent() { static_cast<void>(cudaEventDestroy(event)); }
+    GraphEvent(const GraphEvent&) = delete;
+    GraphEvent& operator=(const GraphEvent&) = delete;
+
+    cudaEvent_t event = nullptr;
+};
+
+struct GraphTiming {
+    float device_ms;
+    double wall_ms;
+};
+
+template <unsigned Rows, unsigned Candidates, unsigned Targets>
+class MomentRunner {
+    static constexpr Shape kWorkShape{Rows, Candidates, Targets};
+    static constexpr unsigned kChunks = div_ceil(Rows, kChunk);
+    static constexpr unsigned kVectors = Candidates + Targets;
+    static constexpr unsigned kCells = Candidates * Targets;
+    static constexpr unsigned kStride = kChunks * kWordsPerChunk;
+    static_assert(Rows > 0 && Rows <= kMaxRows && Candidates > 0 && Candidates <= kMaxCandidates &&
+                  Targets > 0 && Targets <= kMaxTargets);
+
+  public:
+    explicit MomentRunner(bool fused) : fused_(fused) {}
+
+    RunResult<kCells> execute(const std::vector<float>& input, bool graph) {
+        checked_shape(kWorkShape, input.size());
         if (graph && stream_.exec == nullptr) capture();
         CUDA_CHECK(cudaMemcpyAsync(input_.get(), input.data(), input_.bytes(),
                                    cudaMemcpyHostToDevice, stream_.stream));
@@ -132,7 +201,7 @@ class MomentRunner {
             static_cast<void>(cudaStreamSynchronize(stream_.stream));
             throw;
         }
-        RunResult result;
+        RunResult<kCells> result;
         unsigned invalid = 0;
         CUDA_CHECK(cudaMemcpy(&invalid, invalid_.get(), sizeof(invalid), cudaMemcpyDeviceToHost));
         CUDA_CHECK(cudaMemcpy(result.cells.data(), output_.get(), output_.bytes(),
@@ -141,34 +210,55 @@ class MomentRunner {
         return result;
     }
 
-  private:
-    static constexpr unsigned kChunks = div_ceil(kShape.rows, kChunk);
-    static constexpr unsigned kVectors = kShape.candidates + kShape.targets;
-    static constexpr unsigned kCells = kShape.candidates * kShape.targets;
-    static constexpr unsigned kStride = kChunks * kChunk / 4;
+    GraphTiming time_replay(const GraphEvent& start, const GraphEvent& stop, unsigned iterations) {
+        if (stream_.exec == nullptr || iterations == 0) throw std::logic_error("graph is not ready");
+        const auto wall = std::chrono::steady_clock::now();
+        CUDA_CHECK(cudaEventRecord(start.event, stream_.stream));
+        for (unsigned i = 0; i < iterations; ++i) {
+            CUDA_CHECK(cudaGraphLaunch(stream_.exec, stream_.stream));
+        }
+        CUDA_CHECK(cudaEventRecord(stop.event, stream_.stream));
+        CUDA_CHECK(cudaEventSynchronize(stop.event));
+        const auto elapsed = std::chrono::steady_clock::now() - wall;
+        float device_ms = 0;
+        CUDA_CHECK(cudaEventElapsedTime(&device_ms, start.event, stop.event));
+        return {device_ms / iterations, std::chrono::duration<double, std::milli>(elapsed).count() / iterations};
+    }
 
+    std::size_t scratch_bytes() const {
+        return packed_.bytes() + dot_partials_.bytes() + row_partials_.bytes() + row_totals_.bytes() +
+               invalid_.bytes();
+    }
+
+  private:
     void enqueue() {
         const auto stream = stream_.stream;
         CUDA_CHECK(cudaMemsetAsync(invalid_.get(), 0, invalid_.bytes(), stream));
-        split_inputs<kFraction><<<div_ceil(kVectors * kStride, kThreads), kThreads, 0, stream>>>(
-            input_.get(), kShape.rows, kVectors, kStride, false, invalid_.get(), packed_.get());
+        if (fused_) {
+            pack_and_reduce_rows<<<kChunks * kVectors, kWordsPerChunk, 0, stream>>>(
+                input_.get(), kWorkShape, kStride, invalid_.get(), packed_.get(), row_partials_.get());
+        } else {
+            split_inputs<kFraction><<<div_ceil(kVectors * kStride, kThreads), kThreads, 0, stream>>>(
+                input_.get(), Rows, kVectors, kStride, false, invalid_.get(), packed_.get());
+        }
         CUDA_CHECK(cudaGetLastError());
 
-        constexpr unsigned tasks =
-            kChunks * div_ceil(kShape.candidates, 16) * div_ceil(kShape.targets, 8);
-        mma_partials<kPlanes<kFraction>, true><<<
+        constexpr unsigned tasks = kChunks * div_ceil(Candidates, 16) * div_ceil(Targets, 8);
+        mma_partials<kPlanesQ34, true><<<
             div_ceil(tasks, kThreads / kWarp), kThreads, 0, stream>>>(
-            packed_.get(), kShape, kStride, tasks, invalid_.get(), dot_partials_.get());
+            packed_.get(), kWorkShape, kStride, tasks, invalid_.get(), dot_partials_.get());
         CUDA_CHECK(cudaGetLastError());
 
-        row_moments<<<kChunks * kVectors, kChunk, 0, stream>>>(
-            input_.get(), kShape, invalid_.get(), row_partials_.get());
-        CUDA_CHECK(cudaGetLastError());
+        if (!fused_) {
+            row_moments<<<kChunks * kVectors, kChunk, 0, stream>>>(
+                input_.get(), kWorkShape, invalid_.get(), row_partials_.get());
+            CUDA_CHECK(cudaGetLastError());
+        }
         merge_row_moments<<<div_ceil(kVectors, kThreads), kThreads, 0, stream>>>(
             row_partials_.get(), kChunks, kVectors, invalid_.get(), row_totals_.get());
         CUDA_CHECK(cudaGetLastError());
         finalize_moments<<<div_ceil(kCells, kThreads), kThreads, 0, stream>>>(
-            dot_partials_.get(), row_totals_.get(), kShape, kChunks, invalid_.get(), output_.get());
+            dot_partials_.get(), row_totals_.get(), kWorkShape, kChunks, invalid_.get(), output_.get());
         CUDA_CHECK(cudaGetLastError());
     }
 
@@ -184,8 +274,9 @@ class MomentRunner {
         CUDA_CHECK(cudaGraphInstantiate(&stream_.exec, stream_.graph, 0));
     }
 
-    DeviceBuffer<float> input_{kShape.rows * kVectors};
-    DeviceBuffer<std::uint32_t> packed_{kPlanes<kFraction> * kVectors * kStride};
+    bool fused_;
+    DeviceBuffer<float> input_{Rows * kVectors};
+    DeviceBuffer<std::uint32_t> packed_{kPlanesQ34 * kVectors * kStride};
     DeviceBuffer<Wide> dot_partials_{kChunks * kCells};
     DeviceBuffer<VectorMoments> row_partials_{kChunks * kVectors};
     DeviceBuffer<VectorMoments> row_totals_{kVectors};
@@ -193,6 +284,8 @@ class MomentRunner {
     DeviceBuffer<Moments> output_{kCells};
     GraphStream stream_;
 };
+
+using FixtureRunner = MomentRunner<kShape.rows, kShape.candidates, kShape.targets>;
 
 void require(bool condition, const char* operation) {
     if (!condition) throw std::runtime_error(operation);
@@ -223,19 +316,19 @@ std::vector<float> raw_inputs(bool nearly_constant) {
     return input;
 }
 
-Moments reference(const float* x, const float* y) {
+Moments reference(const float* x, const float* y, unsigned rows = kShape.rows) {
     long double mean_x = 0;
     long double mean_y = 0;
-    for (unsigned row = 0; row < kShape.rows; ++row) {
+    for (unsigned row = 0; row < rows; ++row) {
         mean_x += x[row];
         mean_y += y[row];
     }
-    mean_x /= kShape.rows;
-    mean_y /= kShape.rows;
+    mean_x /= rows;
+    mean_y /= rows;
     long double xy = 0;
     long double xx = 0;
     long double yy = 0;
-    for (unsigned row = 0; row < kShape.rows; ++row) {
+    for (unsigned row = 0; row < rows; ++row) {
         const long double dx = x[row] - mean_x;
         const long double dy = y[row] - mean_y;
         xy += dx * dy;
@@ -356,23 +449,32 @@ bool same_bits(double x, double y) {
     return std::bit_cast<uint64_t>(x) == std::bit_cast<uint64_t>(y);
 }
 
-void compare_valid(MomentRunner& runner, const std::vector<float>& input, bool nearly_constant) {
-    const auto graph = runner.execute(input, true);
-    const auto plain = runner.execute(input, false);
-    require(plain.valid && graph.valid, "eligible raw fixture was rejected");
+void require_same(const Moments& x, const Moments& y) {
+    require(same_bits(x.covariance_sum, y.covariance_sum) && same_bits(x.variance_x_sum, y.variance_x_sum) &&
+                same_bits(x.variance_y_sum, y.variance_y_sum) && same_bits(x.pearson, y.pearson),
+            "raw moments differ across experiment routes");
+}
+
+void compare_valid(FixtureRunner& separate, FixtureRunner& fused,
+                   const std::vector<float>& input, bool nearly_constant) {
+    const auto graph = separate.execute(input, true);
+    const auto fused_graph = fused.execute(input, true);
+    const auto plain = separate.execute(input, false);
+    const auto fused_plain = fused.execute(input, false);
+    require(plain.valid && graph.valid && fused_graph.valid && fused_plain.valid,
+            "eligible raw fixture was rejected");
     double max_native_delta = 0;
     for (unsigned target = 0; target < kShape.targets; ++target) {
         const auto native_plain = native_pearson(input, target, false);
         const auto native_graph = native_pearson(input, target, true);
         for (unsigned col = 0; col < kShape.candidates; ++col) {
-            const auto& x = plain.cells[col * kShape.targets + target];
-            const auto& y = graph.cells[col * kShape.targets + target];
+            const unsigned cell = col * kShape.targets + target;
+            const auto& x = plain.cells[cell];
             const auto oracle = reference(input.data() + col * kShape.rows,
                 input.data() + (kShape.candidates + target) * kShape.rows);
-            require(same_bits(x.covariance_sum, y.covariance_sum) &&
-                        same_bits(x.variance_x_sum, y.variance_x_sum) &&
-                        same_bits(x.variance_y_sum, y.variance_y_sum) && same_bits(x.pearson, y.pearson),
-                    "raw graph and direct moments differ");
+            require_same(x, graph.cells[cell]);
+            require_same(x, fused_graph.cells[cell]);
+            require_same(x, fused_plain.cells[cell]);
             check_sum(x.covariance_sum, oracle.covariance_sum);
             check_sum(x.variance_x_sum, oracle.variance_x_sum);
             check_sum(x.variance_y_sum, oracle.variance_y_sum);
@@ -392,15 +494,16 @@ void compare_valid(MomentRunner& runner, const std::vector<float>& input, bool n
                 kShape.rows, kShape.candidates, kShape.targets, max_native_delta);
 }
 
-void check_rejected_replay(MomentRunner& runner) {
+void check_rejected_replay(FixtureRunner& separate, FixtureRunner& fused) {
     auto input = raw_inputs(false);
     input[0] = 0.000001F;  // In range but off the exact Q34 grid.
-    const auto rejected = runner.execute(input, true);
-    require(!rejected.valid, "raw graph admitted an off-grid operand");
-    for (const auto& cell : rejected.cells) {
-        require(std::isnan(cell.covariance_sum) && std::isnan(cell.variance_x_sum) &&
-                    std::isnan(cell.variance_y_sum) && std::isnan(cell.pearson),
-                "rejected graph replay exposed stale result data");
+    for (const auto& rejected : {separate.execute(input, true), fused.execute(input, true)}) {
+        require(!rejected.valid, "raw graph admitted an off-grid operand");
+        for (const auto& cell : rejected.cells) {
+            require(std::isnan(cell.covariance_sum) && std::isnan(cell.variance_x_sum) &&
+                        std::isnan(cell.variance_y_sum) && std::isnan(cell.pearson),
+                    "rejected graph replay exposed stale result data");
+        }
     }
 
     const auto native = native_pearson(input, 0, false);
@@ -413,15 +516,71 @@ void check_rejected_replay(MomentRunner& runner) {
     std::puts("rejected-capture-and-separate-native-fallback,pass");
 }
 
+std::vector<float> benchmark_input(unsigned rows, unsigned vectors) {
+    std::vector<float> input(rows * vectors);
+    uint32_t bits = 201;
+    for (auto& value : input) {
+        bits = bits * 1'664'525U + 1'013'904'223U;
+        const auto units = 5 + ((bits >> 1) % 9'995);
+        const float magnitude = static_cast<float>(units) / 10'000.0F;
+        value = (bits >> 31) == 0 ? magnitude : -magnitude;
+    }
+    return input;
+}
+
+template <unsigned Targets>
+void bench(bool fused_first) {
+    constexpr unsigned rows = 65'539;
+    constexpr unsigned candidates = 32;
+    constexpr unsigned trials = 8;
+    constexpr unsigned repetitions = 8;
+    const auto input = benchmark_input(rows, candidates + Targets);
+    MomentRunner<rows, candidates, Targets> separate(false);
+    MomentRunner<rows, candidates, Targets> fused(true);
+    const auto x = separate.execute(input, true);
+    const auto y = fused.execute(input, true);
+    require(x.valid && y.valid, "graph rejected benchmark input");
+    for (unsigned cell = 0; cell < x.cells.size(); ++cell) require_same(x.cells[cell], y.cells[cell]);
+    const auto oracle = reference(input.data(), input.data() + (candidates + Targets - 1) * rows, rows);
+    check_sum(y.cells[Targets - 1].covariance_sum, oracle.covariance_sum);
+    check_sum(y.cells[Targets - 1].variance_x_sum, oracle.variance_x_sum);
+    check_sum(y.cells[Targets - 1].variance_y_sum, oracle.variance_y_sum);
+    check_sum(y.cells[Targets - 1].pearson, oracle.pearson);
+
+    GraphEvent start;
+    GraphEvent stop;
+    for (unsigned trial = 0; trial < trials; ++trial) {
+        const bool fused_first_this_trial = fused_first != (trial % 2 != 0);
+        for (unsigned position = 0; position < 2; ++position) {
+            const bool measure_fused = fused_first_this_trial != (position != 0);
+            auto& runner = measure_fused ? fused : separate;
+            const auto timing = runner.time_replay(start, stop, repetitions);
+            std::printf("%u,%u,%u,%u,%s,%u,%zu,%.9f,%.9f\n", rows, candidates, Targets, trial,
+                measure_fused ? "fused" : "separate", position, runner.scratch_bytes(),
+                timing.device_ms, timing.wall_ms);
+        }
+    }
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
         require(has_int8_mma(), "raw moments require an Ampere-or-newer device and image");
-        MomentRunner runner;
-        compare_valid(runner, raw_inputs(false), false);
-        check_rejected_replay(runner);
-        compare_valid(runner, raw_inputs(true), true);
+        if (argc == 2 && (std::string_view(argv[1]) == "bench-separate-first" ||
+                         std::string_view(argv[1]) == "bench-fused-first")) {
+            const bool fused_first = std::string_view(argv[1]) == "bench-fused-first";
+            std::puts("rows,candidates,targets,trial,route,position,scratch_bytes,device_ms,wall_ms");
+            bench<1>(fused_first);
+            bench<16>(!fused_first);
+        } else {
+            require(argc == 1, "expected bench-separate-first or bench-fused-first");
+            FixtureRunner separate(false);
+            FixtureRunner fused(true);
+            compare_valid(separate, fused, raw_inputs(false), false);
+            check_rejected_replay(separate, fused);
+            compare_valid(separate, fused, raw_inputs(true), true);
+        }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

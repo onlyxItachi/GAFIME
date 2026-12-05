@@ -98,6 +98,26 @@ bool has_int8_mma() {
 template <unsigned Fraction>
 constexpr unsigned kPlanes = div_ceil(Fraction + 1, kDigitBits);
 
+template <unsigned Fraction, typename Storage>
+__device__ bool fixed_input(Storage input, bool round, long long& output) {
+    const double value = static_cast<double>(input);
+    if (!(fabs(value) <= 1.0)) return false;
+    const double scaled = value * static_cast<double>(1ULL << Fraction);
+    output = __double2ll_rn(scaled);
+    return round || static_cast<double>(output) == scaled;
+}
+
+template <unsigned Planes>
+__device__ void pack_fixed(long long fixed, unsigned byte, std::uint32_t (&digits)[Planes]) {
+    const auto magnitude = static_cast<unsigned long long>(fixed < 0 ? -fixed : fixed);
+#pragma unroll
+    for (unsigned plane = 0; plane < Planes; ++plane) {
+        const int digit = static_cast<int>((magnitude >> (kDigitBits * plane)) & kDigitMax);
+        const auto bits = static_cast<std::uint8_t>(fixed < 0 ? -digit : digit);
+        digits[plane] |= static_cast<std::uint32_t>(bits) << (8 * byte);
+    }
+}
+
 // Layout is [digit plane][vector][word]. Each word holds four successive
 // rows, low byte first. All planes of every padded row are written as zeros.
 template <unsigned Fraction, typename Storage>
@@ -112,24 +132,12 @@ __global__ void split_inputs(const Storage* source, unsigned rows, unsigned vect
     std::uint32_t digits[kPlanes<Fraction>]{};
     bool rejected = false;
     for (unsigned byte = 0; byte < 4 && first + byte < rows; ++byte) {
-        const double value = static_cast<double>(source[vector * rows + first + byte]);
-        if (!(fabs(value) <= 1.0)) {  // Also rejects NaN and either infinity.
+        long long fixed = 0;
+        if (!fixed_input<Fraction>(source[vector * rows + first + byte], round, fixed)) {
             rejected = true;
             continue;
         }
-        const double scaled = value * static_cast<double>(1ULL << Fraction);
-        const long long fixed = __double2ll_rn(scaled);
-        if (!round && static_cast<double>(fixed) != scaled) {
-            rejected = true;
-            continue;
-        }
-        const auto magnitude = static_cast<unsigned long long>(fixed < 0 ? -fixed : fixed);
-#pragma unroll
-        for (unsigned plane = 0; plane < kPlanes<Fraction>; ++plane) {
-            const int digit = static_cast<int>((magnitude >> (kDigitBits * plane)) & kDigitMax);
-            const auto bits = static_cast<std::uint8_t>(fixed < 0 ? -digit : digit);
-            digits[plane] |= static_cast<std::uint32_t>(bits) << (8 * byte);
-        }
+        pack_fixed(fixed, byte, digits);
     }
     if (rejected) atomicOr(invalid, 1U);
 #pragma unroll
