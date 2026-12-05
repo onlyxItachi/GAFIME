@@ -106,6 +106,25 @@ pub(crate) fn pearson(
     })
 }
 
+#[cfg(feature = "local-cuda-recipe-dlpack")]
+pub(crate) fn cuda_dlpack(
+    artifact: &mut PyCompiledContinuousArtifact,
+    terms: &Bound<'_, PyTuple>,
+    combiners: &Bound<'_, PyTuple>,
+    output: (usize, f64),
+) -> PyResult<crate::cuda_recipe_dlpack::PyCudaRecipeDLPack> {
+    use gafime_gpu_sys::resident_recipe::CudaRecipeOutcome;
+
+    with_resident_recipe(artifact, terms, combiners, output, |matrix, recipe| {
+        let result = match matrix.materialize_local_cuda_recipe(recipe) {
+            Ok(CudaRecipeOutcome::Signal(signal)) => Ok(signal.into()),
+            Ok(CudaRecipeOutcome::InvalidRow(row)) => return Err(rejected_row(row)),
+            Err(error) => Err(error),
+        };
+        Ok(result)
+    })
+}
+
 fn with_resident_recipe<T>(
     artifact: &mut PyCompiledContinuousArtifact,
     terms: &Bound<'_, PyTuple>,

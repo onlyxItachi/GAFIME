@@ -7,6 +7,8 @@ mod acquisition;
 mod artifact;
 mod common;
 mod continuous;
+#[cfg(all(feature = "local-cuda-recipe-dlpack", target_os = "linux"))]
+mod cuda_recipe_dlpack;
 mod generated;
 mod py_api;
 #[cfg(all(feature = "local-resident-recipe-experiment", target_os = "linux"))]
