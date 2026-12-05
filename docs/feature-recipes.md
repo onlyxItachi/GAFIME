@@ -76,8 +76,7 @@ candidate. Files saved with the selected precision replay in that same profile.
   Maximum and minimum keep the left value on ties. Exp uses the selected
   pointwise width. Sigmoid and Softplus use overflow-safe evaluations. `gelu_tanh`
   uses the tanh approximation with cubic coefficient 0.044715 and saturates
-  outside ±10. Cube is
-  evaluated as two FP64 multiplications.
+  outside ±10. Cube uses two multiplications at the selected pointwise width.
 - Scoring requires a rectangular, nonempty numeric row iterable and a finite
   target of matching length. Column names are unique. `CandidateScore` results
   follow input candidate order. A domain or overflow rejection has an
