@@ -56,7 +56,8 @@ long-form generator.
 ## Native tabular recipes
 
 The supported `gafime.recipes` namespace exposes `FeatureTerm`, `FeatureRecipe`,
-`FittedRecipe`, `CandidateScore`, `generate_recipes` and `score_recipes`.
+`FittedRecipe`, `CandidateScore`, `generate_recipes`, `score_recipes`,
+`CompiledRecipes` and `compile_recipes`.
 The [recipe specification](feature-recipes.md) covers ordering, fitted JSON,
 replay and capability boundaries. The installed-package regressions exercise each
 operator, numerical scoring, rejection, generation admission and new-data replay.

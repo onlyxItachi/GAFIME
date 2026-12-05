@@ -248,7 +248,49 @@ impl Recipe {
     }
 }
 
-type CandidateResult = Result<(Vec<Option<f64>>, Vec<f64>), usize>;
+pub type CandidateResult = Result<(Vec<Option<f64>>, Vec<f64>), usize>;
+
+/// Owned Core data and validated scoring declarations for repeat execution.
+/// Target updates leave column storage and fitted feature means unchanged.
+pub struct CompiledRecipes {
+    matrix: CpuPrecisionMatrix,
+    recipes: Vec<Recipe>,
+    metrics: Vec<MetricKernel>,
+    mi_bins: u32,
+    scratch: ScoreScratch,
+}
+
+impl CompiledRecipes {
+    pub fn new(
+        matrix: CpuPrecisionMatrix,
+        recipes: Vec<Recipe>,
+        metrics: Vec<MetricKernel>,
+        mi_bins: u32,
+    ) -> OrchestratorResult<Self> {
+        let rows = validate_scoring(&matrix, &recipes, &metrics, mi_bins)?;
+        let scratch = ScoreScratch::new(matrix.profile(), rows)?;
+        Ok(Self {
+            matrix,
+            recipes,
+            metrics,
+            mi_bins,
+            scratch,
+        })
+    }
+
+    pub fn analyze(&mut self) -> OrchestratorResult<Vec<CandidateResult>> {
+        self.scratch
+            .score(&self.matrix, &self.recipes, &self.metrics, self.mi_bins)
+    }
+
+    pub fn replace_target_f32(&mut self, target: Vec<f32>) -> OrchestratorResult<()> {
+        self.matrix.replace_target_f32_checked(target, true)
+    }
+
+    pub fn replace_target_f64(&mut self, target: Vec<f64>) -> OrchestratorResult<()> {
+        self.matrix.replace_target_f64_checked(target, true)
+    }
+}
 
 pub fn score(
     matrix: &CpuPrecisionMatrix,
@@ -256,6 +298,16 @@ pub fn score(
     metrics: &[MetricKernel],
     mi_bins: u32,
 ) -> OrchestratorResult<Vec<CandidateResult>> {
+    let rows = validate_scoring(matrix, recipes, metrics, mi_bins)?;
+    ScoreScratch::new(matrix.profile(), rows)?.score(matrix, recipes, metrics, mi_bins)
+}
+
+fn validate_scoring(
+    matrix: &CpuPrecisionMatrix,
+    recipes: &[Recipe],
+    metrics: &[MetricKernel],
+    mi_bins: u32,
+) -> OrchestratorResult<usize> {
     let rows = usize::try_from(matrix.rows())
         .map_err(|_| OrchestratorError::InvalidPlan("recipe row count overflow"))?;
     if recipes.is_empty()
@@ -266,6 +318,11 @@ pub fn score(
             "recipe scoring budget exceeded",
         ));
     }
+    if metrics.is_empty() || metrics.len() > 4 || !(2..=96).contains(&mi_bins) {
+        return Err(OrchestratorError::InvalidPlan(
+            "invalid recipe scoring configuration",
+        ));
+    }
     if matrix.target_has_nonfinite() {
         return Err(OrchestratorError::InvalidPlan(
             "recipe scoring requires a finite target",
@@ -274,74 +331,112 @@ pub fn score(
     for recipe in recipes {
         recipe.validate(matrix.cols())?;
     }
-    match matrix.profile() {
-        PrecisionProfile::Fp64 => score_typed::<f64>(matrix, recipes, metrics, mi_bins, rows),
-        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
-            score_typed::<f32>(matrix, recipes, metrics, mi_bins, rows)
+    Ok(rows)
+}
+
+enum ScoreScratch {
+    F32(TypedScoreScratch<f32>),
+    F64(TypedScoreScratch<f64>),
+}
+
+impl ScoreScratch {
+    fn new(profile: PrecisionProfile, rows: usize) -> OrchestratorResult<Self> {
+        match profile {
+            PrecisionProfile::Fp64 => Ok(Self::F64(TypedScoreScratch::new(profile, rows)?)),
+            PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+                Ok(Self::F32(TypedScoreScratch::new(profile, rows)?))
+            }
+        }
+    }
+
+    fn score(
+        &mut self,
+        matrix: &CpuPrecisionMatrix,
+        recipes: &[Recipe],
+        metrics: &[MetricKernel],
+        mi_bins: u32,
+    ) -> OrchestratorResult<Vec<CandidateResult>> {
+        match self {
+            Self::F32(scratch) => scratch.score(matrix, recipes, metrics, mi_bins),
+            Self::F64(scratch) => scratch.score(matrix, recipes, metrics, mi_bins),
         }
     }
 }
 
-fn score_typed<T: RecipeValue>(
-    matrix: &CpuPrecisionMatrix,
-    recipes: &[Recipe],
-    metrics: &[MetricKernel],
-    mi_bins: u32,
-    rows: usize,
-) -> OrchestratorResult<Vec<CandidateResult>> {
-    let mut signal = Vec::new();
-    signal
-        .try_reserve_exact(rows)
-        .map_err(|_| OrchestratorError::InvalidPlan("cannot reserve recipe signal"))?;
-    let mut scratch = PrecisionScoreScratch::new(matrix.profile());
-    let mut results = Vec::with_capacity(recipes.len());
-    for recipe in recipes {
-        let mut columns = [&[][..]; MAX_TERMS];
-        let mut centers = [None; MAX_TERMS];
-        for (index, term) in recipe.terms.iter().enumerate() {
-            let column = term.column as usize;
-            columns[index] = T::column(matrix, column).ok_or(OrchestratorError::InvalidPlan(
-                "recipe column precision mismatch",
-            ))?;
-            if term.center {
-                centers[index] = Some(T::mean(matrix, column).ok_or(
-                    OrchestratorError::InvalidPlan("recipe mean precision mismatch"),
-                )?);
-            }
-        }
-        signal.clear();
-        let mut invalid_row = None;
-        for (row, _) in columns[0].iter().enumerate() {
-            let Some(value) = recipe.evaluate(&centers, |index| columns[index][row]) else {
-                invalid_row = Some(row);
-                break;
-            };
-            signal.push(value);
-        }
-        if let Some(row) = invalid_row {
-            results.push(Err(row));
-            continue;
-        }
-        let scores = score_precision_signal_metrics_into(
-            matrix.profile(),
-            T::slice(&signal),
-            matrix.target(),
-            metrics,
-            mi_bins,
-            false,
-            &mut scratch,
-        )?;
-        let scores = match scores {
-            CpuPrecisionSlice::F32(scores) => scores.iter().copied().map(f64::from).collect(),
-            CpuPrecisionSlice::F64(scores) => scores.to_vec(),
-        };
-        let means = centers[..recipe.terms.len()]
-            .iter()
-            .map(|mean| mean.map(Into::into))
-            .collect();
-        results.push(Ok((means, scores)));
+struct TypedScoreScratch<T> {
+    signal: Vec<T>,
+    metrics: PrecisionScoreScratch,
+}
+
+impl<T: RecipeValue> TypedScoreScratch<T> {
+    fn new(profile: PrecisionProfile, rows: usize) -> OrchestratorResult<Self> {
+        let mut signal = Vec::new();
+        signal
+            .try_reserve_exact(rows)
+            .map_err(|_| OrchestratorError::InvalidPlan("cannot reserve recipe signal"))?;
+        Ok(Self {
+            signal,
+            metrics: PrecisionScoreScratch::new(profile),
+        })
     }
-    Ok(results)
+
+    fn score(
+        &mut self,
+        matrix: &CpuPrecisionMatrix,
+        recipes: &[Recipe],
+        metrics: &[MetricKernel],
+        mi_bins: u32,
+    ) -> OrchestratorResult<Vec<CandidateResult>> {
+        let signal = &mut self.signal;
+        let mut results = Vec::with_capacity(recipes.len());
+        for recipe in recipes {
+            let mut columns = [&[][..]; MAX_TERMS];
+            let mut centers = [None; MAX_TERMS];
+            for (index, term) in recipe.terms.iter().enumerate() {
+                let column = term.column as usize;
+                columns[index] = T::column(matrix, column).ok_or(
+                    OrchestratorError::InvalidPlan("recipe column precision mismatch"),
+                )?;
+                if term.center {
+                    centers[index] = Some(T::mean(matrix, column).ok_or(
+                        OrchestratorError::InvalidPlan("recipe mean precision mismatch"),
+                    )?);
+                }
+            }
+            signal.clear();
+            let mut invalid_row = None;
+            for (row, _) in columns[0].iter().enumerate() {
+                let Some(value) = recipe.evaluate(&centers, |index| columns[index][row]) else {
+                    invalid_row = Some(row);
+                    break;
+                };
+                signal.push(value);
+            }
+            if let Some(row) = invalid_row {
+                results.push(Err(row));
+                continue;
+            }
+            let scores = score_precision_signal_metrics_into(
+                matrix.profile(),
+                T::slice(signal),
+                matrix.target(),
+                metrics,
+                mi_bins,
+                false,
+                &mut self.metrics,
+            )?;
+            let scores = match scores {
+                CpuPrecisionSlice::F32(scores) => scores.iter().copied().map(f64::from).collect(),
+                CpuPrecisionSlice::F64(scores) => scores.to_vec(),
+            };
+            let means = centers[..recipe.terms.len()]
+                .iter()
+                .map(|mean| mean.map(Into::into))
+                .collect();
+            results.push(Ok((means, scores)));
+        }
+        Ok(results)
+    }
 }
 
 pub fn apply(

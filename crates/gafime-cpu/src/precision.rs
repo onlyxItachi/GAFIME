@@ -527,6 +527,14 @@ impl CpuPrecisionMatrix {
     /// Replace a resident f32 target.  The operation is intentionally typed so
     /// an fp64 target update cannot pass through a f32 pointer by accident.
     pub fn replace_target_f32(&mut self, target: Vec<f32>) -> OrchestratorResult<()> {
+        self.replace_target_f32_checked(target, false)
+    }
+
+    pub(crate) fn replace_target_f32_checked(
+        &mut self,
+        target: Vec<f32>,
+        require_finite: bool,
+    ) -> OrchestratorResult<()> {
         if target.len() != self.rows as usize {
             return Err(OrchestratorError::InvalidPlan(
                 "CPU precision target update has invalid length",
@@ -538,7 +546,13 @@ impl CpuPrecisionMatrix {
                 target_has_nonfinite,
                 ..
             } => {
-                *target_has_nonfinite = target.iter().any(|value| !value.is_finite());
+                let nonfinite = target.iter().any(|value| !value.is_finite());
+                if require_finite && nonfinite {
+                    return Err(OrchestratorError::InvalidPlan(
+                        "recipe scoring requires a finite target",
+                    ));
+                }
+                *target_has_nonfinite = nonfinite;
                 *current = target;
                 Ok(())
             }
@@ -551,12 +565,23 @@ impl CpuPrecisionMatrix {
     /// Replace a resident f64 target.  `fp64` stores it unchanged; the f32
     /// lanes use the explicit ingest-compatible narrowing conversion.
     pub fn replace_target_f64(&mut self, target: Vec<f64>) -> OrchestratorResult<()> {
+        self.replace_target_f64_checked(target, false)
+    }
+
+    pub(crate) fn replace_target_f64_checked(
+        &mut self,
+        target: Vec<f64>,
+        require_finite: bool,
+    ) -> OrchestratorResult<()> {
         if target.len() != self.rows as usize {
             return Err(OrchestratorError::InvalidPlan(
                 "CPU precision target update has invalid length",
             ));
         }
         match &mut self.storage {
+            CpuMatrixStorage::F32 { .. } if require_finite => Err(OrchestratorError::InvalidPlan(
+                "f32 CPU matrix requires an f32 target update",
+            )),
             CpuMatrixStorage::F32 { .. } => {
                 self.replace_target_f32(target.into_iter().map(|value| value as f32).collect())
             }
@@ -565,7 +590,13 @@ impl CpuPrecisionMatrix {
                 target_has_nonfinite,
                 ..
             } => {
-                *target_has_nonfinite = target.iter().any(|value| !value.is_finite());
+                let nonfinite = target.iter().any(|value| !value.is_finite());
+                if require_finite && nonfinite {
+                    return Err(OrchestratorError::InvalidPlan(
+                        "recipe scoring requires a finite target",
+                    ));
+                }
+                *target_has_nonfinite = nonfinite;
                 *current = target;
                 Ok(())
             }

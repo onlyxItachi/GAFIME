@@ -289,7 +289,7 @@ fn supported_dtype(dtype: &DataType) -> bool {
     )
 }
 
-enum NumericStorage {
+pub(crate) enum NumericStorage {
     F32(Vec<f32>),
     F64(Vec<f64>),
 }
@@ -730,6 +730,16 @@ pub(crate) fn acquire_recipe_rows(
     }
     let count =
         usize::try_from(rows).map_err(|_| PyValueError::new_err("recipe row count overflow"))?;
+    let values = acquire_recipe_target(py, target, count, profile)?;
+    Ok((owned_input(profile, features, values)?, rows, cols))
+}
+
+pub(crate) fn acquire_recipe_target(
+    py: Python<'_>,
+    target: Option<&Bound<'_, PyAny>>,
+    count: usize,
+    profile: PrecisionProfile,
+) -> PyResult<NumericStorage> {
     let mut values = NumericStorage::empty(profile);
     if let Some(target) = target {
         values.reserve_exact_count(count)?;
@@ -751,7 +761,7 @@ pub(crate) fn acquire_recipe_rows(
             ));
         }
     }
-    Ok((owned_input(profile, features, values)?, rows, cols))
+    Ok(values)
 }
 
 #[pyfunction(name = "_compile_acquired_continuous")]

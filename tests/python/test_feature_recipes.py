@@ -6,6 +6,7 @@ import json
 import math
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,7 @@ from gafime.recipes import (  # noqa: E402
     FeatureRecipe,
     FeatureTerm,
     FittedRecipe,
+    compile_recipes,
     generate_recipes,
     score_recipes,
 )
@@ -280,3 +282,80 @@ def test_narrow_lane_has_its_own_domain_overflow_and_ingest_admission(precision)
             (1 / 3,),
             precision=precision,
         )
+
+
+@pytest.mark.parametrize("precision", ("fp32", "mixed", "fp64"))
+def test_compiled_recipe_owns_input_and_reuses_means_after_target_update(precision):
+    X = [[1, 2], [4, 1], [7, 3], [8, 5]]
+    y = [1, 5, 7, -3]
+    recipes = [
+        FeatureRecipe((FeatureTerm("x", center=True),)),
+        FeatureRecipe((FeatureTerm("y", "square"),)),
+        FeatureRecipe((FeatureTerm("x", "log", center=True),)),
+    ]
+    names = ["x", "y"]
+    expected = score_recipes(X, y, names, recipes, precision=precision)
+    second_target = [-2, 1, 5, 9]
+    expected_updated = score_recipes(
+        X, second_target, names, recipes, precision=precision
+    )
+    with compile_recipes(
+        iter(X), iter(y), names, recipes, precision=precision
+    ) as compiled:
+        X[0][0] = 1e300
+        y[0] = math.nan
+        assert compiled.analyze() == expected
+        assert compiled.analyze() == expected
+        with pytest.raises(ValueError, match="target length"):
+            compiled.replace_target([1])
+        with pytest.raises(ValueError, match="finite target"):
+            compiled.replace_target([1, 2, math.nan, 4])
+        assert compiled.analyze() == expected
+        compiled.replace_target(iter(second_target))
+        second_target[0] = math.nan
+        assert compiled.analyze() == expected_updated
+        assert [candidate.fitted for candidate in expected] == [
+            candidate.fitted for candidate in expected_updated
+        ]
+    assert compiled.closed
+    compiled.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        compiled.analyze()
+
+
+def test_target_conversion_keeps_old_state_until_commit_and_cannot_reopen():
+    recipe = FeatureRecipe((FeatureTerm("x"),))
+    with compile_recipes([[1], [3], [6]], [1, 4, 2], ["x"], [recipe]) as compiled:
+        old_scores = compiled.analyze()
+
+        def replacement():
+            yield -1
+            assert compiled.analyze() == old_scores
+            yield -2
+            yield -6
+
+        compiled.replace_target(replacement())
+        assert compiled.analyze() != old_scores
+
+        def closes_during_conversion():
+            yield 2
+            compiled.close()
+            yield 4
+            yield 6
+
+        with pytest.raises(RuntimeError, match="closed"):
+            compiled.replace_target(closes_during_conversion())
+        assert compiled.closed
+
+
+def test_independent_compiled_recipes_can_analyze_on_distinct_threads():
+    recipe = FeatureRecipe((FeatureTerm("x", "tanh"),))
+    with (
+        compile_recipes([[1], [2], [3], [5]], [1, 4, 2, 9], ["x"], [recipe]) as left,
+        compile_recipes([[2], [5], [1], [9]], [1, 3, 2, -4], ["x"], [recipe]) as right,
+        ThreadPoolExecutor(max_workers=2) as threads,
+    ):
+        first = threads.submit(left.analyze)
+        second = threads.submit(right.analyze)
+        assert first.result(timeout=10) == left.analyze()
+        assert second.result(timeout=10) == right.analyze()

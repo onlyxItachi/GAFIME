@@ -102,6 +102,27 @@ candidate. Files saved with the selected precision replay in that same profile.
   datasets may reorder columns and carry additional named columns.
   Recipe JSON and Arrow score-table export serve different interfaces.
 
-Further stages can extend candidate generation, native precision and device
-coverage, resident reuse, and interoperable array output through these
-ownership and numerical boundaries.
+Further stages can extend candidate generation, device coverage and
+interoperable array output through these ownership and numerical boundaries.
+
+## Compile and reuse
+
+`compile_recipes(X, y, names, recipes, precision="mixed")` captures the
+feature and target arrays in owned Core storage, validates the recipe
+declaration, and reserves scoring scratch. Call `analyze()` repeatedly to
+score against this snapshot. Changing the original Python arrays has no
+effect. Compilation reserves the resident layout and evaluator state.
+Each analysis still materializes each candidate signal into reusable
+scratch and calculates its metrics.
+
+`replace_target(y)` captures a finite target of the same length and
+precision. The feature columns, recipe declarations and fitted means stay
+resident. If conversion or validation fails, the old target remains
+available. Results already returned to Python keep their own fitted recipes
+and scores.
+
+Use the object as a context manager or call `close()` to release its
+resident storage. Each handle admits one native operation at a time and
+reports a busy error on competing operations. Independent Core handles can
+score concurrently. Input conversion happens before native work is detached
+from the Python interpreter. This route covers Core only.

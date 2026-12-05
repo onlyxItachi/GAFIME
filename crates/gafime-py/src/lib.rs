@@ -47,6 +47,7 @@ fn gafime_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BOUNDARY_NAME", BOUNDARY_NAME)?;
     m.add_class::<PyCompiledContinuousArtifact>()?;
     m.add_class::<PyAcquiredNumericInput>()?;
+    m.add_class::<recipes::PyCompiledRecipes>()?;
     m.add_class::<PyContinuousRecord>()?;
     m.add_class::<PyContinuousReport>()?;
     m.add_class::<PyOTSEncoder>()?;
@@ -69,6 +70,7 @@ fn gafime_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile_decision_path, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_decision_path, m)?)?;
     m.add_function(wrap_pyfunction!(recipes::_score_recipes, m)?)?;
+    m.add_function(wrap_pyfunction!(recipes::_compile_recipes, m)?)?;
     m.add_function(wrap_pyfunction!(recipes::_apply_recipe, m)?)?;
     m.add_function(wrap_pyfunction!(native_version, m)?)?;
     m.add_function(wrap_pyfunction!(runtime_capabilities, m)?)?;
