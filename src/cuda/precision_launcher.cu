@@ -24,6 +24,10 @@
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_APPLY
 #include "device_resident_recipe_private.hpp"
 #endif
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT
+#include "cuda_resident_recipe_device_export.h"
+#include <memory>
+#endif
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
 #include "cuda_resident_recipe_pearson_private.cuh"
 #endif
@@ -241,6 +245,63 @@ GafimeLocalRecipeResultV1 apply_local_recipe_cuda(
     if (device.status() != cudaSuccess) return {cuda_status(device.status()), no_row};
     return recipe_experiment::apply_cuda_resident(
         matrix->features, static_cast<uint32_t>(matrix->rows), matrix->cols, snapshot, destination);
+}
+#endif
+
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT
+struct CudaRecipeDeviceAllocation {
+    uint32_t device_id;
+    float* signal;
+};
+
+GafimeLocalRecipeResultV1 export_local_recipe_cuda(
+    GafimeGpuMatrix matrix_handle,
+    const GafimeLocalRecipeRequestV1* request,
+    GafimeLocalCudaRecipeDeviceViewV1* output
+) noexcept {
+    constexpr uint32_t no_row = GAFIME_LOCAL_RECIPE_NO_ROW;
+    if (output == nullptr || !gafime_gpu_abi::naturally_aligned(output)) {
+        return {GAFIME_STATUS_INVALID_ARGUMENT, no_row};
+    }
+    gafime_gpu::PayloadExecutionGuard execution_guard(payload_execution_mutex);
+    if (!execution_guard.acquired()) return {GAFIME_STATUS_DEVICE_ERROR, no_row};
+    const auto* matrix = static_cast<const PrecisionCudaMatrix*>(matrix_handle);
+    if (matrix == nullptr || matrix->magic != kPrecisionCudaMatrixMagic ||
+        matrix->legacy_abi10 || !matrix->content_valid || matrix->features == nullptr ||
+        matrix->rows == 0 || matrix->rows > std::numeric_limits<uint32_t>::max()) {
+        return {GAFIME_STATUS_INVALID_ARGUMENT, no_row};
+    }
+    if (matrix->profile != GAFIME_PRECISION_FP32) {
+        return {GAFIME_STATUS_UNSUPPORTED_BACKEND, no_row};
+    }
+    GafimeLocalRecipeRequestV1 snapshot{};
+    const int status = recipe_experiment::snapshot_local_request(
+        request, GAFIME_PRECISION_FP32, snapshot);
+    if (status != GAFIME_STATUS_OK) return {status, no_row};
+
+    const ScopedCudaDevice device(matrix->device_id);
+    if (device.status() != cudaSuccess) return {cuda_status(device.status()), no_row};
+    std::unique_ptr<CudaRecipeDeviceAllocation> allocation(
+        new (std::nothrow) CudaRecipeDeviceAllocation{matrix->device_id, nullptr});
+    if (allocation == nullptr) return {GAFIME_STATUS_OUT_OF_MEMORY, no_row};
+    const auto result = recipe_experiment::export_cuda_recipe_signal(
+        matrix->features, static_cast<uint32_t>(matrix->rows), matrix->cols,
+        snapshot, allocation->signal);
+    if (result.status != GAFIME_STATUS_OK || result.invalid_row != no_row) return result;
+    *output = {allocation.get(), allocation->signal, matrix->rows, matrix->device_id, 0};
+    static_cast<void>(allocation.release());
+    return result;
+}
+
+int32_t release_local_recipe_cuda(void* owner) noexcept {
+    if (owner == nullptr) return GAFIME_STATUS_INVALID_ARGUMENT;
+    std::unique_ptr<CudaRecipeDeviceAllocation> allocation(
+        static_cast<CudaRecipeDeviceAllocation*>(owner));
+    gafime_gpu::PayloadExecutionGuard execution_guard(payload_execution_mutex);
+    if (!execution_guard.acquired()) return GAFIME_STATUS_DEVICE_ERROR;
+    const ScopedCudaDevice device(allocation->device_id);
+    if (device.status() != cudaSuccess) return cuda_status(device.status());
+    return cuda_status(cudaFree(allocation->signal));
 }
 #endif
 
@@ -2988,6 +3049,19 @@ GAFIME_GPU_API const GafimeLocalRecipePearsonApiV1* gafime_gpu_query_recipe_pear
             GAFIME_PRECISION_PROFILE_MASK_FP64,
         0,
         score_local_recipe_pearson_cuda,
+    };
+    return version == api.version && api_size == api.struct_size ? &api : nullptr;
+}
+#endif
+
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT
+GAFIME_GPU_API const GafimeLocalCudaRecipeExportApiV1* gafime_gpu_query_recipe_device_export_v1(
+    uint32_t version, uint32_t api_size
+) {
+    static const GafimeLocalCudaRecipeExportApiV1 api{
+        GAFIME_LOCAL_CUDA_RECIPE_DEVICE_EXPORT_V1, sizeof(GafimeLocalCudaRecipeExportApiV1),
+        sizeof(GafimeLocalCudaRecipeDeviceViewV1), GAFIME_PRECISION_PROFILE_MASK_FP32,
+        export_local_recipe_cuda, release_local_recipe_cuda,
     };
     return version == api.version && api_size == api.struct_size ? &api : nullptr;
 }
