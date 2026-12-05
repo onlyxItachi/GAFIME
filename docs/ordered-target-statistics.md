@@ -37,8 +37,10 @@ validation_encoded = encoder.transform([1, 0, 3])
   An unseen category, or an unfitted encoder, returns the configured prior.
 - `is_fitted()`, `n_categories()` and `get_prior()` expose the lifecycle
   and configuration. A successful fit replaces the previous model, including
-  an empty fit. A rejected fit preserves it. `reset()` clears the learned
-  statistics and retains the settings. Empty transform returns an empty list.
+  an empty fit. `fit_transform` constructs the Python output before installing
+  the new model. Validation or result allocation failure preserves the
+  previous fit. `reset()` clears the learned statistics and retains the
+  settings. Empty transform returns an empty list.
 
 A training row's target never contributes to its own ordered category
 statistics. Use a prior independent of that target when strict self-target

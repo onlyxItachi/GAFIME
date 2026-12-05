@@ -2,6 +2,7 @@
 
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyList;
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
@@ -237,18 +238,20 @@ impl PyOTSEncoder {
     }
 
     /// Encode training rows using preceding samples and learn inference statistics.
-    fn fit_transform(
+    fn fit_transform<'py>(
         &mut self,
-        py: Python<'_>,
+        py: Python<'py>,
         categories: Vec<u32>,
         targets: Vec<f32>,
-    ) -> PyResult<Vec<f32>> {
+    ) -> PyResult<Bound<'py, PyList>> {
         let settings = self.settings;
         let (fitted, output) = py.detach(move || {
             let fitted = FittedStatistics::learn(&categories, &targets)?;
             let output = settings.ordered_training(&fitted, &categories, &targets)?;
             Ok::<_, OtsError>((fitted, output))
         })?;
+        // A failed Python result allocation must not install the new fit.
+        let output = PyList::new(py, output)?;
         self.fitted = Some(fitted);
         Ok(output)
     }

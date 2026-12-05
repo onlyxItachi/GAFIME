@@ -27,6 +27,7 @@ def test_training_encoding_is_seeded_and_omits_each_rows_target(
         "n_permutations": n_permutations,
     }
     baseline = encoder_type(**settings).fit_transform(ids, targets)
+    assert isinstance(baseline, list)
     assert baseline == encoder_type(**settings).fit_transform(ids, targets)
     assert len(baseline) == len(ids)
     assert baseline[4] == 0.25
