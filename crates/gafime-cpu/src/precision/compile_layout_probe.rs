@@ -2,70 +2,10 @@
 
 use std::{hint::black_box, time::Instant};
 
-use rayon::prelude::*;
-
-use super::transpose_f64;
-
-type Layout = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<bool>);
-
-#[derive(Clone)]
-struct Stats {
-    sum: f64,
-    minimum: f64,
-    maximum: f64,
-    nonfinite: bool,
-}
-
-fn column_groups(rows: usize, cols: usize, input: &[f64], group_cols: usize) -> Layout {
-    let mut columns = vec![0.0; rows * cols];
-    let mut summaries = vec![
-        Stats {
-            sum: 0.0,
-            minimum: f64::INFINITY,
-            maximum: f64::NEG_INFINITY,
-            nonfinite: false,
-        };
-        cols
-    ];
-    columns
-        .par_chunks_mut(rows * group_cols)
-        .zip(summaries.par_chunks_mut(group_cols))
-        .enumerate()
-        .for_each(|(group, (dest, summary))| {
-            let start = group * group_cols;
-            let end = start + summary.len();
-            for (row, source) in input.chunks_exact(cols).enumerate() {
-                for (col, (&value, stats)) in
-                    source[start..end].iter().zip(&mut *summary).enumerate()
-                {
-                    dest[col * rows + row] = value;
-                    stats.sum += value;
-                    if value.is_finite() {
-                        stats.minimum = stats.minimum.min(value);
-                        stats.maximum = stats.maximum.max(value);
-                    } else {
-                        stats.nonfinite = true;
-                    }
-                }
-            }
-        });
-    let mut means = Vec::with_capacity(cols);
-    let mut centered_abs_max = Vec::with_capacity(cols);
-    let mut has_nonfinite = Vec::with_capacity(cols);
-    for stats in summaries {
-        let mean = stats.sum / rows as f64;
-        means.push(mean);
-        has_nonfinite.push(stats.nonfinite);
-        centered_abs_max.push(if stats.nonfinite {
-            f64::INFINITY
-        } else {
-            (stats.minimum - mean)
-                .abs()
-                .max((stats.maximum - mean).abs())
-        });
-    }
-    (columns, means, centered_abs_max, has_nonfinite)
-}
+use super::{
+    transpose_f64,
+    wide_layout::{column_groups, Layout},
+};
 
 fn assert_layout(actual: &Layout, expected: &Layout) {
     assert!(actual
