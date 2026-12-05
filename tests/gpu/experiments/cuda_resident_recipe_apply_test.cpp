@@ -15,7 +15,11 @@
 
 namespace {
 
+#ifdef GAFIME_RECIPE_LARGE_PEARSON_FIXTURE
+constexpr uint32_t kRows = 8195;
+#else
 constexpr uint32_t kRows = 517;
+#endif
 constexpr uint32_t kColumns = 2;
 constexpr uint32_t kHost = GAFIME_BUFFER_FLAG_HOST | GAFIME_BUFFER_FLAG_CONTIGUOUS;
 
@@ -248,6 +252,24 @@ void test_profile(const Library& library, const GafimeLocalRecipeApiV1* api,
         require(std::isfinite(result) &&
                     std::abs(result - Result(1)) <= 8 * std::numeric_limits<Result>::epsilon(),
                 "scaled resident Pearson lost a finite extreme correlation");
+
+#ifdef GAFIME_RECIPE_LARGE_PEARSON_FIXTURE
+        const T next = std::nextafter(T(1), T(2));
+        for (uint32_t row = 0; row < kRows; ++row) {
+            features[2 * row] = row == 17 ? next : T(1);
+            target[row] = row == 91 ? next : T(1);
+        }
+        require(upload(matrix.handle, &route, &input_view, &target_view, kRows, kColumns)
+                    == GAFIME_STATUS_OK,
+                "nearly constant resident input setup failed");
+        check_result(pearson->score(matrix.handle, &unary, &scalar), GAFIME_STATUS_OK, no_row);
+        // Disjoint single-row deviations from a constant have correlation -1/(n-1).
+        const auto disjoint = -1.0L / (kRows - 1);
+        require(std::isfinite(result) &&
+                    std::abs(result - disjoint) <= std::abs(disjoint) * 128 *
+                        std::numeric_limits<Result>::epsilon(),
+                "resident Pearson lost disjoint one-ULP deviations");
+#endif
     };
     if (route.result_dtype == GAFIME_DTYPE_F32) {
         check_pearson(-17.0F);
