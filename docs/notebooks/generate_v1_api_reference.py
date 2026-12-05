@@ -1468,6 +1468,8 @@ def _cells() -> list:
             or `fit(categories, targets)` to learn only inference statistics.
             `fit_arrow_batches(batches, *, category, target)` fits the same
             statistics from paired CPU Arrow uint32 and float32 fields.
+            `transform_arrow_batch(batch, *, category)` produces a Float32
+            Arrow column from a caller-sized UInt32 category batch.
             `transform(categories)` uses the fitted training totals. Category IDs
             are u32 and targets and outputs are f32. Inspect state with `is_fitted`,
             `n_categories` and `get_prior`, or clear it with `reset`.

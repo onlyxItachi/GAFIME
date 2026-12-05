@@ -430,3 +430,87 @@ def test_arrow_fit_reports_batch_callback_error_and_preserves_fit(encoder_type):
         encoder.fit_arrow_batches([reader], category="id", target="score")
     assert read == ["batch", "error"]
     assert encoder.export_fitted_state() == old_state
+
+
+def test_arrow_batch_transform_is_a_native_polars_column(encoder_type):
+    import polars as pl
+
+    encoder = encoder_type(prior=0.25, prior_weight=2.0)
+    encoder.fit([6, 20, 6], [1.0, 11.0, 3.0])
+    ids = [20, 6, 99, 6]
+    frame = pl.DataFrame({"category[0]": pl.Series([2, *ids, 3], dtype=pl.UInt32)})
+    expected = encoder.transform(ids)
+    encoded = encoder.transform_arrow_batch(
+        frame.slice(1, len(ids)), category="category[0]"
+    )
+    column = pl.Series("encoded", encoded)
+    assert column.dtype == pl.Float32
+    assert column.to_list() == expected
+
+    encoder.reset()
+    # The previous result is independent of the lifetime of the model and the input.
+    del frame, encoder
+    assert pl.Series("still encoded", encoded).to_list() == expected
+
+
+def test_arrow_batch_transform_consumes_each_reader_batch_once(encoder_type):
+    import numpy as np
+
+    pa = pytest.importorskip("pyarrow")
+    categories = np.array([7, 99, 8, 7, 0, 2**32 - 1], dtype=np.uint32)
+    batch = pa.record_batch([pa.array(categories)], names=["category"])
+    emitted = []
+
+    def source():
+        for index, chunk in enumerate(
+            (batch.slice(1, 2), batch.slice(3, 0), batch.slice(3))
+        ):
+            emitted.append(index)
+            yield chunk
+
+    reader = pa.RecordBatchReader.from_batches(batch.schema, source())
+    encoder = encoder_type(prior=-0.5)
+    encoder.fit([8, 0, 2**32 - 1, 8], [3.0, -1.0, 11.0, 7.0])
+    expected = np.asarray(encoder.transform(categories[1:].tolist()), dtype=np.float32)
+    result = encoder.transform_arrow_batch(reader, category="category")
+    assert emitted == [0, 1, 2]
+    assert list(reader) == []
+    categories[:] = 8
+    first = pa.array(result)
+    assert first.type == pa.float32()
+    assert first.to_numpy(zero_copy_only=True).tobytes() == expected.tobytes()
+    assert pa.array(result).buffers()[1].address == first.buffers()[1].address
+
+
+def test_arrow_batch_transform_rejects_bad_schema_and_null_without_refitting(
+    encoder_type,
+):
+    import polars as pl
+
+    encoder = encoder_type()
+    good = pl.DataFrame({"id": pl.Series([1, 2], dtype=pl.UInt32)})
+    encoder.fit([1], [4.0])
+    old_state = encoder.export_fitted_state()
+    for invalid, category, message in (
+        (good, "other", "expected one Arrow field"),
+        (
+            good.with_columns(pl.col("id").cast(pl.UInt64)),
+            "id",
+            "expected one Arrow field",
+        ),
+        (
+            good.with_columns(pl.col("id").alias("duplicate")),
+            "id",
+            "expected one Arrow field",
+        ),
+        (pl.DataFrame({"id": pl.Series([1, None], dtype=pl.UInt32)}), "id", "non-null"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            encoder.transform_arrow_batch(invalid, category=category)
+    assert encoder.export_fitted_state() == old_state
+    empty = encoder.transform_arrow_batch(good.head(0), category="id")
+    column = pl.Series("encoded", empty)
+    assert column.dtype == pl.Float32 and column.is_empty()
+    encoder.reset()
+    unfitted = encoder.transform_arrow_batch(good, category="id")
+    assert pl.Series("encoded", unfitted).to_list() == [0.5, 0.5]
