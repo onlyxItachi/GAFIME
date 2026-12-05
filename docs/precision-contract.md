@@ -226,6 +226,43 @@ precision policy. Different profiles are not required to return identical
 numbers, but each must satisfy its declared arithmetic and stable candidate
 identity/order contract.
 
+### Direct Core mutual information
+
+`gafime.subfunctions.core_mutual_info(signal, target, *, rows, precision,
+mi_bins=96, mi_approximate=False)` scores one already-materialized pair of
+CPU signals with the same estimator used by GAFIME's unary Core analysis.
+The caller supplies two immutable `bytes` snapshots with the same row order in
+little-endian IEEE 754 format. Each `fp32` or `mixed` input has four bytes
+per row. Each `fp64` input has eight. Supply the actual `rows` separately so
+GAFIME can reject lengths inconsistent with the declared precision.
+
+```python
+import numpy as np
+from gafime.subfunctions import core_mutual_info
+
+signal = np.array([0, 1] * 32, dtype="<f4")
+target = np.array([0, 1] * 32, dtype="<f4")
+score = core_mutual_info(
+    signal.tobytes(), target.tobytes(), rows=signal.size, precision="mixed"
+)
+```
+
+Core filters nonfinite pairs and reuses its existing bin templates and
+small-sample correction. The default adaptive estimator reports MI in nats.
+`mi_approximate=True` selects the existing normalized fixed-width estimator.
+`mi_bins` is a ceiling of at least two. Core selects a template with at
+most 96 bins using the declared row count and the usual sample-density
+rule. The adaptive route can further reduce bins after filtering. FP32
+accumulation produces a binary32 score presented exactly as a Python `float`.
+Mixed and FP64 produce binary64 scores.
+
+The entry point accepts 1–1,048,576 pairs, keeping initial decoded data at
+or below 16 MiB for FP64. The estimator also uses row-proportional scratch
+and bounded histogram storage. The byte snapshots remain immutable during
+detached Rust decode, and the estimator consumes owned values. This route
+starts at the Core estimator. Use ordinary analysis for candidate planning,
+resident matrices, device execution and report construction.
+
 ## Distribution And Frozen-Bundle Contract
 
 Profiles do not create distributions or wheel families. The only standard

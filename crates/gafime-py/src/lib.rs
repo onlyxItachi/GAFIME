@@ -29,7 +29,7 @@ use py_api::{
     compile_continuous_buffers, compile_continuous_nested, PyContinuousRecord, PyContinuousReport,
 };
 use runtime::runtime_capabilities;
-use subfunctions::{PyDataQualityAnalyzer, PyOTSEncoder};
+use subfunctions::{core_mutual_info, PyDataQualityAnalyzer, PyOTSEncoder};
 
 pub use common::{
     boundary_name, public_package_version, result_table_to_arrow, ContinuousRecord,
@@ -50,6 +50,7 @@ fn gafime_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyContinuousReport>()?;
     m.add_class::<PyOTSEncoder>()?;
     m.add_class::<PyDataQualityAnalyzer>()?;
+    m.add_function(wrap_pyfunction!(core_mutual_info, m)?)?;
     m.add_function(wrap_pyfunction!(compile_continuous, m)?)?;
     m.add_function(wrap_pyfunction!(compile_continuous_nested, m)?)?;
     m.add_function(wrap_pyfunction!(compile_continuous_buffers, m)?)?;
