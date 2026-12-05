@@ -20,17 +20,11 @@ numerics, physical execution for hardware runtime claims, and frozen provenance
 for release artifacts. A green narrow test does not excuse an uncovered
 contract boundary.
 
-> Every kernel must earn its performance claim. Every boundary must earn its cost. Every public workflow must pass end-to-end validation.
-
-For affected execution boundaries, require the performance evidence matrix
-from the active contract: independent parity, component cost and installed public
-end-to-end behavior under default/realistic configurations, cold/hit cache
-states, latency/CPU, fresh-process peak RSS, justified copy accounting, exact
-artifact identities, and honest combined/not-observable stages. A kernel or
-resident result cannot approve an unmeasured file loader or ownership boundary.
-Check structural guards against whole-dataset Python materialization. Evidence
-is proportionate to affected critical paths, not a reason to demand unrelated
-hardware campaigns for documentation changes.
+Use the [governance evidence rules](../../../docs/governance.md#changes-and-evidence)
+to decide what the affected paths and the PR's objective require. Review
+maintenance and transition stages for their stated benefit and affected
+regressions. For rule changes, check the base admission procedure, the explicit
+decision and evidence for the protected outcome under the replacement.
 
 Classify findings clearly:
 

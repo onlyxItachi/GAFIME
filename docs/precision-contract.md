@@ -4,6 +4,11 @@ GAFIME exposes one top-level precision profile. A profile binds the complete
 numeric execution contract; it is not a storage hint and a backend name is not
 a precision claim.
 
+This specification defines the currently supported profile semantics. The
+[ABI specification](abi-evolution.md) governs native layouts and negotiation.
+Proposals for new routes or changes to supported behavior go through the
+[governance change process](governance.md).
+
 ## Public Request
 
 `precision` is keyword-only and defaults to `mixed`:
@@ -190,22 +195,11 @@ one enumerated route, validates all four domains, constructs typed views, and
 dispatches once to the generic operation. Backend hot loops remain statically
 specialized.
 
-The ten generic ABI 1.1 symbols listed in `docs/abi-evolution.md` are a single
-normative operation table. A payload advertising `gafime_gpu_numeric_routes_v2`
-must export every member; Rust rejects a partial table before allocation. The
-dynamic loader may use optional values while probing symbols, but missing v2
-members are not an advertised fallback. The older unsuffixed ABI 1.0 capability
-symbols remain independently optional for legacy payload compatibility.
-
-Every extensible ABI 1.1 record begins with `abi_version` and `struct_size`.
-Major-version mismatch, a short stable prefix, a nonzero current reserved field,
-an unknown required flag, an unsupported dtype, a duplicate known route, or a
-contradictory known route fails closed. A newer minor, larger record, and
-explicitly ignorable high flag may be accepted while unknown future routes are
-skipped. Embedded routes carry only the fixed ABI 1.1 selection prefix; larger
-future enumeration tails never overwrite following outer-structure fields.
-The complete negotiation and ABI 1.2 additive-integer extension rules are
-specified in `docs/abi-evolution.md`.
+The [ABI specification](abi-evolution.md#typed-buffers-and-generic-operations)
+owns the complete generic 1.1 operation table. Its [negotiation
+rules](abi-evolution.md#version-and-structure-negotiation) define which future
+records a consumer may skip and which malformed or unsupported requests it
+must reject. The selected profile must agree with the complete validated route.
 
 ABI 1.0 entry points are thin compatibility adapters into shared modern
 internals and preserve the frozen float result layout. Legacy compatibility is
@@ -244,14 +238,14 @@ Every Core wheel carries Core `fp32`, `mixed`, and `fp64`. Each macOS arm64 Core
 wheel additionally embeds Metal `fp32` only. Every CUDA and ROCm wheel carries
 all three specializations in one payload binary.
 
-The system CUDA runtime, host-managed ROCm runtime, exact payload-to-Core
-dependency, ROCm GitHub-Release/PyPI-sdist policy, Core-first publication order,
-immutable bundle, provenance, checksum, and RT/OptiX exclusion policies do not
-change. Frozen-bundle provenance records the profile contract for every package
-file. Installed-wheel validation verifies Core execution and payload ABI
-identity; physical backend validation verifies the exact capability mask and
-supported routes. RT/OptiX sources, symbols, packages, caches, and artifacts
-remain forbidden.
+The [release operations](releases/release-operations.md) govern payload
+dependencies, publication order, and bundle identity. Frozen-bundle provenance
+records the profile contract for every package file. Installed-wheel validation
+verifies Core execution and payload ABI identity. Physical backend validation
+verifies the exact capability mask and supported routes. The [distribution
+policy](contract.md#distribution-and-platform-support) specifies the exclusion
+of local RT/OptiX research from the current supported packages and official
+release outputs.
 
 ## Interaction Materialization Diagnostics
 
@@ -334,5 +328,6 @@ vector tails, and supported physical backends.
 Build evidence records build time, compressed wheel size, and uncompressed
 native-binary size for each backend. Binary growth alone is not a reason to
 omit a supported profile. TF32, tensor-core reformulation, software FP64,
-non-materialized scoring, RT/OptiX, and other new algorithms are outside this
-contract.
+non-materialized scoring, and RT/OptiX need evidence for the numerical profile
+and capability they would claim. The existing profile evidence covers the
+approved routes and algorithms described here.

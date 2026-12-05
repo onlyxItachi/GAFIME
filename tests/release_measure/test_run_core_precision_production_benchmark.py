@@ -799,10 +799,7 @@ def test_workflow_uses_the_compatible_before_fix_precision_head_and_tracks_the_r
 
     assert "d52199f44aa80ab8ef50c18db95dd1630961cdaf" in workflow
     assert "expected_baseline_sha:" not in workflow
-    assert (
-        "EXPECTED_BASELINE_SHA: d52199f44aa80ab8ef50c18db95dd1630961cdaf"
-        in workflow
-    )
+    assert "EXPECTED_BASELINE_SHA: d52199f44aa80ab8ef50c18db95dd1630961cdaf" in workflow
     assert (
         "github.event.pull_request.base.sha || inputs.expected_baseline_sha"
         not in workflow
@@ -812,12 +809,9 @@ def test_workflow_uses_the_compatible_before_fix_precision_head_and_tracks_the_r
     assert 'git", "merge-base", "--is-ancestor", live_base, candidate' in workflow
     assert "if baseline != frozen_baseline:" in workflow
     assert "if baseline == candidate:" in workflow
-    assert 'if not pr_number.isdecimal() or int(pr_number) < 1:' in workflow
+    assert "if not pr_number.isdecimal() or int(pr_number) < 1:" in workflow
     assert "if pr_number:" not in workflow
-    assert (
-        'live.get("head", {}).get("repo", {}).get("full_name")'
-        in workflow
-    )
+    assert 'live.get("head", {}).get("repo", {}).get("full_name")' in workflow
     pull_input = workflow.split("pull_request_number:", 1)[1].split("mode:", 1)[0]
     assert "required: true" in pull_input
     assert (
@@ -825,7 +819,9 @@ def test_workflow_uses_the_compatible_before_fix_precision_head_and_tracks_the_r
     )
 
     setup = workflow.index("- name: Set up Python")
-    preflight = workflow.index("- name: Validate manual dispatch source before checkout")
+    preflight = workflow.index(
+        "- name: Validate manual dispatch source before checkout"
+    )
     checkout = workflow.index("- uses: actions/checkout@")
     install = workflow.index("- name: Install exact benchmark build tools")
     assert setup < preflight < checkout < install
@@ -839,12 +835,14 @@ def test_workflow_uses_the_compatible_before_fix_precision_head_and_tracks_the_r
         'live.get("base", {}).get("ref") != "main"',
     ):
         assert predicate in preflight_step
-    assert (
-        "tests/release_measure/test_run_core_precision_production_benchmark.py"
-        in workflow
-    )
-    assert "tests/release_measure/test_perf_13_precision_profiles.py" in workflow
-    assert "tests/release_measure/v1_architecture_gate.py" in workflow
+    pr_trigger = workflow.split("  pull_request:", 1)[1].split(
+        "  workflow_dispatch:", 1
+    )[0]
+    assert "crates/gafime-cpu/**" in pr_trigger
+    assert "crates/gafime-orchestrator/**" in pr_trigger
+    assert "tests/release_measure/" not in pr_trigger
+    assert "docs/" not in pr_trigger
+    assert ".github/workflows/" not in pr_trigger
     assert "gafime-core-stable" in workflow
     assert (
         'fromJSON(\'["self-hosted","linux","x64","gafime-core-stable"]\')' in workflow

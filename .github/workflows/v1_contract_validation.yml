@@ -92,9 +92,19 @@ jobs:
         shell: bash
         run: python tests/release_measure/contract_06_release_facing_artifacts.py
 
-      - name: Verify v1 architecture gate
+      - name: Verify compatibility, safety, and runtime contracts
         shell: bash
         run: python tests/release_measure/v1_architecture_gate.py --skip-cargo
+
+      - name: Verify benchmark evidence contracts with host fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pytest -q \
+            tests/release_measure/test_run_core_precision_production_benchmark.py \
+            tests/release_measure/test_validate_core_precision_production_evidence.py
+          python -m pytest -q tests/release_measure/test_perf_13_precision_profiles.py \
+            -k 'core_production or core_native or native_ab_comparison_uses_normalized_samples'
 
       - name: Verify top-level API NumPy parity
         shell: bash

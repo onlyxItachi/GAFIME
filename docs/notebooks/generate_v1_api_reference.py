@@ -298,9 +298,8 @@ def _cells() -> list:
             # GAFIME v1 Public API Reference & Cookbook
 
             This is the authoritative long-form reference for the current GAFIME
-            v1 public Python surface. It targets the `1.0.0` source identity;
-            this is not proof of publication or final qualification. Mutable
-            publication state and exact install identities live in
+            v1 public Python surface. Its examples use the published v1.0.0
+            API. For the active release train and exact install identities, see
             [docs/releases/STATUS.md](../releases/STATUS.md), GitHub Releases, and
             PyPI.
 
@@ -328,10 +327,8 @@ def _cells() -> list:
             ## 1. Installation and package topology
 
             GAFIME supports CPython 3.10–3.14 with dedicated interpreter-specific
-            wheels rather than `abi3`. After v1 stable publication, these stable
-            commands select that release line. Until v1 stable is published, use
-            the prerelease commands below for the v1 API; plain installation can
-            select legacy v0.x instead. Payload metadata enforces exact Core alignment:
+            wheels rather than `abi3`. The commands below install Stable.
+            Payload metadata enforces exact Core alignment.
 
             ```bash
             python -m pip install gafime
@@ -339,7 +336,7 @@ def _cells() -> list:
             python -m pip install gafime gafime-rocm
             ```
 
-            Until v1 stable is published, use the prerelease commands with `--pre`:
+            Use `--pre` to allow prereleases:
 
             ```bash
             python -m pip install --pre gafime
@@ -349,8 +346,8 @@ def _cells() -> list:
 
             An unqualified `pip install gafime` prefers the latest stable release;
             it does not select beta or release-candidate versions automatically.
-            Before pinning the source target `1.0.0`, check release status, GitHub
-            Releases, and PyPI for actual publication and matching payloads.
+            For exact pins and matching payloads, see the
+            [release status](../releases/STATUS.md).
             """
         ),
         _md(
@@ -1377,9 +1374,8 @@ def _cells() -> list:
             """
             ### scikit-learn
 
-            Before v1 stable publication, install the v1 `sklearn` extra with
-            `python -m pip install --pre 'gafime[sklearn]'`. After v1 stable is
-            published, omit `--pre` to prefer that stable line. Place
+            Install the `sklearn` extra with
+            `python -m pip install 'gafime[sklearn]'`. Place
             `GafimeSelector` inside the pipeline, and let each fold run its own fit.
             See section 18 for the executable bounded example.
             """

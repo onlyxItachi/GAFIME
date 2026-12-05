@@ -1,9 +1,10 @@
 # GPU numeric-route ABI evolution
 
-This document defines the versioning and negotiation rules for the native GPU
-boundary. It does not change the Python precision API, backend support matrix,
-numeric contracts, packaging topology, or runtime-ownership policy described in
-[`precision-contract.md`](precision-contract.md) and [`contract.md`](contract.md).
+This specification owns versioning and negotiation for the native GPU C ABI.
+The [precision contract](precision-contract.md) owns the public precision
+profiles. The [technical contract](contract.md) describes the current runtime
+and backend behavior. Apply the [governance change process](governance.md)
+when proposing a boundary or compatibility change.
 
 ## ABI generations
 
@@ -20,11 +21,11 @@ record describing all four numeric domains. Dtype masks may be exposed as quick
 summaries, but a mask cannot establish support for a dtype combination; only an
 enumerated route can do so.
 
-ABI 1.2 is reserved for additive evolution. A future integer engine may add
-dtype values, numeric routes, overflow policies, and internal specializations.
-It must use the generic 1.1 upload, execute, and result operations rather than
-creating dtype-suffixed symbol families. This repository does not currently
-implement or advertise an integer route.
+ABI 1.2 is reserved for additive evolution. The existing compatibility
+fixture models additive route extensions. An additive integer route could
+extend the 1.x upload, execute, and result operations with negotiated dtype
+values, route records, and overflow policies. Integer routes are currently
+unavailable.
 
 ### Frozen ABI 1.0 arithmetic adapter
 
@@ -46,6 +47,25 @@ adapter. The previously frozen ABI also accepted higher arities, so one dynamic
 compatibility primitive per differing metric path remains for those calls.
 There is no complete legacy device-kernel tree. ABI 1.0 C fixtures cover the
 ordinary lifecycle and an arity-6 lifecycle against the new payload.
+
+## Proposing an ABI revision
+
+Additive 1.x revisions retain the current operation table, stable prefixes,
+and existing identifier meanings. Consumers must negotiate new capabilities
+before using them. An incompatible layout, calling convention, or ownership
+change requires a separately negotiated major or a separately identified
+interface. A caller presenting an unsupported interface must be rejected
+before incompatible fields, buffers, or handles are used.
+
+An approved revision may change the representation or implementation of the
+boundary for the new interface. The proposal must identify affected consumers
+and payload producers, supported version pairings, the compatibility adapter
+or versioned migration path, and how unsupported pairings fail closed. Use
+independent consumers for the supported pairings. Exercise affected public
+entry points and installed distribution combinations when their behavior or
+compatibility changes. The declaration of a new version establishes its
+negotiation identity. It takes implementation and qualification to claim
+support.
 
 ## Version and structure negotiation
 
@@ -184,20 +204,22 @@ specialized.
 
 ## Concurrency and capture interoperability
 
-Ordinary CUDA and HIP exports in both ABI generations serialize complete calls
-through one nonrecursive mutex per loaded payload instance. This includes
-device selection and restoration, graph capture, execution, synchronization,
-and cleanup. Independent live handles may be called from different threads;
-internal ABI adapters use shared unguarded implementations rather than taking
-the same lock recursively.
+The current ordinary CUDA and HIP exports in both ABI generations serialize
+complete calls through one nonrecursive mutex per loaded payload instance.
+This includes device selection and restoration, graph capture, execution,
+synchronization, and cleanup. Independent live handles may be called from
+different threads. Internal ABI adapters use shared unguarded implementations
+to avoid taking the same lock recursively.
 
 This is not an atomic multi-call transaction: callers must retain handles and
 buffers for every call and coordinate shared mutable handles, including free.
 Separately loaded payload instances and foreign frameworks do not share this
 gate. Avoid overlapping their graph capture with incompatible device-wide work
 unless the application coordinates them. Metal has no stream-capture path and
-is outside this mitigation. See [execution coordination](gpu-execution-coordination.md)
-for the exact boundary and regression evidence.
+is outside this mitigation. Any replacement must account for capture conflicts,
+buffer and handle ownership, failure cleanup, and caller-device restoration.
+See [execution coordination](gpu-execution-coordination.md) for the current
+boundary and regression evidence.
 
 ## Enum-ID allocation
 
