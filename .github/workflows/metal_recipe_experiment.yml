@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/metal_recipe_experiment.yml'
+      - 'src/metal/**'
+      - 'tests/gpu/experiments/cuda_resident_recipe_apply.h'
+      - 'tests/gpu/experiments/device_resident_recipe_private.hpp'
       - 'tests/gpu/experiments/metal_recipe_*'
       - 'tests/gpu/experiments/metal_resident_recipe_*'
 
