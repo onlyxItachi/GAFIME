@@ -11,6 +11,10 @@
 
 #include "device_resident_recipe_private.hpp"
 #include "device_recipe_pointwise.cuh"
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT
+#include "cuda_resident_recipe_device_export.h"
+#include <utility>
+#endif
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
 #include "cuda_resident_recipe_pearson_private.cuh"
 #endif
@@ -156,6 +160,28 @@ GafimeLocalRecipeResultV1 APPLY_RECIPE(
             return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, kNoRow};
         });
 }
+
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT
+GafimeLocalRecipeResultV1 export_cuda_recipe_signal(
+    const void* features, uint32_t rows, uint32_t cols,
+    const GafimeLocalRecipeRequestV1& wire, float*& device_output
+) noexcept try {
+    if (wire.profile != GAFIME_PRECISION_FP32) {
+        return {GAFIME_STATUS_UNSUPPORTED_BACKEND, kNoRow};
+    }
+    return consume_recipe_typed(static_cast<const float*>(features), rows, cols, wire,
+        [&device_output](float*& signal, size_t, cudaStream_t) noexcept {
+            device_output = std::exchange(signal, nullptr);
+            return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, kNoRow};
+        });
+} catch (const std::invalid_argument&) {
+    return {GAFIME_STATUS_INVALID_ARGUMENT, kNoRow};
+} catch (const std::bad_alloc&) {
+    return {GAFIME_STATUS_OUT_OF_MEMORY, kNoRow};
+} catch (...) {
+    return {GAFIME_STATUS_DEVICE_ERROR, kNoRow};
+}
+#endif
 
 #if defined(GAFIME_CUDA_LOCAL_RECIPE_PEARSON) || defined(GAFIME_ROCM_LOCAL_RECIPE_PEARSON)
 namespace {
