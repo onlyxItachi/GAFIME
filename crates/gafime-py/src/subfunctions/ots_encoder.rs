@@ -2,7 +2,7 @@
 
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyList;
+use pyo3::types::{PyBytes, PyList};
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
@@ -10,12 +10,17 @@ use rustc_hash::FxHashMap;
 use std::collections::hash_map::Entry;
 use std::collections::TryReserveError;
 
+const FITTED_STATE_TAG: &[u8; 8] = b"GAFOTS\x00\x01";
+const FITTED_STATE_HEADER_BYTES: usize = 24;
+const FITTED_STATE_RECORD_BYTES: usize = 20;
+
 #[derive(Debug)]
 enum OtsError {
     LengthMismatch,
     NonFiniteTarget(usize),
     WorkOverflow,
     WorkBudgetExceeded { updates: usize, limit: usize },
+    InvalidFittedState(&'static str),
     Allocation(TryReserveError),
 }
 
@@ -38,6 +43,9 @@ impl From<OtsError> for PyErr {
             OtsError::WorkBudgetExceeded { updates, limit } => PyValueError::new_err(format!(
                 "ordered training needs {updates} row updates, exceeding max_ordered_updates={limit}"
             )),
+            OtsError::InvalidFittedState(reason) => {
+                PyValueError::new_err(format!("invalid OTS fitted state: {reason}"))
+            }
             OtsError::Allocation(error) => {
                 PyMemoryError::new_err(format!("could not allocate OTS data: {error}"))
             }
@@ -184,6 +192,85 @@ impl FittedStatistics {
             .get(&category)
             .map(|&index| self.full_training[index])
     }
+
+    fn encode(&self, settings: Settings) -> Result<Vec<u8>, OtsError> {
+        let count = self.indices.len();
+        let size = count
+            .checked_mul(FITTED_STATE_RECORD_BYTES)
+            .and_then(|size| size.checked_add(FITTED_STATE_HEADER_BYTES))
+            .ok_or(OtsError::InvalidFittedState(
+                "byte length exceeds address space",
+            ))?;
+        let mut categories = Vec::new();
+        categories.try_reserve_exact(count)?;
+        categories.extend(self.indices.keys().copied());
+        categories.sort_unstable();
+
+        let mut state = Vec::new();
+        state.try_reserve_exact(size)?;
+        state.extend_from_slice(FITTED_STATE_TAG);
+        state.extend_from_slice(&settings.prior.to_le_bytes());
+        state.extend_from_slice(&settings.prior_weight.to_le_bytes());
+        state.extend_from_slice(&(count as u64).to_le_bytes());
+        for category in categories {
+            let statistics = self.full_training[self.indices[&category]];
+            validate_inference_statistics(settings, statistics)?;
+            state.extend_from_slice(&category.to_le_bytes());
+            state.extend_from_slice(&(statistics.count as u64).to_le_bytes());
+            state.extend_from_slice(&statistics.sum.to_le_bytes());
+        }
+        Ok(state)
+    }
+
+    fn decode_records(
+        records: &[[u8; FITTED_STATE_RECORD_BYTES]],
+        settings: Settings,
+    ) -> Result<Self, OtsError> {
+        let mut fitted = Self::default();
+        fitted.indices.try_reserve(records.len())?;
+        fitted.full_training.try_reserve_exact(records.len())?;
+        let mut previous_category = None;
+        let mut total_count = 0usize;
+        for record in records {
+            // The array's compile-time size guarantees every field is present.
+            let category = u32::from_le_bytes(record[0..4].try_into().unwrap());
+            let count = u64::from_le_bytes(record[4..12].try_into().unwrap());
+            let sum = f64::from_le_bytes(record[12..20].try_into().unwrap());
+            if previous_category.is_some_and(|last| category <= last) {
+                return Err(OtsError::InvalidFittedState(
+                    "category IDs must be strictly ordered",
+                ));
+            }
+            let count = usize::try_from(count)
+                .map_err(|_| OtsError::InvalidFittedState("count exceeds address space"))?;
+            let statistics = TargetStatistics { sum, count };
+            validate_inference_statistics(settings, statistics)?;
+            total_count = total_count
+                .checked_add(count)
+                .ok_or(OtsError::InvalidFittedState(
+                    "total count exceeds address space",
+                ))?;
+            fitted.indices.insert(category, fitted.full_training.len());
+            fitted.full_training.push(statistics);
+            previous_category = Some(category);
+        }
+        Ok(fitted)
+    }
+}
+
+fn validate_inference_statistics(
+    settings: Settings,
+    statistics: TargetStatistics,
+) -> Result<(), OtsError> {
+    if statistics.count == 0 {
+        return Err(OtsError::InvalidFittedState("counts must be positive"));
+    }
+    if !statistics.sum.is_finite() || !(settings.smooth(statistics) as f32).is_finite() {
+        return Err(OtsError::InvalidFittedState(
+            "category sums and inference values must be finite",
+        ));
+    }
+    Ok(())
 }
 
 /// Explicit native categorical target encoding with reproducible training order.
@@ -274,6 +361,59 @@ impl PyOTSEncoder {
             Ok::<_, OtsError>(output)
         })
         .map_err(Into::into)
+    }
+
+    /// Export fitted inference statistics as deterministic versioned bytes.
+    fn export_fitted_state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let fitted = self
+            .fitted
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("cannot export an unfitted OTS encoder"))?;
+        let state = py.detach(|| fitted.encode(self.settings))?;
+        PyBytes::new_with(py, state.len(), |output| {
+            output.copy_from_slice(&state);
+            Ok(())
+        })
+    }
+
+    /// Reload fitted inference statistics with caller-selected future training settings.
+    #[staticmethod]
+    #[pyo3(signature = (state, *, seed=42, n_permutations=4, max_ordered_updates=100_000_000))]
+    fn from_fitted_state(
+        py: Python<'_>,
+        state: &Bound<'_, PyBytes>,
+        seed: u64,
+        n_permutations: usize,
+        max_ordered_updates: usize,
+    ) -> PyResult<Self> {
+        let state = state.as_bytes();
+        py.detach(|| {
+            let (header, records) = state
+                .split_first_chunk::<FITTED_STATE_HEADER_BYTES>()
+                .ok_or(OtsError::InvalidFittedState("truncated header"))?;
+            if !header.starts_with(FITTED_STATE_TAG) {
+                return Err(OtsError::InvalidFittedState("unknown format or version").into());
+            }
+            let prior = f32::from_le_bytes(header[8..12].try_into().unwrap());
+            let prior_weight = f32::from_le_bytes(header[12..16].try_into().unwrap());
+            let count = u64::from_le_bytes(header[16..24].try_into().unwrap());
+            let (records, tail) = records.as_chunks::<FITTED_STATE_RECORD_BYTES>();
+            if count > u64::from(u32::MAX) + 1 || !tail.is_empty() || records.len() as u64 != count
+            {
+                return Err(
+                    OtsError::InvalidFittedState("record count or byte length differs").into(),
+                );
+            }
+            let mut encoder = Self::new(
+                prior,
+                prior_weight,
+                seed,
+                n_permutations,
+                max_ordered_updates,
+            )?;
+            encoder.fitted = Some(FittedStatistics::decode_records(records, encoder.settings)?);
+            Ok(encoder)
+        })
     }
 
     /// Discard the fitted training statistics while keeping encoder configuration.

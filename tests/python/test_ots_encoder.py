@@ -2,6 +2,7 @@
 
 import inspect
 import math
+import struct
 
 import pytest
 
@@ -169,5 +170,127 @@ def test_encoded_feature_uses_the_ordinary_numeric_core_boundary(encoder_type):
     inference = encoder.transform([0, 1, 0, 1])
     report = engine.analyze(
         [[value] for value in inference], [0.0, 1.0, 0.0, 1.0], ["category"]
+    )
+    assert report.interactions[0].metrics["pearson"] == pytest.approx(1.0)
+
+
+def test_fitted_state_has_deterministic_versioned_inference_bytes(encoder_type):
+    encoder = encoder_type(prior=0.25, prior_weight=2.0, seed=137, n_permutations=5)
+    largest_id = 2**32 - 1
+    encoder.fit_transform([largest_id, 17, largest_id], [1.0, 8.0, 3.0])
+    expected = struct.pack("<8sffQ", b"GAFOTS\x00\x01", 0.25, 2.0, 2)
+    expected += struct.pack("<IQd", 17, 1, 8.0)
+    expected += struct.pack("<IQd", largest_id, 2, 4.0)
+    assert encoder.export_fitted_state() == expected
+    reversed_fit = encoder_type(prior=0.25, prior_weight=2.0)
+    reversed_fit.fit([17, largest_id, largest_id], [8.0, 3.0, 1.0])
+    assert reversed_fit.export_fitted_state() == expected
+
+    restored = encoder_type.from_fitted_state(expected)
+    assert restored.is_fitted()
+    assert restored.n_categories() == 2
+    assert restored.export_fitted_state() == expected
+    category_ids = [largest_id, 17, 99]
+    assert restored.transform(category_ids) == encoder.transform(category_ids)
+
+
+def test_fitted_state_preserves_empty_fit_and_extreme_f32_values(encoder_type):
+    largest_f32 = float.fromhex("0x1.fffffep+127")
+    encoder = encoder_type(prior=largest_f32, prior_weight=largest_f32)
+    with pytest.raises(ValueError, match="unfitted"):
+        encoder.export_fitted_state()
+    encoder.fit([], [])
+    empty = encoder_type.from_fitted_state(encoder.export_fitted_state())
+    assert empty.is_fitted() and empty.n_categories() == 0
+    assert empty.transform([99]) == [largest_f32]
+    encoder.fit([1, 1, 1], [largest_f32] * 3)
+    restored = encoder_type.from_fitted_state(encoder.export_fitted_state())
+    assert restored.transform([99, 1]) == [largest_f32, largest_f32]
+    restored.reset()
+    with pytest.raises(ValueError, match="unfitted"):
+        restored.export_fitted_state()
+
+
+@pytest.mark.parametrize(
+    ("offset", "replacement", "message"),
+    (
+        (7, b"\x02", "version"),
+        (16, struct.pack("<Q", (1 << 64) - 1), "byte length"),
+        (44, struct.pack("<I", 7), "strictly ordered"),
+        (28, struct.pack("<Q", 0), "counts must be positive"),
+        (28, struct.pack("<Q", (1 << (8 * struct.calcsize("P"))) - 1), "total count"),
+        (36, struct.pack("<d", math.nan), "must be finite"),
+        (36, struct.pack("<d", 1e200), "must be finite"),
+        (12, struct.pack("<f", 0.0), "prior_weight must be"),
+    ),
+)
+def test_invalid_fitted_state_rejected_without_affecting_exporter(
+    encoder_type, offset, replacement, message
+):
+    encoder = encoder_type()
+    encoder.fit([7, 8], [-2.5, 8.0])
+    original = encoder.export_fitted_state()
+    changed = original[:offset] + replacement + original[offset + len(replacement) :]
+    with pytest.raises(ValueError, match=message):
+        encoder_type.from_fitted_state(changed)
+    assert encoder.export_fitted_state() == original
+    assert encoder_type.from_fitted_state(original).transform(
+        [7, 8]
+    ) == encoder.transform([7, 8])
+
+
+def test_fitted_state_rejects_truncated_records_and_mutable_input(encoder_type):
+    encoder = encoder_type()
+    encoder.fit([4], [1])
+    state = encoder.export_fitted_state()
+    with pytest.raises(ValueError, match="truncated header"):
+        encoder_type.from_fitted_state(state[:23])
+    for changed in (state[:-1], state + b"\x00"):
+        with pytest.raises(ValueError, match="byte length"):
+            encoder_type.from_fitted_state(changed)
+    with pytest.raises(TypeError):
+        encoder_type.from_fitted_state(bytearray(state))
+
+
+def test_reloaded_inference_state_refits_using_fresh_training_settings(encoder_type):
+    encoder = encoder_type(prior=0.25, prior_weight=2.0, seed=97)
+    encoder.fit([7, 7], [3.0, 9.0])
+    state = encoder.export_fitted_state()
+    settings = {"seed": 29, "n_permutations": 2, "max_ordered_updates": 4}
+    restored = encoder_type.from_fitted_state(state, **settings)
+    previous = restored.transform([7, 8])
+    with pytest.raises(ValueError, match="exceeding max_ordered_updates=4"):
+        restored.fit_transform([8, 8, 8], [2.0, 5.0, 17.0])
+    assert restored.transform([7, 8]) == previous
+    fresh = encoder_type(prior=0.25, prior_weight=2.0, **settings)
+    expected = fresh.fit_transform([8, 8], [2.0, 5.0])
+    assert restored.fit_transform([8, 8], [2.0, 5.0]) == expected
+    assert restored.export_fitted_state() == fresh.export_fitted_state()
+    assert restored.transform([7]) == [0.25]
+
+
+def test_reloaded_fitted_state_feeds_a_polars_file_workflow(encoder_type, tmp_path):
+    pl = pytest.importorskip("polars")
+    from gafime import ComputeBudget, EngineConfig, dataload
+
+    encoder = encoder_type()
+    encoder.fit([0, 0, 1, 1], [0.0, 0.0, 1.0, 1.0])
+    restored = encoder_type.from_fitted_state(encoder.export_fitted_state())
+    application_ids = pl.Series([0, 1, 0, 1], dtype=pl.UInt32)
+    path = tmp_path / "restored-category.ipc"
+    pl.DataFrame(
+        {"encoded": restored.transform(application_ids), "target": [0.0, 1.0, 0.0, 1.0]}
+    ).write_ipc(path)
+    report = dataload(
+        path,
+        "target",
+        config=EngineConfig(
+            backend="core",
+            precision="fp64",
+            metric_names=("pearson",),
+            num_repeats=1,
+            permutation_tests=0,
+            budget=ComputeBudget(max_comb_size=1, max_combinations_per_k=1),
+        ),
     )
     assert report.interactions[0].metrics["pearson"] == pytest.approx(1.0)
