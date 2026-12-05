@@ -5,6 +5,9 @@
 #if defined(GAFIME_METAL_LOCAL_RECIPE_APPLY)
 #include "metal_resident_recipe_lowering.hpp"
 #endif
+#if defined(GAFIME_METAL_LOCAL_RECIPE_PEARSON)
+#include "cuda_resident_recipe_pearson.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -774,10 +777,15 @@ bool metal_matrix_handle_is_numeric(const MetalMatrix* matrix) {
 }
 
 #ifdef GAFIME_METAL_LOCAL_RECIPE_APPLY
-GafimeLocalRecipeResultV1 apply_local_recipe_metal(
+enum class LocalRecipeOutput { signal, pearson };
+
+template <typename Consume>
+GafimeLocalRecipeResultV1 consume_local_recipe_metal(
     GafimeGpuMatrix matrix_handle,
     const GafimeLocalRecipeRequestV1* request,
-    const GafimeMutableBufferView* output
+    const GafimeMutableBufferView* output,
+    LocalRecipeOutput mode,
+    const Consume& consume
 ) noexcept try {
     constexpr uint32_t no_row = GAFIME_LOCAL_RECIPE_NO_ROW;
     constexpr uint64_t max_input_values = 10'000'000;
@@ -790,10 +798,14 @@ GafimeLocalRecipeResultV1 apply_local_recipe_metal(
     if (!matrix->unified_memory || matrix->recipe_pipeline == nil) {
         return {GAFIME_STATUS_UNSUPPORTED_BACKEND, no_row};
     }
+    const bool pearson = mode == LocalRecipeOutput::pearson;
+    if (pearson && (!matrix->target_is_finite || matrix->target == nil)) {
+        return {GAFIME_STATUS_INVALID_ARGUMENT, no_row};
+    }
     GafimeLocalRecipeRequestV1 snapshot{};
     void* destination = nullptr;
     const int status = recipe_experiment::validate_local_request(
-        request, GAFIME_PRECISION_FP32, matrix->rows, output, snapshot, destination);
+        request, GAFIME_PRECISION_FP32, pearson ? 1 : matrix->rows, output, snapshot, destination);
     if (status != GAFIME_STATUS_OK) return {status, no_row};
     MetalRecipeDescriptor descriptor{};
     if (!recipe_experiment::lower_metal_recipe(snapshot, matrix->cols, descriptor)) {
@@ -837,14 +849,73 @@ GafimeLocalRecipeResultV1 apply_local_recipe_metal(
                 ? GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, first_invalid}
                 : GafimeLocalRecipeResultV1{GAFIME_STATUS_DEVICE_ERROR, no_row};
         }
-        std::memcpy(destination, signal.contents, bytes);
-        return {GAFIME_STATUS_OK, no_row};
+        return consume(*matrix, signal, destination, bytes);
     }
 } catch (const std::bad_alloc&) {
     return {GAFIME_STATUS_OUT_OF_MEMORY, GAFIME_LOCAL_RECIPE_NO_ROW};
 } catch (...) {
     return {GAFIME_STATUS_DEVICE_ERROR, GAFIME_LOCAL_RECIPE_NO_ROW};
 }
+
+GafimeLocalRecipeResultV1 apply_local_recipe_metal(
+    GafimeGpuMatrix matrix_handle,
+    const GafimeLocalRecipeRequestV1* request,
+    const GafimeMutableBufferView* output
+) noexcept {
+    return consume_local_recipe_metal(matrix_handle, request, output, LocalRecipeOutput::signal,
+        [](const MetalMatrix&, id<MTLBuffer> signal, void* destination, NSUInteger bytes) {
+            std::memcpy(destination, signal.contents, bytes);
+            return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, GAFIME_LOCAL_RECIPE_NO_ROW};
+        });
+}
+
+#ifdef GAFIME_METAL_LOCAL_RECIPE_PEARSON
+GafimeLocalRecipeResultV1 score_local_recipe_metal(
+    GafimeGpuMatrix matrix_handle,
+    const GafimeLocalRecipeRequestV1* request,
+    const GafimeMutableBufferView* output
+) noexcept {
+    return consume_local_recipe_metal(matrix_handle, request, output, LocalRecipeOutput::pearson,
+        [](const MetalMatrix& matrix, id<MTLBuffer> signal, void* destination, NSUInteger) {
+            constexpr uint32_t no_row = GAFIME_LOCAL_RECIPE_NO_ROW;
+            // A validated recipe signal is one unary column. Bind a private
+            // one-item descriptor to the same scaled covariance pipeline
+            // used by the ordinary resident matrix without altering its cache.
+            const uint32_t combo = 0;
+            const uint32_t metric = GAFIME_METRIC_PEARSON;
+            const MetalChunk chunk{1, 0, 1, 0, 0, 1, 0};
+            const MetalLaunchInfo info{matrix.rows, 1, 1, 1, GAFIME_PRECISION_FP32};
+            id<MTLBuffer> result = [matrix.device newBufferWithLength:sizeof(float)
+                options:MTLResourceStorageModeShared];
+            if (result == nil) return GafimeLocalRecipeResultV1{GAFIME_STATUS_OUT_OF_MEMORY, no_row};
+            id<MTLCommandBuffer> command = [matrix.queue commandBuffer];
+            id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+            if (encoder == nil) return GafimeLocalRecipeResultV1{GAFIME_STATUS_DEVICE_ERROR, no_row};
+            [encoder setComputePipelineState:matrix.score_pipeline];
+            [encoder setBuffer:signal offset:0 atIndex:0];
+            [encoder setBuffer:matrix.target offset:0 atIndex:1];
+            [encoder setBuffer:matrix.column_means offset:0 atIndex:2];
+            [encoder setBytes:&combo length:sizeof(combo) atIndex:3];
+            [encoder setBytes:&metric length:sizeof(metric) atIndex:4];
+            [encoder setBytes:&chunk length:sizeof(chunk) atIndex:5];
+            [encoder setBuffer:result offset:0 atIndex:6];
+            [encoder setBytes:&info length:sizeof(info) atIndex:7];
+            [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(kMetalReduceWidth, 1, 1)];
+            [encoder endEncoding];
+            [command commit];
+            [command waitUntilCompleted];
+            if (command.status != MTLCommandBufferStatusCompleted) {
+                return GafimeLocalRecipeResultV1{GAFIME_STATUS_DEVICE_ERROR, no_row};
+            }
+            float value{};
+            std::memcpy(&value, result.contents, sizeof(value));
+            if (!std::isfinite(value)) return GafimeLocalRecipeResultV1{GAFIME_STATUS_DEVICE_ERROR, no_row};
+            std::memcpy(destination, &value, sizeof(value));
+            return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, no_row};
+        });
+}
+#endif
 #endif
 
 bool metal_matrix_handle_matches_owner(const MetalMatrix* matrix, uint32_t owner_profile) {
@@ -2659,6 +2730,18 @@ GAFIME_GPU_API const GafimeLocalRecipeApiV1* gafime_gpu_query_recipe_apply_v1(
     static const GafimeLocalRecipeApiV1 api = {
         GAFIME_LOCAL_RECIPE_APPLY_V1, sizeof(GafimeLocalRecipeApiV1),
         GAFIME_PRECISION_PROFILE_MASK_FP32, 0, apply_local_recipe_metal,
+    };
+    return version == api.version && api_size == api.struct_size ? &api : nullptr;
+}
+#endif
+
+#if GAFIME_HAS_METAL_RUNTIME && defined(GAFIME_METAL_LOCAL_RECIPE_PEARSON)
+GAFIME_GPU_API const GafimeLocalRecipePearsonApiV1* gafime_gpu_query_recipe_pearson_v1(
+    uint32_t version, uint32_t api_size
+) {
+    static const GafimeLocalRecipePearsonApiV1 api = {
+        GAFIME_LOCAL_RECIPE_PEARSON_V1, sizeof(GafimeLocalRecipePearsonApiV1),
+        GAFIME_PRECISION_PROFILE_MASK_FP32, 0, score_local_recipe_metal,
     };
     return version == api.version && api_size == api.struct_size ? &api : nullptr;
 }

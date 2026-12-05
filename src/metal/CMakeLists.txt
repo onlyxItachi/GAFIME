@@ -8,6 +8,10 @@ endif()
 find_program(XCRUN_EXECUTABLE xcrun REQUIRED)
 
 option(GAFIME_METAL_LOCAL_RECIPE_APPLY "Enable local Metal resident recipe application" OFF)
+option(GAFIME_METAL_LOCAL_RECIPE_PEARSON "Enable local Metal resident recipe Pearson" OFF)
+if(GAFIME_METAL_LOCAL_RECIPE_PEARSON AND NOT GAFIME_METAL_LOCAL_RECIPE_APPLY)
+    message(FATAL_ERROR "Local Metal recipe Pearson requires resident recipe application")
+endif()
 set(GAFIME_METAL_AIR "${CMAKE_CURRENT_BINARY_DIR}/gafime_metal_v1.air")
 set(GAFIME_METAL_LIBRARY "${CMAKE_CURRENT_BINARY_DIR}/gafime_metal_v1.metallib")
 set(GAFIME_METAL_RECIPE_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/experiments")
@@ -79,6 +83,9 @@ target_link_libraries(gafime_metal_v1 PRIVATE
     "-framework Foundation"
     "-framework Metal"
 )
+if(GAFIME_METAL_LOCAL_RECIPE_PEARSON)
+    target_compile_definitions(gafime_metal_v1 PRIVATE GAFIME_METAL_LOCAL_RECIPE_PEARSON=1)
+endif()
 set_source_files_properties(shader.metal PROPERTIES HEADER_FILE_ONLY TRUE)
 
 option(GAFIME_METAL_BUILD_TESTS "Build Metal ABI consumer tests" OFF)
@@ -91,8 +98,13 @@ if(GAFIME_METAL_BUILD_TESTS)
             "${CMAKE_CURRENT_LIST_DIR}/../common")
         target_compile_features(gafime_metal_resident_recipe PRIVATE cxx_std_23)
         target_link_libraries(gafime_metal_resident_recipe PRIVATE "${CMAKE_DL_LIBS}")
-        add_test(NAME gafime_metal_resident_recipe
-            COMMAND gafime_metal_resident_recipe $<TARGET_FILE:gafime_metal_v1>)
+        if(GAFIME_METAL_LOCAL_RECIPE_PEARSON)
+            add_test(NAME gafime_metal_resident_recipe
+                COMMAND gafime_metal_resident_recipe $<TARGET_FILE:gafime_metal_v1> --expect-pearson)
+        else()
+            add_test(NAME gafime_metal_resident_recipe
+                COMMAND gafime_metal_resident_recipe $<TARGET_FILE:gafime_metal_v1>)
+        endif()
     endif()
     # Host result-finalization regression; includes the actual private writer
     # but never allocates a Metal matrix or invokes a device.
