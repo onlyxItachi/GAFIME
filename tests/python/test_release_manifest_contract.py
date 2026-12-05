@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import copy
 from fnmatch import fnmatchcase
+from importlib.metadata import requires
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -122,37 +124,81 @@ def test_optional_dependency_drift_names_distribution_and_extra() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "bad_requirement",
-    ("polars>=1.3", "polars>=2", "polars>=1.2,<2"),
-)
-def test_polars_v1_dependency_drift_is_rejected(bad_requirement: str) -> None:
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    mutated = copy.deepcopy(project)
-    mutated["project"]["dependencies"] = [bad_requirement]
+POLARS_310 = "polars>=1.3,<2; python_full_version < '3.11'"
+POLARS_MODERN = "polars>=2.2,<3; python_full_version >= '3.11'"
 
-    with pytest.raises(AssertionError, match=r"Polars dependency must be >=1.3,<2"):
+
+@pytest.mark.parametrize(
+    "bad_requirements",
+    (
+        ["polars>=1.3,<2"],
+        [POLARS_310],
+        [POLARS_MODERN],
+        [POLARS_310, POLARS_MODERN, POLARS_MODERN],
+        [POLARS_310, POLARS_MODERN, "polars[rt64]>=2.2,<3"],
+        [POLARS_310, "polars>=2.0,<3; python_full_version >= '3.11'"],
+        [POLARS_310, "polars>=2.2; python_full_version >= '3.11'"],
+        [POLARS_310, "polars>=2.2,<3; python_full_version > '3.11'"],
+        [
+            POLARS_310,
+            "polars>=2.2,<3; python_full_version >= '3.11' and sys_platform != 'win32'",
+        ],
+        ["polars>=1.2,<2; python_full_version < '3.11'", POLARS_MODERN],
+    ),
+)
+def test_polars_dependency_profile_drift_is_rejected(
+    bad_requirements: list[str],
+) -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project["project"]["dependencies"] = bad_requirements
+
+    with pytest.raises(AssertionError, match=r"Polars package profile"):
         artifact_gate._assert_release_manifest_pyproject(
-            mutated, project["project"]["version"]
+            project, project["project"]["version"]
         )
 
 
 @pytest.mark.parametrize(
-    "requirement",
-    ("polars>=1.3,<2", "polars (<2, >=1.3)"),
+    "requirements",
+    (
+        [POLARS_310, POLARS_MODERN],
+        ['Polars (<3, >=2.2); python_full_version >= "3.11"', POLARS_310],
+    ),
 )
-def test_polars_v1_dependency_accepts_metadata_specifier_order(
-    requirement: str,
+def test_polars_dependency_accepts_metadata_specifier_order(
+    requirements: list[str],
 ) -> None:
-    artifact_gate._assert_polars_v1_requirement([requirement], "test metadata")
+    artifact_gate._assert_polars_package_profiles(requirements, "test metadata")
 
 
-def test_polars_v1_dependency_rejects_environment_marker() -> None:
+def test_source_polars_dependency_profiles_are_complete() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    artifact_gate._assert_polars_package_profiles(
+        project["project"]["dependencies"], "pyproject.toml"
+    )
+
+
+@pytest.mark.skipif(
+    os.environ.get("GAFIME_TEST_INSTALLED_PACKAGE") != "1",
+    reason="installed artifact metadata is exercised by the installed wheel suite",
+)
+def test_installed_polars_dependency_profiles_match_source() -> None:
+    artifact_gate._assert_polars_package_profiles(
+        requires("gafime") or [], "installed Core"
+    )
+
+
+def test_polars_package_profile_requires_an_installed_probe() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "build_wheels.yml").read_text(
+        encoding="utf-8"
+    )
+    mutated = workflow.replace("--check-polars-profile", "")
+    assert mutated != workflow
     with pytest.raises(
-        AssertionError, match=r"Polars dependency must be unconditional"
+        AssertionError, match="validate_windows_arm_wheel must .* probe"
     ):
-        artifact_gate._assert_polars_v1_requirement(
-            ["polars>=1.3,<2; python_version < '3.11'"], "test metadata"
+        artifact_gate._assert_polars_profile_jobs(
+            mutated, ("validate_windows_arm_wheel",)
         )
 
 

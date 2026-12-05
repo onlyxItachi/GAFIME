@@ -128,8 +128,10 @@ _TAR_ALLOWED_PAX_KEYS = frozenset(
     }
 )
 CANONICAL_PRECISION_PROFILES = ("fp32", "mixed", "fp64")
-POLARS_V1_SPECIFIERS = frozenset({">=1.3", "<2"})
-POLARS_V1_SHELL_REQUIREMENT = re.compile(r"""(["'])polars>=1\.3,<2\1""")
+POLARS_PROFILE_SPECIFIERS = {
+    "<": frozenset({">=1.3", "<2"}),
+    ">=": frozenset({">=2.2", "<3"}),
+}
 REQUIRED_PRECISION_ABI_IDENTITIES = (
     b"gafime_gpu_numeric_routes_v2",
     b"gafime_gpu_matrix_alloc_v2",
@@ -363,36 +365,39 @@ def _require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-def _assert_polars_v1_requirement(requirements: Iterable[str], context: str) -> None:
-    """Require the one supported Polars dependency range, independent of order."""
-    matches: list[str] = []
+def _assert_polars_package_profiles(requirements: Iterable[str], context: str) -> None:
+    """Require exactly one disjoint Polars profile on either side of Python 3.11."""
+    profiles: dict[str, frozenset[str]] = {}
     for requirement in requirements:
-        core, marker_separator, _marker = requirement.partition(";")
+        core, _, marker = requirement.partition(";")
         core = core.strip()
+        if not re.match(r"(?i)^polars(?=\s|[<>=!~@\[(]|$)", core):
+            continue
         match = re.fullmatch(
             r"(?i)polars(?:\s*\(([^)]*)\)|\s*((?:[<>=!~].*)?))",
             core,
         )
-        if match is None:
-            continue
-        _require(
-            not marker_separator,
-            f"{context} Polars dependency must be unconditional",
+        marker_match = re.fullmatch(
+            r"""python_full_version\s*(<|>=)\s*(['"])3\.11\2""", marker.strip()
         )
-        matches.append(match.group(1) or match.group(2) or "")
-
+        _require(
+            match is not None and marker_match is not None,
+            f"{context} has an invalid Polars package profile: {requirement!r}",
+        )
+        operator = marker_match.group(1)
+        _require(
+            operator not in profiles,
+            f"{context} repeats a Polars package profile: {requirement!r}",
+        )
+        profiles[operator] = frozenset(
+            re.sub(r"\s+", "", specifier)
+            for specifier in (match.group(1) or match.group(2) or "").split(",")
+            if specifier.strip()
+        )
     _require(
-        len(matches) == 1,
-        f"{context} must declare exactly one Polars dependency",
-    )
-    actual = frozenset(
-        re.sub(r"\s+", "", specifier)
-        for specifier in matches[0].split(",")
-        if specifier.strip()
-    )
-    _require(
-        actual == POLARS_V1_SPECIFIERS,
-        f"{context} Polars dependency must be >=1.3,<2; found {sorted(actual)}",
+        profiles == POLARS_PROFILE_SPECIFIERS,
+        f"{context} Polars package profiles must be >=1.3,<2 before Python 3.11 "
+        f"and >=2.2,<3 on newer Python; found {profiles}",
     )
 
 
@@ -2077,7 +2082,7 @@ def _assert_common_metadata(artifact: Artifact, version: str) -> None:
         requirement.split(";", 1)[0].strip() for requirement in raw_requirements
     }
     if artifact.distribution == "gafime":
-        _assert_polars_v1_requirement(raw_requirements, artifact.path.name)
+        _assert_polars_package_profiles(raw_requirements, artifact.path.name)
         payload_dependencies = sorted(
             requirement
             for requirement in requirements
@@ -3060,11 +3065,34 @@ def _workflow_job_block(workflow: str, job_name: str) -> str:
     return tail if next_job is None else tail[: next_job.start()]
 
 
+def _assert_polars_profile_jobs(
+    workflow: str, jobs: Iterable[str], *, receipt_install: bool = False
+) -> None:
+    binary_policy = (
+        "--only-binary=:all:"
+        if receipt_install
+        else "--only-binary=polars,polars-runtime-32"
+    )
+    for job in jobs:
+        block = _workflow_job_block(workflow, job)
+        _require(
+            binary_policy in block
+            and "-m pip check" in block
+            and "--check-polars-profile" in block,
+            f"{job} must install binary Polars, check dependencies and probe the installed Polars profile",
+        )
+        if receipt_install:
+            _require(
+                re.search(r"-r (?:/project/)?requirements\.txt(?:\s|$)", block) is not None,
+                f"{job} must install receipt dependencies from requirements.txt",
+            )
+
+
 def _assert_release_manifest_pyproject(
     project: dict[str, object], version: str
 ) -> None:
     project_metadata = project["project"]
-    _assert_polars_v1_requirement(
+    _assert_polars_package_profiles(
         project_metadata["dependencies"], "pyproject.toml project dependencies"
     )
     optional = project_metadata["optional-dependencies"]
@@ -3831,7 +3859,7 @@ def _assert_source_tree(root: Path) -> None:
         for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
-    _assert_polars_v1_requirement(requirements, "requirements.txt")
+    _assert_polars_package_profiles(requirements, "requirements.txt")
     sdist_paths = {
         str(entry["path"])
         for entry in pyproject["tool"]["maturin"].get("include", [])
@@ -3995,26 +4023,30 @@ def _assert_source_tree(root: Path) -> None:
     contract_workflow = (
         root / ".github" / "workflows" / "v1_contract_validation.yml"
     ).read_text(encoding="utf-8")
-    for workflow_name, workflow in (
-        ("build_wheels.yml", build_workflow),
-        ("v1_contract_validation.yml", contract_workflow),
-    ):
-        polars_install_lines = [
-            line
-            for line in workflow.splitlines()
-            if "python -m pip install" in line and "polars" in line.lower()
-        ]
-        _require(
-            polars_install_lines
-            and all(
-                POLARS_V1_SHELL_REQUIREMENT.search(line)
-                for line in polars_install_lines
-            ),
-            f"{workflow_name} must constrain every direct Polars install to >=1.3,<2",
-        )
+    native_workflow = (
+        root / ".github" / "workflows" / "native_platform_validation.yml"
+    ).read_text(encoding="utf-8")
     publish_workflow = (
         root / ".github" / "workflows" / "publish_release.yml"
     ).read_text(encoding="utf-8")
+    _assert_polars_profile_jobs(
+        build_workflow, ("validate_wheels", "validate_windows_arm_wheel")
+    )
+    _assert_polars_profile_jobs(
+        contract_workflow, ("contract_and_numpy_parity", "metal_payload_compile")
+    )
+    _assert_polars_profile_jobs(
+        native_workflow, ("metal_macos", "arm_linux", "arm_windows")
+    )
+    _assert_polars_profile_jobs(
+        publish_workflow,
+        (
+            "verify_public_core_and_cuda",
+            "verify_public_windows_arm_core",
+            "verify_public_rocm_install",
+        ),
+        receipt_install=True,
+    )
     _assert_build_workflow(build_workflow, root)
     _assert_publish_workflow(publish_workflow)
     _assert_release_manifest_documentation(root)

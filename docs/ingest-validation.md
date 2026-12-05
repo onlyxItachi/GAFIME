@@ -136,9 +136,10 @@ independent analyses on those batches does not produce global statistics.
 
 Frame handoff avoids Python row materialization. Further precision conversion,
 native resident ownership or layout conversion can still copy data.
-`dataload` retains the full-config checked path described above. The batch API
-is selected by capability and does not change published dependency support.
-Further Polars 2 integration is tracked in [issue #87](https://github.com/onlyxItachi/GAFIME/issues/87).
+`dataload` retains the full-config checked path described above. The ordered
+batch API is selected by capability independently of the
+[package's Polars ranges](contract.md#runtime-interoperability-and-execution).
+Further Polars ingestion work is tracked in [issue #87](https://github.com/onlyxItachi/GAFIME/issues/87).
 
 ## Focused evidence and remaining gates
 

@@ -75,7 +75,8 @@ def test_v1_ci_keeps_installed_wheel_cost_and_default_workflow_gates() -> None:
     workflow = (root / ".github/workflows/v1_contract_validation.yml").read_text()
     for required in (
         'pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/gafime-ingest-wheelhouse"',
-        'pip install --no-deps "${core_wheels[0]}"',
+        'pip install --only-binary=polars,polars-runtime-32 "${core_wheels[0]}"',
+        '--source-root "$GITHUB_WORKSPACE" --check-polars-profile',
         "source_sha=$(git rev-parse HEAD)",
         '--source-sha candidate="$source_sha"',
         "--shape 100000x20 --shape 100000x100 --format csv,parquet,ipc",

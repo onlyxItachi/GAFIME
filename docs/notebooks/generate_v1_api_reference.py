@@ -1144,8 +1144,9 @@ def _cells() -> list:
             Polars batch API uses one streaming query, with the sliced fallback
             on older versions. See [ordered acquisition](../ingest-validation.md#ordered-file-batch-acquisition).
 
-            GAFIME validates `polars>=1.3,<2` for distribution. Experimental
-            compatibility with newer Polars APIs is tracked in issue #87.
+            Distribution metadata selects `polars>=1.3,<2` on Python 3.10
+            and `polars>=2.2,<3` on Python 3.11 and newer.
+            Issue #87 tracks further Arrow-native ingestion work.
             """
         ),
         _code(
