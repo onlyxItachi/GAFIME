@@ -22,6 +22,7 @@ use crate::precision::{
 
 #[cfg(test)]
 mod fixed_mi_preparation_probe;
+mod fixed_mi_stripes;
 #[cfg(test)]
 mod streamed_mi_oracle;
 
@@ -636,6 +637,22 @@ fn mutual_info_fixed_f32_with_scratch(
     scratch: &mut FixedMiScratch,
 ) -> f32 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
+    if !fill_fixed_histogram_f32(x, y, bins, scratch, fixed_mi_stripes::for_rows(x.len())) {
+        return 0.0;
+    }
+    corrected_mi_f32_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
+}
+
+fn fill_fixed_histogram_f32(
+    x: &[f32],
+    y: &[f32],
+    bins: usize,
+    scratch: &mut FixedMiScratch,
+    stripe_rows: Option<usize>,
+) -> bool {
+    if let Some(stripe_rows) = stripe_rows {
+        return fixed_mi_stripes::fill_f32(x, y, bins, scratch, stripe_rows);
+    }
     let FixedMiScratch {
         finite_f32_x,
         finite_f32_y,
@@ -645,12 +662,10 @@ fn mutual_info_fixed_f32_with_scratch(
         ..
     } = scratch;
     let [(min_x, max_x), (min_y, max_y)] = fixed_pair_ranges_f32(x, y, finite_f32_x, finite_f32_y);
-    if finite_f32_x.len() <= 1 {
-        return 0.0;
+    if finite_f32_x.len() <= 1 || max_x <= min_x || max_y <= min_y {
+        return false;
     }
-    if max_x <= min_x || max_y <= min_y {
-        return 0.0;
-    }
+    // Mixed uses the same pointwise bounds and bin placement as fp32.
     let inv_x = bins as f32 / (max_x - min_x);
     let inv_y = bins as f32 / (max_y - min_y);
     resize_fixed_histograms(hist_x, hist_y, joint, bins);
@@ -666,7 +681,7 @@ fn mutual_info_fixed_f32_with_scratch(
         hist_y,
         joint,
     );
-    corrected_mi_f32_with_marginals(joint, hist_x, hist_y, true)
+    true
 }
 
 pub fn mutual_info_fixed_mixed(x: &[f32], y: &[f32], bins: u32) -> f64 {
@@ -681,39 +696,10 @@ fn mutual_info_fixed_mixed_with_scratch(
     scratch: &mut FixedMiScratch,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
-    let FixedMiScratch {
-        finite_f32_x,
-        finite_f32_y,
-        hist_x,
-        hist_y,
-        joint,
-        ..
-    } = scratch;
-    let [(min_x, max_x), (min_y, max_y)] = fixed_pair_ranges_f32(x, y, finite_f32_x, finite_f32_y);
-    if finite_f32_x.len() <= 1 {
+    if !fill_fixed_histogram_f32(x, y, bins, scratch, fixed_mi_stripes::for_rows(x.len())) {
         return 0.0;
     }
-    if max_x <= min_x || max_y <= min_y {
-        return 0.0;
-    }
-    // Binning is pointwise arithmetic, so mixed intentionally retains f32
-    // bounds and mapping before its f64 probability/logarithm phase.
-    let inv_x = bins as f32 / (max_x - min_x);
-    let inv_y = bins as f32 / (max_y - min_y);
-    resize_fixed_histograms(hist_x, hist_y, joint, bins);
-    crate::simd::fixed_bin_histogram2d(
-        finite_f32_x,
-        finite_f32_y,
-        min_x,
-        inv_x,
-        min_y,
-        inv_y,
-        bins as u32,
-        hist_x,
-        hist_y,
-        joint,
-    );
-    corrected_mi_f64_with_marginals(joint, hist_x, hist_y, true)
+    corrected_mi_f64_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
 }
 
 pub fn mutual_info_fixed_f64(x: &[f64], y: &[f64], bins: u32) -> f64 {
@@ -728,6 +714,22 @@ fn mutual_info_fixed_f64_with_scratch(
     scratch: &mut FixedMiScratch,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
+    if !fill_fixed_histogram_f64(x, y, bins, scratch, fixed_mi_stripes::for_rows(x.len())) {
+        return 0.0;
+    }
+    corrected_mi_f64_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
+}
+
+fn fill_fixed_histogram_f64(
+    x: &[f64],
+    y: &[f64],
+    bins: usize,
+    scratch: &mut FixedMiScratch,
+    stripe_rows: Option<usize>,
+) -> bool {
+    if let Some(stripe_rows) = stripe_rows {
+        return fixed_mi_stripes::fill_f64(x, y, bins, scratch, stripe_rows);
+    }
     let FixedMiScratch {
         finite_f64_x,
         finite_f64_y,
@@ -737,11 +739,8 @@ fn mutual_info_fixed_f64_with_scratch(
         ..
     } = scratch;
     let [(min_x, max_x), (min_y, max_y)] = fixed_pair_ranges_f64(x, y, finite_f64_x, finite_f64_y);
-    if finite_f64_x.len() <= 1 {
-        return 0.0;
-    }
-    if max_x <= min_x || max_y <= min_y {
-        return 0.0;
+    if finite_f64_x.len() <= 1 || max_x <= min_x || max_y <= min_y {
+        return false;
     }
     let inv_x = bins as f64 / (max_x - min_x);
     let inv_y = bins as f64 / (max_y - min_y);
@@ -754,7 +753,7 @@ fn mutual_info_fixed_f64_with_scratch(
         hist_y[y_bin] += 1;
         joint[x_bin * bins + y_bin] += 1;
     }
-    corrected_mi_f64_with_marginals(joint, hist_x, hist_y, true)
+    true
 }
 
 fn resize_fixed_histograms(
