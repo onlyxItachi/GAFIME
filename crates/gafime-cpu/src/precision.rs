@@ -728,6 +728,9 @@ fn transpose_f64(
 }
 
 #[cfg(test)]
+mod compile_layout_probe;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::matrix::CpuMatrix;
