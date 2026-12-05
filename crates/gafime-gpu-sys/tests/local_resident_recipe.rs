@@ -1,4 +1,4 @@
-#![cfg(all(feature = "local-cmake-experiment", target_os = "linux"))]
+#![cfg(all(feature = "local-resident-recipe-experiment", target_os = "linux"))]
 
 use gafime_gpu_sys::{
     resident_recipe::{Combiner, Operation, Recipe, Term, Transform},

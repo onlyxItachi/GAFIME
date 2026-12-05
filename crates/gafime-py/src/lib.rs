@@ -9,6 +9,8 @@ mod common;
 mod continuous;
 mod generated;
 mod py_api;
+#[cfg(all(feature = "local-resident-recipe-experiment", target_os = "linux"))]
+mod resident_recipe;
 mod runtime;
 mod subfunctions;
 
