@@ -1,18 +1,22 @@
 use gafime_cpu::{
     kernels::MetricKernel,
-    precision::CpuPrecisionMatrix,
+    precision::CpuPrecisionSlice,
     recipes::{
         self, Combiner, Recipe, Term, Transform, MAX_CANDIDATES, MAX_CANDIDATE_ROWS, MAX_TERMS,
     },
 };
-use gafime_types::PrecisionProfile;
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
     types::{PyAny, PyTuple},
 };
 
-use crate::{acquisition::acquire_fp64_recipe_rows, common::PyBoundaryError};
+use crate::{
+    acquisition::acquire_recipe_rows,
+    common::{OwnedNumericInput, PyBoundaryError},
+    continuous::cpu_matrix_from_input,
+    runtime::validate_precision_request,
+};
 
 type RecipeResult = (Vec<Option<f64>>, Vec<f64>, Option<usize>);
 
@@ -61,7 +65,11 @@ fn parse_metric(name: &str) -> PyResult<MetricKernel> {
 }
 
 #[pyfunction]
-pub(crate) fn _score_recipes_fp64(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat private Python boundary passes the numeric inputs and scoring declaration"
+)]
+pub(crate) fn _score_recipes(
     py: Python<'_>,
     features: &Bound<'_, PyAny>,
     target: &Bound<'_, PyAny>,
@@ -69,6 +77,7 @@ pub(crate) fn _score_recipes_fp64(
     descriptors: &Bound<'_, PyTuple>,
     metrics: &Bound<'_, PyTuple>,
     mi_bins: u32,
+    precision: &str,
 ) -> PyResult<Vec<RecipeResult>> {
     if descriptors.is_empty()
         || descriptors.len() > MAX_CANDIDATES
@@ -88,23 +97,15 @@ pub(crate) fn _score_recipes_fp64(
         .iter()
         .map(|name| parse_metric(name.extract()?))
         .collect::<PyResult<Vec<_>>>()?;
-    let (features, target, rows, cols) =
-        acquire_fp64_recipe_rows(py, features, Some(target), cols)?;
+    let profile = validate_precision_request(precision)?;
+    let (input, rows, cols) = acquire_recipe_rows(py, features, Some(target), cols, profile)?;
     if rows > (MAX_CANDIDATE_ROWS / descriptors.len()) as u64 {
         return Err(PyValueError::new_err("recipe scoring budget exceeded"));
     }
-    let scores = py
-        .detach(move || {
-            let matrix = CpuPrecisionMatrix::from_row_major_f64(
-                PrecisionProfile::Fp64,
-                rows,
-                cols,
-                features,
-                target,
-            )?;
-            recipes::score(&matrix, &descriptors, &metrics, mi_bins)
-        })
-        .map_err(PyBoundaryError::from)?;
+    let scores = py.detach(move || {
+        let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
+        recipes::score(&matrix, &descriptors, &metrics, mi_bins).map_err(PyBoundaryError::from)
+    })?;
     Ok(scores
         .into_iter()
         .map(|outcome| match outcome {
@@ -115,12 +116,13 @@ pub(crate) fn _score_recipes_fp64(
 }
 
 #[pyfunction]
-pub(crate) fn _apply_recipe_fp64(
+pub(crate) fn _apply_recipe(
     py: Python<'_>,
     features: &Bound<'_, PyAny>,
     cols: u32,
     descriptor: &Bound<'_, PyTuple>,
     centers: &Bound<'_, PyTuple>,
+    precision: &str,
 ) -> PyResult<Vec<f64>> {
     let descriptor = decode(descriptor)?;
     if centers.len() != descriptor.terms.len() {
@@ -129,9 +131,16 @@ pub(crate) fn _apply_recipe_fp64(
         ));
     }
     let centers = centers.extract::<Vec<Option<f64>>>()?;
-    let (features, _, _, cols) = acquire_fp64_recipe_rows(py, features, None, cols)?;
+    let profile = validate_precision_request(precision)?;
+    let (input, _, cols) = acquire_recipe_rows(py, features, None, cols, profile)?;
     let signal = py
-        .detach(move || recipes::apply(&features, cols, &descriptor, &centers))
+        .detach(move || {
+            let features = match &input {
+                OwnedNumericInput::F32 { features, .. } => CpuPrecisionSlice::F32(features),
+                OwnedNumericInput::F64 { features, .. } => CpuPrecisionSlice::F64(features),
+            };
+            recipes::apply(features, cols, &descriptor, &centers)
+        })
         .map_err(PyBoundaryError::from)?;
     signal.map_err(|row| {
         PyValueError::new_err(format!("recipe domain or overflow error at row {row}"))

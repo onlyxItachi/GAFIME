@@ -47,16 +47,18 @@ from gafime.recipes import (  # noqa: E402
         ("softplus", 2, math.log(1 + math.exp(2))),
     ],
 )
-def test_every_transform_materializes(operation, x, expected):
+@pytest.mark.parametrize("precision", ("fp32", "mixed", "fp64"))
+def test_every_transform_materializes(operation, x, expected, precision):
     term = FeatureTerm(
         "a", operation, parameter=0.1 if operation == "leaky_relu" else 0
     )
-    fitted = FittedRecipe(FeatureRecipe((term,)), (None,))
+    fitted = FittedRecipe(FeatureRecipe((term,)), (None,), precision=precision)
     assert fitted.apply([[x]], ["a"]) == pytest.approx([expected])
     post = FeatureRecipe(
         (FeatureTerm("a"),), output=operation, output_parameter=term.parameter
     )
-    assert FittedRecipe(post, (None,)).apply([[x]], ["a"]) == pytest.approx([expected])
+    fitted_post = FittedRecipe(post, (None,), precision=precision)
+    assert fitted_post.apply([[x]], ["a"]) == pytest.approx([expected])
 
 
 @pytest.mark.parametrize(
@@ -70,9 +72,11 @@ def test_every_transform_materializes(operation, x, expected):
         ("minimum", 3),
     ],
 )
-def test_every_combiner_respects_order(operator, expected):
+@pytest.mark.parametrize("precision", ("fp32", "mixed", "fp64"))
+def test_every_combiner_respects_order(operator, expected, precision):
     recipe = FeatureRecipe((FeatureTerm("x"), FeatureTerm("y")), (operator,))
-    assert FittedRecipe(recipe, (None, None)).apply([[4, 3]], ["x", "y"]) == [expected]
+    fitted = FittedRecipe(recipe, (None, None), precision=precision)
+    assert fitted.apply([[4, 3]], ["x", "y"]) == pytest.approx([expected])
 
 
 def test_composition_score_fit_and_export_replay_on_reordered_new_columns():
@@ -200,19 +204,21 @@ def test_schema_shape_and_version_fail_closed():
         score_recipes([[1], [2]], [1, math.nan], ["source"], [recipe])
 
 
-def test_native_spearman_and_adaptive_mi_match_the_same_signal_on_continuous_route():
+@pytest.mark.parametrize("precision", ("fp32", "mixed", "fp64"))
+def test_native_metrics_match_the_same_signal_on_continuous_route(precision):
     X = np.arange(1, 65, dtype=np.float64).reshape(-1, 1)
     y = (X[:, 0] * 13 % 71) + X[:, 0] * 0.1
     recipe = FeatureRecipe((FeatureTerm("a", "log"),))
+    metrics = ("pearson", "spearman", "r2", "mutual_info")
     (scored,) = score_recipes(
-        X, y, ["a"], [recipe], metrics=("spearman", "mutual_info")
+        X, y, ["a"], [recipe], metrics=metrics, precision=precision
     )
-    signal = np.log(X)
+    signal = np.array(scored.fitted.apply(X, ["a"])).reshape(-1, 1)
     engine = GafimeEngine(
         EngineConfig(
             backend="core",
-            precision="fp64",
-            metric_names=("spearman", "mutual_info"),
+            precision=precision,
+            metric_names=metrics,
             mi_bins=32,
             num_repeats=1,
             permutation_tests=0,
@@ -220,4 +226,57 @@ def test_native_spearman_and_adaptive_mi_match_the_same_signal_on_continuous_rou
         )
     )
     report = engine.analyze(signal, y, ["log_a"])
-    assert dict(scored.scores) == pytest.approx(report.interactions[0].metrics)
+    assert dict(scored.scores) == report.interactions[0].metrics
+
+
+@pytest.mark.parametrize("precision", ("fp32", "mixed", "fp64"))
+def test_fitting_precision_and_typed_round_trip(precision):
+    recipe = FeatureRecipe((FeatureTerm("a", center=True),))
+    X = [[2**24], [1], [-(2**24)]]
+    (scored,) = score_recipes(X, [1, 2, 3], ["a"], [recipe], precision=precision)
+    fitted = scored.fitted
+    assert fitted.precision == precision
+    center = {"fp32": 0.0, "mixed": float(np.float32(1 / 3)), "fp64": 1 / 3}[precision]
+    assert fitted.means == (center,)
+    restored = FittedRecipe.from_json(fitted.to_json())
+    assert restored == fitted
+    expected = (
+        1 - center if precision == "fp64" else float(np.float32(1) - np.float32(center))
+    )
+    assert restored.apply([[1]], ["a"]) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("precision", "difference"), (("fp32", 0.0), ("mixed", 0.0), ("fp64", 1.0))
+)
+def test_intermediate_precision_is_applied_before_the_next_combiner(
+    precision, difference
+):
+    recipe = FeatureRecipe(
+        (FeatureTerm("a"), FeatureTerm("b"), FeatureTerm("a")),
+        ("add", "subtract"),
+    )
+    fitted = FittedRecipe(recipe, (None, None, None), precision=precision)
+    assert fitted.apply([[2**24, 1]], ["a", "b"]) == [difference]
+
+
+@pytest.mark.parametrize("precision", ("fp32", "mixed"))
+def test_narrow_lane_has_its_own_domain_overflow_and_ingest_admission(precision):
+    inverse = FeatureRecipe((FeatureTerm("a", "inverse"),))
+    square = FeatureRecipe((FeatureTerm("b", "square"),))
+    results = score_recipes(
+        [[1, 1], [1e-50, 1e20], [2, 2]],
+        [1, 4, 2],
+        ["a", "b"],
+        [inverse, square],
+        precision=precision,
+    )
+    assert [result.invalid_row for result in results] == [1, 1]
+    with pytest.raises(ValueError, match="fp32 range"):
+        score_recipes([[1e200]], [1], ["a"], [inverse], precision=precision)
+    with pytest.raises(ValueError, match="exact binary32"):
+        FittedRecipe(
+            FeatureRecipe((FeatureTerm("a", center=True),)),
+            (1 / 3,),
+            precision=precision,
+        )

@@ -1,12 +1,15 @@
-"""Explicit tabular discovery and fitted feature recipes for native FP64 Core."""
+"""Explicit tabular discovery and fitted feature recipes for native Core."""
 
 from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+import struct
+from dataclasses import dataclass, field
 from itertools import combinations, islice, product
 from typing import Iterable, TypeVar
+
+from ._precision import SUPPORTED_PRECISIONS, normalize_precision
 
 __all__ = [
     "CandidateScore",
@@ -151,14 +154,16 @@ class FeatureRecipe:
 
 @dataclass(frozen=True)
 class FittedRecipe:
-    """An executable FP64 recipe with its training means."""
+    """An executable recipe with its training means and precision profile."""
 
     recipe: FeatureRecipe
     means: tuple[float | None, ...]
+    precision: str = field(default="fp64", kw_only=True)
 
     def __post_init__(self) -> None:
         if type(self.recipe) is not FeatureRecipe:
             raise TypeError("recipe must be a FeatureRecipe")
+        precision = normalize_precision(self.precision)
         means = _bounded(self.means, _MAX_TERMS, "fitted means")
         if len(means) != len(self.recipe.terms):
             raise ValueError("one fitted mean entry is required per term")
@@ -168,16 +173,23 @@ class FittedRecipe:
                 if type(mean) not in (int, float) or not -math.inf < mean < math.inf:
                     raise ValueError("centered terms require a finite fitted mean")
                 try:
-                    checked.append(float(mean))
+                    value = float(mean)
                 except OverflowError as error:
                     raise ValueError(
                         "fitted means must be representable as FP64"
                     ) from error
+                if precision != "fp64" and (
+                    abs(value) > float.fromhex("0x1.fffffep+127")
+                    or struct.unpack("<f", struct.pack("<f", value))[0] != value
+                ):
+                    raise ValueError("fitted means must be exact binary32 values")
+                checked.append(value)
             elif mean is None:
                 checked.append(None)
             else:
                 raise ValueError("uncentered terms require a null mean")
         object.__setattr__(self, "means", tuple(checked))
+        object.__setattr__(self, "precision", precision)
 
     def apply(
         self, X: Iterable[Iterable[float]], feature_names: Iterable[str]
@@ -185,9 +197,9 @@ class FittedRecipe:
         """Materialize one signal on new data by feature name without refitting."""
         indices = _indices(feature_names)
         descriptor = self.recipe._descriptor(indices)
-        from .gafime_py import _apply_recipe_fp64
+        from .gafime_py import _apply_recipe
 
-        return _apply_recipe_fp64(X, len(indices), descriptor, self.means)
+        return _apply_recipe(X, len(indices), descriptor, self.means, self.precision)
 
     def to_json(self) -> str:
         """Encode an executable versioned recipe, including its fitted state."""
@@ -195,7 +207,7 @@ class FittedRecipe:
             {
                 "format": _FORMAT,
                 "version": 1,
-                "precision": "fp64",
+                "precision": self.precision,
                 "terms": [
                     {
                         "feature": term.feature,
@@ -236,7 +248,8 @@ class FittedRecipe:
             if (
                 data["format"] != _FORMAT
                 or type(data["version"]) is not int
-                or (data["version"] != 1 or data["precision"] != "fp64")
+                or data["version"] != 1
+                or data["precision"] not in SUPPORTED_PRECISIONS
             ):
                 raise ValueError("unsupported recipe format, version or precision")
             if any(
@@ -259,7 +272,7 @@ class FittedRecipe:
                 data["output"],
                 data["output_parameter"],
             )
-            return cls(recipe, data["means"])
+            return cls(recipe, data["means"], precision=data["precision"])
         except (TypeError, RecursionError) as error:
             raise ValueError("invalid recipe JSON shape") from error
 
@@ -334,8 +347,10 @@ def score_recipes(
     *,
     metrics: Iterable[str] = ("pearson",),
     mi_bins: int = 32,
+    precision: str = "fp64",
 ) -> tuple[CandidateScore, ...]:
-    """Fit and score explicit recipes in input order using native FP64 Core."""
+    """Fit and score explicit recipes in input order at the selected Core precision."""
+    precision = normalize_precision(precision)
     indices = _indices(feature_names)
     recipes = _bounded(recipes, _MAX_CANDIDATES, "recipes")
     if not recipes or any(type(r) is not FeatureRecipe for r in recipes):
@@ -346,14 +361,16 @@ def score_recipes(
     if type(mi_bins) is not int or not 2 <= mi_bins <= 96:
         raise ValueError("mi_bins must be an integer from 2 to 96")
     descriptors = tuple(recipe._descriptor(indices) for recipe in recipes)
-    from .gafime_py import _score_recipes_fp64
+    from .gafime_py import _score_recipes
 
-    rows = _score_recipes_fp64(X, y, len(indices), descriptors, metrics, mi_bins)
+    rows = _score_recipes(X, y, len(indices), descriptors, metrics, mi_bins, precision)
     return tuple(
         CandidateScore(
             recipe,
             tuple(zip(metrics, values, strict=True)) if invalid_row is None else (),
-            FittedRecipe(recipe, means) if invalid_row is None else None,
+            FittedRecipe(recipe, means, precision=precision)
+            if invalid_row is None
+            else None,
             invalid_row,
         )
         for recipe, (means, values, invalid_row) in zip(recipes, rows, strict=True)

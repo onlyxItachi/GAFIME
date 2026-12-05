@@ -714,13 +714,13 @@ pub(crate) fn acquire_rows_input(
     PyAcquiredNumericInput::new(config.precision, rows, cols, input)
 }
 
-pub(crate) fn acquire_fp64_recipe_rows(
+pub(crate) fn acquire_recipe_rows(
     py: Python<'_>,
     features: &Bound<'_, PyAny>,
     target: Option<&Bound<'_, PyAny>>,
     expected_cols: u32,
-) -> PyResult<(Vec<f64>, Vec<f64>, u64, u32)> {
-    let profile = PrecisionProfile::Fp64;
+    profile: PrecisionProfile,
+) -> PyResult<(OwnedNumericInput, u64, u32)> {
     let (features, rows, cols) =
         read_numeric_rows::<{ gafime_cpu::recipes::MAX_INPUT_VALUES }>(py, features, profile)?;
     if cols != expected_cols {
@@ -728,16 +728,11 @@ pub(crate) fn acquire_fp64_recipe_rows(
             "recipe feature names must match the input width",
         ));
     }
-    let NumericStorage::F64(features) = features else {
-        return Err(PyValueError::new_err("recipe acquisition requires FP64"));
-    };
     let count =
         usize::try_from(rows).map_err(|_| PyValueError::new_err("recipe row count overflow"))?;
-    let mut values = Vec::new();
+    let mut values = NumericStorage::empty(profile);
     if let Some(target) = target {
-        values
-            .try_reserve_exact(count)
-            .map_err(|_| PyValueError::new_err("cannot reserve recipe target"))?;
+        values.reserve_exact_count(count)?;
         if target.is_instance_of::<PyString>() || target.is_instance_of::<PyBytes>() {
             return Err(PyValueError::new_err("y must be a numeric sequence"));
         }
@@ -748,7 +743,7 @@ pub(crate) fn acquire_fp64_recipe_rows(
                     "recipe target length must match input rows",
                 ));
             }
-            values.push(compatibility_float(&float, &value?, "y", profile)?);
+            values.push(compatibility_float(&float, &value?, "y", profile)?, "y")?;
         }
         if values.len() != count {
             return Err(PyValueError::new_err(
@@ -756,7 +751,7 @@ pub(crate) fn acquire_fp64_recipe_rows(
             ));
         }
     }
-    Ok((features, values, rows, cols))
+    Ok((owned_input(profile, features, values)?, rows, cols))
 }
 
 #[pyfunction(name = "_compile_acquired_continuous")]
