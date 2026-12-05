@@ -21,6 +21,8 @@ use crate::precision::{
 };
 
 #[cfg(test)]
+mod fixed_mi_preparation_probe;
+#[cfg(test)]
 mod streamed_mi_oracle;
 
 /// Reusable profile-typed materialization and result buffers for a worker.
@@ -642,12 +644,10 @@ fn mutual_info_fixed_f32_with_scratch(
         joint,
         ..
     } = scratch;
-    finite_pairs_f32_into(x, y, finite_f32_x, finite_f32_y);
+    let [(min_x, max_x), (min_y, max_y)] = fixed_pair_ranges_f32(x, y, finite_f32_x, finite_f32_y);
     if finite_f32_x.len() <= 1 {
         return 0.0;
     }
-    let (min_x, max_x) = min_max_f32(finite_f32_x);
-    let (min_y, max_y) = min_max_f32(finite_f32_y);
     if max_x <= min_x || max_y <= min_y {
         return 0.0;
     }
@@ -689,12 +689,10 @@ fn mutual_info_fixed_mixed_with_scratch(
         joint,
         ..
     } = scratch;
-    finite_pairs_f32_into(x, y, finite_f32_x, finite_f32_y);
+    let [(min_x, max_x), (min_y, max_y)] = fixed_pair_ranges_f32(x, y, finite_f32_x, finite_f32_y);
     if finite_f32_x.len() <= 1 {
         return 0.0;
     }
-    let (min_x, max_x) = min_max_f32(finite_f32_x);
-    let (min_y, max_y) = min_max_f32(finite_f32_y);
     if max_x <= min_x || max_y <= min_y {
         return 0.0;
     }
@@ -738,12 +736,10 @@ fn mutual_info_fixed_f64_with_scratch(
         joint,
         ..
     } = scratch;
-    finite_pairs_f64_into(x, y, finite_f64_x, finite_f64_y);
+    let [(min_x, max_x), (min_y, max_y)] = fixed_pair_ranges_f64(x, y, finite_f64_x, finite_f64_y);
     if finite_f64_x.len() <= 1 {
         return 0.0;
     }
-    let (min_x, max_x) = min_max_f64(finite_f64_x);
-    let (min_y, max_y) = min_max_f64(finite_f64_y);
     if max_x <= min_x || max_y <= min_y {
         return 0.0;
     }
@@ -785,11 +781,17 @@ fn clear_fixed_histograms(hist_x: &mut [u32], hist_y: &mut [u32], joint: &mut [u
 fn finite_pairs_f32(x: &[f32], y: &[f32]) -> (Vec<f32>, Vec<f32>) {
     let mut out_x = Vec::with_capacity(x.len());
     let mut out_y = Vec::with_capacity(y.len());
-    finite_pairs_f32_into(x, y, &mut out_x, &mut out_y);
+    finite_pairs_f32_into(x, y, &mut out_x, &mut out_y, |_, _| {});
     (out_x, out_y)
 }
 
-fn finite_pairs_f32_into(x: &[f32], y: &[f32], out_x: &mut Vec<f32>, out_y: &mut Vec<f32>) {
+fn finite_pairs_f32_into(
+    x: &[f32],
+    y: &[f32],
+    out_x: &mut Vec<f32>,
+    out_y: &mut Vec<f32>,
+    mut observe: impl FnMut(f32, f32),
+) {
     out_x.clear();
     out_y.clear();
     if x.len() != y.len() {
@@ -801,18 +803,42 @@ fn finite_pairs_f32_into(x: &[f32], y: &[f32], out_x: &mut Vec<f32>, out_y: &mut
         if x_value.is_finite() && y_value.is_finite() {
             out_x.push(x_value);
             out_y.push(y_value);
+            observe(x_value, y_value);
         }
     }
+}
+
+fn fixed_pair_ranges_f32(
+    x: &[f32],
+    y: &[f32],
+    out_x: &mut Vec<f32>,
+    out_y: &mut Vec<f32>,
+) -> [(f32, f32); 2] {
+    let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+    finite_pairs_f32_into(x, y, out_x, out_y, |a, b| {
+        min_x = min_x.min(a);
+        max_x = max_x.max(a);
+        min_y = min_y.min(b);
+        max_y = max_y.max(b);
+    });
+    [(min_x, max_x), (min_y, max_y)]
 }
 
 fn finite_pairs_f64(x: &[f64], y: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let mut out_x = Vec::with_capacity(x.len());
     let mut out_y = Vec::with_capacity(y.len());
-    finite_pairs_f64_into(x, y, &mut out_x, &mut out_y);
+    finite_pairs_f64_into(x, y, &mut out_x, &mut out_y, |_, _| {});
     (out_x, out_y)
 }
 
-fn finite_pairs_f64_into(x: &[f64], y: &[f64], out_x: &mut Vec<f64>, out_y: &mut Vec<f64>) {
+fn finite_pairs_f64_into(
+    x: &[f64],
+    y: &[f64],
+    out_x: &mut Vec<f64>,
+    out_y: &mut Vec<f64>,
+    mut observe: impl FnMut(f64, f64),
+) {
     out_x.clear();
     out_y.clear();
     if x.len() != y.len() {
@@ -824,8 +850,26 @@ fn finite_pairs_f64_into(x: &[f64], y: &[f64], out_x: &mut Vec<f64>, out_y: &mut
         if x_value.is_finite() && y_value.is_finite() {
             out_x.push(x_value);
             out_y.push(y_value);
+            observe(x_value, y_value);
         }
     }
+}
+
+fn fixed_pair_ranges_f64(
+    x: &[f64],
+    y: &[f64],
+    out_x: &mut Vec<f64>,
+    out_y: &mut Vec<f64>,
+) -> [(f64, f64); 2] {
+    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+    finite_pairs_f64_into(x, y, out_x, out_y, |a, b| {
+        min_x = min_x.min(a);
+        max_x = max_x.max(a);
+        min_y = min_y.min(b);
+        max_y = max_y.max(b);
+    });
+    [(min_x, max_x), (min_y, max_y)]
 }
 
 /// Return twice each average rank.  The rank position itself stays an exact
@@ -1092,6 +1136,7 @@ fn corrected_mi_f64_with_marginals_and_total(
     }
 }
 
+#[cfg(test)]
 fn min_max_f32(values: &[f32]) -> (f32, f32) {
     let mut min = values[0];
     let mut max = values[0];
@@ -1102,6 +1147,7 @@ fn min_max_f32(values: &[f32]) -> (f32, f32) {
     (min, max)
 }
 
+#[cfg(test)]
 fn min_max_f64(values: &[f64]) -> (f64, f64) {
     let mut min = values[0];
     let mut max = values[0];
