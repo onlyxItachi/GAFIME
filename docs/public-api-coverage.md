@@ -152,7 +152,9 @@ tracked under #87 for v1.1/v1.2; there is no silent cleaning/deletion/mutation.
 `OTSEncoder` is opt-in [ordered target statistics preprocessing](ordered-target-statistics.md).
 It preserves the existing constructor and seeded `fit_transform`, `transform`,
 `n_categories`, and `get_prior` entry points. `fit`, `reset` and `is_fitted`
-expose its training and inference lifecycle. `export_fitted_state()` and
+expose its training and inference lifecycle. `fit_arrow_batches()` accepts
+paired CPU Arrow category and target columns for inference-only fitting.
+`export_fitted_state()` and
 `from_fitted_state()` save and restore versioned inference aggregates. Its
 float32 outputs can be passed to the ordinary numeric input boundary.
 

@@ -294,3 +294,139 @@ def test_reloaded_fitted_state_feeds_a_polars_file_workflow(encoder_type, tmp_pa
         ),
     )
     assert report.interactions[0].metrics["pearson"] == pytest.approx(1.0)
+
+
+def test_arrow_fit_reads_paired_slices_once_in_order(encoder_type):
+    import numpy as np
+
+    pa = pytest.importorskip("pyarrow")
+    ids = np.array([99, 4, 4, 4, 4, 2**32 - 1], dtype=np.uint32)
+    targets = np.array([99, 2.0**80, 1.0, -(2.0**80), 3.0, 8.0], dtype=np.float32)
+    batch = pa.record_batch([pa.array(ids), pa.array(targets)], names=["id", "score"])
+    reads = []
+
+    def batches():
+        for index, part in enumerate(
+            (batch.slice(1, 2), batch.slice(3, 0), batch.slice(3))
+        ):
+            reads.append(index)
+            yield part
+
+    first = pa.RecordBatchReader.from_batches(batch.schema, batches())
+    second = pa.Table.from_batches([batch.slice(4, 2)])
+    providers = []
+
+    def source():
+        for index, provider in enumerate((first, second)):
+            providers.append(index)
+            yield provider
+
+    expected = encoder_type(prior=0.25, prior_weight=2.0)
+    expected.fit(
+        ids[1:].tolist() + ids[4:].tolist(), targets[1:].tolist() + targets[4:].tolist()
+    )
+    encoder = encoder_type(prior=0.25, prior_weight=2.0)
+    assert encoder.fit_arrow_batches(source(), category="id", target="score") is None
+    assert reads == [0, 1, 2]
+    assert providers == [0, 1]
+    assert list(first) == []
+    assert encoder.export_fitted_state() == expected.export_fitted_state()
+    ids[:] = 0
+    targets[:] = np.nan
+    assert encoder.export_fitted_state() == expected.export_fitted_state()
+    assert encoder.transform([4, 2**32 - 1, 99]) == expected.transform(
+        [4, 2**32 - 1, 99]
+    )
+
+
+def test_arrow_fit_accepts_polars_frames_and_refits_reloaded_encoder(encoder_type):
+    import polars as pl
+
+    initial = encoder_type(prior=0.25, prior_weight=2.0)
+    initial.fit([99], [3.0])
+    encoder = encoder_type.from_fitted_state(initial.export_fitted_state())
+    frame = pl.DataFrame(
+        {
+            "category[0]": pl.Series([4, 1, 4, 4, 8], dtype=pl.UInt32),
+            "training target": pl.Series([1.0, -2.0, 3.0, -4.0, 5.0], dtype=pl.Float32),
+        }
+    )
+    expected = encoder_type(prior=0.25, prior_weight=2.0)
+    expected.fit([1, 4, 4, 8], [-2.0, 3.0, -4.0, 5.0])
+    encoder.fit_arrow_batches(
+        iter((frame.slice(1, 1), frame.slice(2))),
+        category="category[0]",
+        target="training target",
+    )
+    assert encoder.export_fitted_state() == expected.export_fitted_state()
+    encoder.fit_arrow_batches([], category="category[0]", target="training target")
+    assert encoder.is_fitted()
+    assert encoder.n_categories() == 0
+    assert encoder.transform([1, 99]) == [0.25, 0.25]
+
+
+def test_arrow_fit_validation_and_late_failure_preserve_fit(encoder_type):
+    import polars as pl
+
+    def frame(ids, scores):
+        return pl.DataFrame(
+            {
+                "id": pl.Series(ids, dtype=pl.UInt32),
+                "score": pl.Series(scores, dtype=pl.Float32),
+            }
+        )
+
+    encoder = encoder_type()
+    encoder.fit([7], [9.0])
+    old_state = encoder.export_fitted_state()
+    good = frame([1, 2], [1.0, 2.0])
+    invalid = [
+        (good.select("score", "id"), "expected Arrow fields"),
+        (good.with_columns(pl.col("id").cast(pl.Int64)), "expected Arrow fields"),
+        (good.with_columns(pl.col("score").cast(pl.Float64)), "expected Arrow fields"),
+        (good.with_columns(pl.col("score").alias("extra")), "expected Arrow fields"),
+        (good.rename({"score": "renamed"}), "expected Arrow fields"),
+        (frame([None], [1.0]), "row 2 must be non-null"),
+        (frame([3, 4], [1.0, None]), "row 3 must be non-null"),
+        (frame([3, 4], [1.0, math.nan]), "target at row 3 must be finite"),
+        (frame([3], [math.inf]), "target at row 2 must be finite"),
+        (frame([3], [-math.inf]), "target at row 2 must be finite"),
+    ]
+    for bad_batch, problem in invalid:
+        with pytest.raises(ValueError, match=problem):
+            encoder.fit_arrow_batches([good, bad_batch], category="id", target="score")
+        assert encoder.export_fitted_state() == old_state
+
+    def broken_source():
+        yield good
+        raise RuntimeError("Arrow pipeline stopped")
+
+    with pytest.raises(RuntimeError, match="Arrow pipeline stopped"):
+        encoder.fit_arrow_batches(broken_source(), category="id", target="score")
+    with pytest.raises(ValueError, match="field names must differ"):
+        encoder.fit_arrow_batches(broken_source(), category="id", target="id")
+    assert encoder.export_fitted_state() == old_state
+
+
+def test_arrow_fit_reports_batch_callback_error_and_preserves_fit(encoder_type):
+    pa = pytest.importorskip("pyarrow")
+    batch = pa.record_batch(
+        [pa.array([1], type=pa.uint32()), pa.array([3.0], type=pa.float32())],
+        names=["id", "score"],
+    )
+    read = []
+
+    def source():
+        read.append("batch")
+        yield batch
+        read.append("error")
+        raise RuntimeError("could not provide training batch")
+
+    encoder = encoder_type()
+    encoder.fit([7], [9.0])
+    old_state = encoder.export_fitted_state()
+    reader = pa.RecordBatchReader.from_batches(batch.schema, source())
+    with pytest.raises(ValueError, match="could not provide training batch"):
+        encoder.fit_arrow_batches([reader], category="id", target="score")
+    assert read == ["batch", "error"]
+    assert encoder.export_fitted_state() == old_state

@@ -32,6 +32,9 @@ validation_encoded = encoder.transform([1, 0, 3])
 - `fit(categories, targets)` learns the same inference totals and returns
   `None`. It performs no permutation work. Use it when training encodings
   are not needed.
+- `fit_arrow_batches(batches, *, category, target)` learns inference totals
+  from paired Arrow input and returns `None`. Training encodings still use
+  `fit_transform`.
 - `transform(categories)` accepts no targets. Each known category uses
   `(training_sum + prior * prior_weight) / (training_count + prior_weight)`.
   An unseen category, or an unfitted encoder, returns the configured prior.
@@ -53,7 +56,7 @@ past training data and a later inference split.
 
 ## Precision, repeatability and buffers
 
-The public methods accept owned snapshots of the supplied sequences and
+The sequence methods accept owned snapshots of the supplied sequences and
 return lists of float32-valued numbers. Category sums, smoothing and
 permutation averaging use float64 intermediates. This prevents float32
 intermediate overflow with finite inputs. Results may round differently
@@ -71,6 +74,36 @@ permutations. Fit-only and inference also skip permutation work. CPU
 computation runs in Rust with Python detached after sequence extraction.
 The encoder borrows its own state during a call. Coordinate calls that
 mutate the same instance.
+
+## Fit from paired Arrow batches
+
+Pass an iterable of CPU Arrow C Stream providers. Each provider must expose
+exactly two fields in order: the named `UInt32` category ID and the named
+`Float32` target. Polars DataFrames and PyArrow Tables or RecordBatchReaders
+can supply those fields. Select and cast explicitly before fitting.
+
+```python
+import polars as pl
+
+batches = [pl.DataFrame({"id": [0, 0, 1], "label": [1.0, 0.0, 1.0]}).cast(
+    {"id": pl.UInt32, "label": pl.Float32}
+)]
+encoder = OTSEncoder(prior=0.5)
+encoder.fit_arrow_batches(batches, category="id", target="label")
+assert encoder.transform([1, 0, 3]) == [0.75, 0.5, 0.5]
+```
+
+Each provider is consumed once. GAFIME reads its Arrow values while attached
+to Python and retains only Rust-owned totals. It creates no row lists or
+separate full input columns. The provider can allocate when casting or
+exporting, and retained statistics grow with distinct category IDs. Keep
+the input and any aliases stable while fitting. Provide deliberate batch
+sizes for a bounded transport working set. Multiple batches and providers
+are folded in arrival order, yielding the same inference bytes as sequence
+`fit` on the same ordered float32 values. Nulls, non-finite targets and
+schema differences fail the fit. The previous model stays usable after a
+failed fit. Supply fresh providers for a retry because the failing call
+can already have consumed part of its input.
 
 ## Save and reload fitted inference state
 
@@ -91,8 +124,8 @@ assert restored.transform([1, 0, 3]) == validation_encoded
 The artifact contains inference aggregates, with no training row order,
 permutations or per-row encodings. Aggregates can reveal target values in
 small categories. Keep the fit associated with its training split, and
-use its ordered training outputs for training. A later `fit` or
-`fit_transform` replaces the restored aggregates. Supply `seed`,
+use its ordered training outputs for training. A later `fit`,
+`fit_arrow_batches` or `fit_transform` replaces the restored aggregates. Supply `seed`,
 `n_permutations` and `max_ordered_updates` as keyword arguments when
 loading if the restored encoder will use a different future training
 configuration from the constructor defaults.
