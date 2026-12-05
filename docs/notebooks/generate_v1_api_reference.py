@@ -1462,7 +1462,8 @@ def _cells() -> list:
             caller-opt-in Polars replacement belongs to issue #87 (v1.1/v1.2).
 
             `subfunctions.OTSEncoder(prior=0.5, prior_weight=1.0, seed=42,
-            n_permutations=4)` is explicit native preprocessing. Use
+            n_permutations=4, *, max_ordered_updates=100_000_000)` is explicit
+            native preprocessing. Use
             `fit_transform(categories, targets)` for ordered training encodings,
             or `fit(categories, targets)` to learn only inference statistics.
             `transform(categories)` uses the fitted training totals. Category IDs

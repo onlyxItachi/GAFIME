@@ -175,7 +175,8 @@ before reading input.
 Removed scheduler classes are asserted absent from both the helper namespace
 and installed native module; unknown names cannot cause fallback module loads.
 Retained native helper tests cover DQA warning/category/location, missing and
-non-finite values, entropy/feature quality, and unchanged OTS outputs.
+non-finite values, and entropy/feature quality. OTS tests cover ordered
+training, fit isolation, work admission, and numeric Core input.
 
 Resident NumPy input ownership is covered by deterministic external-writer
 regressions across all three profiles, for arrays and memmaps. Fingerprints,

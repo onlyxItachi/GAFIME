@@ -97,6 +97,7 @@ def test_malformed_refit_leaves_previous_fit_intact(encoder_type, fit_method):
         ({"prior_weight": math.inf}, "prior_weight must be finite and positive"),
         ({"prior_weight": 0.0}, "prior_weight must be finite and positive"),
         ({"prior_weight": -1.0}, "prior_weight must be finite and positive"),
+        ({"max_ordered_updates": 0}, "max_ordered_updates must be positive"),
     ],
 )
 def test_invalid_smoothing_parameters_are_rejected(encoder_type, kwargs, problem):
@@ -123,6 +124,21 @@ def test_refitting_with_larger_work_does_not_leave_partial_state(encoder_type):
     with pytest.raises(ValueError, match="row/permutation count overflows"):
         encoder.fit_transform([37, 37], [2.0, 3.0])
     assert encoder.transform([17, 37]) == old
+
+
+def test_default_and_caller_ordered_work_budgets_are_enforced(encoder_type):
+    default = encoder_type(n_permutations=60_000_000)
+    with pytest.raises(ValueError, match="exceeding max_ordered_updates=100000000"):
+        default.fit_transform([37, 37], [2.0, 3.0])
+    assert not default.is_fitted()
+
+    limited = encoder_type(n_permutations=3, max_ordered_updates=6)
+    limited.fit_transform([17, 17], [2.0, 4.0])
+    previous = limited.transform([17, 37])
+    with pytest.raises(ValueError, match="needs 9 row updates"):
+        limited.fit_transform([37, 37, 37], [2.0, 3.0, 4.0])
+    assert limited.transform([17, 37]) == previous
+    assert limited.fit_transform([37, 38, 39], [2.0, 3.0, 4.0]) == [0.5] * 3
 
 
 def test_encoded_feature_uses_the_ordinary_numeric_core_boundary(encoder_type):

@@ -60,10 +60,15 @@ and repeated runs with identical inputs and settings use the same reduction
 order. As with v1.0, zero permutations is treated as one.
 
 Training encoding uses work proportional to rows times permutations and
-reuses its row and category scratch across permutations. Fit-only and
-inference avoid that work. CPU computation runs in Rust with Python
-detached after sequence extraction. The encoder borrows its own state
-during a call. Coordinate calls that mutate the same instance.
+reuses its row and category scratch across permutations. The keyword-only
+`max_ordered_updates` limits that work to 100 million row updates by default.
+This admits 25 million rows with the default four permutations. Choose a
+larger positive limit explicitly for larger workloads. If every ID appears
+just once, the training output is the prior for every row and uses no
+permutations. Fit-only and inference also skip permutation work. CPU
+computation runs in Rust with Python detached after sequence extraction.
+The encoder borrows its own state during a call. Coordinate calls that
+mutate the same instance.
 
 Further integration and hardware consumption evidence are tracked in
 [issue #119](https://github.com/onlyxItachi/GAFIME/issues/119).
