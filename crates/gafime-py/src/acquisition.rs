@@ -1058,14 +1058,12 @@ mod tests {
             None,
         )
         .is_err());
-        assert!(usize::MAX.checked_mul(2).is_none());
         let column = Arc::new(Float32Array::from(vec![1.0])) as ArrayRef;
-        let batch = batch(vec![("x", column)]);
+        let columns = [column.clone(), column.clone(), column];
         let mut storage = NumericStorage::empty(PrecisionProfile::Mixed);
-        let mut rows = usize::MAX;
-        assert!(append_batch(&mut storage, &batch, &mut rows, 1, "X").is_err());
-        let mut rows = usize::MAX / 2;
-        assert!(append_batch(&mut storage, &batch, &mut rows, 3, "X").is_err());
+        assert!(append_columns(&mut storage, &columns[..1], 1, usize::MAX, "X").is_err());
+        assert!(append_columns(&mut storage, &columns, 1, usize::MAX / 2, "X").is_err());
+        assert_eq!(storage.len(), 0);
     }
 
     #[test]
