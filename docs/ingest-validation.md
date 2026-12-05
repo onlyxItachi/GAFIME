@@ -168,6 +168,23 @@ the no-significance decision boolean. Convenience-compatible calls retain their 
 Arrow-specific `Decision.message`, so complete report text equality is not
 claimed. Full-config calls use the normal configured decision/report construction.
 
+### NumPy input for resident-cache analysis
+
+The continuous resident-cache path can copy aligned C-order NumPy arrays
+directly into typed Rust-owned storage. It selects native-endian float32 for
+the fp32 and mixed profiles and native-endian float64 for fp64, using the same
+width for the feature matrix and target. Rust checks the shape, byte format
+and contiguity of both buffer views before copying and releases them while
+attached to Python. The acquisition copies values once into owned buffers;
+the existing cache computes its canonical fingerprints from those same
+buffers. Core layout conversion and GPU upload keep their ordinary copies.
+
+A read-only NumPy view may share a mutable base array, so it takes the same
+ownership copy. Caller-held storage must remain stable during the paired
+snapshot. Ordinary array handling continues to support differing widths,
+endianness, strided inputs, non-NumPy inputs and compatibility modules.
+When Python's GIL is disabled, analysis uses that ordinary path.
+
 ## Ordered file batch acquisition
 
 `GafimeStreamer.stream_frames(batch_size=..., include_target=True)` yields
