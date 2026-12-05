@@ -166,17 +166,26 @@ struct RecipeWorkBudget {
 
 impl RecipeWorkBudget {
     fn try_reserve(&self, count: usize) -> Option<RecipeWorkPermit<'_>> {
-        self.active_candidate_rows
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
-                active
-                    .checked_add(count)
-                    .filter(|&next| next <= self.max_candidate_rows)
-            })
-            .ok()
-            .map(|_| RecipeWorkPermit {
-                budget: self,
-                count,
-            })
+        let mut active = self.active_candidate_rows.load(Ordering::Relaxed);
+        loop {
+            let next = active
+                .checked_add(count)
+                .filter(|&next| next <= self.max_candidate_rows)?;
+            match self.active_candidate_rows.compare_exchange_weak(
+                active,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Some(RecipeWorkPermit {
+                        budget: self,
+                        count,
+                    });
+                }
+                Err(observed) => active = observed,
+            }
+        }
     }
 }
 
