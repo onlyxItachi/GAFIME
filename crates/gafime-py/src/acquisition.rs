@@ -618,17 +618,14 @@ fn compatibility_float(
         })
 }
 
-#[pyfunction(name = "_acquire_rows_input")]
-pub(crate) fn acquire_rows_input(
+fn read_numeric_rows<const MAX_VALUES: usize>(
     py: Python<'_>,
-    config: &Bound<'_, PyDict>,
     features: &Bound<'_, PyAny>,
-    target: &Bound<'_, PyAny>,
-) -> PyResult<PyAcquiredNumericInput> {
-    let config = parse_engine_config(config)?;
+    profile: PrecisionProfile,
+) -> PyResult<(NumericStorage, u64, u32)> {
     let float = py.import("builtins")?.getattr("float")?;
-    let mut feature_storage = NumericStorage::empty(config.precision);
-    let mut target_storage = NumericStorage::empty(config.precision);
+    let mut feature_storage = NumericStorage::empty(profile);
+    let mut values = 0_usize;
     let mut rows = 0_usize;
     let mut cols = None;
     if features.is_instance_of::<PyString>() || features.is_instance_of::<PyBytes>() {
@@ -649,10 +646,13 @@ pub(crate) fn acquire_rows_input(
             PyValueError::new_err(format!("X[{rows}] must be an iterable numeric sequence."))
         })? {
             let value = value?;
-            feature_storage.push(
-                compatibility_float(&float, &value, "X", config.precision)?,
-                "X",
-            )?;
+            if MAX_VALUES != usize::MAX {
+                if values == MAX_VALUES {
+                    return Err(PyValueError::new_err("recipe input value budget exceeded"));
+                }
+                values += 1;
+            }
+            feature_storage.push(compatibility_float(&float, &value, "X", profile)?, "X")?;
             count = count
                 .checked_add(1)
                 .ok_or_else(|| PyValueError::new_err("X feature count exceeds supported range"))?;
@@ -678,6 +678,25 @@ pub(crate) fn acquire_rows_input(
     if rows == 0 {
         return Err(PyValueError::new_err("X must contain at least one sample."));
     }
+    let cols = u32::try_from(cols.unwrap_or(0))
+        .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
+    let rows = u64::try_from(rows)
+        .map_err(|_| PyValueError::new_err("X row count exceeds supported range"))?;
+    Ok((feature_storage, rows, cols))
+}
+
+#[pyfunction(name = "_acquire_rows_input")]
+pub(crate) fn acquire_rows_input(
+    py: Python<'_>,
+    config: &Bound<'_, PyDict>,
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+) -> PyResult<PyAcquiredNumericInput> {
+    let config = parse_engine_config(config)?;
+    let (feature_storage, rows, cols) =
+        read_numeric_rows::<{ usize::MAX }>(py, features, config.precision)?;
+    let float = py.import("builtins")?.getattr("float")?;
+    let mut target_storage = NumericStorage::empty(config.precision);
     if target.is_instance_of::<PyString>() || target.is_instance_of::<PyBytes>() {
         return Err(PyValueError::new_err("y must be numeric, not a string."));
     }
@@ -691,12 +710,53 @@ pub(crate) fn acquire_rows_input(
             "y",
         )?;
     }
-    let cols = u32::try_from(cols.unwrap_or(0))
-        .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
-    let rows = u64::try_from(rows)
-        .map_err(|_| PyValueError::new_err("X row count exceeds supported range"))?;
     let input = owned_input(config.precision, feature_storage, target_storage)?;
     PyAcquiredNumericInput::new(config.precision, rows, cols, input)
+}
+
+pub(crate) fn acquire_fp64_recipe_rows(
+    py: Python<'_>,
+    features: &Bound<'_, PyAny>,
+    target: Option<&Bound<'_, PyAny>>,
+    expected_cols: u32,
+) -> PyResult<(Vec<f64>, Vec<f64>, u64, u32)> {
+    let profile = PrecisionProfile::Fp64;
+    let (features, rows, cols) =
+        read_numeric_rows::<{ gafime_cpu::recipes::MAX_INPUT_VALUES }>(py, features, profile)?;
+    if cols != expected_cols {
+        return Err(PyValueError::new_err(
+            "recipe feature names must match the input width",
+        ));
+    }
+    let NumericStorage::F64(features) = features else {
+        return Err(PyValueError::new_err("recipe acquisition requires FP64"));
+    };
+    let count =
+        usize::try_from(rows).map_err(|_| PyValueError::new_err("recipe row count overflow"))?;
+    let mut values = Vec::new();
+    if let Some(target) = target {
+        values
+            .try_reserve_exact(count)
+            .map_err(|_| PyValueError::new_err("cannot reserve recipe target"))?;
+        if target.is_instance_of::<PyString>() || target.is_instance_of::<PyBytes>() {
+            return Err(PyValueError::new_err("y must be a numeric sequence"));
+        }
+        let float = py.import("builtins")?.getattr("float")?;
+        for value in target.try_iter()? {
+            if values.len() == count {
+                return Err(PyValueError::new_err(
+                    "recipe target length must match input rows",
+                ));
+            }
+            values.push(compatibility_float(&float, &value?, "y", profile)?);
+        }
+        if values.len() != count {
+            return Err(PyValueError::new_err(
+                "recipe target length must match input rows",
+            ));
+        }
+    }
+    Ok((features, values, rows, cols))
 }
 
 #[pyfunction(name = "_compile_acquired_continuous")]

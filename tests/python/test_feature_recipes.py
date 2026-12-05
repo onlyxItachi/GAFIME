@@ -1,0 +1,223 @@
+"""Independent numerical and lifecycle oracles for the native recipe route."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+if os.environ.get("GAFIME_TEST_INSTALLED_PACKAGE") != "1":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
+
+pytest.importorskip("gafime.gafime_py")
+
+from gafime import ComputeBudget, EngineConfig, GafimeEngine  # noqa: E402
+from gafime.recipes import (  # noqa: E402
+    FeatureRecipe,
+    FeatureTerm,
+    FittedRecipe,
+    generate_recipes,
+    score_recipes,
+)
+
+
+@pytest.mark.parametrize(
+    ("operation", "x", "expected"),
+    [
+        ("identity", -3, -3),
+        ("log", 2, math.log(2)),
+        ("exp", 2, math.exp(2)),
+        ("sqrt", 4, 2),
+        ("tanh", 2, math.tanh(2)),
+        ("sigmoid", -2, 1 / (1 + math.exp(2))),
+        ("square", -3, 9),
+        ("negate", -3, 3),
+        ("abs", -3, 3),
+        ("inverse", -4, -0.25),
+        ("cube", -3, -27),
+        ("relu", -3, 0),
+        ("leaky_relu", -3, -0.3),
+        ("gelu_tanh", 1, 0.5 * (1 + math.tanh(math.sqrt(2 / math.pi) * 1.044715))),
+        ("silu", -2, -2 / (1 + math.exp(2))),
+        ("softplus", 2, math.log(1 + math.exp(2))),
+    ],
+)
+def test_every_transform_materializes(operation, x, expected):
+    term = FeatureTerm(
+        "a", operation, parameter=0.1 if operation == "leaky_relu" else 0
+    )
+    fitted = FittedRecipe(FeatureRecipe((term,)), (None,))
+    assert fitted.apply([[x]], ["a"]) == pytest.approx([expected])
+    post = FeatureRecipe(
+        (FeatureTerm("a"),), output=operation, output_parameter=term.parameter
+    )
+    assert FittedRecipe(post, (None,)).apply([[x]], ["a"]) == pytest.approx([expected])
+
+
+@pytest.mark.parametrize(
+    ("operator", "expected"),
+    [
+        ("multiply", 12),
+        ("add", 7),
+        ("subtract", 1),
+        ("divide", 4 / 3),
+        ("maximum", 4),
+        ("minimum", 3),
+    ],
+)
+def test_every_combiner_respects_order(operator, expected):
+    recipe = FeatureRecipe((FeatureTerm("x"), FeatureTerm("y")), (operator,))
+    assert FittedRecipe(recipe, (None, None)).apply([[4, 3]], ["x", "y"]) == [expected]
+
+
+def test_composition_score_fit_and_export_replay_on_reordered_new_columns():
+    X = [[1, 4, 1], [2, 9, 4], [3, 16, 2], [4, 25, 10]]
+    y = [1, 8, 4, -2]
+    recipe = FeatureRecipe(
+        (
+            FeatureTerm("a", "log"),
+            FeatureTerm("b", "sqrt"),
+            FeatureTerm("c", center=True),
+        ),
+        ("multiply", "subtract"),
+    )
+    means = sum(row[2] for row in X) / len(X)
+    expected = [math.log(a) * math.sqrt(b) - (c - means) for a, b, c in X]
+    (result,) = score_recipes(
+        X, y, ["a", "b", "c"], [recipe], metrics=("pearson", "r2")
+    )
+    assert result.invalid_row is None
+    assert result.fitted.means == (None, None, means)
+    corr = float(np.corrcoef(expected, y)[0, 1])
+    assert dict(result.scores) == pytest.approx({"pearson": corr, "r2": corr**2})
+    assert result.fitted.apply(X, ["a", "b", "c"]) == pytest.approx(expected)
+
+    serialized = result.fitted.to_json()
+    recovered = FittedRecipe.from_json(serialized)
+    assert recovered == result.fitted
+    assert recovered.to_json() == serialized
+    assert recovered.apply(
+        [[1000, 36, 5, 0], [0, 49, 6, 99]], ["unused", "b", "a", "c"]
+    ) == pytest.approx([math.log(5) * 6 + means, math.log(6) * 7 - (99 - means)])
+
+
+def test_candidate_domain_failure_continues_at_next_candidate():
+    inverse = FeatureRecipe((FeatureTerm("x", "inverse"),))
+    square = FeatureRecipe((FeatureTerm("x", "square"),))
+    X = [[1], [0], [3]]
+    invalid, valid = score_recipes(X, [1, 0, 9], ["x"], [inverse, square])
+    assert invalid.recipe == inverse and invalid.invalid_row == 1
+    assert invalid.fitted is None and invalid.scores == ()
+    assert dict(valid.scores)["pearson"] == pytest.approx(1)
+    with pytest.raises(ValueError, match="row 1"):
+        FittedRecipe(inverse, (None,)).apply(X, ["x"])
+
+
+@pytest.mark.parametrize(
+    ("operation", "x"),
+    [
+        ("log", -1),
+        ("log", 0),
+        ("sqrt", -1),
+        ("exp", 1000),
+        ("cube", 1e200),
+        ("identity", math.inf),
+        ("identity", math.nan),
+    ],
+)
+def test_invalid_or_nonfinite_arithmetic_rejected(operation, x):
+    recipe = FeatureRecipe((FeatureTerm("x", operation),))
+    with pytest.raises(ValueError, match="row 0"):
+        FittedRecipe(recipe, (None,)).apply([[x]], ["x"])
+
+
+def test_division_zero_intermediate_overflow_and_stable_extremes():
+    divide = FeatureRecipe((FeatureTerm("x"), FeatureTerm("y")), ("divide",))
+    with pytest.raises(ValueError, match="row 0"):
+        FittedRecipe(divide, (None, None)).apply([[4, -0.0]], ["x", "y"])
+    multiply = FeatureRecipe(
+        (FeatureTerm("x"), FeatureTerm("x"), FeatureTerm("y")), ("multiply", "multiply")
+    )
+    with pytest.raises(ValueError, match="row 0"):
+        FittedRecipe(multiply, (None, None, None)).apply([[1e200, 0]], ["x", "y"])
+    for operation, expected in (("sigmoid", [0, 1]), ("softplus", [0, 1000])):
+        unary = FeatureRecipe((FeatureTerm("x", operation),))
+        assert FittedRecipe(unary, (None,)).apply([[-1000], [1000]], ["x"]) == expected
+
+
+def test_generation_preflights_the_full_ordered_inventory():
+    args = {"transforms": ("identity", "square"), "combiners": ("multiply", "subtract")}
+    recipes = generate_recipes(["a", "b", "c"], **args)
+    assert len(recipes) == 30
+    assert len(set(recipes)) == 30
+    assert recipes == generate_recipes(["a", "b", "c"], **args)
+    assert recipes[0] == FeatureRecipe((FeatureTerm("a"),))
+    assert recipes[6] == FeatureRecipe(
+        (FeatureTerm("a"), FeatureTerm("b")), ("multiply",)
+    )
+    with pytest.raises(ValueError, match="max_candidates"):
+        generate_recipes(["a", "b", "c"], max_candidates=29, **args)
+
+
+def test_schema_shape_and_version_fail_closed():
+    recipe = FeatureRecipe((FeatureTerm("source", center=True),))
+    fitted = FittedRecipe(recipe, (0.12345678901234567,))
+    data = json.loads(fitted.to_json())
+    for case in (
+        {"version": True},
+        {"version": 2},
+        {"precision": "mixed"},
+        {"means": [math.nan]},
+        {"extra": 0},
+    ):
+        with pytest.raises(ValueError):
+            FittedRecipe.from_json(json.dumps(data | case))
+    for field, bad in (
+        ("terms", {"0": data["terms"][0]}),
+        ("combiners", {}),
+        ("means", {"0": data["means"][0]}),
+    ):
+        with pytest.raises(ValueError, match="JSON arrays"):
+            FittedRecipe.from_json(json.dumps(data | {field: bad}))
+    with pytest.raises(ValueError, match="duplicate"):
+        FittedRecipe.from_json(
+            fitted.to_json().replace('"version":1', '"version":1,"version":2')
+        )
+    with pytest.raises(ValueError, match="missing"):
+        fitted.apply([[1]], ["different"])
+    with pytest.raises(ValueError, match="unique"):
+        fitted.apply([[1, 2]], ["source", "source"])
+    with pytest.raises(ValueError, match="width"):
+        fitted.apply([[1, 2]], ["source"])
+    with pytest.raises(ValueError, match="target length"):
+        score_recipes([[1], [2]], [1], ["source"], [recipe])
+    with pytest.raises(ValueError, match="finite target"):
+        score_recipes([[1], [2]], [1, math.nan], ["source"], [recipe])
+
+
+def test_native_spearman_and_adaptive_mi_match_the_same_signal_on_continuous_route():
+    X = np.arange(1, 65, dtype=np.float64).reshape(-1, 1)
+    y = (X[:, 0] * 13 % 71) + X[:, 0] * 0.1
+    recipe = FeatureRecipe((FeatureTerm("a", "log"),))
+    (scored,) = score_recipes(
+        X, y, ["a"], [recipe], metrics=("spearman", "mutual_info")
+    )
+    signal = np.log(X)
+    engine = GafimeEngine(
+        EngineConfig(
+            backend="core",
+            precision="fp64",
+            metric_names=("spearman", "mutual_info"),
+            mi_bins=32,
+            num_repeats=1,
+            permutation_tests=0,
+            budget=ComputeBudget(max_comb_size=1, max_combinations_per_k=1),
+        )
+    )
+    report = engine.analyze(signal, y, ["log_a"])
+    assert dict(scored.scores) == pytest.approx(report.interactions[0].metrics)
