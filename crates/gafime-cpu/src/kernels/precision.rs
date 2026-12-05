@@ -20,6 +20,9 @@ use crate::precision::{
     CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice, CpuPrecisionValues,
 };
 
+#[cfg(test)]
+mod streamed_mi_oracle;
+
 /// Reusable profile-typed materialization and result buffers for a worker.
 ///
 /// A caller creates it for one profile and retains it through a candidate
