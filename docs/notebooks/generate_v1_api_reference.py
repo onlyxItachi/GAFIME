@@ -1469,6 +1469,8 @@ def _cells() -> list:
             `transform(categories)` uses the fitted training totals. Category IDs
             are u32 and targets and outputs are f32. Inspect state with `is_fitted`,
             `n_categories` and `get_prior`, or clear it with `reset`.
+            Use `export_fitted_state()` and `OTSEncoder.from_fitted_state(...)`
+            to save and restore inference on the same training split.
             [Ordered target statistics](../ordered-target-statistics.md) describes
             split isolation, precision and the numeric handoff tracked in
             issue #119. The explicit native-function allowlist is in the public

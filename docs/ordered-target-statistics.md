@@ -72,5 +72,36 @@ computation runs in Rust with Python detached after sequence extraction.
 The encoder borrows its own state during a call. Coordinate calls that
 mutate the same instance.
 
+## Save and reload fitted inference state
+
+`export_fitted_state()` returns deterministic versioned bytes for a fitted
+encoder. `OTSEncoder.from_fitted_state(state)` restores its prior, smoothing
+weight and category training totals for inference, including an empty fit.
+Keep the caller's category-ID mapping with the saved state.
+
+```python
+from pathlib import Path
+
+state_path = Path("category-encoder.ots")
+state_path.write_bytes(encoder.export_fitted_state())
+restored = OTSEncoder.from_fitted_state(state_path.read_bytes())
+assert restored.transform([1, 0, 3]) == validation_encoded
+```
+
+The artifact contains inference aggregates, with no training row order,
+permutations or per-row encodings. Aggregates can reveal target values in
+small categories. Keep the fit associated with its training split, and
+use its ordered training outputs for training. A later `fit` or
+`fit_transform` replaces the restored aggregates. Supply `seed`,
+`n_permutations` and `max_ordered_updates` as keyword arguments when
+loading if the restored encoder will use a different future training
+configuration from the constructor defaults.
+
+Version 1 uses a fixed `GAFOTS\x00\x01` tag followed by little-endian
+float32 prior and weight and a uint64 record count. Records contain a
+uint32 category ID, a positive uint64 observation count and a float64 sum,
+ordered by increasing ID. Loading checks exact byte length, order,
+representable counts and finite inference values before returning the model.
+
 Further integration and hardware consumption evidence are tracked in
 [issue #119](https://github.com/onlyxItachi/GAFIME/issues/119).
