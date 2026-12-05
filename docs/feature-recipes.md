@@ -112,8 +112,15 @@ feature and target arrays in owned Core storage, validates the recipe
 declaration, and reserves scoring scratch. Call `analyze()` repeatedly to
 score against this snapshot. Changing the original Python arrays has no
 effect. Compilation reserves the resident layout and evaluator state.
-Each analysis still materializes each candidate signal into reusable
-scratch and calculates its metrics.
+Each analysis calculates its metrics and ordinarily builds candidate
+signals in reusable scratch.
+
+An uncentered identity recipe with no final transform can score its
+resident column directly when the cached finiteness fact covers every row.
+The transpose records that fact alongside the minimum and maximum finite
+values in the selected storage precision. This path avoids building a copy
+of the column as a candidate signal. If any value is nonfinite, ordinary
+evaluation still determines and reports the first invalid row.
 
 `replace_target(y)` captures a finite target of the same length and
 precision. The feature columns, recipe declarations and fitted means stay

@@ -359,3 +359,24 @@ def test_independent_compiled_recipes_can_analyze_on_distinct_threads():
         second = threads.submit(right.analyze)
         assert first.result(timeout=10) == left.analyze()
         assert second.result(timeout=10) == right.analyze()
+
+
+@pytest.mark.parametrize("precision", ("fp32", "mixed", "fp64"))
+def test_resident_identity_column_preserves_native_scores_and_rejection(precision):
+    recipes = (
+        FeatureRecipe((FeatureTerm("finite"),)),
+        FeatureRecipe((FeatureTerm("finite", "negate"),), output="negate"),
+        FeatureRecipe((FeatureTerm("nonfinite"),)),
+    )
+    X = [[-0.0, -2], [6, 5], [9.125, math.inf], [3, math.nan]]
+    y = [2, 4, -1, 11]
+    names = ["finite", "nonfinite"]
+    metrics = ("pearson", "r2", "spearman", "mutual_info")
+    with compile_recipes(
+        X, y, names, recipes, precision=precision, metrics=metrics
+    ) as compiled:
+        direct, transformed, invalid = compiled.analyze()
+        assert direct.scores == transformed.scores
+        assert direct.fitted.apply(X, names) == transformed.fitted.apply(X, names)
+        assert invalid.invalid_row == 2
+        assert invalid.fitted is None
