@@ -124,10 +124,12 @@ assert pl.Series("encoded", encoded).to_list() == [0.75, 0.5, 0.5]
 ```
 
 Use `pl.Series` or, if installed, `pyarrow.array` to import the column.
-Choose batch sizes in the caller. A call consumes the provider and
-retains one output value per row. Its Arrow buffers are independent
-of the producer and remain valid after a refit. Keep source buffers
-stable during the synchronous call.
+Supply one finite, caller-sized batch per call. The provider can contain
+multiple Arrow record batches. GAFIME materializes the Float32 result for
+the whole provider before returning. To process live input, bound each
+batch in the caller. The returned Arrow buffers are independent of the
+producer and remain valid after a refit. Keep source buffers stable
+during the synchronous call.
 
 ## Save and reload fitted inference state
 
