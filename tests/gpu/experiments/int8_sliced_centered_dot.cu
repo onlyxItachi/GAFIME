@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -39,7 +40,7 @@ struct Shape {
     unsigned vectors() const { return candidates + targets; }
 };
 
-enum class Mode { scalar, grid24, grid48, rounded48, automatic };
+enum class Mode { scalar, grid24, grid34, grid48, rounded48, automatic };
 enum class Fixture { grid24, grid48, rounded48 };
 enum class Path { scalar, int8, rejected };
 
@@ -122,8 +123,8 @@ constexpr unsigned kPlanes = div_ceil(Fraction + 1, kDigitBits);
 
 // Layout is [digit plane][vector][word]. Each word holds four successive
 // rows, low byte first. All planes of every padded row are written as zeros.
-template <unsigned Fraction>
-__global__ void split_inputs(const double* source, unsigned rows, unsigned vectors,
+template <unsigned Fraction, typename Storage>
+__global__ void split_inputs(const Storage* source, unsigned rows, unsigned vectors,
                              unsigned stride, bool round, unsigned* invalid,
                              std::uint32_t* packed) {
     const unsigned word = blockIdx.x * blockDim.x + threadIdx.x;
@@ -134,7 +135,7 @@ __global__ void split_inputs(const double* source, unsigned rows, unsigned vecto
     std::uint32_t digits[kPlanes<Fraction>]{};
     bool rejected = false;
     for (unsigned byte = 0; byte < 4 && first + byte < rows; ++byte) {
-        const double value = source[vector * rows + first + byte];
+        const double value = static_cast<double>(source[vector * rows + first + byte]);
         if (!(fabs(value) <= 1.0)) {  // Also rejects NaN and either infinity.
             rejected = true;
             continue;
@@ -242,8 +243,9 @@ __global__ void mma_partials(const std::uint32_t* packed, Shape shape, unsigned 
 #endif
 }
 
-__global__ void scalar_partials(const double* input, Shape shape, unsigned tasks,
-                                double* partials) {
+template <typename Storage, typename Result>
+__global__ void scalar_partials(const Storage* input, Shape shape, unsigned tasks,
+                                Result* partials) {
     const unsigned task = blockIdx.x * blockDim.x + threadIdx.x;
     if (task >= tasks) return;
     const unsigned cells = shape.candidates * shape.targets;
@@ -251,33 +253,39 @@ __global__ void scalar_partials(const double* input, Shape shape, unsigned tasks
     const auto* x = input + (cell / shape.targets) * shape.rows;
     const auto* y = input + (shape.candidates + cell % shape.targets) * shape.rows;
     const unsigned start = (task / cells) * kChunk;
-    double sum = 0;
+    Result sum = 0;
     for (unsigned row = start; row < min(start + kChunk, shape.rows); ++row) {
-        sum = __fma_rn(x[row], y[row], sum);
+        if constexpr (std::is_same_v<Result, float>) {
+            sum = __fmaf_rn(x[row], y[row], sum);
+        } else {
+            sum = __fma_rn(x[row], y[row], sum);
+        }
     }
     partials[task] = sum;
 }
 
-template <typename T>
-__global__ void merge(const T* partials, unsigned chunks, unsigned cells, double scale,
-                      double* output) {
+template <typename T, typename Result>
+__global__ void merge(const T* partials, unsigned chunks, unsigned cells, Result scale,
+                      Result* output) {
     const unsigned cell = blockIdx.x * blockDim.x + threadIdx.x;
     if (cell >= cells) return;
     T sum = 0;
     for (unsigned chunk = 0; chunk < chunks; ++chunk) {
         sum += partials[chunk * cells + cell];
     }
-    output[cell] = static_cast<double>(sum) * scale;
+    output[cell] = static_cast<Result>(sum) * scale;
 }
 
+template <typename Storage, typename Result = double>
 class Execution {
   public:
-    Execution(Shape shape, const std::vector<double>& input, Mode mode, bool int8_supported)
+    Execution(Shape shape, const std::vector<Storage>& input, Mode mode, bool int8_supported)
         : shape_(checked_shape(shape, input.size())), mode_(mode),
           chunks_(div_ceil(shape_.rows, kChunk)),
           stride_(chunks_ * kChunk / 4),
           use_int8_(mode != Mode::scalar && int8_supported),
-          planes_(mode == Mode::grid24 ? kPlanes<24> : kPlanes<48>),
+          planes_(std::is_same_v<Storage, float> ? kPlanes<34>
+                  : mode == Mode::grid24 ? kPlanes<24> : kPlanes<48>),
           input_(input.size()),
           packed_(use_int8_ ? planes_ * shape.vectors() * stride_ : 0),
           invalid_(use_int8_ ? 1 : 0),
@@ -289,7 +297,7 @@ class Execution {
 
     Path launch() {
         if (mode_ != Mode::scalar) {
-            if (use_int8_ && (mode_ == Mode::grid24 ? launch_int8<24>() : launch_int8<48>())) {
+            if (use_int8_ && launch_int8_for_storage()) {
                 return Path::int8;
             }
             if (mode_ != Mode::automatic) return Path::rejected;
@@ -298,13 +306,13 @@ class Execution {
             input_.get(), shape_, chunks_ * shape_.cells(), scalar_.get());
         CUDA_CHECK(cudaGetLastError());
         merge<<<div_ceil(shape_.cells(), kThreads), kThreads>>>(
-            scalar_.get(), chunks_, shape_.cells(), 1.0, output_.get());
+            scalar_.get(), chunks_, shape_.cells(), Result(1), output_.get());
         CUDA_CHECK(cudaGetLastError());
         return Path::scalar;
     }
 
-    std::vector<double> read() {
-        std::vector<double> result(shape_.cells());
+    std::vector<Result> read() {
+        std::vector<Result> result(shape_.cells());
         CUDA_CHECK(cudaMemcpy(result.data(), output_.get(), output_.bytes(), cudaMemcpyDeviceToHost));
         return result;
     }
@@ -314,6 +322,14 @@ class Execution {
     }
 
   private:
+    bool launch_int8_for_storage() {
+        if constexpr (std::is_same_v<Storage, float>) {
+            return launch_int8<34>();
+        } else {
+            return mode_ == Mode::grid24 ? launch_int8<24>() : launch_int8<48>();
+        }
+    }
+
     template <unsigned Fraction>
     bool launch_int8() {
         CUDA_CHECK(cudaMemset(invalid_.get(), 0, invalid_.bytes()));
@@ -331,7 +347,7 @@ class Execution {
             packed_.get(), shape_, stride_, tasks, wide_.get());
         CUDA_CHECK(cudaGetLastError());
         merge<<<div_ceil(shape_.cells(), kThreads), kThreads>>>(
-            wide_.get(), chunks_, shape_.cells(), std::ldexp(1.0, -2 * int(Fraction)),
+            wide_.get(), chunks_, shape_.cells(), static_cast<Result>(std::ldexp(1.0, -2 * int(Fraction))),
             output_.get());
         CUDA_CHECK(cudaGetLastError());
         return true;
@@ -343,12 +359,12 @@ class Execution {
     unsigned stride_;
     bool use_int8_;
     unsigned planes_;
-    DeviceBuffer<double> input_;
+    DeviceBuffer<Storage> input_;
     DeviceBuffer<std::uint32_t> packed_;
     DeviceBuffer<unsigned> invalid_;
     DeviceBuffer<Wide> wide_;
-    DeviceBuffer<double> scalar_;
-    DeviceBuffer<double> output_;
+    DeviceBuffer<Result> scalar_;
+    DeviceBuffer<Result> output_;
 };
 
 unsigned fraction(Fixture fixture) {
@@ -381,8 +397,10 @@ std::vector<double> centered_inputs(Shape shape, Fixture fixture) {
     return input;
 }
 
-std::uint64_t bits(double value) {
-    return std::bit_cast<std::uint64_t>(value);
+template <typename T>
+auto bits(T value) {
+    using Bits = std::conditional_t<sizeof(T) == sizeof(float), std::uint32_t, std::uint64_t>;
+    return std::bit_cast<Bits>(value);
 }
 
 struct Errors {
@@ -390,11 +408,12 @@ struct Errors {
     long double normalized = 0;
 };
 
-Errors verify(Shape shape, Fixture fixture, Path path, const std::vector<double>& input,
-              const std::vector<double>& output) {
+template <typename Storage, typename Result>
+Errors verify(Shape shape, unsigned fractional_bits, bool round_inputs, Path path,
+              const std::vector<Storage>& input, const std::vector<Result>& output) {
     Errors errors;
-    const int frac = static_cast<int>(fraction(fixture));
-    constexpr auto epsilon = std::numeric_limits<double>::epsilon();
+    const int frac = static_cast<int>(fractional_bits);
+    constexpr auto epsilon = std::numeric_limits<Result>::epsilon();
     constexpr auto reference_epsilon = std::numeric_limits<long double>::epsilon();
     const unsigned steps = kChunk + div_ceil(shape.rows, kChunk);
     for (unsigned i = 0; i < shape.candidates; ++i) {
@@ -414,16 +433,16 @@ Errors verify(Shape shape, Fixture fixture, Path path, const std::vector<double>
                     fixed_sum += x_fixed * y_fixed;
                 }
             }
-            const double result = output[i * shape.targets + j];
+            const Result result = output[i * shape.targets + j];
             if (path == Path::int8 &&
-                bits(result) != bits(std::ldexp(static_cast<double>(fixed_sum), -2 * frac))) {
+                bits(result) != bits(std::ldexp(static_cast<Result>(fixed_sum), -2 * frac))) {
                 throw std::runtime_error("MMA disagrees with the exact direct integer dot");
             }
             const long double error = std::abs(result - reference);
             const auto scale = std::max(1.0L, magnitude);
             const auto oracle_budget = 4 * (shape.rows + 1) * reference_epsilon * scale;
-            const auto quantization = fixture == Fixture::rounded48
-                ? std::ldexp(static_cast<long double>(shape.rows), -48) : 0.0L;
+            const auto quantization = round_inputs
+                ? std::ldexp(static_cast<long double>(shape.rows), -frac) : 0.0L;
             const auto budget = path == Path::int8
                 ? quantization + epsilon * (scale + quantization) + oracle_budget
                 : 4 * steps * epsilon * scale + oracle_budget;
@@ -437,13 +456,8 @@ Errors verify(Shape shape, Fixture fixture, Path path, const std::vector<double>
     return errors;
 }
 
-void run_case(Shape shape, Fixture fixture, Mode mode, bool int8_supported, bool bench) {
-    const auto input = centered_inputs(shape, fixture);
-    Execution run(shape, input, mode, int8_supported);
-    const Path path = run.launch();
-    const Path expected = mode == Mode::scalar || !int8_supported ? Path::scalar : Path::int8;
-    if (path != expected) throw std::runtime_error("unexpected fixture dispatch");
-    const auto errors = verify(shape, fixture, path, input, run.read());
+template <typename Run>
+void report(Shape shape, Run& run, Path path, const Errors& errors, bool bench) {
     std::printf("%s,%u,%u,%u,%zu,%.9Le,%.9Le", path == Path::int8 ? "int8" : "scalar",
                 shape.rows, shape.candidates, shape.targets, run.scratch_bytes(),
                 errors.absolute, errors.normalized);
@@ -467,6 +481,17 @@ void run_case(Shape shape, Fixture fixture, Mode mode, bool int8_supported, bool
         }
     }
     std::puts(",pass");
+}
+
+void run_case(Shape shape, Fixture fixture, Mode mode, bool int8_supported, bool bench) {
+    const auto input = centered_inputs(shape, fixture);
+    Execution run(shape, input, mode, int8_supported);
+    const Path path = run.launch();
+    const Path expected = mode == Mode::scalar || !int8_supported ? Path::scalar : Path::int8;
+    if (path != expected) throw std::runtime_error("unexpected fixture dispatch");
+    report(shape, run, path,
+           verify(shape, fraction(fixture), fixture == Fixture::rounded48, path, input, run.read()),
+           bench);
 }
 
 void check_rejection_and_fallback(Mode mode, bool int8_supported) {
@@ -493,7 +518,7 @@ void check_rejection_and_fallback(Mode mode, bool int8_supported) {
             }
         } else if (mode == Mode::rounded48 && in_rounding_domain) {
             if (result != Path::int8) throw std::runtime_error("expected bounded rounding");
-            verify(shape, Fixture::rounded48, result, input, run.read());
+            verify(shape, 48, true, result, input, run.read());
         } else if (result != Path::rejected) {
             throw std::runtime_error("explicit MMA request accepted an ineligible input");
         }
@@ -529,6 +554,130 @@ void check_final_rounding(Mode mode, bool int8_supported) {
     std::puts("final-round-to-nearest-even,pass");
 }
 
+std::vector<float> decimal_inputs(Shape shape) {
+    std::mt19937 random(128);
+    std::vector<float> input(shape.rows * shape.vectors());
+    for (unsigned vector = 0; vector < shape.vectors(); ++vector) {
+        for (unsigned row = 0; row + 1 < shape.rows; row += 2) {
+            const auto numerator = 5U + random() % 9995U;
+            float value = row == 0 ? 0.1F : static_cast<float>(numerator) / 10'000.0F;
+            if ((random() & 1U) != 0) value = -value;
+            input[vector * shape.rows + row] = value;
+            input[vector * shape.rows + row + 1] = -value;
+        }
+    }
+    return input;
+}
+
+template <typename Result>
+void run_decimal_case(Shape shape, Mode mode, bool int8_supported, bool bench) {
+    const auto input = decimal_inputs(shape);
+    Execution<float, Result> run(shape, input, mode, int8_supported);
+    const Path path = run.launch();
+    const Path expected = mode == Mode::scalar || !int8_supported ? Path::scalar : Path::int8;
+    if (path != expected) throw std::runtime_error("unexpected binary32 fixture dispatch");
+    report(shape, run, path, verify(shape, 34, false, path, input, run.read()), bench);
+}
+
+template <typename Result>
+void check_binary32_cancellation(Mode mode, bool int8_supported) {
+    constexpr Shape shape{257, 1, 1};
+    std::vector<float> input(2 * shape.rows);
+    for (unsigned row = 0; row + 1 < shape.rows; row += 2) {
+        input[row] = 0.1F;
+        input[row + 1] = -0.1F;
+        const float y = row == 0 ? std::nextafter(0.3F, 1.0F) : row % 4 == 0 ? 0.3F : -0.3F;
+        input[shape.rows + row] = y;
+        input[shape.rows + row + 1] = -y;
+    }
+    Execution<float, Result> run(shape, input, mode, int8_supported);
+    const Path path = run.launch();
+    if (path == Path::rejected) throw std::runtime_error("decimal cancellation fixture rejected");
+    const auto actual = run.read();
+    const auto errors = verify(shape, 34, false, path, input, actual);
+    const long double perturbation = 2.0L * input[0] *
+        (static_cast<long double>(input[shape.rows]) - 0.3F);
+    if (path == Path::int8 && bits(actual[0]) != bits(static_cast<Result>(perturbation))) {
+        throw std::runtime_error("reconstruction lost the signed decimal perturbation");
+    }
+    std::printf("near-cancellation,%.10Le,%.10Le,%.10Le,pass\n",
+                perturbation, static_cast<long double>(actual[0]), errors.normalized);
+}
+
+template <typename Result>
+void check_binary32_rejection_and_fallback(Mode mode, bool int8_supported) {
+    if (mode == Mode::scalar) return;
+    constexpr Shape shape{4, 1, 1};
+    const float inf = std::numeric_limits<float>::infinity();
+    const float values[] = {std::numeric_limits<float>::quiet_NaN(), inf, -inf,
+                            std::nextafter(1.0F, inf), 0.000001F,
+                            std::numeric_limits<float>::denorm_min()};
+    for (const float invalid : values) {
+        const std::vector<float> input{invalid, -invalid, 0.0F, -0.0F, 1.0F, -1.0F, 0.0F, -0.0F};
+        Execution<float, Result> run(shape, input, mode, int8_supported);
+        const Path result = run.launch();
+        if (mode == Mode::automatic) {
+            Execution<float, Result> scalar(shape, input, Mode::scalar, int8_supported);
+            scalar.launch();
+            if (result != Path::scalar) throw std::runtime_error("expected typed scalar fallback");
+            const Result expected = scalar.read()[0];
+            const Result actual = run.read()[0];
+            if (!(std::isnan(actual) && std::isnan(expected)) && bits(actual) != bits(expected)) {
+                throw std::runtime_error("typed fallback changed the input or result");
+            }
+        } else if (result != Path::rejected) {
+            throw std::runtime_error("explicit exact Q34 accepted an ineligible input");
+        }
+    }
+    std::puts("binary32-admission,pass");
+}
+
+void check_binary32_rounding(Mode mode, bool int8_supported) {
+    if (mode == Mode::scalar || !int8_supported) return;
+    constexpr Shape shape{6, 1, 1};
+    for (const float sign : {1.0F, -1.0F}) {
+        for (const float low : {0.0F, -0x1p-34F, 0x1p-34F}) {
+            const std::vector<float> input{
+                1.0F, -1.0F, 0x1p-12F, -0x1p-12F, 0x1p-34F, -0x1p-34F,
+                sign * 0.5F, -sign * 0.5F, sign * 0x1p-13F, -sign * 0x1p-13F,
+                sign * low, -sign * low};
+            Execution<float, float> run(shape, input, mode, int8_supported);
+            const float magnitude = low > 0 ? std::nextafter(1.0F, 2.0F) : 1.0F;
+            if (run.launch() != Path::int8 || bits(run.read()[0]) != bits(sign * magnitude)) {
+                throw std::runtime_error("Q34 score did not round directly to binary32");
+            }
+        }
+    }
+    std::puts("binary32-final-round-to-nearest-even,pass");
+}
+
+template <typename Result>
+void run_binary32(std::string_view mode_name, bool bench) {
+    const Mode mode = mode_name == "scalar-fma" ? Mode::scalar
+        : mode_name == "int8-grid34" ? Mode::grid34
+        : mode_name == "auto-grid34" ? Mode::automatic
+        : throw std::invalid_argument("unknown binary32 route");
+    const bool int8_supported = has_int8_mma();
+    if (mode == Mode::grid34 && !int8_supported) {
+        throw std::runtime_error("explicit INT8 MMA requires an Ampere-or-newer device and image");
+    }
+    const double q24 = std::ldexp(static_cast<double>(0.1F), 24);
+    if (q24 == std::trunc(q24)) throw std::logic_error("decimal fixture must be off the Q24 grid");
+    if (bench) {
+        for (const unsigned targets : {1U, 8U, 16U}) {
+            run_decimal_case<Result>({65'539, 32, targets}, mode, int8_supported, true);
+        }
+    } else {
+        for (const Shape shape : {Shape{1, 1, 1}, Shape{33, 17, 9}, Shape{257, 33, 9},
+                                  Shape{kMaxRows, 2, 2}}) {
+            run_decimal_case<Result>(shape, mode, int8_supported, false);
+        }
+        check_binary32_cancellation<Result>(mode, int8_supported);
+        check_binary32_rejection_and_fallback<Result>(mode, int8_supported);
+        if constexpr (std::is_same_v<Result, float>) check_binary32_rounding(mode, int8_supported);
+    }
+}
+
 Mode parse_mode(std::string_view value) {
     if (value == "scalar-fma") return Mode::scalar;
     if (value == "int8-grid24") return Mode::grid24;
@@ -549,11 +698,23 @@ Fixture parse_fixture(std::string_view value) {
 
 int main(int argc, char** argv) {
     try {
+        const std::string_view command = argc >= 2 ? argv[1] : "";
+        if (std::fegetround() != FE_TONEAREST) {
+            throw std::invalid_argument("the experiment requires round-to-nearest/even");
+        }
+        if (argc == 4 && (command == "check-binary32" || command == "bench-binary32")) {
+            const std::string_view profile = argv[2];
+            const bool bench = command == "bench-binary32";
+            if (profile == "fp32") run_binary32<float>(argv[3], bench);
+            else if (profile == "mixed") run_binary32<double>(argv[3], bench);
+            else throw std::invalid_argument("select fp32 or mixed for binary32 inputs");
+            return 0;
+        }
         const bool check = argc == 3 && std::string_view(argv[1]) == "check";
         const bool bench = argc == 4 && std::string_view(argv[1]) == "bench";
-        if ((!check && !bench) || std::fegetround() != FE_TONEAREST) {
+        if (!check && !bench) {
             throw std::invalid_argument(
-                "use check MODE or bench FIXTURE MODE with round-to-nearest/even");
+                "use check MODE, bench FIXTURE MODE, or {check,bench}-binary32 PROFILE MODE");
         }
         const Mode mode = parse_mode(argv[bench ? 3 : 2]);
         const Fixture expected_fixture = mode == Mode::grid24 ? Fixture::grid24
