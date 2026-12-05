@@ -22,6 +22,7 @@ from gafime.recipes import (  # noqa: E402
     FeatureRecipe,
     FeatureTerm,
     FittedRecipe,
+    RecipeAdmission,
     compile_recipes,
     generate_recipes,
     score_recipes,
@@ -359,3 +360,20 @@ def test_independent_compiled_recipes_can_analyze_on_distinct_threads():
         second = threads.submit(right.analyze)
         assert first.result(timeout=10) == left.analyze()
         assert second.result(timeout=10) == right.analyze()
+
+
+def test_shared_admission_uses_declared_candidate_rows():
+    budget = RecipeAdmission(max_candidate_rows=4)
+    recipe = FeatureRecipe((FeatureTerm("x"),))
+    y = [1, 4, 2, 9]
+    X = [[1], [2], [3], [5]]
+    with compile_recipes(X, y, ["x"], [recipe], admission=budget) as compiled:
+        assert compiled.analyze() == score_recipes(X, y, ["x"], [recipe])
+        assert budget.max_candidate_rows == 4
+        assert budget.active_candidate_rows == 0
+        other = FeatureRecipe((FeatureTerm("x", "square"),))
+        with pytest.raises(ValueError, match="exceeds its shared admission budget"):
+            compile_recipes(X, y, ["x"], [recipe, other], admission=budget)
+        assert compiled.analyze() == score_recipes(X, y, ["x"], [recipe])
+    with pytest.raises(ValueError, match="positive integer"):
+        RecipeAdmission(0)
