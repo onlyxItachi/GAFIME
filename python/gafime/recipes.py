@@ -13,9 +13,11 @@ from ._precision import SUPPORTED_PRECISIONS, normalize_precision
 
 __all__ = [
     "CandidateScore",
+    "CompiledRecipes",
     "FeatureRecipe",
     "FeatureTerm",
     "FittedRecipe",
+    "compile_recipes",
     "generate_recipes",
     "score_recipes",
 ]
@@ -351,6 +353,75 @@ def score_recipes(
 ) -> tuple[CandidateScore, ...]:
     """Fit and score explicit recipes in input order at the selected Core precision."""
     precision = normalize_precision(precision)
+    cols, recipes, metrics, descriptors = _score_request(
+        feature_names, recipes, metrics, mi_bins
+    )
+    from .gafime_py import _score_recipes
+
+    rows = _score_recipes(X, y, cols, descriptors, metrics, mi_bins, precision)
+    return _collect_scores(rows, recipes, metrics, precision)
+
+
+def compile_recipes(
+    X: Iterable[Iterable[float]],
+    y: Iterable[float],
+    feature_names: Iterable[str],
+    recipes: Iterable[FeatureRecipe],
+    *,
+    metrics: Iterable[str] = ("pearson",),
+    mi_bins: int = 32,
+    precision: str = "fp64",
+) -> CompiledRecipes:
+    """Own a Core dataset and scoring declaration for repeated recipe analysis."""
+    precision = normalize_precision(precision)
+    cols, recipes, metrics, descriptors = _score_request(
+        feature_names, recipes, metrics, mi_bins
+    )
+    from .gafime_py import _compile_recipes
+
+    native = _compile_recipes(X, y, cols, descriptors, metrics, mi_bins, precision)
+    return CompiledRecipes(native, recipes, metrics, precision)
+
+
+class CompiledRecipes:
+    """Core resident recipes created by :func:`compile_recipes`."""
+
+    __slots__ = ("_native", "_recipes", "_metrics", "_precision")
+
+    def __init__(self, native, recipes, metrics, precision):
+        self._native = native
+        self._recipes = recipes
+        self._metrics = metrics
+        self._precision = precision
+
+    @property
+    def closed(self) -> bool:
+        """Whether this object's resident storage has been released."""
+        return self._native.closed
+
+    def analyze(self) -> tuple[CandidateScore, ...]:
+        """Score the ordered recipes on the currently held dataset."""
+        rows = self._native.analyze()
+        return _collect_scores(rows, self._recipes, self._metrics, self._precision)
+
+    def replace_target(self, y: Iterable[float]) -> None:
+        """Own a new equal-length target without rebuilding feature storage."""
+        self._native.replace_target(y)
+
+    def close(self) -> None:
+        """Release native data and scoring scratch immediately."""
+        self._native.close()
+
+    def __enter__(self) -> CompiledRecipes:
+        if self.closed:
+            raise RuntimeError("compiled recipes are closed")
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
+
+
+def _score_request(feature_names, recipes, metrics, mi_bins):
     indices = _indices(feature_names)
     recipes = _bounded(recipes, _MAX_CANDIDATES, "recipes")
     if not recipes or any(type(r) is not FeatureRecipe for r in recipes):
@@ -361,9 +432,10 @@ def score_recipes(
     if type(mi_bins) is not int or not 2 <= mi_bins <= 96:
         raise ValueError("mi_bins must be an integer from 2 to 96")
     descriptors = tuple(recipe._descriptor(indices) for recipe in recipes)
-    from .gafime_py import _score_recipes
+    return len(indices), recipes, metrics, descriptors
 
-    rows = _score_recipes(X, y, len(indices), descriptors, metrics, mi_bins, precision)
+
+def _collect_scores(rows, recipes, metrics, precision) -> tuple[CandidateScore, ...]:
     return tuple(
         CandidateScore(
             recipe,

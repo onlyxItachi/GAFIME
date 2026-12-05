@@ -1,24 +1,38 @@
+use std::sync::{Mutex, MutexGuard, TryLockError};
+
 use gafime_cpu::{
     kernels::MetricKernel,
     precision::CpuPrecisionSlice,
     recipes::{
-        self, Combiner, Recipe, Term, Transform, MAX_CANDIDATES, MAX_CANDIDATE_ROWS, MAX_TERMS,
+        self, CandidateResult, Combiner, CompiledRecipes, Recipe, Term, Transform, MAX_CANDIDATES,
+        MAX_CANDIDATE_ROWS, MAX_TERMS,
     },
 };
+use gafime_types::PrecisionProfile;
 use pyo3::{
-    exceptions::PyValueError,
+    exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
     types::{PyAny, PyTuple},
 };
 
 use crate::{
-    acquisition::acquire_recipe_rows,
+    acquisition::{acquire_recipe_rows, acquire_recipe_target, NumericStorage},
     common::{OwnedNumericInput, PyBoundaryError},
     continuous::cpu_matrix_from_input,
     runtime::validate_precision_request,
 };
 
 type RecipeResult = (Vec<Option<f64>>, Vec<f64>, Option<usize>);
+
+fn into_python_scores(scores: Vec<CandidateResult>) -> Vec<RecipeResult> {
+    scores
+        .into_iter()
+        .map(|outcome| match outcome {
+            Ok((means, scores)) => (means, scores, None),
+            Err(row) => (Vec::new(), Vec::new(), Some(row)),
+        })
+        .collect()
+}
 
 fn decode(value: &Bound<'_, PyTuple>) -> PyResult<Recipe> {
     let (terms, combiners, output): (Bound<'_, PyTuple>, Bound<'_, PyTuple>, (String, f64)) =
@@ -79,6 +93,22 @@ pub(crate) fn _score_recipes(
     mi_bins: u32,
     precision: &str,
 ) -> PyResult<Vec<RecipeResult>> {
+    let (descriptors, metrics) = decode_scoring(descriptors, metrics, mi_bins)?;
+    let profile = validate_precision_request(precision)?;
+    let (input, rows, cols) =
+        acquire_scoring_input(py, features, target, cols, profile, descriptors.len())?;
+    let scores = py.detach(move || {
+        let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
+        recipes::score(&matrix, &descriptors, &metrics, mi_bins).map_err(PyBoundaryError::from)
+    })?;
+    Ok(into_python_scores(scores))
+}
+
+fn decode_scoring(
+    descriptors: &Bound<'_, PyTuple>,
+    metrics: &Bound<'_, PyTuple>,
+    mi_bins: u32,
+) -> PyResult<(Vec<Recipe>, Vec<MetricKernel>)> {
     if descriptors.is_empty()
         || descriptors.len() > MAX_CANDIDATES
         || metrics.is_empty()
@@ -97,22 +127,122 @@ pub(crate) fn _score_recipes(
         .iter()
         .map(|name| parse_metric(name.extract()?))
         .collect::<PyResult<Vec<_>>>()?;
-    let profile = validate_precision_request(precision)?;
+    Ok((descriptors, metrics))
+}
+
+fn acquire_scoring_input(
+    py: Python<'_>,
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+    cols: u32,
+    profile: PrecisionProfile,
+    candidate_count: usize,
+) -> PyResult<(OwnedNumericInput, u64, u32)> {
     let (input, rows, cols) = acquire_recipe_rows(py, features, Some(target), cols, profile)?;
-    if rows > (MAX_CANDIDATE_ROWS / descriptors.len()) as u64 {
+    if rows > (MAX_CANDIDATE_ROWS / candidate_count) as u64 {
         return Err(PyValueError::new_err("recipe scoring budget exceeded"));
     }
-    let scores = py.detach(move || {
-        let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
-        recipes::score(&matrix, &descriptors, &metrics, mi_bins).map_err(PyBoundaryError::from)
-    })?;
-    Ok(scores
-        .into_iter()
-        .map(|outcome| match outcome {
-            Ok((means, scores)) => (means, scores, None),
-            Err(row) => (Vec::new(), Vec::new(), Some(row)),
+    Ok((input, rows, cols))
+}
+
+#[pyclass(name = "_CompiledRecipes", frozen)]
+pub(crate) struct PyCompiledRecipes {
+    // The guarded state owns only Send Core buffers. Python callbacks and
+    // conversion run outside the lock. Each operation has one native owner.
+    state: Mutex<Option<CompiledRecipes>>,
+    profile: PrecisionProfile,
+    rows: usize,
+}
+
+impl PyCompiledRecipes {
+    fn try_state(&self) -> PyResult<MutexGuard<'_, Option<CompiledRecipes>>> {
+        self.state.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => {
+                PyRuntimeError::new_err("compiled recipe operation is busy")
+            }
+            TryLockError::Poisoned(_) => {
+                PyRuntimeError::new_err("compiled recipe state is unavailable")
+            }
         })
-        .collect())
+    }
+}
+
+fn require_open(state: &mut Option<CompiledRecipes>) -> PyResult<&mut CompiledRecipes> {
+    state
+        .as_mut()
+        .ok_or_else(|| PyRuntimeError::new_err("compiled recipes are closed"))
+}
+
+#[pymethods]
+impl PyCompiledRecipes {
+    #[getter]
+    fn closed(&self) -> PyResult<bool> {
+        Ok(self.try_state()?.is_none())
+    }
+
+    fn analyze(&self, py: Python<'_>) -> PyResult<Vec<RecipeResult>> {
+        let scores = py.detach(|| -> PyResult<_> {
+            let mut state = self.try_state()?;
+            require_open(&mut state)?
+                .analyze()
+                .map_err(|error| PyBoundaryError::from(error).into())
+        })?;
+        Ok(into_python_scores(scores))
+    }
+
+    fn replace_target(&self, py: Python<'_>, target: &Bound<'_, PyAny>) -> PyResult<()> {
+        {
+            let mut state = self.try_state()?;
+            require_open(&mut state)?;
+        }
+        let input = acquire_recipe_target(py, Some(target), self.rows, self.profile)?;
+        py.detach(|| -> PyResult<()> {
+            let mut state = self.try_state()?;
+            let compiled = require_open(&mut state)?;
+            match input {
+                NumericStorage::F32(target) => compiled.replace_target_f32(target),
+                NumericStorage::F64(target) => compiled.replace_target_f64(target),
+            }
+            .map_err(|error| PyBoundaryError::from(error).into())
+        })
+    }
+
+    fn close(&self) -> PyResult<()> {
+        let old = self.try_state()?.take();
+        drop(old);
+        Ok(())
+    }
+}
+
+#[pyfunction]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat private Python boundary passes the numeric inputs and scoring declaration"
+)]
+pub(crate) fn _compile_recipes(
+    py: Python<'_>,
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+    cols: u32,
+    descriptors: &Bound<'_, PyTuple>,
+    metrics: &Bound<'_, PyTuple>,
+    mi_bins: u32,
+    precision: &str,
+) -> PyResult<PyCompiledRecipes> {
+    let (descriptors, metrics) = decode_scoring(descriptors, metrics, mi_bins)?;
+    let profile = validate_precision_request(precision)?;
+    let (input, rows, cols) =
+        acquire_scoring_input(py, features, target, cols, profile, descriptors.len())?;
+    let state = py.detach(move || {
+        let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
+        CompiledRecipes::new(matrix, descriptors, metrics, mi_bins).map_err(PyBoundaryError::from)
+    })?;
+    Ok(PyCompiledRecipes {
+        state: Mutex::new(Some(state)),
+        profile,
+        rows: usize::try_from(rows)
+            .map_err(|_| PyValueError::new_err("recipe row count overflow"))?,
+    })
 }
 
 #[pyfunction]
