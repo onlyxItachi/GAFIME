@@ -127,48 +127,48 @@ __global__ void reduce_partials(Partial<T>* scratch, unsigned blocks, unsigned r
 
 template <typename T>
 struct Scratch {
-    cudaStream_t stream;
+    GPU(Stream_t) stream;
     Partial<T>* values = nullptr;
 
     ~Scratch() {
         if (values != nullptr) {
-            static_cast<void>(cudaStreamSynchronize(stream));
-            static_cast<void>(cudaFree(values));
+            static_cast<void>(GPU(StreamSynchronize)(stream));
+            static_cast<void>(GPU(Free)(values));
         }
     }
 };
 
 template <Phase phase, typename Storage, typename T>
-cudaError_t launch_phase(const Storage* signal, const Storage* target, unsigned rows,
-    Partial<T>* scratch, unsigned blocks, cudaStream_t stream) {
+GPU(Error_t) launch_phase(const Storage* signal, const Storage* target, unsigned rows,
+    Partial<T>* scratch, unsigned blocks, GPU(Stream_t) stream) {
     reduce_rows<phase><<<blocks, kThreads, 0, stream>>>(signal, target, rows, scratch);
-    auto status = cudaGetLastError();
-    if (status != cudaSuccess) return status;
+    auto status = GPU(GetLastError)();
+    if (status != GPU(Success)) return status;
     reduce_partials<phase><<<1, kThreads, 0, stream>>>(scratch, blocks, rows);
-    return cudaGetLastError();
+    return GPU(GetLastError)();
 }
 
 template <typename Storage, typename T>
-cudaError_t compute(const void* signal, const void* target, unsigned rows, void* result,
-    cudaStream_t stream) {
+GPU(Error_t) compute(const void* signal, const void* target, unsigned rows, void* result,
+    GPU(Stream_t) stream) {
     unsigned blocks = (rows + kRowsPerBlock - 1) / kRowsPerBlock;
     if (blocks > kMaxBlocks) blocks = kMaxBlocks;
     Scratch<T> scratch{stream};
-    auto status = cudaMalloc(reinterpret_cast<void**>(&scratch.values),
+    auto status = GPU(Malloc)(reinterpret_cast<void**>(&scratch.values),
         (blocks + 3) * sizeof(Partial<T>));
-    if (status != cudaSuccess) return status;
+    if (status != GPU(Success)) return status;
     const auto* x = static_cast<const Storage*>(signal);
     const auto* y = static_cast<const Storage*>(target);
     status = launch_phase<Phase::scale>(x, y, rows, scratch.values, blocks, stream);
-    if (status != cudaSuccess) return status;
+    if (status != GPU(Success)) return status;
     status = launch_phase<Phase::mean>(x, y, rows, scratch.values, blocks, stream);
-    if (status != cudaSuccess) return status;
+    if (status != GPU(Success)) return status;
     status = launch_phase<Phase::covariance>(x, y, rows, scratch.values, blocks, stream);
-    if (status != cudaSuccess) return status;
-    status = cudaMemcpyAsync(result, &scratch.values[blocks + 2].x, sizeof(T),
-        cudaMemcpyDeviceToHost, stream);
-    if (status != cudaSuccess) return status;
-    return cudaStreamSynchronize(stream);
+    if (status != GPU(Success)) return status;
+    status = GPU(MemcpyAsync)(result, &scratch.values[blocks + 2].x, sizeof(T),
+        GPU(MemcpyDeviceToHost), stream);
+    if (status != GPU(Success)) return status;
+    return GPU(StreamSynchronize)(stream);
 }
 }  // namespace parallel_pearson
 }  // namespace recipe_experiment
