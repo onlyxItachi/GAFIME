@@ -1,4 +1,7 @@
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex, MutexGuard, TryLockError,
+};
 
 use gafime_cpu::{
     kernels::MetricKernel,
@@ -152,6 +155,71 @@ pub(crate) struct PyCompiledRecipes {
     state: Mutex<Option<CompiledRecipes>>,
     profile: PrecisionProfile,
     rows: usize,
+    candidate_rows: usize,
+    admission: Option<Arc<RecipeWorkBudget>>,
+}
+
+struct RecipeWorkBudget {
+    max_candidate_rows: usize,
+    active_candidate_rows: AtomicUsize,
+}
+
+impl RecipeWorkBudget {
+    fn try_reserve(&self, count: usize) -> Option<RecipeWorkPermit<'_>> {
+        self.active_candidate_rows
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+                active
+                    .checked_add(count)
+                    .filter(|&next| next <= self.max_candidate_rows)
+            })
+            .ok()
+            .map(|_| RecipeWorkPermit {
+                budget: self,
+                count,
+            })
+    }
+}
+
+struct RecipeWorkPermit<'a> {
+    budget: &'a RecipeWorkBudget,
+    count: usize,
+}
+
+impl Drop for RecipeWorkPermit<'_> {
+    fn drop(&mut self) {
+        self.budget
+            .active_candidate_rows
+            .fetch_sub(self.count, Ordering::Relaxed);
+    }
+}
+
+#[pyclass(name = "_RecipeAdmission", frozen)]
+pub(crate) struct PyRecipeAdmission(Arc<RecipeWorkBudget>);
+
+#[pymethods]
+impl PyRecipeAdmission {
+    #[new]
+    fn new(max_candidate_rows: usize) -> PyResult<Self> {
+        if max_candidate_rows == 0 {
+            return Err(PyValueError::new_err(
+                "recipe admission budget must be positive",
+            ));
+        }
+        Ok(Self(Arc::new(RecipeWorkBudget {
+            max_candidate_rows,
+            active_candidate_rows: AtomicUsize::new(0),
+        })))
+    }
+
+    #[getter]
+    fn max_candidate_rows(&self) -> usize {
+        self.0.max_candidate_rows
+    }
+
+    #[getter]
+    fn active_candidate_rows(&self) -> usize {
+        self.0.active_candidate_rows.load(Ordering::Relaxed)
+    }
 }
 
 impl PyCompiledRecipes {
@@ -183,7 +251,17 @@ impl PyCompiledRecipes {
     fn analyze(&self, py: Python<'_>) -> PyResult<Vec<RecipeResult>> {
         let scores = py.detach(|| -> PyResult<_> {
             let mut state = self.try_state()?;
-            require_open(&mut state)?
+            let compiled = require_open(&mut state)?;
+            let _permit = self
+                .admission
+                .as_ref()
+                .map(|budget| {
+                    budget.try_reserve(self.candidate_rows).ok_or_else(|| {
+                        PyRuntimeError::new_err("shared recipe admission budget is busy")
+                    })
+                })
+                .transpose()?;
+            compiled
                 .analyze()
                 .map_err(|error| PyBoundaryError::from(error).into())
         })?;
@@ -215,6 +293,7 @@ impl PyCompiledRecipes {
 }
 
 #[pyfunction]
+#[pyo3(signature = (features, target, cols, descriptors, metrics, mi_bins, precision, admission=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "flat private Python boundary passes the numeric inputs and scoring declaration"
@@ -228,11 +307,25 @@ pub(crate) fn _compile_recipes(
     metrics: &Bound<'_, PyTuple>,
     mi_bins: u32,
     precision: &str,
+    admission: Option<PyRef<'_, PyRecipeAdmission>>,
 ) -> PyResult<PyCompiledRecipes> {
     let (descriptors, metrics) = decode_scoring(descriptors, metrics, mi_bins)?;
     let profile = validate_precision_request(precision)?;
     let (input, rows, cols) =
         acquire_scoring_input(py, features, target, cols, profile, descriptors.len())?;
+    let declared_rows =
+        usize::try_from(rows).map_err(|_| PyValueError::new_err("recipe row count overflow"))?;
+    // acquire_scoring_input already proved this product against MAX_CANDIDATE_ROWS.
+    let candidate_rows = declared_rows * descriptors.len();
+    let admission = admission.map(|admission| Arc::clone(&admission.0));
+    if admission
+        .as_ref()
+        .is_some_and(|budget| candidate_rows > budget.max_candidate_rows)
+    {
+        return Err(PyValueError::new_err(
+            "compiled recipe work exceeds its shared admission budget",
+        ));
+    }
     let state = py.detach(move || {
         let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
         CompiledRecipes::new(matrix, descriptors, metrics, mi_bins).map_err(PyBoundaryError::from)
@@ -240,9 +333,40 @@ pub(crate) fn _compile_recipes(
     Ok(PyCompiledRecipes {
         state: Mutex::new(Some(state)),
         profile,
-        rows: usize::try_from(rows)
-            .map_err(|_| PyValueError::new_err("recipe row count overflow"))?,
+        rows: declared_rows,
+        candidate_rows,
+        admission,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_work_is_bounded_and_capacity_recovers_after_unwind() {
+        let budget = RecipeWorkBudget {
+            max_candidate_rows: 10,
+            active_candidate_rows: AtomicUsize::new(0),
+        };
+        let first = budget.try_reserve(6).unwrap();
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                assert!(budget.try_reserve(5).is_none());
+                let _second = budget.try_reserve(4).unwrap();
+                assert!(budget.try_reserve(1).is_none());
+            });
+        });
+        assert_eq!(budget.active_candidate_rows.load(Ordering::Relaxed), 6);
+        drop(first);
+        let failed = std::panic::catch_unwind(|| {
+            let _permit = budget.try_reserve(10).unwrap();
+            panic!("simulated aborted native analysis");
+        });
+        assert!(failed.is_err());
+        assert_eq!(budget.active_candidate_rows.load(Ordering::Relaxed), 0);
+        assert!(budget.try_reserve(10).is_some());
+    }
 }
 
 #[pyfunction]

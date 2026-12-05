@@ -17,6 +17,7 @@ __all__ = [
     "FeatureRecipe",
     "FeatureTerm",
     "FittedRecipe",
+    "RecipeAdmission",
     "compile_recipes",
     "generate_recipes",
     "score_recipes",
@@ -401,16 +402,49 @@ def compile_recipes(
     metrics: Iterable[str] = ("pearson",),
     mi_bins: int = 32,
     precision: str = "fp64",
+    admission: RecipeAdmission | None = None,
 ) -> CompiledRecipes:
     """Own a Core dataset and scoring declaration for repeated recipe analysis."""
     precision = normalize_precision(precision)
+    if admission is not None and type(admission) is not RecipeAdmission:
+        raise TypeError("admission must be a RecipeAdmission")
     cols, recipes, metrics, descriptors = _score_request(
         feature_names, recipes, metrics, mi_bins
     )
     from .gafime_py import _compile_recipes
 
-    native = _compile_recipes(X, y, cols, descriptors, metrics, mi_bins, precision)
+    native = _compile_recipes(
+        X,
+        y,
+        cols,
+        descriptors,
+        metrics,
+        mi_bins,
+        precision,
+        None if admission is None else admission._native,
+    )
     return CompiledRecipes(native, recipes, metrics, precision)
+
+
+class RecipeAdmission:
+    """Share a native candidate-row budget among explicit compiled Core handles."""
+
+    __slots__ = ("_native",)
+
+    def __init__(self, max_candidate_rows: int):
+        if type(max_candidate_rows) is not int or max_candidate_rows <= 0:
+            raise ValueError("max_candidate_rows must be a positive integer")
+        from .gafime_py import _RecipeAdmission
+
+        self._native = _RecipeAdmission(max_candidate_rows)
+
+    @property
+    def max_candidate_rows(self) -> int:
+        return self._native.max_candidate_rows
+
+    @property
+    def active_candidate_rows(self) -> int:
+        return self._native.active_candidate_rows
 
 
 class CompiledRecipes:

@@ -48,6 +48,7 @@ fn gafime_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCompiledContinuousArtifact>()?;
     m.add_class::<PyAcquiredNumericInput>()?;
     m.add_class::<recipes::PyCompiledRecipes>()?;
+    m.add_class::<recipes::PyRecipeAdmission>()?;
     m.add_class::<PyContinuousRecord>()?;
     m.add_class::<PyContinuousReport>()?;
     m.add_class::<PyOTSEncoder>()?;

@@ -139,3 +139,13 @@ resident storage. Each handle admits one native operation at a time and
 reports a busy error on competing operations. Independent Core handles can
 score concurrently. Input conversion happens before native work is detached
 from the Python interpreter. This route covers Core only.
+
+To bound concurrent scoring across several compiled handles, create one
+`RecipeAdmission(max_candidate_rows=...)` and pass it as `admission` when
+compiling each handle. The declared cost is training row count multiplied by
+recipe count. Compilation rejects a declaration larger than its group's
+budget. Analysis reserves that declared cost while scoring natively and
+releases it on return or unwind. The group reports a busy error when
+concurrent use would exceed its limit. The optional policy counts actual
+admitted candidate rows. It does not estimate memory, impose a process-wide
+limit, queue work, or change target replacement.

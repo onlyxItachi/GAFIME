@@ -22,6 +22,7 @@ from gafime.recipes import (  # noqa: E402
     FeatureRecipe,
     FeatureTerm,
     FittedRecipe,
+    RecipeAdmission,
     compile_recipes,
     generate_recipes,
     score_recipes,
@@ -433,3 +434,20 @@ def test_resident_identity_column_preserves_native_scores_and_rejection(precisio
         assert direct.fitted.apply(X, names) == transformed.fitted.apply(X, names)
         assert invalid.invalid_row == 2
         assert invalid.fitted is None
+
+
+def test_shared_admission_uses_declared_candidate_rows():
+    budget = RecipeAdmission(max_candidate_rows=4)
+    recipe = FeatureRecipe((FeatureTerm("x"),))
+    y = [1, 4, 2, 9]
+    X = [[1], [2], [3], [5]]
+    with compile_recipes(X, y, ["x"], [recipe], admission=budget) as compiled:
+        assert compiled.analyze() == score_recipes(X, y, ["x"], [recipe])
+        assert budget.max_candidate_rows == 4
+        assert budget.active_candidate_rows == 0
+        other = FeatureRecipe((FeatureTerm("x", "square"),))
+        with pytest.raises(ValueError, match="exceeds its shared admission budget"):
+            compile_recipes(X, y, ["x"], [recipe, other], admission=budget)
+        assert compiled.analyze() == score_recipes(X, y, ["x"], [recipe])
+    with pytest.raises(ValueError, match="positive integer"):
+        RecipeAdmission(0)
