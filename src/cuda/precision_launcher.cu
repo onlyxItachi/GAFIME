@@ -22,7 +22,7 @@
 #include "../common/gafime_gpu_internal_abi.hpp"
 
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_APPLY
-#include "cuda_resident_recipe_apply.h"
+#include "device_resident_recipe_private.hpp"
 #endif
 
 #ifndef GAFIME_GPU_MI_ACCUMULATION_FP64
@@ -226,22 +226,14 @@ GafimeLocalRecipeResultV1 apply_local_recipe_cuda(
     const auto* matrix = static_cast<const PrecisionCudaMatrix*>(matrix_handle);
     if (matrix == nullptr || matrix->magic != kPrecisionCudaMatrixMagic ||
         matrix->legacy_abi10 || !matrix->content_valid || matrix->features == nullptr ||
-        matrix->rows > std::numeric_limits<uint32_t>::max() ||
-        request == nullptr || !gafime_gpu_abi::naturally_aligned(request)) {
+        matrix->rows > std::numeric_limits<uint32_t>::max()) {
         return {GAFIME_STATUS_INVALID_ARGUMENT, no_row};
     }
-    uint32_t header[2]{};
-    std::memcpy(header, request, sizeof(header));
-    if (header[0] != GAFIME_LOCAL_RECIPE_APPLY_V1 || header[1] != sizeof(*request)) {
-        return {GAFIME_STATUS_ABI_MISMATCH, no_row};
-    }
     GafimeLocalRecipeRequestV1 snapshot{};
-    std::memcpy(&snapshot, request, sizeof(snapshot));
-    if (snapshot.profile != matrix->profile) return {GAFIME_STATUS_INVALID_ARGUMENT, no_row};
-    const auto dtype = matrix->profile == GAFIME_PRECISION_FP64 ? GAFIME_DTYPE_F64 : GAFIME_DTYPE_F32;
-    const int status = gafime_gpu_abi::validate_mutable_buffer(output, dtype, matrix->rows);
+    void* destination = nullptr;
+    const int status = recipe_experiment::validate_local_request(
+        request, matrix->profile, matrix->rows, output, snapshot, destination);
     if (status != GAFIME_STATUS_OK) return {status, no_row};
-    void* const destination = output->data;
     ScopedCudaDevice device(matrix->device_id);
     if (device.status() != cudaSuccess) return {cuda_status(device.status()), no_row};
     return recipe_experiment::apply_cuda_resident(

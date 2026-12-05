@@ -115,7 +115,7 @@ void test_profile(const Library& library, const GafimeLocalRecipeApiV1* api,
         check_result(api->apply(matrix.handle, &recipe, &result_view), GAFIME_STATUS_OK, no_row);
         for (uint32_t row = 0; row < kRows; ++row) {
             const T expected = (features[row * 2] - T(0.5)) * features[row * 2 + 1];
-            require(output[row] == expected, "materialized result differs from the independent dot");
+            require(output[row] == expected, "materialized result differs from the independent pointwise calculation");
         }
     };
     check_valid();
@@ -159,18 +159,18 @@ void test_profile(const Library& library, const GafimeLocalRecipeApiV1* api,
 int main(int argc, char** argv) {
     try {
         const bool absent = argc == 3 && std::string_view(argv[2]) == "--expect-absent";
-        require(argc == 2 || absent, "provide a CUDA payload path and optional --expect-absent");
+        require(argc == 2 || absent, "provide a GPU payload path and optional --expect-absent");
         const Library library(argv[1]);
         const auto query = library.symbol<GafimeLocalRecipeQueryFnV1>(
             "gafime_gpu_query_recipe_apply_v1");
-        require((query == nullptr) == absent, "unexpected optional CUDA recipe symbol availability");
+        require((query == nullptr) == absent, "unexpected optional local recipe symbol availability");
         const GafimeLocalRecipeApiV1* api = nullptr;
         if (query != nullptr) {
             api = query(GAFIME_LOCAL_RECIPE_APPLY_V1, sizeof(GafimeLocalRecipeApiV1));
             constexpr uint32_t profiles = GAFIME_PRECISION_PROFILE_MASK_FP32 |
                 GAFIME_PRECISION_PROFILE_MASK_MIXED | GAFIME_PRECISION_PROFILE_MASK_FP64;
             require(api != nullptr && api->profile_mask == profiles && api->apply != nullptr,
-                    "unexpected optional CUDA recipe route table");
+                    "unexpected optional local recipe route table");
             require(query(2, sizeof(*api)) == nullptr && query(api->version, sizeof(*api) - 1) == nullptr,
                     "unknown recipe version or table size admitted");
         }
@@ -189,8 +189,8 @@ int main(int argc, char** argv) {
                 test_profile<float>(library, api, route);
             }
         }
-        std::puts(absent ? "CUDA local recipe route absent; ordinary resident path passed"
-                         : "CUDA local recipe apply fp32, mixed and fp64 passed");
+        std::puts(absent ? "Local recipe route absent; ordinary resident path passed"
+                         : "Local recipe apply fp32, mixed and fp64 passed");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

@@ -1,6 +1,15 @@
+// The local CUDA and HIP payloads share the entire typed apply path.
+#if defined(__HIPCC__)
+#include <hip/hip_runtime.h>
+#define GPU(name) hip##name
+#define APPLY_RECIPE apply_hip_resident
+#else
 #include <cuda_runtime.h>
+#define GPU(name) cuda##name
+#define APPLY_RECIPE apply_cuda_resident
+#endif
 
-#include "cuda_resident_recipe_apply.h"
+#include "device_resident_recipe_private.hpp"
 #include "device_recipe_pointwise.cuh"
 
 #include <new>
@@ -11,8 +20,8 @@ namespace {
 static_assert(kMaxTerms == GAFIME_LOCAL_RECIPE_MAX_TERMS);
 static_assert(kNoRow == GAFIME_LOCAL_RECIPE_NO_ROW);
 
-GafimeLocalRecipeResultV1 gpu_error(cudaError_t error) {
-    const auto status = error == cudaErrorMemoryAllocation
+GafimeLocalRecipeResultV1 gpu_error(GPU(Error_t) error) {
+    const auto status = error == GPU(ErrorMemoryAllocation)
         ? GAFIME_STATUS_OUT_OF_MEMORY : GAFIME_STATUS_DEVICE_ERROR;
     return {status, kNoRow};
 }
@@ -56,16 +65,16 @@ struct Scratch {
     T* signal = nullptr;
     Descriptor<T>* descriptor = nullptr;
     uint32_t* invalid_row = nullptr;
-    cudaStream_t stream = nullptr;
+    GPU(Stream_t) stream = nullptr;
 
     ~Scratch() {
         if (stream != nullptr) {
-            static_cast<void>(cudaStreamSynchronize(stream));
-            static_cast<void>(cudaStreamDestroy(stream));
+            static_cast<void>(GPU(StreamSynchronize)(stream));
+            static_cast<void>(GPU(StreamDestroy)(stream));
         }
-        if (invalid_row != nullptr) static_cast<void>(cudaFree(invalid_row));
-        if (descriptor != nullptr) static_cast<void>(cudaFree(descriptor));
-        if (signal != nullptr) static_cast<void>(cudaFree(signal));
+        if (invalid_row != nullptr) static_cast<void>(GPU(Free)(invalid_row));
+        if (descriptor != nullptr) static_cast<void>(GPU(Free)(descriptor));
+        if (signal != nullptr) static_cast<void>(GPU(Free)(signal));
     }
 };
 
@@ -79,40 +88,40 @@ GafimeLocalRecipeResultV1 apply_typed(
     uint32_t first_invalid = kNoRow;
     Scratch<T> scratch;
     const size_t bytes = size_t(rows) * sizeof(T);
-    auto status = cudaMalloc(reinterpret_cast<void**>(&scratch.signal), bytes);
-    if (status != cudaSuccess) return gpu_error(status);
-    status = cudaMalloc(reinterpret_cast<void**>(&scratch.descriptor), sizeof(descriptor));
-    if (status != cudaSuccess) return gpu_error(status);
-    status = cudaMalloc(reinterpret_cast<void**>(&scratch.invalid_row), sizeof(first_invalid));
-    if (status != cudaSuccess) return gpu_error(status);
-    status = cudaStreamCreateWithFlags(&scratch.stream, cudaStreamNonBlocking);
-    if (status != cudaSuccess) return gpu_error(status);
-    status = cudaMemcpyAsync(scratch.descriptor, &descriptor, sizeof(descriptor),
-                             cudaMemcpyHostToDevice, scratch.stream);
-    if (status != cudaSuccess) return gpu_error(status);
-    status = cudaMemsetAsync(scratch.invalid_row, 0xff, sizeof(first_invalid), scratch.stream);
-    if (status != cudaSuccess) return gpu_error(status);
+    auto status = GPU(Malloc)(reinterpret_cast<void**>(&scratch.signal), bytes);
+    if (status != GPU(Success)) return gpu_error(status);
+    status = GPU(Malloc)(reinterpret_cast<void**>(&scratch.descriptor), sizeof(descriptor));
+    if (status != GPU(Success)) return gpu_error(status);
+    status = GPU(Malloc)(reinterpret_cast<void**>(&scratch.invalid_row), sizeof(first_invalid));
+    if (status != GPU(Success)) return gpu_error(status);
+    status = GPU(StreamCreateWithFlags)(&scratch.stream, GPU(StreamNonBlocking));
+    if (status != GPU(Success)) return gpu_error(status);
+    status = GPU(MemcpyAsync)(scratch.descriptor, &descriptor, sizeof(descriptor),
+                             GPU(MemcpyHostToDevice), scratch.stream);
+    if (status != GPU(Success)) return gpu_error(status);
+    status = GPU(MemsetAsync)(scratch.invalid_row, 0xff, sizeof(first_invalid), scratch.stream);
+    if (status != GPU(Success)) return gpu_error(status);
     materialize<<<(rows + kBlock - 1) / kBlock, kBlock, 0, scratch.stream>>>(
         features, rows, scratch.descriptor, scratch.signal, scratch.invalid_row);
-    status = cudaGetLastError();
-    if (status != cudaSuccess) return gpu_error(status);
-    status = cudaMemcpyAsync(&first_invalid, scratch.invalid_row, sizeof(first_invalid),
-                             cudaMemcpyDeviceToHost, scratch.stream);
-    if (status != cudaSuccess) return gpu_error(status);
-    status = cudaStreamSynchronize(scratch.stream);
-    if (status != cudaSuccess) return gpu_error(status);
+    status = GPU(GetLastError)();
+    if (status != GPU(Success)) return gpu_error(status);
+    status = GPU(MemcpyAsync)(&first_invalid, scratch.invalid_row, sizeof(first_invalid),
+                             GPU(MemcpyDeviceToHost), scratch.stream);
+    if (status != GPU(Success)) return gpu_error(status);
+    status = GPU(StreamSynchronize)(scratch.stream);
+    if (status != GPU(Success)) return gpu_error(status);
     if (first_invalid != kNoRow) return {GAFIME_STATUS_OK, first_invalid};
 
-    status = cudaMemcpyAsync(host_output, scratch.signal, bytes, cudaMemcpyDeviceToHost, scratch.stream);
-    if (status != cudaSuccess) return gpu_error(status);
-    status = cudaStreamSynchronize(scratch.stream);
-    if (status != cudaSuccess) return gpu_error(status);
+    status = GPU(MemcpyAsync)(host_output, scratch.signal, bytes, GPU(MemcpyDeviceToHost), scratch.stream);
+    if (status != GPU(Success)) return gpu_error(status);
+    status = GPU(StreamSynchronize)(scratch.stream);
+    if (status != GPU(Success)) return gpu_error(status);
     return {GAFIME_STATUS_OK, kNoRow};
 }
 
 }  // namespace
 
-GafimeLocalRecipeResultV1 apply_cuda_resident(
+GafimeLocalRecipeResultV1 APPLY_RECIPE(
     const void* features, uint32_t rows, uint32_t cols,
     const GafimeLocalRecipeRequestV1& wire, void* host_output
 ) noexcept try {

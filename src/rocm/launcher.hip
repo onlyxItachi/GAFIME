@@ -15,6 +15,10 @@
 #include "../common/covariance_policy.hpp"
 #include "../common/gpu_abi_impl.hpp"
 #include "../common/gpu_execution_gate.hpp"
+
+#ifdef GAFIME_ROCM_LOCAL_RECIPE_APPLY
+#include "device_resident_recipe_private.hpp"
+#endif
 #include "../common/gafime_gpu_internal_abi.hpp"
 
 #ifndef GAFIME_GPU_MI_ACCUMULATION_FP64
@@ -3184,6 +3188,32 @@ PrecisionHipMatrix* precision_matrix_from_handle(GafimeGpuMatrix handle) {
     return static_cast<PrecisionHipMatrix*>(handle);
 }
 
+#ifdef GAFIME_ROCM_LOCAL_RECIPE_APPLY
+GafimeLocalRecipeResultV1 apply_local_recipe_hip(
+    GafimeGpuMatrix matrix_handle,
+    const GafimeLocalRecipeRequestV1* request,
+    const GafimeMutableBufferView* output
+) noexcept {
+    constexpr uint32_t no_row = GAFIME_LOCAL_RECIPE_NO_ROW;
+    gafime_gpu::PayloadExecutionGuard execution_guard(payload_execution_mutex);
+    if (!execution_guard.acquired()) return {GAFIME_STATUS_DEVICE_ERROR, no_row};
+    const auto* matrix = precision_matrix_from_handle(matrix_handle);
+    if (matrix == nullptr || matrix->legacy_abi10 || !matrix->content_valid ||
+        matrix->features == nullptr || matrix->rows > std::numeric_limits<uint32_t>::max()) {
+        return {GAFIME_STATUS_INVALID_ARGUMENT, no_row};
+    }
+    GafimeLocalRecipeRequestV1 snapshot{};
+    void* destination = nullptr;
+    const int status = recipe_experiment::validate_local_request(
+        request, matrix->profile, matrix->rows, output, snapshot, destination);
+    if (status != GAFIME_STATUS_OK) return {status, no_row};
+    ScopedHipDevice device(matrix->device_id);
+    if (device.status() != hipSuccess) return {hip_status(device.status()), no_row};
+    return recipe_experiment::apply_hip_resident(
+        matrix->features, static_cast<uint32_t>(matrix->rows), matrix->cols, snapshot, destination);
+}
+#endif
+
 void precision_matrix_free(PrecisionHipMatrix* matrix) {
     if (matrix == nullptr) {
         return;
@@ -4094,6 +4124,21 @@ GAFIME_GPU_API int gafime_gpu_interaction_diagnostics_v2(
     internal.flags = diagnostics->row_flags;
     return matrix->dispatch->interaction_diagnostics(matrix, &internal);
 }
+
+#ifdef GAFIME_ROCM_LOCAL_RECIPE_APPLY
+GAFIME_GPU_API const GafimeLocalRecipeApiV1* gafime_gpu_query_recipe_apply_v1(
+    uint32_t version, uint32_t api_size
+) {
+    static const GafimeLocalRecipeApiV1 api = {
+        GAFIME_LOCAL_RECIPE_APPLY_V1,
+        sizeof(GafimeLocalRecipeApiV1),
+        GAFIME_HIP_PRECISION_PROFILE_MASK,
+        0,
+        apply_local_recipe_hip,
+    };
+    return version == api.version && api_size == api.struct_size ? &api : nullptr;
+}
+#endif
 
 GAFIME_GPU_API int gafime_gpu_matrix_free_v2(GafimeGpuMatrix matrix_handle) {
     gafime_gpu::PayloadExecutionGuard execution_guard(payload_execution_mutex);
