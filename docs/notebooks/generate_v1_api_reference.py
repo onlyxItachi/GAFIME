@@ -1136,10 +1136,15 @@ def _cells() -> list:
             not a top-level `analyze()` input; use the shipped file-oriented
             `dataload()` boundary for Arrow IPC.
 
-            GAFIME v1 deliberately supports `polars>=1.3,<2`. Polars 2 changes API
-            and its migration cost is outside the v1 objective; dedicated v1.1 or
-            v1.2 work will handle that migration. The upper bound keeps file ingest
-            and streaming on the compatibility surface validated for v1.
+            `GafimeStreamer.stream_frames(batch_size=..., include_target=True)`
+            yields ordered Polars batches with features and target together.
+            It preserves reader dtypes for checked numeric ingestion. The list
+            methods keep their existing precision conversion. The available
+            Polars batch API uses one streaming query, with the sliced fallback
+            on older versions. See [ordered acquisition](../ingest-validation.md#ordered-file-batch-acquisition).
+
+            GAFIME validates `polars>=1.3,<2` for distribution. Experimental
+            compatibility with newer Polars APIs is tracked in issue #87.
             """
         ),
         _code(

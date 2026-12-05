@@ -1,16 +1,19 @@
-"""Polars 1.x streaming helpers for GAFIME's public file-input boundary.
+"""Polars streaming helpers for GAFIME's public file-input boundary.
 
-GAFIME v1 validates this surface with ``polars>=1.3,<2``. Polars 2 migration
-is dedicated compatibility work rather than an implicit dependency upgrade.
+The ordered batch path is selected by capability. Polars versions without
+the batch API keep the sliced collection path.
 """
 
 from __future__ import annotations
 
+from contextlib import closing
+from inspect import signature
 from pathlib import Path
 from typing import Generator, List, Optional, Union
 
 try:
     import polars as pl
+    from polars import selectors as cs
 except ImportError:  # pragma: no cover - package metadata requires Polars
     pl = None
 
@@ -21,9 +24,9 @@ class GafimeStreamer:
     ``target_cols`` selects feature columns (the historical name is retained);
     otherwise every column except ``y_col`` is used.  ``precision`` controls
     the resident batch dtype: fp64 for ``fp64`` and fp32 for ``fp32``/``mixed``.
-    The streamer returns Python lists and does not itself execute GAFIME or
-    retain a backend session.  Missing files, unsupported suffixes, or missing
-    Polars fail immediately.
+    The list interfaces retain the historical result shapes. ``stream_frames``
+    yields Polars batches for numeric interchange. The streamer does not
+    execute GAFIME or retain a backend session.
     """
 
     DEFAULT_VRAM_GB = 6.0
@@ -117,18 +120,11 @@ class GafimeStreamer:
         the source row count is evaluated or a batch is read.
         """
 
-        if batch_size is None:
-            batch_size = self.estimate_optimal_batch_size(vram_budget_gb)
-        if batch_size <= 0:
-            raise ValueError("batch_size must be positive.")
-        reader = self._lazy_df.select(self._feature_cols)
-        current_row = 0
-        total = self.total_rows
-        while current_row < total:
-            this_batch = min(batch_size, total - current_row)
-            frame = self._cast_resident(reader.slice(current_row, this_batch).collect())
-            yield self._frame_to_rows(frame, self._feature_cols)
-            current_row += this_batch
+        with closing(self.stream_frames(batch_size, vram_budget_gb)) as batches:
+            for frame in batches:
+                yield self._frame_to_rows(
+                    self._cast_resident(frame), self._feature_cols
+                )
 
     def stream_with_target(
         self,
@@ -140,32 +136,117 @@ class GafimeStreamer:
         ``y_col`` must have been supplied at construction time. An explicit
         ``batch_size`` must be positive and is validated before reading.
         """
-
         if self.y_col is None:
             raise ValueError("y_col must be specified for stream_with_target().")
+        with closing(
+            self.stream_frames(batch_size, vram_budget_gb, include_target=True)
+        ) as batches:
+            for frame in batches:
+                frame = self._cast_resident(frame)
+                yield (
+                    self._frame_to_rows(frame, self._feature_cols),
+                    [float(value) for value in frame[self.y_col].to_list()],
+                )
+
+    def stream_frames(
+        self,
+        batch_size: Optional[int] = None,
+        vram_budget_gb: float = DEFAULT_VRAM_GB,
+        *,
+        include_target: bool = False,
+    ) -> Generator[pl.DataFrame, None, None]:
+        """Yield Polars frames of at most ``batch_size`` rows in source order.
+
+        When requested, the target is the last column in the same projection
+        as the features. The file reader's inferred dtypes are preserved for
+        checked ingestion. Polars owns frame storage and parser buffering.
+        """
         if batch_size is None:
             batch_size = self.estimate_optimal_batch_size(vram_budget_gb)
         if batch_size <= 0:
             raise ValueError("batch_size must be positive.")
-        reader = self._lazy_df.select(self._feature_cols + [self.y_col])
-        current_row = 0
-        total = self.total_rows
-        while current_row < total:
-            this_batch = min(batch_size, total - current_row)
-            frame = self._cast_resident(reader.slice(current_row, this_batch).collect())
-            yield (
-                self._frame_to_rows(frame, self._feature_cols),
-                [float(value) for value in frame[self.y_col].to_list()],
+
+        columns = list(self._feature_cols)
+        if include_target:
+            if self.y_col is None:
+                raise ValueError("y_col must be specified when include_target is true.")
+            columns.append(self.y_col)
+        if len(set(columns)) != len(columns):
+            raise pl.exceptions.DuplicateError("stream projection repeats a column")
+        missing = [name for name in columns if name not in self._all_columns]
+        if missing:
+            raise pl.exceptions.ColumnNotFoundError(
+                f"stream columns not found: {missing}"
             )
-            current_row += this_batch
+
+        # One selector per column preserves caller order. The optional-name
+        # form matches literal names even before Polars 1.x fixed strict
+        # selectors interpreting '*' and regex-like strings as expressions.
+        reader = self._lazy_df.select(
+            [cs.by_name(name, require_all=False) for name in columns]
+        )
+        if columns:
+            ordered = self._ordered_batches(reader, batch_size)
+            if ordered is not None:
+                with closing(ordered) as batches:
+                    for frame in batches:
+                        if frame.columns != columns:
+                            raise ValueError("stream column layout changed")
+                        for chunk in frame.iter_slices(n_rows=batch_size):
+                            if chunk.height:
+                                yield chunk
+                return
+
+        # Preserve sliced collection for old Polars and empty projections.
+        total = self.total_rows
+        for offset in range(0, total, batch_size):
+            frame = reader.slice(offset, min(batch_size, total - offset)).collect()
+            if columns and frame.columns != columns:
+                raise ValueError("stream column layout changed")
+            yield frame
+
+    @staticmethod
+    def _ordered_batches(reader, batch_size: int):
+        collect = getattr(reader, "collect_batches", None)
+        if not callable(collect):
+            return None
+        options = {
+            "chunk_size": batch_size,
+            "maintain_order": True,
+            "lazy": True,
+            "engine": "streaming",
+        }
+        try:
+            signature(collect).bind(**options)
+        except (TypeError, ValueError):
+            return None
+
+        def batches():
+            iterator = collect(**options)
+            try:
+                for frame in iterator:
+                    yield frame
+            finally:
+                stop = getattr(iterator, "stop", None)
+                if not callable(stop):
+                    stop = getattr(iterator, "close", None)
+                if callable(stop):
+                    stop()
+                # Polars 1.44 and 2.2 stop producing when their iterator's
+                # receiver is dropped. Release it even on a suspended read.
+                del iterator
+
+        return batches()
 
     @staticmethod
     def _frame_to_rows(frame, columns: List[str]) -> List[List[float]]:
-        return [[float(row[column]) for column in columns] for row in frame.to_dicts()]
+        if not columns:
+            return [[] for _ in range(frame.height)]
+        return [[float(value) for value in row] for row in frame[columns].iter_rows()]
 
     def _cast_resident(self, frame):
         dtype = pl.Float64 if self.precision == "fp64" else pl.Float32
-        return frame.cast(dtype).rechunk()
+        return frame.cast(dtype)
 
 
 def create_streamer(*args, **kwargs) -> GafimeStreamer:
@@ -175,7 +256,7 @@ def create_streamer(*args, **kwargs) -> GafimeStreamer:
 
 
 def benchmark_streaming(file_path, batch_size=None, n_batches=5):
-    """Read at most ``n_batches`` and return simple batch/row counts.
+    """Consume at most ``n_batches`` and return simple batch/row counts.
 
     This compatibility helper measures iteration shape only; it does not run a
     backend or make a performance claim. ``n_batches`` must be positive and is
@@ -187,11 +268,12 @@ def benchmark_streaming(file_path, batch_size=None, n_batches=5):
     streamer = GafimeStreamer(file_path)
     count = 0
     rows = 0
-    for batch in streamer.stream(batch_size=batch_size):
-        rows += len(batch)
-        count += 1
-        if count >= n_batches:
-            break
+    with closing(streamer.stream(batch_size=batch_size)) as batches:
+        for batch in batches:
+            rows += len(batch)
+            count += 1
+            if count >= n_batches:
+                break
     return {"batches": count, "rows": rows}
 
 

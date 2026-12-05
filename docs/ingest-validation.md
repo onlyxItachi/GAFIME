@@ -113,6 +113,31 @@ the no-significance decision boolean. Convenience-compatible calls retain their 
 Arrow-specific `Decision.message`, so complete report text equality is not
 claimed. Full-config calls use the normal configured decision/report construction.
 
+## Ordered file batch acquisition
+
+`GafimeStreamer.stream_frames(batch_size=..., include_target=True)` yields
+Polars frames in file order with the requested features followed by the target.
+Each batch has at most the requested number of rows and preserves the reader's
+inferred dtypes for checked numeric ingestion. Literal column selection keeps
+features and target together in one projection. The legacy `stream` and
+`stream_with_target` methods convert these batches to Python lists at the
+streamer's selected precision.
+
+When Polars exposes the ordered batch API, a file traversal starts one streaming
+projection and does not run a separate total-row query. Older Polars versions
+retain the counted slice fallback. Closing the iterator drops the Polars
+receiver for a short traversal. Polars controls parsing, buffering and
+prefetch. The row limit bounds the yielded frame size. It cannot bound
+Polars' total parser memory or give an atomic snapshot of a file being
+rewritten. A consumer determines how to use the batches. A series of
+independent analyses on those batches does not produce global statistics.
+
+Frame handoff avoids Python row materialization. Further precision conversion,
+native resident ownership or layout conversion can still copy data.
+`dataload` retains the full-config checked path described above. The batch API
+is selected by capability and does not change published dependency support.
+Further Polars 2 integration is tracked in [issue #87](https://github.com/onlyxItachi/GAFIME/issues/87).
+
 ## Focused evidence and remaining gates
 
 `tests/python/test_v1_public_truthfulness.py` checks seed forwarding, per-call
@@ -129,6 +154,9 @@ to reject any Python row materialization or byte transport, compares complete
 candidate/metric/significance content with independent NumPy acquisition, and
 checks profile-typed digests, chunks, bounded compatibility and cache invalidation.
 The cost/acceptance plan is in [RC3 ingestion hardening](rc3-ingestion-hardening.md).
+`tests/python/test_ordered_streamer.py` exercises ordered acquisition and
+fallback on CSV and Parquet, including literal names, batch bounds, and
+releasing the iterator on a short read or parser failure.
 
 Run native cases with `GAFIME_TEST_INSTALLED_PACKAGE=1` from outside the checkout
 against a freshly built installed wheel; missing native dependencies then fail
