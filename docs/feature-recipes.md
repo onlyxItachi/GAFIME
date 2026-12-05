@@ -121,6 +121,9 @@ The transpose records that fact alongside the minimum and maximum finite
 values in the selected storage precision. This path avoids building a copy
 of the column as a candidate signal. If any value is nonfinite, ordinary
 evaluation still determines and reports the first invalid row.
+When every recipe can score its resident column directly, compilation
+skips the signal scratch reservation. Groups containing other recipes
+reserve one reusable signal at the selected pointwise width.
 
 `replace_target(y)` captures a finite target of the same length and
 precision. The feature columns, recipe declarations and fitted means stay

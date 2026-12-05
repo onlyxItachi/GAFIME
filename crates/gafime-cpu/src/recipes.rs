@@ -226,6 +226,23 @@ impl Recipe {
         Ok(())
     }
 
+    fn direct_column(&self, matrix: &CpuPrecisionMatrix) -> Option<usize> {
+        let [Term {
+            column,
+            transform: Transform::Identity,
+            center: false,
+        }] = self.terms.as_slice()
+        else {
+            return None;
+        };
+        let column = *column as usize;
+        (matches!(self.output, Transform::Identity)
+            && matrix
+                .column_facts(column)
+                .is_some_and(|facts| !facts.has_nonfinite))
+        .then_some(column)
+    }
+
     fn evaluate<T: RecipeValue>(
         &self,
         centers: &[Option<T>],
@@ -268,7 +285,7 @@ impl CompiledRecipes {
         mi_bins: u32,
     ) -> OrchestratorResult<Self> {
         let rows = validate_scoring(&matrix, &recipes, &metrics, mi_bins)?;
-        let scratch = ScoreScratch::new(matrix.profile(), rows)?;
+        let scratch = ScoreScratch::new(&matrix, &recipes, rows)?;
         Ok(Self {
             matrix,
             recipes,
@@ -299,7 +316,7 @@ pub fn score(
     mi_bins: u32,
 ) -> OrchestratorResult<Vec<CandidateResult>> {
     let rows = validate_scoring(matrix, recipes, metrics, mi_bins)?;
-    ScoreScratch::new(matrix.profile(), rows)?.score(matrix, recipes, metrics, mi_bins)
+    ScoreScratch::new(matrix, recipes, rows)?.score(matrix, recipes, metrics, mi_bins)
 }
 
 fn validate_scoring(
@@ -340,11 +357,24 @@ enum ScoreScratch {
 }
 
 impl ScoreScratch {
-    fn new(profile: PrecisionProfile, rows: usize) -> OrchestratorResult<Self> {
+    fn new(
+        matrix: &CpuPrecisionMatrix,
+        recipes: &[Recipe],
+        rows: usize,
+    ) -> OrchestratorResult<Self> {
+        let signal_rows = if recipes
+            .iter()
+            .all(|recipe| recipe.direct_column(matrix).is_some())
+        {
+            0
+        } else {
+            rows
+        };
+        let profile = matrix.profile();
         match profile {
-            PrecisionProfile::Fp64 => Ok(Self::F64(TypedScoreScratch::new(profile, rows)?)),
+            PrecisionProfile::Fp64 => Ok(Self::F64(TypedScoreScratch::new(profile, signal_rows)?)),
             PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
-                Ok(Self::F32(TypedScoreScratch::new(profile, rows)?))
+                Ok(Self::F32(TypedScoreScratch::new(profile, signal_rows)?))
             }
         }
     }
@@ -403,18 +433,7 @@ impl<T: RecipeValue> TypedScoreScratch<T> {
                     )?);
                 }
             }
-            let direct = matches!(
-                recipe.terms.as_slice(),
-                [Term {
-                    transform: Transform::Identity,
-                    center: false,
-                    ..
-                }]
-            ) && matches!(recipe.output, Transform::Identity)
-                && matrix
-                    .column_facts(recipe.terms[0].column as usize)
-                    .is_some_and(|facts| !facts.has_nonfinite);
-            let values = if direct {
+            let values = if recipe.direct_column(matrix).is_some() {
                 // The resident column already satisfies the recipe's entire
                 // pointwise contract, including rejection of nonfinite values.
                 columns[0]
@@ -516,4 +535,100 @@ fn apply_typed<T: RecipeValue>(
         signal.push(value.into());
     }
     Ok(Ok(signal))
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    fn unary(transform: Transform) -> Recipe {
+        Recipe {
+            terms: vec![Term {
+                column: 0,
+                transform,
+                center: false,
+            }],
+            combiners: vec![],
+            output: Transform::Identity,
+        }
+    }
+
+    fn score_capacity(scratch: &ScoreScratch) -> usize {
+        match scratch {
+            ScoreScratch::F32(value) => value.signal.capacity(),
+            ScoreScratch::F64(value) => value.signal.capacity(),
+        }
+    }
+
+    #[test]
+    fn reserve_signal_only_when_some_recipe_can_need_it() {
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let features = vec![-0.0, 1.0, 2.0, 4.0];
+            let target = vec![1.0, 4.0, -2.0, 8.0];
+            let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                4,
+                1,
+                features.clone(),
+                target.clone(),
+            )
+            .unwrap();
+            let metrics = vec![MetricKernel::Pearson];
+            let mut identities =
+                CompiledRecipes::new(matrix, vec![unary(Transform::Identity)], metrics.clone(), 8)
+                    .unwrap();
+            assert_eq!(score_capacity(&identities.scratch), 0);
+            let matrix =
+                CpuPrecisionMatrix::from_row_major_f64(profile, 4, 1, features, target.clone())
+                    .unwrap();
+            let mut mixed = CompiledRecipes::new(
+                matrix,
+                vec![unary(Transform::Identity), unary(Transform::Square)],
+                metrics,
+                8,
+            )
+            .unwrap();
+            assert!(score_capacity(&mixed.scratch) >= 4);
+            assert_eq!(
+                identities.analyze().unwrap()[0],
+                mixed.analyze().unwrap()[0]
+            );
+            if profile == PrecisionProfile::Fp64 {
+                identities.replace_target_f64(target).unwrap();
+            } else {
+                identities
+                    .replace_target_f32(target.into_iter().map(|v| v as f32).collect())
+                    .unwrap();
+            }
+            assert_eq!(
+                identities.analyze().unwrap()[0],
+                mixed.analyze().unwrap()[0]
+            );
+            assert_eq!(score_capacity(&identities.scratch), 0);
+        }
+    }
+
+    #[test]
+    fn nonfinite_identity_still_reports_first_invalid_row() {
+        let matrix = CpuPrecisionMatrix::from_row_major_f64(
+            PrecisionProfile::Fp64,
+            4,
+            1,
+            vec![1.0, f64::NAN, 2.0, f64::INFINITY],
+            vec![0.0; 4],
+        )
+        .unwrap();
+        let mut compiled = CompiledRecipes::new(
+            matrix,
+            vec![unary(Transform::Identity)],
+            vec![MetricKernel::Pearson],
+            8,
+        )
+        .unwrap();
+        assert_eq!(compiled.analyze().unwrap(), vec![Err(1)]);
+    }
 }
