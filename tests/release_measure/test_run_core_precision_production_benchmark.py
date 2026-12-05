@@ -838,6 +838,7 @@ def test_workflow_uses_the_compatible_before_fix_precision_head_and_tracks_the_r
     pr_trigger = workflow.split("  pull_request:", 1)[1].split(
         "  workflow_dispatch:", 1
     )[0]
+    assert "branches: [main]" in pr_trigger
     assert "crates/gafime-cpu/**" in pr_trigger
     assert "crates/gafime-orchestrator/**" in pr_trigger
     assert "tests/release_measure/" not in pr_trigger
