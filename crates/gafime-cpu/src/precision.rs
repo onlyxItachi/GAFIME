@@ -213,6 +213,7 @@ enum CpuMatrixStorage {
         target: Vec<f32>,
         column_means: Vec<f32>,
         column_centered_abs_max: Vec<f32>,
+        column_finite_ranges: Vec<[f32; 2]>,
         column_has_nonfinite: Vec<bool>,
         target_has_nonfinite: bool,
     },
@@ -221,9 +222,32 @@ enum CpuMatrixStorage {
         target: Vec<f64>,
         column_means: Vec<f64>,
         column_centered_abs_max: Vec<f64>,
+        column_finite_ranges: Vec<[f64; 2]>,
         column_has_nonfinite: Vec<bool>,
         target_has_nonfinite: bool,
     },
+}
+
+/// Exact properties of one column in the resident precision lane.
+/// The endpoints exclude nonfinite values and express numeric ordering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CpuColumnFacts {
+    pub finite_range: Option<[f64; 2]>,
+    pub has_nonfinite: bool,
+}
+
+fn column_facts<T: Copy + Into<f64>>(
+    ranges: &[[T; 2]],
+    nonfinite: &[bool],
+    col: usize,
+) -> Option<CpuColumnFacts> {
+    let &[lower, upper] = ranges.get(col)?;
+    let lower = lower.into();
+    let upper = upper.into();
+    Some(CpuColumnFacts {
+        finite_range: (lower <= upper).then_some([lower, upper]),
+        has_nonfinite: *nonfinite.get(col)?,
+    })
 }
 
 /// Resident Core matrix whose storage is fixed by a single public precision
@@ -271,7 +295,13 @@ impl CpuPrecisionMatrix {
             ));
         }
         let (rows_usize, cols_usize) = validate_shape(rows, cols, features.len(), target.len())?;
-        let (columns, column_means, column_centered_abs_max, column_has_nonfinite) = match profile {
+        let TransposedColumns {
+            columns,
+            means: column_means,
+            centered_abs_max: column_centered_abs_max,
+            has_nonfinite: column_has_nonfinite,
+            finite_ranges: column_finite_ranges,
+        } = match profile {
             PrecisionProfile::Fp32 => transpose_f32_fp32(rows_usize, cols_usize, &features),
             PrecisionProfile::Mixed => transpose_f32_mixed(rows_usize, cols_usize, &features),
             PrecisionProfile::Fp64 => unreachable!("fp64 was rejected before storage construction"),
@@ -286,6 +316,7 @@ impl CpuPrecisionMatrix {
                 target,
                 column_means,
                 column_centered_abs_max,
+                column_finite_ranges,
                 column_has_nonfinite,
                 target_has_nonfinite,
             },
@@ -310,8 +341,13 @@ impl CpuPrecisionMatrix {
             let target = target.into_iter().map(|value| value as f32).collect();
             return Self::from_row_major_f32(profile, rows, cols, features, target);
         }
-        let (columns, column_means, column_centered_abs_max, column_has_nonfinite) =
-            transpose_f64(rows_usize, cols_usize, &features);
+        let TransposedColumns {
+            columns,
+            means: column_means,
+            centered_abs_max: column_centered_abs_max,
+            has_nonfinite: column_has_nonfinite,
+            finite_ranges: column_finite_ranges,
+        } = transpose_f64(rows_usize, cols_usize, &features);
         let target_has_nonfinite = target.iter().any(|value| !value.is_finite());
         Ok(Self {
             profile,
@@ -322,6 +358,7 @@ impl CpuPrecisionMatrix {
                 target,
                 column_means,
                 column_centered_abs_max,
+                column_finite_ranges,
                 column_has_nonfinite,
                 target_has_nonfinite,
             },
@@ -498,6 +535,23 @@ impl CpuPrecisionMatrix {
         }
     }
 
+    /// Returns stored facts without walking the column again. Values already
+    /// quantized to f32 are widened exactly when a caller reads the endpoints.
+    pub fn column_facts(&self, col: usize) -> Option<CpuColumnFacts> {
+        match &self.storage {
+            CpuMatrixStorage::F32 {
+                column_finite_ranges,
+                column_has_nonfinite,
+                ..
+            } => column_facts(column_finite_ranges, column_has_nonfinite, col),
+            CpuMatrixStorage::F64 {
+                column_finite_ranges,
+                column_has_nonfinite,
+                ..
+            } => column_facts(column_finite_ranges, column_has_nonfinite, col),
+        }
+    }
+
     pub fn column_has_nonfinite(&self, col: usize) -> bool {
         match &self.storage {
             CpuMatrixStorage::F32 {
@@ -640,15 +694,18 @@ fn validate_shape(
     Ok((rows_usize, cols_usize))
 }
 
-fn transpose_f32_fp32(
-    rows: usize,
-    cols: usize,
-    features: &[f32],
-) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<bool>) {
+struct TransposedColumns<T> {
+    columns: Vec<T>,
+    means: Vec<T>,
+    centered_abs_max: Vec<T>,
+    has_nonfinite: Vec<bool>,
+    finite_ranges: Vec<[T; 2]>,
+}
+
+fn transpose_f32_fp32(rows: usize, cols: usize, features: &[f32]) -> TransposedColumns<f32> {
     let mut columns = vec![0.0f32; rows * cols];
     let mut means = vec![0.0f32; cols];
-    let mut minimums = vec![f32::INFINITY; cols];
-    let mut maximums = vec![f32::NEG_INFINITY; cols];
+    let mut finite_ranges = vec![[f32::INFINITY, f32::NEG_INFINITY]; cols];
     let mut has_nonfinite = vec![false; cols];
     for row in 0..rows {
         for col in 0..cols {
@@ -657,8 +714,9 @@ fn transpose_f32_fp32(
             means[col] += value;
             has_nonfinite[col] |= !value.is_finite();
             if value.is_finite() {
-                minimums[col] = minimums[col].min(value);
-                maximums[col] = maximums[col].max(value);
+                let [lower, upper] = &mut finite_ranges[col];
+                *lower = lower.min(value);
+                *upper = upper.max(value);
             }
         }
     }
@@ -670,24 +728,25 @@ fn transpose_f32_fp32(
             if has_nonfinite[col] {
                 f32::INFINITY
             } else {
-                (minimums[col] - means[col])
+                (finite_ranges[col][0] - means[col])
                     .abs()
-                    .max((maximums[col] - means[col]).abs())
+                    .max((finite_ranges[col][1] - means[col]).abs())
             }
         })
         .collect();
-    (columns, means, centered_abs_max, has_nonfinite)
+    TransposedColumns {
+        columns,
+        means,
+        centered_abs_max,
+        has_nonfinite,
+        finite_ranges,
+    }
 }
 
-fn transpose_f32_mixed(
-    rows: usize,
-    cols: usize,
-    features: &[f32],
-) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<bool>) {
+fn transpose_f32_mixed(rows: usize, cols: usize, features: &[f32]) -> TransposedColumns<f32> {
     let mut columns = vec![0.0f32; rows * cols];
     let mut sums = vec![0.0f64; cols];
-    let mut minimums = vec![f32::INFINITY; cols];
-    let mut maximums = vec![f32::NEG_INFINITY; cols];
+    let mut finite_ranges = vec![[f32::INFINITY, f32::NEG_INFINITY]; cols];
     let mut has_nonfinite = vec![false; cols];
     for row in 0..rows {
         for col in 0..cols {
@@ -696,8 +755,9 @@ fn transpose_f32_mixed(
             sums[col] += value as f64;
             has_nonfinite[col] |= !value.is_finite();
             if value.is_finite() {
-                minimums[col] = minimums[col].min(value);
-                maximums[col] = maximums[col].max(value);
+                let [lower, upper] = &mut finite_ranges[col];
+                *lower = lower.min(value);
+                *upper = upper.max(value);
             }
         }
     }
@@ -710,24 +770,25 @@ fn transpose_f32_mixed(
             if has_nonfinite[col] {
                 f32::INFINITY
             } else {
-                (minimums[col] - means[col])
+                (finite_ranges[col][0] - means[col])
                     .abs()
-                    .max((maximums[col] - means[col]).abs())
+                    .max((finite_ranges[col][1] - means[col]).abs())
             }
         })
         .collect();
-    (columns, means, centered_abs_max, has_nonfinite)
+    TransposedColumns {
+        columns,
+        means,
+        centered_abs_max,
+        has_nonfinite,
+        finite_ranges,
+    }
 }
 
-fn transpose_f64(
-    rows: usize,
-    cols: usize,
-    features: &[f64],
-) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<bool>) {
+fn transpose_f64(rows: usize, cols: usize, features: &[f64]) -> TransposedColumns<f64> {
     let mut columns = vec![0.0f64; rows * cols];
     let mut means = vec![0.0f64; cols];
-    let mut minimums = vec![f64::INFINITY; cols];
-    let mut maximums = vec![f64::NEG_INFINITY; cols];
+    let mut finite_ranges = vec![[f64::INFINITY, f64::NEG_INFINITY]; cols];
     let mut has_nonfinite = vec![false; cols];
     for row in 0..rows {
         for col in 0..cols {
@@ -736,8 +797,9 @@ fn transpose_f64(
             means[col] += value;
             has_nonfinite[col] |= !value.is_finite();
             if value.is_finite() {
-                minimums[col] = minimums[col].min(value);
-                maximums[col] = maximums[col].max(value);
+                let [lower, upper] = &mut finite_ranges[col];
+                *lower = lower.min(value);
+                *upper = upper.max(value);
             }
         }
     }
@@ -749,13 +811,19 @@ fn transpose_f64(
             if has_nonfinite[col] {
                 f64::INFINITY
             } else {
-                (minimums[col] - means[col])
+                (finite_ranges[col][0] - means[col])
                     .abs()
-                    .max((maximums[col] - means[col]).abs())
+                    .max((finite_ranges[col][1] - means[col]).abs())
             }
         })
         .collect();
-    (columns, means, centered_abs_max, has_nonfinite)
+    TransposedColumns {
+        columns,
+        means,
+        centered_abs_max,
+        has_nonfinite,
+        finite_ranges,
+    }
 }
 
 #[cfg(test)]
@@ -834,6 +902,62 @@ mod tests {
                 "fp64 CPU matrix requires f64 input; f32 input would lose precision"
             )
         );
+    }
+
+    #[test]
+    fn resident_column_facts_keep_quantized_finite_ranges_across_target_update() {
+        let features = vec![
+            16_777_216.0,
+            f64::NAN,
+            f64::INFINITY,
+            16_777_217.0,
+            -2.0,
+            f64::NEG_INFINITY,
+            16_777_216.0,
+            6.0,
+            f64::NAN,
+        ];
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let mut matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                3,
+                3,
+                features.clone(),
+                vec![1.0, 2.0, 3.0],
+            )
+            .unwrap();
+            let expected_upper = if profile == PrecisionProfile::Fp64 {
+                16_777_217.0
+            } else {
+                16_777_216.0
+            };
+            let facts = [
+                CpuColumnFacts {
+                    finite_range: Some([16_777_216.0, expected_upper]),
+                    has_nonfinite: false,
+                },
+                CpuColumnFacts {
+                    finite_range: Some([-2.0, 6.0]),
+                    has_nonfinite: true,
+                },
+                CpuColumnFacts {
+                    finite_range: None,
+                    has_nonfinite: true,
+                },
+            ];
+            for (column, expected) in facts.iter().enumerate() {
+                assert_eq!(matrix.column_facts(column), Some(*expected));
+            }
+            assert_eq!(matrix.column_facts(3), None);
+            matrix.replace_target_f64(vec![4.0, 1.0, 7.0]).unwrap();
+            for (column, expected) in facts.iter().enumerate() {
+                assert_eq!(matrix.column_facts(column), Some(*expected));
+            }
+        }
     }
 
     #[test]

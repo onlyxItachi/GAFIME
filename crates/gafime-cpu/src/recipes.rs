@@ -403,22 +403,40 @@ impl<T: RecipeValue> TypedScoreScratch<T> {
                     )?);
                 }
             }
-            signal.clear();
-            let mut invalid_row = None;
-            for (row, _) in columns[0].iter().enumerate() {
-                let Some(value) = recipe.evaluate(&centers, |index| columns[index][row]) else {
-                    invalid_row = Some(row);
-                    break;
-                };
-                signal.push(value);
-            }
-            if let Some(row) = invalid_row {
-                results.push(Err(row));
-                continue;
-            }
+            let direct = matches!(
+                recipe.terms.as_slice(),
+                [Term {
+                    transform: Transform::Identity,
+                    center: false,
+                    ..
+                }]
+            ) && matches!(recipe.output, Transform::Identity)
+                && matrix
+                    .column_facts(recipe.terms[0].column as usize)
+                    .is_some_and(|facts| !facts.has_nonfinite);
+            let values = if direct {
+                // The resident column already satisfies the recipe's entire
+                // pointwise contract, including rejection of nonfinite values.
+                columns[0]
+            } else {
+                signal.clear();
+                let mut invalid_row = None;
+                for (row, _) in columns[0].iter().enumerate() {
+                    let Some(value) = recipe.evaluate(&centers, |index| columns[index][row]) else {
+                        invalid_row = Some(row);
+                        break;
+                    };
+                    signal.push(value);
+                }
+                if let Some(row) = invalid_row {
+                    results.push(Err(row));
+                    continue;
+                }
+                signal.as_slice()
+            };
             let scores = score_precision_signal_metrics_into(
                 matrix.profile(),
-                T::slice(signal),
+                T::slice(values),
                 matrix.target(),
                 metrics,
                 mi_bins,
