@@ -1,4 +1,4 @@
-"""Host-only regression for complete ordinary-export coverage; no GPU imports."""
+"""Host-only regression for complete payload execution-gate coverage."""
 
 import argparse
 from contextlib import redirect_stdout
@@ -44,6 +44,18 @@ EXPORT = re.compile(
     re.DOTALL,
 )
 GUARD = "gafime_gpu::PayloadExecutionGuard execution_guard(payload_execution_mutex);"
+NO_RECIPE_ROW = "constexpr uint32_t no_row = GAFIME_LOCAL_RECIPE_NO_ROW;"
+RECIPE_GUARD_PREAMBLES = {
+    "export_local_recipe_cuda": NO_RECIPE_ROW
+    + """if (output == nullptr || !gafime_gpu_abi::naturally_aligned(output)) {
+        return {GAFIME_STATUS_INVALID_ARGUMENT, no_row};
+    }""",
+    "release_local_recipe_cuda": """
+    if (owner == nullptr) return GAFIME_STATUS_INVALID_ARGUMENT;
+    std::unique_ptr<CudaRecipeDeviceAllocation> allocation(
+        static_cast<CudaRecipeDeviceAllocation*>(owner));
+    """,
+}
 COMMON = {
     "device_info",
     "graph_capability",
@@ -157,7 +169,76 @@ class ExecutionGateSourceTest(unittest.TestCase):
                     {match[2].removeprefix("gafime_gpu_") for match in exports},
                     expected,
                 )
-                self.assertEqual(source.count(GUARD), len(exports))
+                runtime = "cuda" if backend == "cuda" else "hip"
+                scoped_device = (
+                    "ScopedCudaDevice" if backend == "cuda" else "ScopedHipDevice"
+                )
+                experiment_entries = {
+                    "apply": (f"apply_local_recipe_{runtime}",),
+                    "pearson": (f"score_local_recipe_pearson_{runtime}",),
+                }
+                if backend == "cuda":
+                    experiment_entries["device_export"] = (
+                        "export_local_recipe_cuda",
+                        "release_local_recipe_cuda",
+                    )
+                experiment_exports = []
+                optional_guards = 0
+                for capability, entries in experiment_entries.items():
+                    query = f"gafime_gpu_query_recipe_{capability}_v1"
+                    query_signature = f"{query}("
+                    if query_signature not in source:
+                        continue
+                    experiment_exports.append(query)
+                    macro = f"#ifdef GAFIME_{backend.upper()}_LOCAL_RECIPE_{capability.upper()}\n"
+                    for signature in (
+                        query_signature,
+                        *(f"{entry}(" for entry in entries),
+                    ):
+                        offset = source.index(signature)
+                        enabled = source.rfind(macro, 0, offset)
+                        closed = source.rfind("#endif", 0, offset)
+                        self.assertGreaterEqual(enabled, 0, signature)
+                        self.assertGreater(enabled, closed, signature)
+                    query_body = scoped_native_function(source, query_signature)
+                    self.assertNotIn(GUARD, query_body)
+                    self.assertNotIn(scoped_device, query_body)
+                    self.assertTrue(
+                        query_body[query_body.index("{") + 1 :]
+                        .lstrip()
+                        .startswith("static const "),
+                        query,
+                    )
+                    self.assertEqual(
+                        " ".join(query_body.split("};", 1)[1].split()),
+                        "return version == api.version && api_size == api.struct_size ? &api : nullptr; }",
+                        query,
+                    )
+                    for entry in entries:
+                        self.assertRegex(query_body, rf"\b{entry}\b")
+                        body = scoped_native_function(source, f"{entry}(")
+                        self.assertEqual(body.count(GUARD), 1, entry)
+                        # Permit only the exact constant declaration and any
+                        # reviewed host-only output or owner preparation.
+                        preamble = body[body.index("{") + 1 : body.index(GUARD)]
+                        expected_preamble = RECIPE_GUARD_PREAMBLES.get(
+                            entry, NO_RECIPE_ROW
+                        )
+                        self.assertEqual(
+                            "".join(preamble.split()),
+                            "".join(expected_preamble.split()),
+                            entry,
+                        )
+                        after_guard = body[body.index(GUARD) + len(GUARD) :].lstrip()
+                        self.assertTrue(
+                            after_guard.startswith(
+                                "if (!execution_guard.acquired()) return"
+                            ),
+                            entry,
+                        )
+                        self.assert_source_order(body, GUARD, scoped_device)
+                        optional_guards += 1
+                self.assertEqual(source.count(GUARD), len(exports) + optional_guards)
                 self.assertEqual(source.count("std::mutex payload_execution_mutex;"), 1)
                 for match in exports:
                     # First statements are the guard and its fail-closed exit.
@@ -179,7 +260,10 @@ class ExecutionGateSourceTest(unittest.TestCase):
                 # Catch new runtime-touching exports even if the allowlist was not
                 # updated, and reject any direct export-to-export call.
                 all_references = re.findall(r"\b(gafime_gpu_\w+)\s*\(", source)
-                self.assertCountEqual(all_references, [match[2] for match in exports])
+                self.assertCountEqual(
+                    all_references,
+                    [match[2] for match in exports] + experiment_exports,
+                )
 
     def test_native_metadata_snapshots_precede_caller_writes(self):
         """Keep accepted ABI metadata private before native diagnostic/result writes."""
