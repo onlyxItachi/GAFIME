@@ -1,14 +1,21 @@
 //! Explicit ordered target statistics preprocessing for numerical GAFIME inputs.
 
+use arrow::{
+    array::{Array, Float32Array, UInt32Array},
+    datatypes::DataType,
+    record_batch::RecordBatchReader,
+};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList};
+use pyo3::types::{PyAny, PyBytes, PyList};
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
 use rustc_hash::FxHashMap;
 use std::collections::hash_map::Entry;
 use std::collections::TryReserveError;
+
+use crate::acquisition::import_stream;
 
 const FITTED_STATE_TAG: &[u8; 8] = b"GAFOTS\x00\x01";
 const FITTED_STATE_HEADER_BYTES: usize = 24;
@@ -166,25 +173,30 @@ impl FittedStatistics {
         }
         let mut fitted = Self::default();
         for (row, (&id, &target)) in categories.iter().zip(targets).enumerate() {
-            if !target.is_finite() {
-                return Err(OtsError::NonFiniteTarget(row));
-            }
-            if fitted.indices.len() == fitted.indices.capacity() {
-                fitted.indices.try_reserve(1)?;
-            }
-            let index = match fitted.indices.entry(id) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => {
-                    let index = fitted.full_training.len();
-                    fitted.full_training.try_reserve(1)?;
-                    fitted.full_training.push(TargetStatistics::default());
-                    entry.insert(index);
-                    index
-                }
-            };
-            fitted.full_training[index].observe(target);
+            fitted.observe(id, target, row)?;
         }
         Ok(fitted)
+    }
+
+    fn observe(&mut self, id: u32, target: f32, row: usize) -> Result<(), OtsError> {
+        if !target.is_finite() {
+            return Err(OtsError::NonFiniteTarget(row));
+        }
+        if self.indices.len() == self.indices.capacity() {
+            self.indices.try_reserve(1)?;
+        }
+        let index = match self.indices.entry(id) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let index = self.full_training.len();
+                self.full_training.try_reserve(1)?;
+                self.full_training.push(TargetStatistics::default());
+                entry.insert(index);
+                index
+            }
+        };
+        self.full_training[index].observe(target);
+        Ok(())
     }
 
     fn statistics_for(&self, category: u32) -> Option<TargetStatistics> {
@@ -320,6 +332,76 @@ impl PyOTSEncoder {
     /// Learn inference statistics from training rows without generating training encodings.
     fn fit(&mut self, py: Python<'_>, categories: Vec<u32>, targets: Vec<f32>) -> PyResult<()> {
         let fitted = py.detach(move || FittedStatistics::learn(&categories, &targets))?;
+        self.fitted = Some(fitted);
+        Ok(())
+    }
+
+    /// Fit inference statistics in one pass from ordered, paired CPU Arrow streams.
+    #[pyo3(signature = (batches, *, category, target))]
+    fn fit_arrow_batches(
+        &mut self,
+        py: Python<'_>,
+        batches: &Bound<'_, PyAny>,
+        category: &str,
+        target: &str,
+    ) -> PyResult<()> {
+        if category == target {
+            return Err(PyValueError::new_err(
+                "category and target field names must differ",
+            ));
+        }
+
+        let mut fitted = FittedStatistics::default();
+        let mut rows = 0usize;
+        for provider in batches.try_iter()? {
+            let stream = import_stream(&provider?)?;
+            let schema = stream.schema();
+            let fields = schema.fields();
+            if fields.len() != 2
+                || fields[0].name() != category
+                || fields[0].data_type() != &DataType::UInt32
+                || fields[1].name() != target
+                || fields[1].data_type() != &DataType::Float32
+            {
+                return Err(PyValueError::new_err(format!(
+                    "expected Arrow fields [{category:?}: UInt32, {target:?}: Float32] in order"
+                )));
+            }
+            for batch in stream {
+                let batch = batch
+                    .map_err(|error| PyValueError::new_err(format!("Arrow batch: {error}")))?;
+                let next_row = rows.checked_add(batch.num_rows()).ok_or_else(|| {
+                    PyValueError::new_err("OTS Arrow row count exceeds host address space")
+                })?;
+                let categories = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<UInt32Array>()
+                    .ok_or_else(|| PyValueError::new_err("Arrow category batch must be UInt32"))?;
+                let targets = batch
+                    .column(1)
+                    .as_any()
+                    .downcast_ref::<Float32Array>()
+                    .ok_or_else(|| PyValueError::new_err("Arrow target batch must be Float32"))?;
+                for (offset, (&id, &value)) in categories
+                    .values()
+                    .iter()
+                    .zip(targets.values().iter())
+                    .enumerate()
+                {
+                    let row = rows + offset;
+                    if categories.is_null(offset) || targets.is_null(offset) {
+                        return Err(PyValueError::new_err(format!(
+                            "OTS Arrow category and target at row {row} must be non-null"
+                        )));
+                    }
+                    fitted.observe(id, value, row)?;
+                }
+                rows = next_row;
+                drop(batch);
+                py.check_signals()?;
+            }
+        }
         self.fitted = Some(fitted);
         Ok(())
     }
