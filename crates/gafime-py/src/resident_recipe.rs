@@ -2,7 +2,7 @@
 //! resident CUDA/ROCm recipe capability. Normal wheels omit this method.
 
 use gafime_gpu_sys::{
-    resident_recipe::{Combiner, Operation, Recipe, Term, Transform},
+    resident_recipe::{Combiner, Operation, PearsonOutcome, Recipe, Term, Transform},
     GpuSysError, OwnedGpuMatrix,
 };
 use gafime_types::PrecisionProfile;
@@ -63,6 +63,56 @@ pub(crate) fn apply<'py>(
     combiners: &Bound<'_, PyTuple>,
     output: (usize, f64),
 ) -> PyResult<Bound<'py, PyBytes>> {
+    with_resident_recipe(artifact, terms, combiners, output, |matrix, recipe| {
+        let rows = matrix
+            .local_recipe_output_len()
+            .map_err(PyBoundaryError::from)?;
+        if matrix.precision() == PrecisionProfile::Fp64 {
+            materialize(
+                py,
+                matrix,
+                recipe,
+                rows,
+                OwnedGpuMatrix::apply_local_recipe_f64,
+                f64::to_le_bytes,
+            )
+        } else {
+            materialize(
+                py,
+                matrix,
+                recipe,
+                rows,
+                OwnedGpuMatrix::apply_local_recipe_f32,
+                f32::to_le_bytes,
+            )
+        }
+    })
+}
+
+pub(crate) fn pearson(
+    artifact: &mut PyCompiledContinuousArtifact,
+    terms: &Bound<'_, PyTuple>,
+    combiners: &Bound<'_, PyTuple>,
+    output: (usize, f64),
+) -> PyResult<f64> {
+    with_resident_recipe(artifact, terms, combiners, output, |matrix, recipe| {
+        let result = match matrix.score_local_recipe_pearson(recipe) {
+            Ok(PearsonOutcome::F32(value)) => Ok(f64::from(value)),
+            Ok(PearsonOutcome::F64(value)) => Ok(value),
+            Ok(PearsonOutcome::InvalidRow(row)) => return Err(rejected_row(row)),
+            Err(error) => Err(error),
+        };
+        Ok(result)
+    })
+}
+
+fn with_resident_recipe<T>(
+    artifact: &mut PyCompiledContinuousArtifact,
+    terms: &Bound<'_, PyTuple>,
+    combiners: &Bound<'_, PyTuple>,
+    output: (usize, f64),
+    execute: impl FnOnce(&mut OwnedGpuMatrix, Recipe<'_>) -> PyResult<Result<T, GpuSysError>>,
+) -> PyResult<T> {
     if artifact.closed {
         return Err(PyValueError::new_err("compiled artifact is closed"));
     }
@@ -111,35 +161,18 @@ pub(crate) fn apply<'py>(
             ))
         }
     };
-    let rows = matrix
-        .local_recipe_output_len()
-        .map_err(PyBoundaryError::from)?;
     // The artifact is thread-affine. Keep its exclusive Python borrow for the
-    // synchronous native call and expose only detached immutable result bytes.
-    let result = if matrix.precision() == PrecisionProfile::Fp64 {
-        materialize(
-            py,
-            matrix,
-            recipe,
-            rows,
-            OwnedGpuMatrix::apply_local_recipe_f64,
-            f64::to_le_bytes,
-        )
-    } else {
-        materialize(
-            py,
-            matrix,
-            recipe,
-            rows,
-            OwnedGpuMatrix::apply_local_recipe_f32,
-            f32::to_le_bytes,
-        )
-    };
+    // synchronous native call. The returned object never borrows that matrix.
+    let result = execute(matrix, recipe);
     if matches!(&result, Ok(Err(GpuSysError::BackendStatus { .. }))) {
         artifact.state = None;
         artifact.closed = true;
     }
     result?.map_err(|error| PyBoundaryError::from(error).into())
+}
+
+fn rejected_row(row: u32) -> PyErr {
+    PyValueError::new_err(format!("local recipe rejected row {row}"))
 }
 
 fn materialize<'py, T, const WIDTH: usize>(
@@ -166,9 +199,7 @@ where
             Ok(())
         })
         .map(Ok),
-        Ok(Some(row)) => Err(PyValueError::new_err(format!(
-            "local recipe rejected row {row}"
-        ))),
+        Ok(Some(row)) => Err(rejected_row(row)),
         Err(error) => Ok(Err(error)),
     }
 }
