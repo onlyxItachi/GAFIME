@@ -267,14 +267,16 @@ pub fn score(
     for (recipe, columns) in recipes.iter().zip(columns) {
         let centers = recipe.fit(matrix);
         signal.clear();
-        for row in 0..rows {
+        let mut invalid_row = None;
+        for (row, _) in columns[0].iter().enumerate() {
             let Some(value) = recipe.evaluate(&centers, |index| columns[index][row]) else {
+                invalid_row = Some(row);
                 break;
             };
             signal.push(value);
         }
-        if signal.len() != rows {
-            results.push(Err(signal.len()));
+        if let Some(row) = invalid_row {
+            results.push(Err(row));
             continue;
         }
         let CpuPrecisionSlice::F64(scores) = score_precision_signal_metrics_into(
