@@ -428,6 +428,16 @@ impl PyCompiledContinuousArtifact {
         crate::resident_recipe::apply(self, py, terms, combiners, output)
     }
 
+    #[cfg(all(feature = "local-resident-recipe-experiment", target_os = "linux"))]
+    fn _score_local_resident_recipe_pearson(
+        &mut self,
+        terms: &Bound<'_, pyo3::types::PyTuple>,
+        combiners: &Bound<'_, pyo3::types::PyTuple>,
+        output: (usize, f64),
+    ) -> PyResult<f64> {
+        crate::resident_recipe::pearson(self, terms, combiners, output)
+    }
+
     #[getter]
     fn device(&self) -> &'static str {
         backend_device_for_kind(self.backend_kind())
