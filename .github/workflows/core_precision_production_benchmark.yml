@@ -2,6 +2,7 @@ name: Core Precision Production Benchmark
 
 on:
   pull_request:
+    branches: [main]
     # Harness-only and governance changes can request an exact-head run
     # through workflow_dispatch.
     paths:
