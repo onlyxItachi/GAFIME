@@ -1,4 +1,4 @@
-//! Bounded, ordered tabular feature recipes for the native FP64 Core route.
+//! Bounded, ordered tabular feature recipes for native Core precision routes.
 
 use gafime_orchestrator::{OrchestratorError, OrchestratorResult};
 use gafime_types::PrecisionProfile;
@@ -66,47 +66,6 @@ impl Transform {
             _ => Err(OrchestratorError::Unsupported("unknown recipe transform")),
         }
     }
-
-    fn evaluate(self, x: f64) -> Option<f64> {
-        if !x.is_finite() {
-            return None;
-        }
-        let result = match self {
-            Self::Identity => x,
-            Self::Log if x > 0.0 => x.ln(),
-            Self::Exp => x.exp(),
-            Self::Sqrt if x >= 0.0 => x.sqrt(),
-            Self::Tanh => x.tanh(),
-            Self::Sigmoid => sigmoid(x),
-            Self::Square => x * x,
-            Self::Negate => -x,
-            Self::Abs => x.abs(),
-            Self::Inverse if x != 0.0 => x.recip(),
-            Self::Cube => (x * x) * x,
-            Self::Relu if x < 0.0 => 0.0,
-            Self::LeakyRelu(slope) if x < 0.0 => slope * x,
-            Self::Relu | Self::LeakyRelu(_) => x,
-            Self::GeluTanh if x <= -10.0 => -0.0,
-            Self::GeluTanh if x >= 10.0 => x,
-            Self::GeluTanh => {
-                let scale = std::f64::consts::FRAC_2_SQRT_PI / std::f64::consts::SQRT_2;
-                0.5 * x * (1.0 + (scale * (x + 0.044715 * x * x * x)).tanh())
-            }
-            Self::Silu => x * sigmoid(x),
-            Self::Softplus => x.max(0.0) + (-x.abs()).exp().ln_1p(),
-            Self::Log | Self::Sqrt | Self::Inverse => return None,
-        };
-        result.is_finite().then_some(result)
-    }
-}
-
-fn sigmoid(x: f64) -> f64 {
-    if x < 0.0 {
-        let e = x.exp();
-        e / (1.0 + e)
-    } else {
-        1.0 / (1.0 + (-x).exp())
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -131,32 +90,113 @@ impl Combiner {
             _ => Err(OrchestratorError::Unsupported("unknown recipe combiner")),
         }
     }
-
-    fn evaluate(self, left: f64, right: f64) -> Option<f64> {
-        let result = match self {
-            Self::Multiply => left * right,
-            Self::Add => left + right,
-            Self::Subtract => left - right,
-            Self::Divide if right != 0.0 => left / right,
-            Self::Divide => return None,
-            Self::Maximum => {
-                if right > left {
-                    right
-                } else {
-                    left
-                }
-            }
-            Self::Minimum => {
-                if right < left {
-                    right
-                } else {
-                    left
-                }
-            }
-        };
-        result.is_finite().then_some(result)
-    }
 }
+
+trait RecipeValue: Copy + std::ops::Sub<Output = Self> + Into<f64> {
+    fn column(matrix: &CpuPrecisionMatrix, index: usize) -> Option<&[Self]>;
+    fn mean(matrix: &CpuPrecisionMatrix, index: usize) -> Option<Self>;
+    fn slice(values: &[Self]) -> CpuPrecisionSlice<'_>;
+    fn saved_mean(value: f64) -> Option<Self>;
+    fn sigmoid(self) -> Self;
+    fn transform(self, operator: Transform) -> Option<Self>;
+    fn combine(self, operator: Combiner, right: Self) -> Option<Self>;
+}
+
+macro_rules! impl_recipe_value {
+    ($float:ty, $column:ident, $mean:ident, $variant:ident) => {
+        impl RecipeValue for $float {
+            fn column(matrix: &CpuPrecisionMatrix, index: usize) -> Option<&[Self]> {
+                matrix.$column(index)
+            }
+
+            fn mean(matrix: &CpuPrecisionMatrix, index: usize) -> Option<Self> {
+                matrix.$mean(index)
+            }
+
+            fn slice(values: &[Self]) -> CpuPrecisionSlice<'_> {
+                CpuPrecisionSlice::$variant(values)
+            }
+
+            fn saved_mean(value: f64) -> Option<Self> {
+                let native = value as Self;
+                (native.is_finite() && f64::from(native) == value).then_some(native)
+            }
+
+            fn transform(self, operator: Transform) -> Option<Self> {
+                let x = self;
+                if !x.is_finite() {
+                    return None;
+                }
+                let result = match operator {
+                    Transform::Identity => x,
+                    Transform::Log if x > 0.0 => x.ln(),
+                    Transform::Exp => x.exp(),
+                    Transform::Sqrt if x >= 0.0 => x.sqrt(),
+                    Transform::Tanh => x.tanh(),
+                    Transform::Sigmoid => x.sigmoid(),
+                    Transform::Square => x * x,
+                    Transform::Negate => -x,
+                    Transform::Abs => x.abs(),
+                    Transform::Inverse if x != 0.0 => x.recip(),
+                    Transform::Cube => (x * x) * x,
+                    Transform::Relu if x < 0.0 => 0.0,
+                    Transform::LeakyRelu(slope) if x < 0.0 => (slope as Self) * x,
+                    Transform::Relu | Transform::LeakyRelu(_) => x,
+                    Transform::GeluTanh if x <= -10.0 => -0.0,
+                    Transform::GeluTanh if x >= 10.0 => x,
+                    Transform::GeluTanh => {
+                        let scale =
+                            (std::f64::consts::FRAC_2_SQRT_PI / std::f64::consts::SQRT_2) as Self;
+                        0.5 * x * (1.0 + (scale * (x + 0.044715 * x * x * x)).tanh())
+                    }
+                    Transform::Silu => x * x.sigmoid(),
+                    Transform::Softplus => x.max(0.0) + (-x.abs()).exp().ln_1p(),
+                    Transform::Log | Transform::Sqrt | Transform::Inverse => return None,
+                };
+                result.is_finite().then_some(result)
+            }
+
+            fn combine(self, operator: Combiner, right: Self) -> Option<Self> {
+                let left = self;
+                let result = match operator {
+                    Combiner::Multiply => left * right,
+                    Combiner::Add => left + right,
+                    Combiner::Subtract => left - right,
+                    Combiner::Divide if right != 0.0 => left / right,
+                    Combiner::Divide => return None,
+                    Combiner::Maximum => {
+                        if right > left {
+                            right
+                        } else {
+                            left
+                        }
+                    }
+                    Combiner::Minimum => {
+                        if right < left {
+                            right
+                        } else {
+                            left
+                        }
+                    }
+                };
+                result.is_finite().then_some(result)
+            }
+
+            fn sigmoid(self) -> Self {
+                let x = self;
+                if x < 0.0 {
+                    let e = x.exp();
+                    e / (1.0 + e)
+                } else {
+                    1.0 / (1.0 + (-x).exp())
+                }
+            }
+        }
+    };
+}
+
+impl_recipe_value!(f32, column_f32, column_mean_f32, F32);
+impl_recipe_value!(f64, column_f64, column_mean_f64, F64);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Term {
@@ -186,48 +226,25 @@ impl Recipe {
         Ok(())
     }
 
-    fn columns<'a>(&self, matrix: &'a CpuPrecisionMatrix) -> OrchestratorResult<Vec<&'a [f64]>> {
-        self.validate(matrix.cols())?;
-        self.terms
-            .iter()
-            .map(|term| {
-                matrix
-                    .column_f64(term.column as usize)
-                    .ok_or(OrchestratorError::InvalidPlan(
-                        "recipe requires a valid FP64 feature column",
-                    ))
-            })
-            .collect()
-    }
-
-    fn fit(&self, matrix: &CpuPrecisionMatrix) -> Vec<Option<f64>> {
-        self.terms
-            .iter()
-            .map(|term| {
-                term.center.then(|| {
-                    matrix
-                        .column_mean_f64(term.column as usize)
-                        .unwrap_or(f64::NAN)
-                })
-            })
-            .collect()
-    }
-
-    fn evaluate(&self, centers: &[Option<f64>], input: impl Fn(usize) -> f64) -> Option<f64> {
+    fn evaluate<T: RecipeValue>(
+        &self,
+        centers: &[Option<T>],
+        input: impl Fn(usize) -> T,
+    ) -> Option<T> {
         let transformed = |index| {
-            let x = input(index);
+            let value = input(index);
             let term: &Term = &self.terms[index];
             let centered = match centers[index] {
-                Some(mean) => x - mean,
-                None => x,
+                Some(mean) => value - mean,
+                None => value,
             };
-            term.transform.evaluate(centered)
+            centered.transform(term.transform)
         };
         let mut value = transformed(0)?;
-        for (offset, combiner) in self.combiners.iter().enumerate() {
-            value = combiner.evaluate(value, transformed(offset + 1)?)?;
+        for (offset, &operator) in self.combiners.iter().enumerate() {
+            value = value.combine(operator, transformed(offset + 1)?)?;
         }
-        self.output.evaluate(value)
+        value.transform(self.output)
     }
 }
 
@@ -249,23 +266,49 @@ pub fn score(
             "recipe scoring budget exceeded",
         ));
     }
-    if matrix.profile() != PrecisionProfile::Fp64 || matrix.target_has_nonfinite() {
+    if matrix.target_has_nonfinite() {
         return Err(OrchestratorError::InvalidPlan(
-            "recipe scoring requires FP64 input and a finite target",
+            "recipe scoring requires a finite target",
         ));
     }
-    let columns: Vec<_> = recipes
-        .iter()
-        .map(|recipe| recipe.columns(matrix))
-        .collect::<OrchestratorResult<_>>()?;
+    for recipe in recipes {
+        recipe.validate(matrix.cols())?;
+    }
+    match matrix.profile() {
+        PrecisionProfile::Fp64 => score_typed::<f64>(matrix, recipes, metrics, mi_bins, rows),
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            score_typed::<f32>(matrix, recipes, metrics, mi_bins, rows)
+        }
+    }
+}
+
+fn score_typed<T: RecipeValue>(
+    matrix: &CpuPrecisionMatrix,
+    recipes: &[Recipe],
+    metrics: &[MetricKernel],
+    mi_bins: u32,
+    rows: usize,
+) -> OrchestratorResult<Vec<CandidateResult>> {
     let mut signal = Vec::new();
     signal
         .try_reserve_exact(rows)
         .map_err(|_| OrchestratorError::InvalidPlan("cannot reserve recipe signal"))?;
-    let mut scratch = PrecisionScoreScratch::new(PrecisionProfile::Fp64);
+    let mut scratch = PrecisionScoreScratch::new(matrix.profile());
     let mut results = Vec::with_capacity(recipes.len());
-    for (recipe, columns) in recipes.iter().zip(columns) {
-        let centers = recipe.fit(matrix);
+    for recipe in recipes {
+        let mut columns = [&[][..]; MAX_TERMS];
+        let mut centers = [None; MAX_TERMS];
+        for (index, term) in recipe.terms.iter().enumerate() {
+            let column = term.column as usize;
+            columns[index] = T::column(matrix, column).ok_or(OrchestratorError::InvalidPlan(
+                "recipe column precision mismatch",
+            ))?;
+            if term.center {
+                centers[index] = Some(T::mean(matrix, column).ok_or(
+                    OrchestratorError::InvalidPlan("recipe mean precision mismatch"),
+                )?);
+            }
+        }
         signal.clear();
         let mut invalid_row = None;
         for (row, _) in columns[0].iter().enumerate() {
@@ -279,33 +322,52 @@ pub fn score(
             results.push(Err(row));
             continue;
         }
-        let CpuPrecisionSlice::F64(scores) = score_precision_signal_metrics_into(
-            PrecisionProfile::Fp64,
-            CpuPrecisionSlice::F64(&signal),
+        let scores = score_precision_signal_metrics_into(
+            matrix.profile(),
+            T::slice(&signal),
             matrix.target(),
             metrics,
             mi_bins,
             false,
             &mut scratch,
-        )?
-        else {
-            return Err(OrchestratorError::InvalidPlan(
-                "unexpected recipe score precision",
-            ));
+        )?;
+        let scores = match scores {
+            CpuPrecisionSlice::F32(scores) => scores.iter().copied().map(f64::from).collect(),
+            CpuPrecisionSlice::F64(scores) => scores.to_vec(),
         };
-        results.push(Ok((centers, scores.to_vec())));
+        let means = centers[..recipe.terms.len()]
+            .iter()
+            .map(|mean| mean.map(Into::into))
+            .collect();
+        results.push(Ok((means, scores)));
     }
     Ok(results)
 }
 
 pub fn apply(
-    features: &[f64],
+    features: CpuPrecisionSlice<'_>,
     cols: u32,
     recipe: &Recipe,
     centers: &[Option<f64>],
 ) -> OrchestratorResult<Result<Vec<f64>, usize>> {
     recipe.validate(cols)?;
-    let stride = cols as usize;
+    if centers.len() != recipe.terms.len() {
+        return Err(OrchestratorError::InvalidPlan(
+            "invalid fitted recipe means",
+        ));
+    }
+    match features {
+        CpuPrecisionSlice::F32(features) => apply_typed(features, cols as usize, recipe, centers),
+        CpuPrecisionSlice::F64(features) => apply_typed(features, cols as usize, recipe, centers),
+    }
+}
+
+fn apply_typed<T: RecipeValue>(
+    features: &[T],
+    stride: usize,
+    recipe: &Recipe,
+    centers: &[Option<f64>],
+) -> OrchestratorResult<Result<Vec<f64>, usize>> {
     if features.is_empty()
         || !features.len().is_multiple_of(stride)
         || features.len() > MAX_INPUT_VALUES
@@ -314,29 +376,31 @@ pub fn apply(
             "invalid recipe matrix shape",
         ));
     }
-    if centers.len() != recipe.terms.len()
-        || centers
-            .iter()
-            .zip(&recipe.terms)
-            .any(|(mean, term)| match mean {
-                Some(value) => !term.center || !value.is_finite(),
-                None => term.center,
-            })
-    {
-        return Err(OrchestratorError::InvalidPlan(
-            "invalid fitted recipe means",
-        ));
+    let mut native_centers = [None; MAX_TERMS];
+    for (index, (&mean, term)) in centers.iter().zip(&recipe.terms).enumerate() {
+        native_centers[index] = match (term.center, mean) {
+            (false, None) => None,
+            (true, Some(value)) => Some(T::saved_mean(value).ok_or(
+                OrchestratorError::InvalidPlan("invalid fitted recipe means"),
+            )?),
+            _ => {
+                return Err(OrchestratorError::InvalidPlan(
+                    "invalid fitted recipe means",
+                ))
+            }
+        };
     }
     let mut signal = Vec::new();
     signal
         .try_reserve_exact(features.len() / stride)
         .map_err(|_| OrchestratorError::InvalidPlan("cannot reserve recipe signal"))?;
     for (index, row) in features.chunks_exact(stride).enumerate() {
-        let Some(value) = recipe.evaluate(centers, |term| row[recipe.terms[term].column as usize])
-        else {
+        let Some(value) = recipe.evaluate(&native_centers, |term| {
+            row[recipe.terms[term].column as usize]
+        }) else {
             return Ok(Err(index));
         };
-        signal.push(value);
+        signal.push(value.into());
     }
     Ok(Ok(signal))
 }

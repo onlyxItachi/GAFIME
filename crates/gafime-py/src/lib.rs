@@ -68,8 +68,8 @@ fn gafime_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analyze_time_series, m)?)?;
     m.add_function(wrap_pyfunction!(compile_decision_path, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_decision_path, m)?)?;
-    m.add_function(wrap_pyfunction!(recipes::_score_recipes_fp64, m)?)?;
-    m.add_function(wrap_pyfunction!(recipes::_apply_recipe_fp64, m)?)?;
+    m.add_function(wrap_pyfunction!(recipes::_score_recipes, m)?)?;
+    m.add_function(wrap_pyfunction!(recipes::_apply_recipe, m)?)?;
     m.add_function(wrap_pyfunction!(native_version, m)?)?;
     m.add_function(wrap_pyfunction!(runtime_capabilities, m)?)?;
     Ok(())
