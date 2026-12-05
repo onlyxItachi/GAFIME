@@ -14,6 +14,9 @@
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
 #include "cuda_resident_recipe_pearson_private.cuh"
 #endif
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL
+#include "cuda_recipe_parallel_pearson.cuh"
+#endif
 #ifdef GAFIME_ROCM_LOCAL_RECIPE_PEARSON
 #include "rocm_resident_recipe_pearson_private.hpp"
 #endif
@@ -209,12 +212,30 @@ GafimeLocalRecipeResultV1 score_cuda_resident_pearson(
     const gafime_cuda_v1::CudaPrecisionKernelSet& kernels,
     const gafime_cuda_v1::CudaKernelLaunchPolicy& launch_policy
 ) noexcept {
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL
+    (void)kernels;
+    (void)launch_policy;
+    return consume_recipe(features, rows, cols, wire,
+        [&](const void* signal, size_t, cudaStream_t stream) {
+            cudaError_t status;
+            if (wire.profile == GAFIME_PRECISION_FP32) {
+                status = parallel_pearson::compute<float, float>(signal, target, rows, host_result, stream);
+            } else if (wire.profile == GAFIME_PRECISION_MIXED) {
+                status = parallel_pearson::compute<float, double>(signal, target, rows, host_result, stream);
+            } else {
+                status = parallel_pearson::compute<double, double>(signal, target, rows, host_result, stream);
+            }
+            if (status != cudaSuccess) return gpu_error(status);
+            return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, kNoRow};
+        });
+#else
     return score_resident_pearson(features, rows, cols, wire, host_result, kernels.result_bytes,
         [&](const void* signal, const uint32_t* ids, void* result, cudaStream_t stream) {
             // The materialized signal has no host exponent bound.
             return kernels.continuous(signal, target, nullptr, ids, rows,
                 1, 0, 1, 1, ids + 1, 1, result, launch_policy, stream);
         });
+#endif
 }
 #endif
 
