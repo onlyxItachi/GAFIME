@@ -3860,6 +3860,9 @@ def _assert_source_tree(root: Path) -> None:
         "crates/gafime-gpu-sys/tests/local_cmake_experiment_numeric_domain.rs",
         "crates/gafime-py/src/generated/local_cmake_experiment.rs",
         "crates/gafime-py/src/runtime/local_cmake_experiment.rs",
+        "crates/gafime-gpu-sys/src/resident_recipe.rs",
+        "crates/gafime-gpu-sys/tests/local_resident_recipe.rs",
+        "crates/gafime-py/src/resident_recipe.rs",
     }
     _require(
         required_sdist_exclusions <= sdist_exclusions,
