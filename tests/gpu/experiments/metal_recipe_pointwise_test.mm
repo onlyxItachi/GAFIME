@@ -63,6 +63,7 @@ Fixture fixture() {
     const auto four = fixture.column(4.0f);
     const auto one = fixture.column(1.0f);
     const auto negative = fixture.column(-2.0f);
+    const auto softplus_tail = fixture.column(-20.0f);
     const auto zero = fixture.column(0.0f);
     const auto minus_zero = fixture.column(-0.0f);
     const auto large = fixture.column(16777216.0f);
@@ -87,6 +88,7 @@ Fixture fixture() {
     fixture.unary(one, RecipeTransform::gelu_tanh, 0.841192f);
     fixture.unary(negative, RecipeTransform::silu, -2.0f / (1.0f + std::exp(2.0f)));
     fixture.unary(negative, RecipeTransform::softplus, std::log1p(std::exp(-2.0f)));
+    fixture.unary(softplus_tail, RecipeTransform::softplus, std::log1p(std::exp(-20.0f)));
 
     fixture.pair(four, three, RecipeCombine::multiply, 12.0f);
     fixture.pair(four, three, RecipeCombine::add, 7.0f);

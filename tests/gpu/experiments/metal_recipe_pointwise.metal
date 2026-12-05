@@ -14,6 +14,16 @@ static float stable_sigmoid(float x) {
     return 1.0f / (1.0f + exp(-x));
 }
 
+static float stable_softplus(float x) {
+    const float tail = exp(-abs(x));
+    const float sum = 1.0f + tail;
+    // Restore the part rounded away in 1 + tail. The omitted square of
+    // (tail - (sum - 1)) / sum is below binary32 rounding precision here.
+    const float correction = (tail - (sum - 1.0f)) / sum;
+    const float logarithm = log(sum) + correction;
+    return max(x, 0.0f) + logarithm;
+}
+
 static bool transform(float x, unsigned op, float parameter, thread float& value) {
     if (!isfinite(x)) return false;
     switch (op) {
@@ -42,7 +52,7 @@ static bool transform(float x, unsigned op, float parameter, thread float& value
             else value = 0.5f * x * (1.0f + tanh(0.7978845608028654f * (x + 0.044715f * x * x * x)));
             break;
         case RecipeTransform::silu: value = x * stable_sigmoid(x); break;
-        case RecipeTransform::softplus: value = max(x, 0.0f) + log1p(exp(-abs(x))); break;
+        case RecipeTransform::softplus: value = stable_softplus(x); break;
         default: return false;
     }
     return isfinite(value);
