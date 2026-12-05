@@ -27,6 +27,7 @@ _MAX_CANDIDATES = 1024
 _MAX_FEATURES = 100_000
 _MAX_NAME_LENGTH = 256
 _MAX_JSON_CHARACTERS = 32_768
+_GENERATED_LEAKY_RELU_SLOPE = 0.01
 _FORMAT = "gafime.feature_recipe"
 _TRANSFORMS = frozenset(
     {
@@ -303,11 +304,16 @@ def generate_recipes(
     combiners: Iterable[str] = ("multiply",),
     include_unary: bool = True,
     max_candidates: int = _MAX_CANDIDATES,
+    interaction_arities: Iterable[int] = (2,),
+    output_transforms: Iterable[str] = ("identity",),
 ) -> tuple[FeatureRecipe, ...]:
-    """Generate unary and unordered-pair candidates with explicit operator choices.
+    """Generate a bounded ordered family of constructed tabular recipes.
 
-    Pair order follows the feature-name declaration. Reversed subtraction and division
-    are available through explicit recipes. Leaky ReLU uses a slope of 0.01 here.
+    Each interaction uses distinct columns in feature-name order. For each requested
+    arity, every term transform, combiner position and final transform is selected
+    independently. Unary candidates come first if enabled. The default generates
+    the same unary and pair choices as before. Explicit declarations can use other
+    term orders or repeat a column. Generated leaky ReLU uses a slope of 0.01.
     """
     if type(max_candidates) is not int or not 1 <= max_candidates <= _MAX_CANDIDATES:
         raise ValueError("max_candidates must be from 1 to 1024")
@@ -316,28 +322,52 @@ def generate_recipes(
     names = tuple(_indices(feature_names, _MAX_CANDIDATES + 1))
     transforms = _names(transforms, _TRANSFORMS, "transforms")
     combiners = _names(combiners, _COMBINERS, "combiners")
-    count = math.comb(len(names), 2) * len(transforms) ** 2 * len(combiners)
-    if include_unary:
-        count += len(names) * len(transforms)
+    output_transforms = _names(output_transforms, _TRANSFORMS, "output transforms")
+    requested_arities = _bounded(
+        interaction_arities, _MAX_TERMS - 1, "interaction arities"
+    )
+    if any(
+        type(arity) is not int or not 2 <= arity <= _MAX_TERMS
+        for arity in requested_arities
+    ):
+        raise ValueError("interaction arities must be integers from 2 to 5")
+    if len(set(requested_arities)) != len(requested_arities):
+        raise ValueError("duplicate interaction arities")
+    arities = ((1,) if include_unary else ()) + requested_arities
+    count = len(output_transforms) * sum(
+        math.comb(len(names), arity)
+        * len(transforms) ** arity
+        * len(combiners) ** (arity - 1)
+        for arity in arities
+    )
     if not 1 <= count <= max_candidates:
         raise ValueError("generated recipe count is empty or exceeds max_candidates")
     terms = {
         name: tuple(
-            FeatureTerm(name, op, parameter=0.01 if op == "leaky_relu" else 0)
+            FeatureTerm(
+                name,
+                op,
+                parameter=_GENERATED_LEAKY_RELU_SLOPE if op == "leaky_relu" else 0,
+            )
             for op in transforms
         )
         for name in names
     }
+    outputs = tuple(
+        (op, _GENERATED_LEAKY_RELU_SLOPE if op == "leaky_relu" else 0.0)
+        for op in output_transforms
+    )
     candidates = []
-    if include_unary:
-        candidates.extend(
-            FeatureRecipe((term,)) for name in names for term in terms[name]
-        )
-    for left, right in combinations(names, 2):
-        candidates.extend(
-            FeatureRecipe((a, b), (combiner,))
-            for a, b, combiner in product(terms[left], terms[right], combiners)
-        )
+    for arity in arities:
+        if arity > len(names):
+            continue
+        folds = tuple(product(combiners, repeat=arity - 1))
+        for group in combinations(names, arity):
+            for selected_terms in product(*(terms[name] for name in group)):
+                for operators, (output, parameter) in product(folds, outputs):
+                    candidates.append(
+                        FeatureRecipe(selected_terms, operators, output, parameter)
+                    )
     return tuple(candidates)
 
 

@@ -170,6 +170,59 @@ def test_generation_preflights_the_full_ordered_inventory():
         generate_recipes(["a", "b", "c"], max_candidates=29, **args)
 
 
+def test_generation_composes_all_declared_positions_in_reproducible_order():
+    options = {
+        "interaction_arities": (3,),
+        "transforms": ("log", "sqrt"),
+        "combiners": ("multiply", "subtract"),
+        "output_transforms": ("identity", "relu"),
+        "include_unary": False,
+    }
+    names = ["a", "b", "c"]
+    candidates = generate_recipes(names, max_candidates=64, **options)
+    assert len(candidates) == len(set(candidates)) == 64
+    assert candidates == generate_recipes(iter(names), **options)
+    desired = FeatureRecipe(
+        (FeatureTerm("a", "log"), FeatureTerm("b", "sqrt"), FeatureTerm("c", "sqrt")),
+        ("multiply", "subtract"),
+        "relu",
+    )
+    assert desired in candidates
+    (result,) = score_recipes(
+        [[1.0, 4.0, 4.0], [4.0, 9.0, 1.0], [9.0, 16.0, 1.0]],
+        [0.0, 3.0, 9.0],
+        names,
+        [desired],
+        metrics=("pearson",),
+        precision="mixed",
+    )
+    assert result.fitted is not None
+    assert FittedRecipe.from_json(result.fitted.to_json()).apply(
+        [[4.0, 4.0, 1.0]], names
+    ) == pytest.approx([math.log(4.0) * 2 - 1.0], rel=1e-6)
+    with pytest.raises(ValueError, match="max_candidates"):
+        generate_recipes(names, max_candidates=63, **options)
+
+
+def test_generation_supports_arity_five_and_output_only_unary():
+    names = ["a", "b", "c", "d", "e"]
+    mixed_arities = generate_recipes(
+        names, interaction_arities=(5, 4), include_unary=False, max_candidates=6
+    )
+    assert [len(candidate.terms) for candidate in mixed_arities] == [5] + [4] * 5
+    assert [term.feature for term in mixed_arities[0].terms] == names
+    (unary,) = generate_recipes(
+        ["a"], interaction_arities=(), output_transforms=("leaky_relu",)
+    )
+    assert unary == FeatureRecipe((FeatureTerm("a"),), (), "leaky_relu", 0.01)
+
+
+@pytest.mark.parametrize("arities", ((True,), (1,), (6,), (2, 2), range(1_000)))
+def test_generation_rejects_invalid_or_unbounded_arities(arities):
+    with pytest.raises(ValueError, match="arities"):
+        generate_recipes(["a", "b", "c"], interaction_arities=arities)
+
+
 def test_schema_shape_and_version_fail_closed():
     recipe = FeatureRecipe((FeatureTerm("source", center=True),))
     fitted = FittedRecipe(recipe, (0.12345678901234567,))
