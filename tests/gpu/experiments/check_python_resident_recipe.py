@@ -51,10 +51,10 @@ def check(backend: str, mode: str, profile: str, pearson: bool) -> None:
             num_repeats=1,
         ),
     )
-    centered = ((0, 0, 0.0, 2.5), (1, 0, 0.0, 1.75))
-    divide = ((0, 0, 0.0, None), (1, 0, 0.0, None))
-    identity = (0, 0.0)
-    relu = (11, 0.0)
+    centered = ((0, "identity", 0.0, 2.5), (1, "identity", 0.0, 1.75))
+    divide = ((0, "identity", 0.0, None), (1, "identity", 0.0, None))
+    identity = ("identity", 0.0)
+    relu = ("relu", 0.0)
     handle = artifact.native_handle
     output = None
     try:
@@ -70,64 +70,68 @@ def check(backend: str, mode: str, profile: str, pearson: bool) -> None:
             raise AssertionError("local native Python Pearson method missing")
         if mode == "standard-payload":
             expect_value_error(
-                lambda: run(centered, (0,), relu),
+                lambda: run(centered, ("multiply",), relu),
                 "gafime_gpu_query_recipe_apply_v1 is missing",
             )
             if pearson:
                 expect_value_error(
-                    lambda: score(centered, (0,), relu),
+                    lambda: score(centered, ("multiply",), relu),
                     "gafime_gpu_query_recipe_pearson_v1 is missing",
                 )
             artifact.analyze()
             return
         if backend == "cpu":
             expect_value_error(
-                lambda: run(centered, (0,), relu), "backend is unavailable"
+                lambda: run(centered, ("multiply",), relu), "backend is unavailable"
             )
             if pearson:
                 expect_value_error(
-                    lambda: score(centered, (0,), relu), "backend is unavailable"
+                    lambda: score(centered, ("multiply",), relu),
+                    "backend is unavailable",
                 )
             return
         expected = struct.pack(
             "<4d" if profile == "fp64" else "<4f", 1.125, 0.875, 0.125, 3.375
         )
-        output = run(centered, (0,), relu)
+        output = run(centered, ("multiply",), relu)
         assert isinstance(output, bytes) and output == expected
         if pearson:
             if mode == "apply-only":
                 expect_value_error(
-                    lambda: score(centered, (0,), relu),
+                    lambda: score(centered, ("multiply",), relu),
                     "gafime_gpu_query_recipe_pearson_v1 is missing",
                 )
             else:
-                check_pearson(score(centered, (0,), relu), target, profile)
+                check_pearson(score(centered, ("multiply",), relu), target, profile)
                 expect_value_error(
-                    lambda: score(divide, (3,), identity), "rejected row 1"
+                    lambda: score(divide, ("divide",), identity), "rejected row 1"
                 )
-        expect_value_error(lambda: run(divide, (3,), identity), "rejected row 1")
+        expect_value_error(lambda: run(divide, ("divide",), identity), "rejected row 1")
         expect_value_error(
             lambda: run(centered, (), relu), "invalid local recipe arity"
         )
         expect_value_error(
-            lambda: run(centered, (0,), (99, 0.0)), "unknown local recipe transform"
+            lambda: run(centered, ("multiply",), ("unknown", 0.0)),
+            "unknown local recipe transform",
         )
         expect_value_error(
-            lambda: run(centered, (6,), relu), "unknown local recipe combiner"
+            lambda: run(centered, ("unknown",), relu), "unknown local recipe combiner"
         )
         updated_target = list(reversed(target))
         artifact.update_target(updated_target)
-        assert run(centered, (0,), relu) == expected
+        assert run(centered, ("multiply",), relu) == expected
         if pearson and mode != "apply-only":
-            check_pearson(score(centered, (0,), relu), updated_target, profile)
+            check_pearson(score(centered, ("multiply",), relu), updated_target, profile)
         artifact.analyze()
     finally:
         artifact.close()
     assert output == expected
-    expect_value_error(lambda: run(centered, (0,), relu), "compiled artifact is closed")
+    expect_value_error(
+        lambda: run(centered, ("multiply",), relu), "compiled artifact is closed"
+    )
     if pearson:
         expect_value_error(
-            lambda: score(centered, (0,), relu), "compiled artifact is closed"
+            lambda: score(centered, ("multiply",), relu), "compiled artifact is closed"
         )
 
 

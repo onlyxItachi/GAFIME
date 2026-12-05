@@ -423,7 +423,7 @@ impl PyCompiledContinuousArtifact {
         py: Python<'py>,
         terms: &Bound<'_, pyo3::types::PyTuple>,
         combiners: &Bound<'_, pyo3::types::PyTuple>,
-        output: (usize, f64),
+        output: (&str, f64),
     ) -> PyResult<Bound<'py, PyBytes>> {
         crate::resident_recipe::apply(self, py, terms, combiners, output)
     }
@@ -433,7 +433,7 @@ impl PyCompiledContinuousArtifact {
         &mut self,
         terms: &Bound<'_, pyo3::types::PyTuple>,
         combiners: &Bound<'_, pyo3::types::PyTuple>,
-        output: (usize, f64),
+        output: (&str, f64),
     ) -> PyResult<f64> {
         crate::resident_recipe::pearson(self, terms, combiners, output)
     }

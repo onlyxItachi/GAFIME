@@ -17,38 +17,38 @@ use crate::{
     continuous::CompiledContinuousBackend,
 };
 
-const TRANSFORMS: [Transform; 16] = [
-    Transform::Identity,
-    Transform::Log,
-    Transform::Exp,
-    Transform::Sqrt,
-    Transform::Tanh,
-    Transform::Sigmoid,
-    Transform::Square,
-    Transform::Negate,
-    Transform::Abs,
-    Transform::Inverse,
-    Transform::Cube,
-    Transform::Relu,
-    Transform::LeakyRelu,
-    Transform::GeluTanh,
-    Transform::Silu,
-    Transform::Softplus,
+const TRANSFORMS: [(&str, Transform); 16] = [
+    ("identity", Transform::Identity),
+    ("log", Transform::Log),
+    ("exp", Transform::Exp),
+    ("sqrt", Transform::Sqrt),
+    ("tanh", Transform::Tanh),
+    ("sigmoid", Transform::Sigmoid),
+    ("square", Transform::Square),
+    ("negate", Transform::Negate),
+    ("abs", Transform::Abs),
+    ("inverse", Transform::Inverse),
+    ("cube", Transform::Cube),
+    ("relu", Transform::Relu),
+    ("leaky_relu", Transform::LeakyRelu),
+    ("gelu_tanh", Transform::GeluTanh),
+    ("silu", Transform::Silu),
+    ("softplus", Transform::Softplus),
 ];
 
-const COMBINERS: [Combiner; 6] = [
-    Combiner::Multiply,
-    Combiner::Add,
-    Combiner::Subtract,
-    Combiner::Divide,
-    Combiner::Maximum,
-    Combiner::Minimum,
+const COMBINERS: [(&str, Combiner); 6] = [
+    ("multiply", Combiner::Multiply),
+    ("add", Combiner::Add),
+    ("subtract", Combiner::Subtract),
+    ("divide", Combiner::Divide),
+    ("maximum", Combiner::Maximum),
+    ("minimum", Combiner::Minimum),
 ];
 
-fn operation(id: usize, parameter: f64) -> PyResult<Operation> {
+fn operation(name: &str, parameter: f64) -> PyResult<Operation> {
     let transform = TRANSFORMS
-        .get(id)
-        .copied()
+        .iter()
+        .find_map(|&(key, transform)| (key == name).then_some(transform))
         .ok_or_else(|| PyValueError::new_err("unknown local recipe transform"))?;
     Ok(Operation {
         transform,
@@ -61,7 +61,7 @@ pub(crate) fn apply<'py>(
     py: Python<'py>,
     terms: &Bound<'_, PyTuple>,
     combiners: &Bound<'_, PyTuple>,
-    output: (usize, f64),
+    output: (&str, f64),
 ) -> PyResult<Bound<'py, PyBytes>> {
     with_resident_recipe(artifact, terms, combiners, output, |matrix, recipe| {
         let rows = matrix
@@ -93,7 +93,7 @@ pub(crate) fn pearson(
     artifact: &mut PyCompiledContinuousArtifact,
     terms: &Bound<'_, PyTuple>,
     combiners: &Bound<'_, PyTuple>,
-    output: (usize, f64),
+    output: (&str, f64),
 ) -> PyResult<f64> {
     with_resident_recipe(artifact, terms, combiners, output, |matrix, recipe| {
         let result = match matrix.score_local_recipe_pearson(recipe) {
@@ -110,7 +110,7 @@ fn with_resident_recipe<T>(
     artifact: &mut PyCompiledContinuousArtifact,
     terms: &Bound<'_, PyTuple>,
     combiners: &Bound<'_, PyTuple>,
-    output: (usize, f64),
+    output: (&str, f64),
     execute: impl FnOnce(&mut OwnedGpuMatrix, Recipe<'_>) -> PyResult<Result<T, GpuSysError>>,
 ) -> PyResult<T> {
     if artifact.closed {
@@ -127,11 +127,11 @@ fn with_resident_recipe<T>(
     let terms = terms
         .iter()
         .map(|item| {
-            let (column, id, parameter, fitted_mean) =
-                item.extract::<(u32, usize, f64, Option<f64>)>()?;
+            let (column, name, parameter, fitted_mean) =
+                item.extract::<(u32, String, f64, Option<f64>)>()?;
             Ok(Term {
                 column,
-                operation: operation(id, parameter)?,
+                operation: operation(&name, parameter)?,
                 fitted_mean,
             })
         })
@@ -139,9 +139,10 @@ fn with_resident_recipe<T>(
     let combiners = combiners
         .iter()
         .map(|item| {
+            let name = item.extract::<String>()?;
             COMBINERS
-                .get(item.extract::<usize>()?)
-                .copied()
+                .iter()
+                .find_map(|&(key, combiner)| (key == name).then_some(combiner))
                 .ok_or_else(|| PyValueError::new_err("unknown local recipe combiner"))
         })
         .collect::<PyResult<Vec<_>>>()?;
