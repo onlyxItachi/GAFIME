@@ -3,9 +3,9 @@
 ``gafime.dataload(path, target)`` reads a parquet/CSV/Arrow file with Polars,
 preserves the source numeric dtype until ingest, and runs the engine. Polars is
 the *external* loader; GAFIME still owns all compute memory internally. The
-Polars import is lazy so importing this module never requires Polars. GAFIME v1
-supports Polars 1.x from 1.3 onward; Polars 2 migration is deferred to the
-dedicated v1.1/v1.2 compatibility work.
+Polars import is lazy so importing this module never requires Polars. Package
+metadata selects Polars 1.3+ on Python 3.10 and Polars 2.2+ on Python 3.11 and
+newer, within the applicable major version.
 
 Arrow transfers the source values to checked Rust acquisition independently of
 the requested execution configuration. GAFIME owns the selected-profile numeric
