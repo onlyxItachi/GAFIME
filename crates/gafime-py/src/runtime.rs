@@ -98,7 +98,9 @@ pub(crate) fn parse_engine_config(config: &Bound<'_, PyDict>) -> PyResult<Engine
     Ok(out)
 }
 
-fn validate_precision_request(precision: &str) -> Result<PrecisionProfile, PyBoundaryError> {
+pub(crate) fn validate_precision_request(
+    precision: &str,
+) -> Result<PrecisionProfile, PyBoundaryError> {
     match precision.trim().to_ascii_lowercase().as_str() {
         "fp32" => Ok(PrecisionProfile::Fp32),
         "mixed" => Ok(PrecisionProfile::Mixed),
