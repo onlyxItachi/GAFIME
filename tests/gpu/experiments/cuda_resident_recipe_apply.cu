@@ -14,6 +14,9 @@
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
 #include "cuda_resident_recipe_pearson_private.cuh"
 #endif
+#ifdef GAFIME_ROCM_LOCAL_RECIPE_PEARSON
+#include "rocm_resident_recipe_pearson_private.hpp"
+#endif
 
 #include <new>
 
@@ -154,50 +157,76 @@ GafimeLocalRecipeResultV1 APPLY_RECIPE(
         });
 }
 
-#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
+#if defined(GAFIME_CUDA_LOCAL_RECIPE_PEARSON) || defined(GAFIME_ROCM_LOCAL_RECIPE_PEARSON)
 namespace {
 
 struct PearsonScratch {
-    cudaStream_t stream;
+    GPU(Stream_t) stream;
     uint32_t* ids = nullptr;
     void* result = nullptr;
 
     ~PearsonScratch() {
-        static_cast<void>(cudaStreamSynchronize(stream));
-        if (result != nullptr) static_cast<void>(cudaFree(result));
-        if (ids != nullptr) static_cast<void>(cudaFree(ids));
+        static_cast<void>(GPU(StreamSynchronize)(stream));
+        if (result != nullptr) static_cast<void>(GPU(Free)(result));
+        if (ids != nullptr) static_cast<void>(GPU(Free)(ids));
     }
 };
 
-}  // namespace
+template <typename Launch>
+GafimeLocalRecipeResultV1 score_resident_pearson(
+    const void* features, uint32_t rows, uint32_t cols,
+    const GafimeLocalRecipeRequestV1& wire, void* host_result,
+    size_t result_bytes, const Launch& launch
+) noexcept {
+    return consume_recipe(features, rows, cols, wire,
+        [&](const void* signal, size_t, GPU(Stream_t) stream) {
+            const uint32_t ids[] = {0, GAFIME_METRIC_PEARSON};
+            PearsonScratch scratch{stream};
+            auto status = GPU(Malloc)(reinterpret_cast<void**>(&scratch.ids), sizeof(ids));
+            if (status != GPU(Success)) return gpu_error(status);
+            status = GPU(Malloc)(&scratch.result, result_bytes);
+            if (status != GPU(Success)) return gpu_error(status);
+            status = GPU(MemcpyAsync)(scratch.ids, ids, sizeof(ids), GPU(MemcpyHostToDevice), stream);
+            if (status != GPU(Success)) return gpu_error(status);
+            status = launch(signal, scratch.ids, scratch.result, stream);
+            if (status != GPU(Success)) return gpu_error(status);
+            status = GPU(MemcpyAsync)(
+                host_result, scratch.result, result_bytes, GPU(MemcpyDeviceToHost), stream);
+            if (status != GPU(Success)) return gpu_error(status);
+            status = GPU(StreamSynchronize)(stream);
+            if (status != GPU(Success)) return gpu_error(status);
+            return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, kNoRow};
+        });
+}
 
+}  // namespace
+#endif
+
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
 GafimeLocalRecipeResultV1 score_cuda_resident_pearson(
     const void* features, const void* target, uint32_t rows, uint32_t cols,
     const GafimeLocalRecipeRequestV1& wire, void* host_result,
     const gafime_cuda_v1::CudaPrecisionKernelSet& kernels,
     const gafime_cuda_v1::CudaKernelLaunchPolicy& launch_policy
 ) noexcept {
-    return consume_recipe(features, rows, cols, wire,
-        [&](const void* signal, size_t, cudaStream_t stream) {
-            const uint32_t ids[] = {0, GAFIME_METRIC_PEARSON};
-            PearsonScratch scratch{stream};
-            auto status = cudaMalloc(reinterpret_cast<void**>(&scratch.ids), sizeof(ids));
-            if (status != cudaSuccess) return gpu_error(status);
-            status = cudaMalloc(&scratch.result, kernels.result_bytes);
-            if (status != cudaSuccess) return gpu_error(status);
-            status = cudaMemcpyAsync(scratch.ids, ids, sizeof(ids), cudaMemcpyHostToDevice, stream);
-            if (status != cudaSuccess) return gpu_error(status);
-            // The device signal acts as one unary feature. Its exponents are
-            // unavailable on the host, so use the established scaled path.
-            status = kernels.continuous(signal, target, nullptr, scratch.ids, rows,
-                1, 0, 1, 1, scratch.ids + 1, 1, scratch.result, launch_policy, stream);
-            if (status != cudaSuccess) return gpu_error(status);
-            status = cudaMemcpyAsync(
-                host_result, scratch.result, kernels.result_bytes, cudaMemcpyDeviceToHost, stream);
-            if (status != cudaSuccess) return gpu_error(status);
-            status = cudaStreamSynchronize(stream);
-            if (status != cudaSuccess) return gpu_error(status);
-            return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, kNoRow};
+    return score_resident_pearson(features, rows, cols, wire, host_result, kernels.result_bytes,
+        [&](const void* signal, const uint32_t* ids, void* result, cudaStream_t stream) {
+            // The materialized signal has no host exponent bound.
+            return kernels.continuous(signal, target, nullptr, ids, rows,
+                1, 0, 1, 1, ids + 1, 1, result, launch_policy, stream);
+        });
+}
+#endif
+
+#ifdef GAFIME_ROCM_LOCAL_RECIPE_PEARSON
+GafimeLocalRecipeResultV1 score_hip_resident_pearson(
+    const void* features, const void* target, uint32_t rows, uint32_t cols,
+    const GafimeLocalRecipeRequestV1& wire, void* host_result,
+    size_t result_bytes, HipPearsonLaunch launch
+) noexcept {
+    return score_resident_pearson(features, rows, cols, wire, host_result, result_bytes,
+        [&](const void* signal, const uint32_t* ids, void* result, hipStream_t stream) {
+            return launch(signal, target, rows, ids, result, stream);
         });
 }
 #endif
