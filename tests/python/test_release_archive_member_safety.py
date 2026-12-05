@@ -271,10 +271,13 @@ def test_release_gate_accepts_canonical_windows_wheel_paths(
         [
             (zipfile.ZipInfo("gafime/__init__.py"), b""),
             (zipfile.ZipInfo("gafime/compile/flags.py"), b""),
+            (zipfile.ZipInfo("gafime/recipes.py"), b""),
         ],
         platform=platform,
     )
-    assert "gafime/compile/flags.py" in read_release_wheel(wheel).members
+    members = read_release_wheel(wheel).members
+    assert "gafime/compile/flags.py" in members
+    assert "gafime/recipes.py" in members
 
 
 @pytest.mark.parametrize(

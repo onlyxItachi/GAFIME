@@ -682,6 +682,7 @@ _WINDOWS_CORE_MODULES = (
     "errors.py",
     "families.py",
     "io.py",
+    "recipes.py",
     "reporting/__init__.py",
     "reporting/report.py",
     "sklearn.py",
