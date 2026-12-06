@@ -21,7 +21,11 @@ use blake2::{
 };
 use gafime_types::PrecisionProfile;
 use pyo3::{
-    exceptions::{PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError},
+    buffer::{Element, PyBuffer},
+    exceptions::{
+        PyBufferError, PyMemoryError, PyNotImplementedError, PyOverflowError, PyTypeError,
+        PyValueError,
+    },
     prelude::*,
     types::{PyAny, PyBytes, PyCapsule, PyDict, PyString},
 };
@@ -556,6 +560,85 @@ fn owned_input(
             "acquisition changed the selected storage dtype",
         )),
     }
+}
+
+fn copy_contiguous_pair<T: Element + Default>(
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+) -> PyResult<(u64, u32, Vec<T>, Vec<T>)> {
+    let py = features.py();
+    let features = PyBuffer::<T>::get(features)?;
+    let target = PyBuffer::<T>::get(target)?;
+    // PyBuffer checks element type, width and alignment. Restrict acquisition
+    // to the canonical native byte formats explicitly: PyO3 0.27.2 can accept
+    // an explicit opposite-endian prefix, which raw copying would misread.
+    if ![features.format(), target.format()]
+        .into_iter()
+        .all(|format| matches!(format.to_bytes(), [b'f' | b'd'] | [b'@', b'f' | b'd']))
+    {
+        return Err(PyBufferError::new_err(
+            "X and y float buffers must use native byte order",
+        ));
+    }
+    let [rows, cols] = features.shape() else {
+        return Err(PyValueError::new_err("X must have two dimensions"));
+    };
+    if target.shape() != [*rows] {
+        return Err(PyValueError::new_err(
+            "y must be one-dimensional and match the X rows",
+        ));
+    }
+    if !features.is_c_contiguous() || !target.is_c_contiguous() {
+        return Err(PyValueError::new_err(
+            "X and y must be C-contiguous native float buffers",
+        ));
+    }
+    let rows = u64::try_from(*rows)
+        .map_err(|_| PyValueError::new_err("X row count exceeds supported range"))?;
+    let cols = u32::try_from(*cols)
+        .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
+    validate_shape(rows, cols, features.item_count(), target.item_count())?;
+
+    // PyBuffer copies into initialized Rust-owned storage while Python stays
+    // attached. Neither foreign pointer survives this function. Layout and
+    // length were checked before allocation, and NumPy's writeable flag plays
+    // no part in the decision to copy.
+    let copy = |buffer: &PyBuffer<T>| -> PyResult<Vec<T>> {
+        let len = buffer.item_count();
+        let mut owned = Vec::new();
+        owned.try_reserve_exact(len).map_err(|error| {
+            PyMemoryError::new_err(format!(
+                "could not allocate numeric input snapshot: {error}"
+            ))
+        })?;
+        owned.resize(len, T::default());
+        buffer.copy_to_slice(py, &mut owned)?;
+        Ok(owned)
+    };
+    Ok((rows, cols, copy(&features)?, copy(&target)?))
+}
+
+/// Internal acquisition for stable CPU buffer exporters. Direct callers
+/// must keep both contents and shapes stable until the synchronous copy
+/// completes; attachment alone cannot exclude independent foreign writers.
+#[pyfunction(name = "_acquire_contiguous_float_buffers")]
+pub(crate) fn acquire_contiguous_float_buffers(
+    config: &Bound<'_, PyDict>,
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+) -> PyResult<PyAcquiredNumericInput> {
+    let profile = parse_engine_config(config)?.precision;
+    let (rows, cols, input) = match profile {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            let (rows, cols, features, target) = copy_contiguous_pair::<f32>(features, target)?;
+            (rows, cols, OwnedNumericInput::F32 { features, target })
+        }
+        PrecisionProfile::Fp64 => {
+            let (rows, cols, features, target) = copy_contiguous_pair::<f64>(features, target)?;
+            (rows, cols, OwnedNumericInput::F64 { features, target })
+        }
+    };
+    PyAcquiredNumericInput::new(profile, rows, cols, input)
 }
 
 #[pyfunction(name = "_acquire_arrow_input")]

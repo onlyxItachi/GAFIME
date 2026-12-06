@@ -244,6 +244,12 @@ def _analyze_continuous_with_resident_cache(
     feature_names: Iterable[str] | None,
 ) -> DiagnosticReport:
     boundary = _load_boundary_for_backend(config.backend)
+    native = _try_acquire_contiguous_numpy_input(config, boundary, X, y, feature_names)
+    if native is not None:
+        payload, acquired = native
+        return _analyze_continuous_resident_input(
+            config, boundary, acquired, payload=payload
+        )
     coerced = _coerce_row_major_f32_for_cache(
         X,
         y,
@@ -252,6 +258,50 @@ def _analyze_continuous_with_resident_cache(
         include_digests=True,
     )
     return _analyze_continuous_resident_input(config, boundary, coerced)
+
+
+def _try_acquire_contiguous_numpy_input(
+    config: EngineConfig,
+    boundary: ModuleType,
+    X: object,
+    y: object,
+    feature_names: Iterable[str] | None,
+) -> tuple[dict[str, object], _CachedAcquiredInput] | None:
+    acquire = getattr(boundary, "_acquire_contiguous_float_buffers", None)
+    if not callable(acquire) or not callable(
+        getattr(boundary, "_compile_acquired_continuous", None)
+    ):
+        return None
+    if hasattr(sys, "_is_gil_enabled") and not sys._is_gil_enabled():
+        return None
+    try:
+        import numpy as np  # type: ignore
+    except ImportError:
+        return None
+    dtype = np.dtype("float64" if config.precision == "fp64" else "float32")
+    # Exact ndarray types prevent array overrides from executing between the
+    # eligibility check and native capture. The buffer validates its own layout.
+    if (
+        type(X) is not np.ndarray
+        or type(y) is not np.ndarray
+        or X.ndim != 2
+        or y.shape != (X.shape[0],)
+        or 0 in X.shape
+        or X.dtype != dtype
+        or y.dtype != dtype
+        or not X.flags.c_contiguous
+        or not y.flags.c_contiguous
+        or not X.flags.aligned
+        or not y.flags.aligned
+    ):
+        return None
+
+    payload = _config_payload(config)
+    acquired = acquire(payload, X, y)
+    # Names are caller-controlled and may execute Python code. Convert them only
+    # after the numeric buffers have been captured into the owned state.
+    names = _coerce_feature_names(feature_names, int(acquired.cols))
+    return payload, _cached_acquired_input(acquired, names, config.precision)
 
 
 def _analyze_continuous_resident_input(
@@ -1140,6 +1190,20 @@ def _prepare_frames_with_native_acquisition(
     return _PreparedFrameAcquisition(payload, acquired, names, legacy_arrow_report)
 
 
+def _cached_acquired_input(
+    acquired: Any, names: list[str], precision: str
+) -> _CachedAcquiredInput:
+    return _CachedAcquiredInput(
+        native_input=acquired,
+        rows=int(acquired.rows),
+        cols=int(acquired.cols),
+        feature_names=names,
+        precision=precision,
+        feature_digest=bytes(acquired.feature_digest),
+        target_digest=bytes(acquired.target_digest),
+    )
+
+
 def _analyze_prepared_frame_acquisition(
     config: EngineConfig,
     boundary: ModuleType,
@@ -1152,17 +1216,8 @@ def _analyze_prepared_frame_acquisition(
     acquired = prepared.acquired
     names = prepared.names
     legacy_arrow_report = prepared.legacy_arrow_report
-    rows, cols = int(acquired.rows), int(acquired.cols)
     if _continuous_analyze_cache_enabled(config) and not legacy_arrow_report:
-        coerced = _CachedAcquiredInput(
-            native_input=acquired,
-            rows=rows,
-            cols=cols,
-            feature_names=names,
-            precision=config.precision,
-            feature_digest=bytes(acquired.feature_digest),
-            target_digest=bytes(acquired.target_digest),
-        )
+        coerced = _cached_acquired_input(acquired, names, config.precision)
         report = _analyze_continuous_resident_input(
             config, boundary, coerced, payload=payload
         )
