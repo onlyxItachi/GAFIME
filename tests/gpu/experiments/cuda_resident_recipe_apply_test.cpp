@@ -216,6 +216,27 @@ void test_profile(const Library& library, const GafimeLocalRecipeApiV1* api,
         check_result(pearson->score(matrix.handle, &recipe, &scalar), GAFIME_STATUS_OK, no_row);
         require(result == first_result, "invalid-to-valid score replay differed");
 
+#ifdef GAFIME_RECIPE_TARGET_CACHE_FIXTURE
+        for (auto& value : target) value = -value;
+        require(update(matrix.handle, &route, &target_view, kRows) == GAFIME_STATUS_OK,
+                "replacement target setup failed");
+        check_result(pearson->score(matrix.handle, &recipe, &scalar), GAFIME_STATUS_OK, no_row);
+        require(std::abs(result + first_result) <= 128 * std::numeric_limits<Result>::epsilon(),
+                "replacement scored against an old target");
+        const Result replacement_result = result;
+        require(update(matrix.handle, &route, &target_view, kRows - 1) == GAFIME_STATUS_INVALID_ARGUMENT,
+                "invalid target replacement shape was accepted");
+        check_result(pearson->score(matrix.handle, &recipe, &scalar), GAFIME_STATUS_OK, no_row);
+        require(result == replacement_result, "rejected replacement changed the resident score");
+
+        for (auto& value : target) value = -value;
+        require(upload(matrix.handle, &route, &input_view, &target_view, kRows, kColumns)
+                    == GAFIME_STATUS_OK,
+                "target reupload failed");
+        check_result(pearson->score(matrix.handle, &recipe, &scalar), GAFIME_STATUS_OK, no_row);
+        require(result == first_result, "full upload failed to restore the score");
+#endif
+
         auto constant = recipe;
         constant.terms[0] = constant.terms[1];
         constant.combiners[0] = 3;  // Divide a positive value by itself.

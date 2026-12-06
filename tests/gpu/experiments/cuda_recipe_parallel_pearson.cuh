@@ -2,6 +2,11 @@
 
 #include <cmath>
 
+#include "cuda_recipe_target_cache_private.hpp"
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
+#include <cstring>
+#endif
+
 // The producer has finished validating every signal row and the owner has
 // admitted a finite target. Use the established scaled, centered covariance
 // calculation across row blocks rather than one block for the whole pair.
@@ -55,9 +60,10 @@ __device__ T scaled_difference(T value, T anchor, T scale) {
         : value / scale - anchor / scale;
 }
 
-template <Phase phase, typename Storage, typename T>
+template <Phase phase, bool Prepared, typename Storage, typename T>
 __global__ void reduce_rows(
-    const Storage* signal, const Storage* target, unsigned rows, Partial<T>* scratch
+    const Storage* signal, const Storage* target, unsigned rows, Partial<T>* scratch,
+    ShiftedTargetStats<T> prepared
 ) {
     Partial<T> local{};
     Partial<T> scales{};
@@ -67,24 +73,26 @@ __global__ void reduce_rows(
     if constexpr (phase != Phase::scale) {
         scales = scratch[gridDim.x];
         anchor_x = static_cast<T>(signal[0]);
-        anchor_y = static_cast<T>(target[0]);
+        if constexpr (!Prepared || phase == Phase::covariance) anchor_y = static_cast<T>(target[0]);
     }
     if constexpr (phase == Phase::covariance) means = scratch[gridDim.x + 1];
     for (unsigned row = blockIdx.x * blockDim.x + threadIdx.x;
          row < rows; row += gridDim.x * blockDim.x) {
         T x = static_cast<T>(signal[row]);
-        T y = static_cast<T>(target[row]);
+        T y = 0;
+        if constexpr (!Prepared || phase == Phase::covariance) y = static_cast<T>(target[row]);
         if constexpr (phase == Phase::scale) {
             local = combine<phase>(local, Partial<T>{x < 0 ? -x : x, y < 0 ? -y : y, T(0)});
         } else {
             x = scaled_difference(x, anchor_x, scales.x);
-            y = scaled_difference(y, anchor_y, scales.y);
             if constexpr (phase == Phase::mean) {
+                if constexpr (!Prepared) y = scaled_difference(y, anchor_y, scales.y);
                 local = combine<phase>(local, Partial<T>{x, y, T(0)});
             } else {
+                const T dy = scaled_difference(y, anchor_y, Prepared ? prepared.scale : scales.y)
+                             - (Prepared ? prepared.mean : means.y);
                 const T dx = x - means.x;
-                const T dy = y - means.y;
-                local = combine<phase>(local, Partial<T>{dx * dx, dy * dy, dx * dy});
+                local = combine<phase>(local, Partial<T>{dx * dx, Prepared ? T(0) : dy * dy, dx * dy});
             }
         }
     }
@@ -106,8 +114,9 @@ __device__ T pearson(Partial<T> moments) {
     return value < T(-1) ? T(-1) : (value > T(1) ? T(1) : value);
 }
 
-template <Phase phase, typename T>
-__global__ void reduce_partials(Partial<T>* scratch, unsigned blocks, unsigned rows) {
+template <Phase phase, bool Prepared, bool CaptureTarget, typename T>
+__global__ void reduce_partials(Partial<T>* scratch, unsigned blocks, unsigned rows,
+                                ShiftedTargetStats<T> prepared) {
     Partial<T> local{};
     for (unsigned block = threadIdx.x; block < blocks; block += blockDim.x) {
         local = combine<phase>(local, scratch[block]);
@@ -120,7 +129,16 @@ __global__ void reduce_partials(Partial<T>* scratch, unsigned blocks, unsigned r
             const T count = static_cast<T>(rows);
             scratch[blocks + 1] = {local.x / count, local.y / count, T(0)};
         } else {
-            scratch[blocks + 2].x = pearson(local);
+            if constexpr (Prepared) local.y = prepared.variance;
+            const T score = pearson(local);
+            if constexpr (CaptureTarget) {
+                // Means are no longer consumed after this final reduction.
+                const T target_mean = scratch[blocks + 1].y;
+                scratch[blocks + 1] = {scratch[blocks].y, target_mean, local.y};
+                scratch[blocks + 2] = {score, T(0), T(0)};
+            } else {
+                scratch[blocks + 2].x = score;
+            }
         }
     }
 }
@@ -138,14 +156,26 @@ struct Scratch {
     }
 };
 
-template <Phase phase, typename Storage, typename T>
+template <Phase phase, bool Prepared = false, bool CaptureTarget = false, typename Storage, typename T>
 cudaError_t launch_phase(const Storage* signal, const Storage* target, unsigned rows,
-    Partial<T>* scratch, unsigned blocks, cudaStream_t stream) {
-    reduce_rows<phase><<<blocks, kThreads, 0, stream>>>(signal, target, rows, scratch);
+    Partial<T>* scratch, unsigned blocks, cudaStream_t stream, ShiftedTargetStats<T> prepared = {}) {
+    reduce_rows<phase, Prepared><<<blocks, kThreads, 0, stream>>>(signal, target, rows, scratch, prepared);
     auto status = cudaGetLastError();
     if (status != cudaSuccess) return status;
-    reduce_partials<phase><<<1, kThreads, 0, stream>>>(scratch, blocks, rows);
+    reduce_partials<phase, Prepared, CaptureTarget><<<1, kThreads, 0, stream>>>(scratch, blocks, rows, prepared);
     return cudaGetLastError();
+}
+
+template <typename Storage, typename T, bool Prepared = false, bool CaptureTarget = false>
+cudaError_t launch_pearson(const void* signal, const void* target, unsigned rows,
+    Partial<T>* scratch, unsigned blocks, cudaStream_t stream, ShiftedTargetStats<T> prepared = {}) {
+    const auto* x = static_cast<const Storage*>(signal);
+    const auto* y = static_cast<const Storage*>(target);
+    auto status = launch_phase<Phase::scale, Prepared>(x, y, rows, scratch, blocks, stream, prepared);
+    if (status != cudaSuccess) return status;
+    status = launch_phase<Phase::mean, Prepared>(x, y, rows, scratch, blocks, stream, prepared);
+    if (status != cudaSuccess) return status;
+    return launch_phase<Phase::covariance, Prepared, CaptureTarget>(x, y, rows, scratch, blocks, stream, prepared);
 }
 
 template <typename Storage, typename T>
@@ -157,18 +187,60 @@ cudaError_t compute(const void* signal, const void* target, unsigned rows, void*
     auto status = cudaMalloc(reinterpret_cast<void**>(&scratch.values),
         (blocks + 3) * sizeof(Partial<T>));
     if (status != cudaSuccess) return status;
-    const auto* x = static_cast<const Storage*>(signal);
-    const auto* y = static_cast<const Storage*>(target);
-    status = launch_phase<Phase::scale>(x, y, rows, scratch.values, blocks, stream);
-    if (status != cudaSuccess) return status;
-    status = launch_phase<Phase::mean>(x, y, rows, scratch.values, blocks, stream);
-    if (status != cudaSuccess) return status;
-    status = launch_phase<Phase::covariance>(x, y, rows, scratch.values, blocks, stream);
+    status = launch_pearson<Storage>(signal, target, rows, scratch.values, blocks, stream);
     if (status != cudaSuccess) return status;
     status = cudaMemcpyAsync(result, &scratch.values[blocks + 2].x, sizeof(T),
         cudaMemcpyDeviceToHost, stream);
     if (status != cudaSuccess) return status;
     return cudaStreamSynchronize(stream);
 }
+
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
+template <bool Prepared, typename Storage, typename T>
+cudaError_t compute_cache_lane(const void* signal, const void* target, unsigned rows, void* result,
+    cudaStream_t stream, ShiftedTargetStats<T> prepared, CudaRecipeTargetCache& cache, uint64_t generation) {
+    unsigned blocks = (rows + kRowsPerBlock - 1) / kRowsPerBlock;
+    if (blocks > kMaxBlocks) blocks = kMaxBlocks;
+    Partial<T> readback[2]{};
+    // Stack readback must remain live through any failed queued transfer.
+    Scratch<T> scratch{stream};
+    auto status = cudaMalloc(reinterpret_cast<void**>(&scratch.values),
+        (blocks + 3) * sizeof(Partial<T>));
+    if (status != cudaSuccess) return status;
+    status = launch_pearson<Storage, T, Prepared, !Prepared>(
+        signal, target, rows, scratch.values, blocks, stream, prepared);
+    if (status != cudaSuccess) return status;
+    status = cudaMemcpyAsync(readback, scratch.values + blocks + (Prepared ? 2 : 1),
+        Prepared ? sizeof(T) : sizeof(readback), cudaMemcpyDeviceToHost, stream);
+    if (status != cudaSuccess) return status;
+    status = cudaStreamSynchronize(stream);
+    if (status != cudaSuccess) return status;
+
+    if constexpr (!Prepared) {
+        const auto& stats = readback[0];
+        if (std::isfinite(stats.x) && stats.x >= T(0) && std::isfinite(stats.y) &&
+            std::isfinite(stats.xy) && stats.xy >= T(0)) {
+            cache.stats = ShiftedTargetStats<T>{stats.x, stats.y, stats.xy};
+            cache.generation = generation;
+        }
+    }
+    std::memcpy(result, &readback[Prepared ? 0 : 1].x, sizeof(T));
+    return cudaSuccess;
+}
+
+template <typename Storage, typename T>
+cudaError_t compute_with_cache(const void* signal, const void* target, unsigned rows, void* result,
+    cudaStream_t stream, CudaRecipeTargetCache& cache, uint64_t generation) {
+    if (generation == 0) return compute<Storage, T>(signal, target, rows, result, stream);
+    if (cache.generation == generation) {
+        if (const auto* stats = std::get_if<ShiftedTargetStats<T>>(&cache.stats)) {
+            return compute_cache_lane<true, Storage, T>(signal, target, rows, result, stream,
+                                                        *stats, cache, generation);
+        }
+    }
+    return compute_cache_lane<false, Storage, T>(signal, target, rows, result, stream,
+                                                 {}, cache, generation);
+}
+#endif
 }  // namespace parallel_pearson
 }  // namespace recipe_experiment

@@ -98,6 +98,9 @@ struct PrecisionCudaMatrix {
     uint64_t target_generation;
     uint32_t feature_stats_profile;
     uint32_t target_stats_profile;
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
+    recipe_experiment::CudaRecipeTargetCache recipe_target_cache;
+#endif
 
     void* features;
     void* target;
@@ -159,6 +162,13 @@ struct PrecisionCudaMatrix {
     uint64_t graph_metric_signature;
     std::vector<PrecisionGraphChunkShape> graph_chunk_shapes;
 };
+
+void begin_precision_target_mutation(PrecisionCudaMatrix* matrix) {
+    matrix->content_valid = false;
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
+    matrix->recipe_target_cache.invalidate();
+#endif
+}
 
 int cuda_status(cudaError_t status) {
     if (status == cudaSuccess) return GAFIME_STATUS_OK;
@@ -253,7 +263,7 @@ GafimeLocalRecipeResultV1 score_local_recipe_pearson_cuda(
     constexpr uint32_t no_row = GAFIME_LOCAL_RECIPE_NO_ROW;
     gafime_gpu::PayloadExecutionGuard execution_guard(payload_execution_mutex);
     if (!execution_guard.acquired()) return {GAFIME_STATUS_DEVICE_ERROR, no_row};
-    const auto* matrix = static_cast<const PrecisionCudaMatrix*>(matrix_handle);
+    auto* matrix = static_cast<PrecisionCudaMatrix*>(matrix_handle);
     if (matrix == nullptr || matrix->magic != kPrecisionCudaMatrixMagic ||
         matrix->legacy_abi10 || !matrix->content_valid || !matrix->target_is_finite ||
         matrix->features == nullptr || matrix->target == nullptr ||
@@ -275,7 +285,11 @@ GafimeLocalRecipeResultV1 score_local_recipe_pearson_cuda(
     if (device.status() != cudaSuccess) return {cuda_status(device.status()), no_row};
     return recipe_experiment::score_cuda_resident_pearson(
         matrix->features, matrix->target, static_cast<uint32_t>(matrix->rows), matrix->cols,
-        snapshot, destination, *matrix->kernels, matrix->launch_policy);
+        snapshot, destination, *matrix->kernels, matrix->launch_policy
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
+        , matrix->recipe_target_cache, matrix->target_generation
+#endif
+    );
 }
 #endif
 
@@ -1207,7 +1221,7 @@ int upload_precision(
     }
     const bool target_finite = all_finite_host(target_host, rows);
     const int target_exponent = host_abs_exponent(target_host, rows);
-    matrix->content_valid = false;
+    begin_precision_target_mutation(matrix);
     destroy_precision_graph(matrix);
     invalidate_precision_descriptors(matrix);
     matrix->spearman_target_ranks_ready = false;
@@ -1254,7 +1268,7 @@ int update_precision_target(PrecisionCudaMatrix* matrix, const Storage* target_h
     if (status != GAFIME_STATUS_OK) return status;
     const bool target_finite = all_finite_host(target_host, rows);
     const int target_exponent = host_abs_exponent(target_host, rows);
-    matrix->content_valid = false;
+    begin_precision_target_mutation(matrix);
     destroy_precision_graph(matrix);
     invalidate_precision_descriptors(matrix);
     matrix->spearman_target_ranks_ready = false;
@@ -1732,7 +1746,7 @@ int permutation_precision(
     }
     if (status != GAFIME_STATUS_OK) return status;
 
-    matrix->content_valid = false;
+    begin_precision_target_mutation(matrix);
     const bool use_graph = (base->flags & GAFIME_LAUNCH_FLAG_GRAPH) != 0;
     for (uint32_t permutation = 0; permutation < base->permutations.permutation_count; ++permutation) {
         status = fill_permutation_target<Storage>(matrix, base, permutation);
