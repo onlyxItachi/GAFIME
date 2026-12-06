@@ -173,20 +173,7 @@ class GafimeStreamer:
             if self.y_col is None:
                 raise ValueError("y_col must be specified when include_target is true.")
             columns.append(self.y_col)
-        if len(set(columns)) != len(columns):
-            raise pl.exceptions.DuplicateError("stream projection repeats a column")
-        missing = [name for name in columns if name not in self._all_columns]
-        if missing:
-            raise pl.exceptions.ColumnNotFoundError(
-                f"stream columns not found: {missing}"
-            )
-
-        # One selector per column preserves caller order. The optional-name
-        # form matches literal names even before Polars 1.x fixed strict
-        # selectors interpreting '*' and regex-like strings as expressions.
-        reader = self._lazy_df.select(
-            [cs.by_name(name, require_all=False) for name in columns]
-        )
+        reader = self._project_columns(columns)
         if columns:
             ordered = self._ordered_batches(reader, batch_size)
             if ordered is not None:
@@ -201,6 +188,22 @@ class GafimeStreamer:
             if columns and frame.columns != columns:
                 raise ValueError("stream column layout changed")
             yield frame
+
+    def _project_columns(self, columns: list[str]):
+        if len(set(columns)) != len(columns):
+            raise pl.exceptions.DuplicateError("stream projection repeats a column")
+        missing = [name for name in columns if name not in self._all_columns]
+        if missing:
+            raise pl.exceptions.ColumnNotFoundError(
+                f"stream columns not found: {missing}"
+            )
+
+        # One selector per column preserves caller order. The optional-name
+        # form matches literal names even before Polars 1.x fixed strict
+        # selectors interpreting '*' and regex-like strings as expressions.
+        return self._lazy_df.select(
+            [cs.by_name(name, require_all=False) for name in columns]
+        )
 
     @staticmethod
     def _bounded_frames(batches, columns: List[str], batch_size: int):

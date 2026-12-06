@@ -292,15 +292,16 @@ def test_loader_releases_foreign_frames_before_native_resident_allocation(
     monkeypatch.setattr(
         v1_adapter, "_analyze_prepared_frame_acquisition", observed_execution
     )
-    loaded = gafime.dataload(path, "target", config=config)
+    # Explicit reader options exercise the eager compatibility ownership path.
+    loaded = gafime.dataload(path, "target", config=config, low_memory=False)
     assert compile_calls == [True]
     assert _snapshot(loaded) == _snapshot(direct)
     if workflow == "resident":
-        hit = gafime.dataload(path, "target", config=config)
+        hit = gafime.dataload(path, "target", config=config, low_memory=False)
         assert _snapshot(hit) == _snapshot(direct)
         changed = source.with_columns(pl.col("target").reverse())
         changed.write_parquet(path)
-        updated = gafime.dataload(path, "target", config=config)
+        updated = gafime.dataload(path, "target", config=config, low_memory=False)
         assert _snapshot(updated) == _snapshot(_direct(changed, config))
         assert compile_calls == [True]
         assert len(executions) == 3
@@ -594,7 +595,10 @@ def test_native_expected_rows_size_overflow_fails_closed(native):
         )
 
 
-def test_public_dataload_forwards_known_frame_height(native, monkeypatch, tmp_path):
+@pytest.mark.parametrize("fallback", ["reader_options", "ordered_api", "paired_native"])
+def test_public_dataload_forwards_known_frame_height(
+    native, monkeypatch, tmp_path, fallback
+):
     pl, boundary = native
     frame = _frame(pl, rows=9, cols=3)
     path = tmp_path / "known-rows.parquet"
@@ -607,8 +611,158 @@ def test_public_dataload_forwards_known_frame_height(native, monkeypatch, tmp_pa
         return original(*args, **kwargs)
 
     monkeypatch.setattr(boundary, "_acquire_arrow_input", record_hint)
-    gafime.dataload(path, "target", config=gafime.EngineConfig(backend="core"))
+    if fallback == "ordered_api":
+        monkeypatch.setattr(pl.LazyFrame, "collect_batches", None, raising=False)
+    elif fallback == "paired_native":
+        monkeypatch.setattr(
+            boundary, "_acquire_paired_arrow_batches", None, raising=False
+        )
+    options = {"low_memory": False} if fallback == "reader_options" else {}
+    gafime.dataload(
+        path, "target", config=gafime.EngineConfig(backend="core"), **options
+    )
     assert calls == [9]
+
+
+def _paired_acquisition(boundary):
+    acquire = getattr(boundary, "_acquire_paired_arrow_batches", None)
+    if _INSTALLED:
+        assert callable(acquire)
+    elif not callable(acquire):
+        pytest.skip("requires a build with paired native Arrow acquisition")
+    return acquire
+
+
+@pytest.mark.parametrize("kind", ["csv", "parquet"])
+def test_paired_dataload_projects_once_and_releases_providers(
+    native, monkeypatch, tmp_path, kind
+):
+    import gafime.dataloader as loader
+    from gafime import GafimeStreamer
+
+    pl, boundary = native
+    _paired_acquisition(boundary)
+    if not callable(getattr(pl.LazyFrame, "collect_batches", None)):
+        pytest.skip("this Polars version does not provide ordered batches")
+
+    frame = _frame(pl, rows=29, cols=3).rename({"x0": "*", "x2": "^x$"})
+    path = tmp_path / f"paired.{kind}"
+    getattr(frame, f"write_{kind}")(path)
+    config = gafime.EngineConfig(backend="core", precision="fp64")
+    feature_names = ["^x$", "*", "x1"] if kind == "csv" else ["^x$", "*"]
+    expected = gafime.dataload(
+        path, "target", feature_names, config=config, low_memory=False
+    )
+    v1_adapter._clear_analyze_cache_for_tests()
+
+    owners = []
+    queries = []
+    executions = []
+    collect = GafimeStreamer._ordered_batches
+    export = pl.DataFrame.__arrow_c_stream__
+    analyze = v1_adapter._analyze_prepared_frame_acquisition
+
+    def observe_query(reader, rows):
+        queries.append(rows)
+        return collect(reader, rows)
+
+    def observe_export(self, requested_schema=None):
+        assert self.columns == [*feature_names, "target"]
+        owners.append(weakref.ref(self))
+        return export(self, requested_schema)
+
+    def observe_analysis(*args, **kwargs):
+        assert len(owners) > 1
+        assert all(owner() is None for owner in owners)
+        executions.append(True)
+        return analyze(*args, **kwargs)
+
+    def forbid_eager(*args, **kwargs):
+        pytest.fail("paired path unexpectedly read a whole eager frame")
+
+    monkeypatch.setattr(loader, "_ARROW_BATCH_VALUES", 12)
+    monkeypatch.setattr(loader, "_CSV_ARROW_BATCH_VALUES", 8)
+    monkeypatch.setattr(loader, "_read_frame", forbid_eager)
+    monkeypatch.setattr(GafimeStreamer, "_ordered_batches", staticmethod(observe_query))
+    monkeypatch.setattr(pl.DataFrame, "__arrow_c_stream__", observe_export)
+    monkeypatch.setattr(
+        v1_adapter, "_analyze_prepared_frame_acquisition", observe_analysis
+    )
+    _forbid_materialization(monkeypatch, pl)
+    actual = gafime.dataload(path, "target", feature_names, config=config)
+    expected_batch_values = 8 if kind == "csv" else 12
+    assert queries == [expected_batch_values // (len(feature_names) + 1)]
+    assert executions == [True]
+    assert _snapshot(actual) == _snapshot(expected)
+
+
+def test_csv_feature_subset_keeps_unselected_column_parse_errors(native, tmp_path):
+    pl, boundary = native
+    _paired_acquisition(boundary)
+    path = tmp_path / "malformed-unselected.csv"
+    path.write_text(
+        "x,target,unselected\n"
+        + "".join(f"{row},{row + 1},{row + 2}\n" for row in range(110))
+        + "110,111,not-numeric\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(pl.exceptions.ComputeError, match="not-numeric"):
+        pl.read_csv(path)
+    with pytest.raises(pl.exceptions.ComputeError, match="not-numeric"):
+        gafime.dataload(path, "target", ["x"])
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_paired_batches_match_exact_owned_features_and_target(native, precision):
+    pl, boundary = native
+    acquire = _paired_acquisition(boundary)
+    config = v1_adapter._config_payload(
+        gafime.EngineConfig(backend="core", precision=precision)
+    )
+    columns = ["b", "a", "target"]
+    frame = pl.DataFrame(
+        {
+            "b": [True, False, False, True],
+            "a": [0.0, 2.0**-30, -1.0, 1.0000000007],
+            "target": [13, -3, 5, -9],
+        }
+    )
+    expected = boundary._acquire_arrow_input(
+        config, frame[columns[:2]], frame[["target"]]
+    )
+    actual = acquire(config, (frame.slice(0, 1), frame.slice(1, 3)), columns)
+    assert (actual.rows, actual.cols) == (4, 2)
+    assert actual.feature_digest == expected.feature_digest
+    assert actual.target_digest == expected.target_digest
+
+
+@pytest.mark.parametrize(
+    "defect,error",
+    [
+        ("order", "column layout changed"),
+        ("dtype", "column dtype changed"),
+        ("null", "null target values"),
+        ("overflow", "y contains a value outside fp32 range"),
+    ],
+)
+def test_paired_batches_fail_without_publishing_partial_input(native, defect, error):
+    pl, boundary = native
+    acquire = _paired_acquisition(boundary)
+    config = v1_adapter._config_payload(
+        gafime.EngineConfig(backend="core", precision="mixed")
+    )
+    columns = ["x", "target"]
+    initial = pl.DataFrame({"x": [1.0], "target": [2.0]})
+    invalid = {
+        "order": initial[["target", "x"]],
+        "dtype": initial.with_columns(pl.col("target").cast(pl.Float32)),
+        "null": pl.DataFrame(
+            {"x": [1.0], "target": pl.Series([None], dtype=pl.Float64)}
+        ),
+        "overflow": pl.DataFrame({"x": [1.0], "target": [1e100]}),
+    }[defect]
+    with pytest.raises(ValueError, match=error):
+        acquire(config, (initial, invalid), columns)
 
 
 def test_arrow_export_receives_explicit_no_schema_request(native, monkeypatch):

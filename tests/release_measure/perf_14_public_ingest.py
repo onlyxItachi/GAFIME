@@ -77,6 +77,7 @@ COMPONENT_SCOPE = {
     "wall": "Public call, including file reading for dataload; direct input is preloaded.",
     "file_read": "Combined source reading and parsing; OS page-cache state is not forced cold.",
     "arrow_acquisition": "Combined Arrow import, validation, ownership copy and fingerprint when exposed.",
+    "paired_arrow_acquisition": "Combined ordered file parsing, Arrow import, validation, ownership copy and fingerprint.",
     "native_compile": "Combined resident acquisition/allocation/upload/planning; no fabricated internal split.",
     "artifact_analyze": "Combined numerical execution, significance and report construction.",
     "inclusive_stage_times": "Nested component times are inclusive, non-additive and instrumented.",
@@ -100,6 +101,11 @@ COPY_LEDGER = {
         "checked row-major resident acquisition requires owned storage",
         "known frame height permits one checked capacity reservation, not per-batch exact reallocations",
         "additional family expansion/device storage is execution-dependent",
+    ],
+    "paired_arrow": [
+        "one ordered file query projects feature columns and target together",
+        "Rust copies typed values from each yielded Arrow provider and releases its foreign owners",
+        "owned storage grows as rows arrive without a separate row-count query",
     ],
     "resident_execution": [
         "Core converts owned row-major acquisition into a second owned column-major allocation/transpose",
@@ -570,6 +576,7 @@ def install_observers(case: dict[str, Any]) -> dict[str, Any]:
         observe(adapter, name)
     observe(adapter.NativeCompiledGafime, "analyze", "artifact_analyze_combined")
     native = adapter._load_boundary_for_backend("core")
+    observe(native, "_acquire_paired_arrow_batches", "paired_arrow_parse_and_acquire")
     for name in (
         "_acquire_arrow_input",
         "_acquire_rows_input",
