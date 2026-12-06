@@ -682,6 +682,7 @@ def test_paired_dataload_projects_once_and_releases_providers(
         pytest.fail("paired path unexpectedly read a whole eager frame")
 
     monkeypatch.setattr(loader, "_ARROW_BATCH_VALUES", 12)
+    monkeypatch.setattr(loader, "_CSV_ARROW_BATCH_VALUES", 8)
     monkeypatch.setattr(loader, "_read_frame", forbid_eager)
     monkeypatch.setattr(GafimeStreamer, "_ordered_batches", staticmethod(observe_query))
     monkeypatch.setattr(pl.DataFrame, "__arrow_c_stream__", observe_export)
@@ -690,7 +691,8 @@ def test_paired_dataload_projects_once_and_releases_providers(
     )
     _forbid_materialization(monkeypatch, pl)
     actual = gafime.dataload(path, "target", feature_names, config=config)
-    assert queries == [12 // (len(feature_names) + 1)]
+    expected_batch_values = 8 if kind == "csv" else 12
+    assert queries == [expected_batch_values // (len(feature_names) + 1)]
     assert executions == [True]
     assert _snapshot(actual) == _snapshot(expected)
 
