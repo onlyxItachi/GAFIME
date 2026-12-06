@@ -124,6 +124,43 @@ through the existing lifecycle operation. Unchanged narrow convenience-compatibl
 calls keep their former uncached/reporting behavior. No second loader cache,
 new borrowed-memory API or GIL behavior is introduced.
 
+## Compile paired Arrow batches
+
+`GafimeEngine.compile_arrow_batches` compiles an ordered iterable of Arrow C
+Stream providers into a caller-owned `NativeCompiledGafime` artifact. Each
+provider must export the same ordered host-backed primitive feature columns
+followed by the named target. Polars DataFrames, PyArrow Tables, and PyArrow
+`RecordBatchReader` objects that implement `__arrow_c_stream__` can provide
+these streams. Pass an iterable with one element to compile a single provider.
+
+```python
+import polars as pl
+from gafime import EngineConfig, GafimeEngine
+
+engine = GafimeEngine(EngineConfig(backend="core", precision="fp64"))
+batches = [
+    pl.DataFrame({"x": [1.0, 2.0], "target": [2.0, 4.0]}),
+    pl.DataFrame({"x": [3.0, 4.0], "target": [6.0, 8.0]}),
+]
+artifact = engine.compile_arrow_batches(batches, feature_names=["x"], target="target")
+try:
+    report = artifact.analyze()
+    artifact.update_target([3.0, 5.0, 7.0, 9.0])
+    updated = artifact.analyze()
+finally:
+    artifact.close()
+```
+
+Pass batches from one dataset generation in their intended row order.
+Keep source buffers stable during acquisition, including buffers shared through
+NumPy or producer aliases. Rust owns the captured input, releases the consumed
+Arrow stream and batch owners, and builds the normal native artifact after end
+of stream. The caller owns the iterable and its cleanup if acquisition stops
+early. Schema drift, nulls or disallowed finite narrowing overflow prevent
+compilation. The resulting artifact uses ordinary compile flags, target updates
+and thread-affine cleanup. Acquisition holds enough owned input for the
+resident dataset before analysis.
+
 ## Report diagnostics
 
 Public file analysis includes the same continuous candidate-cap warnings as

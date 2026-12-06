@@ -207,7 +207,7 @@ DOCUMENTED_DATACLASS_FIELDS = {
 }
 
 PUBLIC_METHOD_COVERAGE = {
-    "GafimeEngine": ("analyze", "compile"),
+    "GafimeEngine": ("analyze", "compile", "compile_arrow_batches"),
     "NativeCompiledGafime": (
         "flags",
         "backend",
@@ -821,6 +821,11 @@ def _cells() -> list:
             """
             `gafime.compile(...)` and `GafimeEngine.compile(...)` return the same
             `NativeCompiledGafime` type (`CompiledGafime` is its compatibility alias).
+            `GafimeEngine.compile_arrow_batches(batches, feature_names=..., target=...)`
+            returns the same artifact from an ordered iterable of Arrow C Stream
+            providers. Each provider supplies the feature columns in the declared
+            order followed by the target. Keep those values stable until native
+            acquisition finishes. See [paired Arrow compilation](../ingest-validation.md#compile-paired-arrow-batches).
             A compiled artifact owns its coerced matrix, compact plan, backend
             session, and optional graph/export state. It is thread-affine: analyze,
             target update, export, and close must occur on its creation thread.
@@ -1482,7 +1487,8 @@ def _cells() -> list:
             in the public coverage document. The three obsolete helper
             schedulers and old module-lookup paths are removed.
 
-            Public method/property index: `GafimeEngine.analyze()` and `compile()`;
+            Public method/property index: `GafimeEngine.analyze()`, `compile()`, and
+            `compile_arrow_batches()`;
             `NativeCompiledGafime.flags`, `backend`, `from_engine()`,
             `graph_replayed`, `continuous_metric_cache_hits`,
             `continuous_metric_cache_builds`, `candidate_table_cache_hits`,
