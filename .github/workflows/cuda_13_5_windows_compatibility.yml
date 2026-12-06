@@ -1,0 +1,112 @@
+name: CUDA 13.5 Windows Compatibility
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cuda_13_5_windows_compatibility.yml'
+      - '.github/scripts/provision_cuda_13_5_windows.py'
+      - 'docs/evidence/v1.1-cuda-13.5-toolchain-candidate.md'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-cuda-compatibility:
+    name: CUDA 13.5 and VS 2026 native build diagnostic
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: amd64
+          toolset: '14.52'
+
+      - name: Stage the pinned CUDA development components
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'gafime-cuda-135'
+          $evidence = Join-Path $root 'evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          python .github/scripts/provision_cuda_13_5_windows.py `
+            (Join-Path $root 'toolkit') (Join-Path $root 'archives') `
+            (Join-Path $evidence 'toolkit.json')
+
+      - name: Compile the standard non-RT x64 CUDA DLL
+        shell: pwsh
+        env:
+          GAFIME_CUDA_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:VisualStudioVersion -notmatch '^18\.' -or $env:VCToolsVersion -notmatch '^14\.52\.') {
+            throw "Expected VS 2026 / MSVC 14.52, found VS $env:VisualStudioVersion / MSVC $env:VCToolsVersion"
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'gafime-cuda-135'
+          $evidence = Join-Path $root 'evidence'
+          $toolkit = Join-Path $root 'toolkit'
+          $build = Join-Path $root 'build'
+          $compiler = (Get-Command cl.exe -CommandType Application).Source
+          $nvcc = Join-Path $toolkit 'bin\nvcc.exe'
+          $env:CUDA_PATH = $toolkit
+          $env:PATH = "$toolkit\bin;$toolkit\bin\x64;$toolkit\nvvm\bin\x64;$env:PATH"
+          $nvccVersion = & $nvcc --version | Out-String
+          if ($nvccVersion -notmatch '\bV13\.5\.37\b') {
+            throw "Unexpected nvcc version: $nvccVersion"
+          }
+          $nvccVersion.Trim()
+          Write-Host "VS $env:VisualStudioVersion, MSVC $env:VCToolsVersion, cl.exe $((Get-Item $compiler).VersionInfo.FileVersion)"
+          cmake -S src/cuda -B $build -G Ninja `
+            '-DCMAKE_BUILD_TYPE=Release' `
+            "-DCMAKE_CUDA_COMPILER=$nvcc" `
+            "-DCMAKE_CUDA_HOST_COMPILER=$compiler" `
+            "-DCMAKE_CXX_COMPILER=$compiler" `
+            "-DCUDAToolkit_ROOT=$toolkit" `
+            '-DCMAKE_CUDA_ARCHITECTURES=89' `
+            '-DGAFIME_CUDA_ARCHITECTURES=89-real;89-virtual' `
+            '-DGAFIME_CUDA_RT_BUILD_MODE=off'
+          cmake --build $build --target gafime_cuda_v1 --parallel 2
+          $binary = Join-Path $build 'gafime_cuda_v1.dll'
+          $headers = dumpbin /nologo /headers $binary | Out-String
+          if ($headers -notmatch '(?m)^\s*8664 machine \(x64\)') {
+            throw 'The diagnostic DLL is not an x64 image'
+          }
+          $exports = dumpbin /nologo /exports $binary | Out-String
+          foreach ($symbol in @('gafime_gpu_matrix_alloc', 'gafime_gpu_execute', 'gafime_gpu_numeric_routes_v2', 'gafime_gpu_execute_v2')) {
+            if ($exports -notmatch "\b$symbol\b") { throw "Missing CUDA DLL export $symbol" }
+          }
+          $exports | Set-Content (Join-Path $evidence 'exports.txt')
+          dumpbin /nologo /dependents $binary | Set-Content (Join-Path $evidence 'dependencies.txt')
+          [ordered]@{
+            scope = 'hosted Windows x64 non-RT CUDA DLL build and PE exports'
+            source_pr_head = $env:GAFIME_CUDA_PR_HEAD
+            source_checkout = (git rev-parse HEAD)
+            source_tree = (git rev-parse 'HEAD^{tree}')
+            actions_run_id = $env:GITHUB_RUN_ID
+            runner_image = $env:ImageVersion
+            visual_studio = $env:VisualStudioVersion
+            msvc_toolset = $env:VCToolsVersion
+            cl_version = (Get-Item $compiler).VersionInfo.FileVersion
+            cl_sha256 = (Get-FileHash -Algorithm SHA256 $compiler).Hash.ToLowerInvariant()
+            nvcc_version = $nvccVersion.Trim()
+            cmake_version = (cmake --version | Select-Object -First 1)
+            cuda_architectures = @('89-real', '89-virtual')
+            dll_sha256 = (Get-FileHash -Algorithm SHA256 $binary).Hash.ToLowerInvariant()
+          } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $evidence 'build.json')
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cuda-13.5-windows-build-diagnostic
+          path: ${{ runner.temp }}/gafime-cuda-135/evidence
+          if-no-files-found: error
