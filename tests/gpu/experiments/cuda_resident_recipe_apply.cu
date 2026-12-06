@@ -211,19 +211,30 @@ GafimeLocalRecipeResultV1 score_cuda_resident_pearson(
     const GafimeLocalRecipeRequestV1& wire, void* host_result,
     const gafime_cuda_v1::CudaPrecisionKernelSet& kernels,
     const gafime_cuda_v1::CudaKernelLaunchPolicy& launch_policy
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
+    , CudaRecipeTargetCache& cache, uint64_t target_generation
+#endif
 ) noexcept {
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL
     (void)kernels;
     (void)launch_policy;
     return consume_recipe(features, rows, cols, wire,
         [&](const void* signal, size_t, cudaStream_t stream) {
+            const auto compute = [&]<typename Storage, typename Result>() {
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
+                return parallel_pearson::compute_with_cache<Storage, Result>(
+                    signal, target, rows, host_result, stream, cache, target_generation);
+#else
+                return parallel_pearson::compute<Storage, Result>(signal, target, rows, host_result, stream);
+#endif
+            };
             cudaError_t status;
             if (wire.profile == GAFIME_PRECISION_FP32) {
-                status = parallel_pearson::compute<float, float>(signal, target, rows, host_result, stream);
+                status = compute.template operator()<float, float>();
             } else if (wire.profile == GAFIME_PRECISION_MIXED) {
-                status = parallel_pearson::compute<float, double>(signal, target, rows, host_result, stream);
+                status = compute.template operator()<float, double>();
             } else {
-                status = parallel_pearson::compute<double, double>(signal, target, rows, host_result, stream);
+                status = compute.template operator()<double, double>();
             }
             if (status != cudaSuccess) return gpu_error(status);
             return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, kNoRow};

@@ -11,6 +11,8 @@ option(GAFIME_CUDA_LOCAL_RECIPE_APPLY "Enable the local CUDA resident recipe exp
 option(GAFIME_CUDA_LOCAL_RECIPE_PEARSON "Enable local CUDA resident recipe Pearson scoring" OFF)
 option(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL
     "Compare row-parallel CUDA resident recipe Pearson scoring" OFF)
+option(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
+    "Reuse prepared target statistics in local row-parallel recipe Pearson" OFF)
 set(GAFIME_CUDA_RT_BUILD_MODE "" CACHE STRING "CUDA RT-core build mode: off, on, or both")
 set_property(CACHE GAFIME_CUDA_RT_BUILD_MODE PROPERTY STRINGS off on both)
 set(GAFIME_CUDA_OPTIX_PTX_ARCH "compute_75" CACHE STRING "Virtual architecture used for OptiX PTX")
@@ -44,6 +46,9 @@ if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON AND NOT GAFIME_CUDA_LOCAL_RECIPE_APPLY)
 endif()
 if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL AND NOT GAFIME_CUDA_LOCAL_RECIPE_PEARSON)
     message(FATAL_ERROR "Row-parallel scoring requires local resident recipe Pearson")
+endif()
+if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE AND NOT GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL)
+    message(FATAL_ERROR "Prepared recipe targets require local row-parallel Pearson")
 endif()
 if(GAFIME_CUDA_LOCAL_RECIPE_APPLY)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT GAFIME_CUDA_RT_BUILD_MODE STREQUAL "off")
@@ -119,6 +124,10 @@ function(gafime_cuda_add_v1_target target_name output_name enable_optix_rt)
             endif()
             if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL)
                 target_compile_definitions(${target_name} PRIVATE GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL=1)
+            endif()
+            if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE)
+                target_compile_definitions(${target_name}
+                    PRIVATE GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE=1)
             endif()
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${gafime_cuda_exports_map}")
             file(READ "${gafime_cuda_exports_map}" gafime_default_exports)
@@ -206,6 +215,10 @@ if(GAFIME_CUDA_BUILD_TESTS)
             if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL)
                 target_compile_definitions(gafime_cuda_resident_recipe_apply_test
                     PRIVATE GAFIME_RECIPE_LARGE_PEARSON_FIXTURE=1)
+            endif()
+            if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE)
+                target_compile_definitions(gafime_cuda_resident_recipe_apply_test
+                    PRIVATE GAFIME_RECIPE_TARGET_CACHE_FIXTURE=1)
             endif()
             add_test(NAME gafime_cuda_resident_recipe_pearson
                 COMMAND gafime_cuda_resident_recipe_apply_test $<TARGET_FILE:gafime_cuda_v1>
