@@ -7,9 +7,10 @@ use std::{collections::HashSet, ffi::CStr, sync::Arc};
 use arrow::{
     array::{
         Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array,
-        Int64Array, Int8Array, StructArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+        Int64Array, Int8Array, PrimitiveArray, StructArray, UInt16Array, UInt32Array, UInt64Array,
+        UInt8Array,
     },
-    datatypes::{DataType, Schema, SchemaRef},
+    datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type, Schema, SchemaRef},
     error::ArrowError,
     ffi::{from_ffi_and_data_type, FFI_ArrowArray, FFI_ArrowSchema},
     ffi_stream::FFI_ArrowArrayStream,
@@ -21,7 +22,11 @@ use blake2::{
 };
 use gafime_types::PrecisionProfile;
 use pyo3::{
-    exceptions::{PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError},
+    buffer::{Element, PyBuffer},
+    exceptions::{
+        PyBufferError, PyMemoryError, PyNotImplementedError, PyOverflowError, PyTypeError,
+        PyValueError,
+    },
     prelude::*,
     types::{PyAny, PyBytes, PyCapsule, PyDict, PyString},
 };
@@ -442,6 +447,30 @@ fn copy_numeric_column(
     Ok(())
 }
 
+fn append_native_target<T: ArrowPrimitiveType>(
+    output: &mut Vec<T::Native>,
+    column: &ArrayRef,
+    count: usize,
+) -> PyResult<()> {
+    let column = column
+        .as_any()
+        .downcast_ref::<PrimitiveArray<T>>()
+        .ok_or_else(|| PyValueError::new_err("Arrow target does not match its declared type"))?;
+    let values = column.values().as_ref();
+    if count.checked_sub(output.len()) != Some(values.len()) {
+        return Err(PyValueError::new_err(
+            "Arrow target length does not match the record batch",
+        ));
+    }
+    // The primitive slice applies the Arrow offset and remains borrowed only
+    // for this copy. No initialized target padding or retained foreign owner.
+    output.try_reserve(values.len()).map_err(|error| {
+        PyValueError::new_err(format!("numeric input allocation failed: {error}"))
+    })?;
+    output.extend_from_slice(values);
+    Ok(())
+}
+
 fn append_columns(
     output: &mut NumericStorage,
     columns: &[ArrayRef],
@@ -465,10 +494,24 @@ fn append_columns(
     let count = new_rows
         .checked_mul(cols)
         .ok_or_else(|| PyValueError::new_err("rows*cols exceed host address space"))?;
-    let base = output.len();
-    output.resize(count)?;
-    for (index, column) in columns.iter().enumerate() {
-        copy_numeric_column(output, column, base, cols, index, label)?;
+    match (&mut *output, columns, label) {
+        (NumericStorage::F32(values), [column], "y")
+            if column.data_type() == &DataType::Float32 =>
+        {
+            append_native_target::<Float32Type>(values, column, count)?;
+        }
+        (NumericStorage::F64(values), [column], "y")
+            if column.data_type() == &DataType::Float64 =>
+        {
+            append_native_target::<Float64Type>(values, column, count)?;
+        }
+        _ => {
+            let base = output.len();
+            output.resize(count)?;
+            for (index, column) in columns.iter().enumerate() {
+                copy_numeric_column(output, column, base, cols, index, label)?;
+            }
+        }
     }
     Ok(new_rows)
 }
@@ -556,6 +599,85 @@ fn owned_input(
             "acquisition changed the selected storage dtype",
         )),
     }
+}
+
+fn copy_contiguous_pair<T: Element + Default>(
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+) -> PyResult<(u64, u32, Vec<T>, Vec<T>)> {
+    let py = features.py();
+    let features = PyBuffer::<T>::get(features)?;
+    let target = PyBuffer::<T>::get(target)?;
+    // PyBuffer checks element type, width and alignment. Restrict acquisition
+    // to the canonical native byte formats explicitly: PyO3 0.27.2 can accept
+    // an explicit opposite-endian prefix, which raw copying would misread.
+    if ![features.format(), target.format()]
+        .into_iter()
+        .all(|format| matches!(format.to_bytes(), [b'f' | b'd'] | [b'@', b'f' | b'd']))
+    {
+        return Err(PyBufferError::new_err(
+            "X and y float buffers must use native byte order",
+        ));
+    }
+    let [rows, cols] = features.shape() else {
+        return Err(PyValueError::new_err("X must have two dimensions"));
+    };
+    if target.shape() != [*rows] {
+        return Err(PyValueError::new_err(
+            "y must be one-dimensional and match the X rows",
+        ));
+    }
+    if !features.is_c_contiguous() || !target.is_c_contiguous() {
+        return Err(PyValueError::new_err(
+            "X and y must be C-contiguous native float buffers",
+        ));
+    }
+    let rows = u64::try_from(*rows)
+        .map_err(|_| PyValueError::new_err("X row count exceeds supported range"))?;
+    let cols = u32::try_from(*cols)
+        .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
+    validate_shape(rows, cols, features.item_count(), target.item_count())?;
+
+    // PyBuffer copies into initialized Rust-owned storage while Python stays
+    // attached. Neither foreign pointer survives this function. Layout and
+    // length were checked before allocation, and NumPy's writeable flag plays
+    // no part in the decision to copy.
+    let copy = |buffer: &PyBuffer<T>| -> PyResult<Vec<T>> {
+        let len = buffer.item_count();
+        let mut owned = Vec::new();
+        owned.try_reserve_exact(len).map_err(|error| {
+            PyMemoryError::new_err(format!(
+                "could not allocate numeric input snapshot: {error}"
+            ))
+        })?;
+        owned.resize(len, T::default());
+        buffer.copy_to_slice(py, &mut owned)?;
+        Ok(owned)
+    };
+    Ok((rows, cols, copy(&features)?, copy(&target)?))
+}
+
+/// Internal acquisition for stable CPU buffer exporters. Direct callers
+/// must keep both contents and shapes stable until the synchronous copy
+/// completes; attachment alone cannot exclude independent foreign writers.
+#[pyfunction(name = "_acquire_contiguous_float_buffers")]
+pub(crate) fn acquire_contiguous_float_buffers(
+    config: &Bound<'_, PyDict>,
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+) -> PyResult<PyAcquiredNumericInput> {
+    let profile = parse_engine_config(config)?.precision;
+    let (rows, cols, input) = match profile {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            let (rows, cols, features, target) = copy_contiguous_pair::<f32>(features, target)?;
+            (rows, cols, OwnedNumericInput::F32 { features, target })
+        }
+        PrecisionProfile::Fp64 => {
+            let (rows, cols, features, target) = copy_contiguous_pair::<f64>(features, target)?;
+            (rows, cols, OwnedNumericInput::F64 { features, target })
+        }
+    };
+    PyAcquiredNumericInput::new(profile, rows, cols, input)
 }
 
 #[pyfunction(name = "_acquire_arrow_input")]

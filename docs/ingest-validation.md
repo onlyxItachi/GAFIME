@@ -37,7 +37,10 @@ scaled by the number of columns. The smaller CSV request reduces live
 parser and Arrow batch overlap. Polars may fragment batches independently.
 Rust checks the ordered Arrow names and dtypes of
 each provider, then appends features and target from each record batch into
-their typed owned buffers. It constructs one acquisition after end of stream.
+their typed owned buffers. A target that already has the selected floating
+width is appended from its logical Arrow slice in one copy, preserving
+floating-point bits and source offsets. The loader constructs one
+acquisition after end of stream.
 The loader closes the provider before planning or executing against that
 snapshot. Polars retains control of its parser and prefetch memory. The
 owned buffers grow as rows arrive, since this route does not run a separate
@@ -125,6 +128,43 @@ through the existing lifecycle operation. Unchanged narrow convenience-compatibl
 calls keep their former uncached/reporting behavior. No second loader cache,
 new borrowed-memory API or GIL behavior is introduced.
 
+## Compile paired Arrow batches
+
+`GafimeEngine.compile_arrow_batches` compiles an ordered iterable of Arrow C
+Stream providers into a caller-owned `NativeCompiledGafime` artifact. Each
+provider must export the same ordered host-backed primitive feature columns
+followed by the named target. Polars DataFrames, PyArrow Tables, and PyArrow
+`RecordBatchReader` objects that implement `__arrow_c_stream__` can provide
+these streams. Pass an iterable with one element to compile a single provider.
+
+```python
+import polars as pl
+from gafime import EngineConfig, GafimeEngine
+
+engine = GafimeEngine(EngineConfig(backend="core", precision="fp64"))
+batches = [
+    pl.DataFrame({"x": [1.0, 2.0], "target": [2.0, 4.0]}),
+    pl.DataFrame({"x": [3.0, 4.0], "target": [6.0, 8.0]}),
+]
+artifact = engine.compile_arrow_batches(batches, feature_names=["x"], target="target")
+try:
+    report = artifact.analyze()
+    artifact.update_target([3.0, 5.0, 7.0, 9.0])
+    updated = artifact.analyze()
+finally:
+    artifact.close()
+```
+
+Pass batches from one dataset generation in their intended row order.
+Keep source buffers stable during acquisition, including buffers shared through
+NumPy or producer aliases. Rust owns the captured input, releases the consumed
+Arrow stream and batch owners, and builds the normal native artifact after end
+of stream. The caller owns the iterable and its cleanup if acquisition stops
+early. Schema drift, nulls or disallowed finite narrowing overflow prevent
+compilation. The resulting artifact uses ordinary compile flags, target updates
+and thread-affine cleanup. Acquisition holds enough owned input for the
+resident dataset before analysis.
+
 ## Report diagnostics
 
 Public file analysis includes the same continuous candidate-cap warnings as
@@ -134,6 +174,23 @@ overflow warnings; they do not change candidate IDs, order, metric bits, or
 the no-significance decision boolean. Convenience-compatible calls retain their existing
 Arrow-specific `Decision.message`, so complete report text equality is not
 claimed. Full-config calls use the normal configured decision/report construction.
+
+### NumPy input for resident-cache analysis
+
+The continuous resident-cache path can copy aligned C-order NumPy arrays
+directly into typed Rust-owned storage. It selects native-endian float32 for
+the fp32 and mixed profiles and native-endian float64 for fp64, using the same
+width for the feature matrix and target. Rust checks the shape, byte format
+and contiguity of both buffer views before copying and releases them while
+attached to Python. The acquisition copies values once into owned buffers;
+the existing cache computes its canonical fingerprints from those same
+buffers. Core layout conversion and GPU upload keep their ordinary copies.
+
+A read-only NumPy view may share a mutable base array, so it takes the same
+ownership copy. Caller-held storage must remain stable during the paired
+snapshot. Ordinary array handling continues to support differing widths,
+endianness, strided inputs, non-NumPy inputs and compatibility modules.
+When Python's GIL is disabled, analysis uses that ordinary path.
 
 ## Ordered file batch acquisition
 

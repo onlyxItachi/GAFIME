@@ -244,6 +244,12 @@ def _analyze_continuous_with_resident_cache(
     feature_names: Iterable[str] | None,
 ) -> DiagnosticReport:
     boundary = _load_boundary_for_backend(config.backend)
+    native = _try_acquire_contiguous_numpy_input(config, boundary, X, y, feature_names)
+    if native is not None:
+        payload, acquired = native
+        return _analyze_continuous_resident_input(
+            config, boundary, acquired, payload=payload
+        )
     coerced = _coerce_row_major_f32_for_cache(
         X,
         y,
@@ -252,6 +258,50 @@ def _analyze_continuous_with_resident_cache(
         include_digests=True,
     )
     return _analyze_continuous_resident_input(config, boundary, coerced)
+
+
+def _try_acquire_contiguous_numpy_input(
+    config: EngineConfig,
+    boundary: ModuleType,
+    X: object,
+    y: object,
+    feature_names: Iterable[str] | None,
+) -> tuple[dict[str, object], _CachedAcquiredInput] | None:
+    acquire = getattr(boundary, "_acquire_contiguous_float_buffers", None)
+    if not callable(acquire) or not callable(
+        getattr(boundary, "_compile_acquired_continuous", None)
+    ):
+        return None
+    if hasattr(sys, "_is_gil_enabled") and not sys._is_gil_enabled():
+        return None
+    try:
+        import numpy as np  # type: ignore
+    except ImportError:
+        return None
+    dtype = np.dtype("float64" if config.precision == "fp64" else "float32")
+    # Exact ndarray types prevent array overrides from executing between the
+    # eligibility check and native capture. The buffer validates its own layout.
+    if (
+        type(X) is not np.ndarray
+        or type(y) is not np.ndarray
+        or X.ndim != 2
+        or y.shape != (X.shape[0],)
+        or 0 in X.shape
+        or X.dtype != dtype
+        or y.dtype != dtype
+        or not X.flags.c_contiguous
+        or not y.flags.c_contiguous
+        or not X.flags.aligned
+        or not y.flags.aligned
+    ):
+        return None
+
+    payload = _config_payload(config)
+    acquired = acquire(payload, X, y)
+    # Names are caller-controlled and may execute Python code. Convert them only
+    # after the numeric buffers have been captured into the owned state.
+    names = _coerce_feature_names(feature_names, int(acquired.cols))
+    return payload, _cached_acquired_input(acquired, names, config.precision)
 
 
 def _analyze_continuous_resident_input(
@@ -1140,6 +1190,20 @@ def _prepare_frames_with_native_acquisition(
     return _PreparedFrameAcquisition(payload, acquired, names, legacy_arrow_report)
 
 
+def _cached_acquired_input(
+    acquired: Any, names: list[str], precision: str
+) -> _CachedAcquiredInput:
+    return _CachedAcquiredInput(
+        native_input=acquired,
+        rows=int(acquired.rows),
+        cols=int(acquired.cols),
+        feature_names=names,
+        precision=precision,
+        feature_digest=bytes(acquired.feature_digest),
+        target_digest=bytes(acquired.target_digest),
+    )
+
+
 def _analyze_prepared_frame_acquisition(
     config: EngineConfig,
     boundary: ModuleType,
@@ -1152,21 +1216,43 @@ def _analyze_prepared_frame_acquisition(
     acquired = prepared.acquired
     names = prepared.names
     legacy_arrow_report = prepared.legacy_arrow_report
-    rows, cols = int(acquired.rows), int(acquired.cols)
     if _continuous_analyze_cache_enabled(config) and not legacy_arrow_report:
-        coerced = _CachedAcquiredInput(
-            native_input=acquired,
-            rows=rows,
-            cols=cols,
-            feature_names=names,
-            precision=config.precision,
-            feature_digest=bytes(acquired.feature_digest),
-            target_digest=bytes(acquired.target_digest),
-        )
+        coerced = _cached_acquired_input(acquired, names, config.precision)
         report = _analyze_continuous_resident_input(
             config, boundary, coerced, payload=payload
         )
         return report
+    handle, all_names, report_warnings, generated_feature_start = (
+        _compile_prepared_frame_handle(config, boundary, prepared)
+    )
+    try:
+        # Eager family/uncached calls use the one seed already parsed above.
+        # Resident cached calls keep their established per-analysis reseeding.
+        report = _diagnostic_from_native_report(
+            config,
+            handle.analyze(),
+            all_names,
+            report_warnings,
+            generated_feature_start=generated_feature_start,
+        )
+        if legacy_arrow_report:
+            report.decision = Decision(
+                bool(report.interactions), "v1 continuous Arrow ingest path executed."
+            )
+        return report
+    finally:
+        handle.close()
+
+
+def _compile_prepared_frame_handle(
+    config: EngineConfig,
+    boundary: ModuleType,
+    prepared: _PreparedFrameAcquisition,
+) -> tuple[object, list[str], list[str], int | None]:
+    payload = prepared.payload
+    acquired = prepared.acquired
+    names = prepared.names
+    cols = int(acquired.cols)
     generated_feature_start = None
     if config.enable_time_series_functions:
         handle, all_names = boundary._compile_acquired_time_series(
@@ -1203,23 +1289,54 @@ def _analyze_prepared_frame_acquisition(
         handle = boundary._compile_acquired_continuous(payload, acquired)
         all_names = names
         report_warnings = _continuous_cap_warnings(config, cols)
-    try:
-        # Eager family/uncached calls use the one seed already parsed above.
-        # Resident cached calls keep their established per-analysis reseeding.
-        report = _diagnostic_from_native_report(
-            config,
-            handle.analyze(),
-            all_names,
-            report_warnings,
-            generated_feature_start=generated_feature_start,
+    return handle, all_names, report_warnings, generated_feature_start
+
+
+def compile_paired_arrow_batches_with_v1_boundary(
+    config: EngineConfig,
+    batches: Iterable[object],
+    feature_names: Iterable[str],
+    target: str,
+    *,
+    flags=None,
+) -> "NativeCompiledGafime":
+    _validate_precision_config(config)
+    graph, export = _compile_flag_values(flags)
+    _validate_graph_request(config, graph)
+    payload = _frame_execution_payload(config)
+    payload["compile_flags"] = {"graph": graph, "export": export}
+
+    if isinstance(feature_names, (str, bytes)) or not isinstance(target, str):
+        raise TypeError(
+            "Arrow feature_names must be an iterable of strings and target a string."
         )
-        if legacy_arrow_report:
-            report.decision = Decision(
-                bool(report.interactions), "v1 continuous Arrow ingest path executed."
-            )
-        return report
-    finally:
-        handle.close()
+    names = list(feature_names)
+    if any(not isinstance(name, str) for name in names):
+        raise TypeError("Arrow feature_names must contain only strings.")
+
+    boundary = _load_boundary_for_backend(config.backend)
+    acquire = getattr(boundary, "_acquire_paired_arrow_batches", None)
+    if not callable(acquire):
+        raise V1UnsupportedError(
+            "native boundary lacks paired Arrow batch acquisition."
+        )
+    acquired = acquire(payload, batches, [*names, target])
+    prepared = _PreparedFrameAcquisition(payload, acquired, names, False)
+    handle, names, warnings, generated_feature_start = _compile_prepared_frame_handle(
+        config, boundary, prepared
+    )
+    if graph:
+        _require_native_graph_activation(handle)
+    return NativeCompiledGafime(
+        config=config,
+        feature_names=names,
+        native_handle=handle,
+        boundary_name=str(getattr(boundary, "BOUNDARY_NAME", "gafime-py")),
+        graph_requested=graph,
+        export=export,
+        warnings=warnings,
+        _generated_feature_start=generated_feature_start,
+    )
 
 
 def _analyze_frames_with_native_acquisition(
