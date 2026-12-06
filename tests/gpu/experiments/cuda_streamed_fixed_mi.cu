@@ -2,15 +2,20 @@
 #include <cuda_runtime.h>
 
 #include "precision_abi_smoke_adapter.hpp"
+#ifdef GAFIME_STREAMED_MI_TIMING
+#include "precision_kernels.cuh"
+#endif
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -21,6 +26,13 @@ constexpr unsigned kScoreThreads = 256;
 constexpr unsigned kWarp = 32;
 constexpr unsigned kMaxShards = 64;
 constexpr unsigned kMaxRows = 1U << 24;
+constexpr unsigned kMaxCandidates = 32;
+constexpr size_t kMaxInputValues = 1U << 26;
+constexpr size_t kMaxPartialBytes = 32U << 20;
+
+struct Shape {
+    unsigned rows, candidates, shards;
+};
 
 void require(bool condition, const char* operation) {
     if (!condition) throw std::runtime_error(operation);
@@ -96,6 +108,7 @@ __device__ Range<Storage> block_range(Range<Storage> range) {
 template <typename Storage>
 __global__ void shard_ranges(const Storage* x, const Storage* y, unsigned rows,
                               Range<Storage>* partials) {
+    x += size_t(blockIdx.y) * rows;
     auto range = empty_range<Storage>();
     for (unsigned row = blockIdx.x * blockDim.x + threadIdx.x; row < rows;
          row += gridDim.x * blockDim.x) {
@@ -105,15 +118,15 @@ __global__ void shard_ranges(const Storage* x, const Storage* y, unsigned rows,
         }
     }
     range = block_range(range);
-    if (threadIdx.x == 0) partials[blockIdx.x] = range;
+    if (threadIdx.x == 0) partials[blockIdx.y * gridDim.x + blockIdx.x] = range;
 }
 
 template <typename Storage>
 __global__ void global_ranges(const Range<Storage>* partials, unsigned shards, Range<Storage>* global) {
     auto range = empty_range<Storage>();
-    if (threadIdx.x < shards) range = partials[threadIdx.x];
+    if (threadIdx.x < shards) range = partials[blockIdx.x * shards + threadIdx.x];
     range = block_range(range);
-    if (threadIdx.x == 0) *global = range;
+    if (threadIdx.x == 0) global[blockIdx.x] = range;
 }
 
 template <typename Storage>
@@ -134,12 +147,13 @@ __device__ unsigned fixed_bin(Storage value, Storage minimum, Storage inverse_sp
 template <unsigned Bins, typename Storage>
 __global__ void shard_histograms(const Storage* x, const Storage* y, unsigned rows,
                                   const Range<Storage>* global, uint32_t* partials) {
+    x += size_t(blockIdx.y) * rows;
     __shared__ uint32_t joint[Bins * Bins];
     for (unsigned cell = threadIdx.x; cell < Bins * Bins; cell += blockDim.x) joint[cell] = 0;
     __syncthreads();
 
     // Every shard shares these global boundaries for both dimensions.
-    const auto range = *global;
+    const auto range = global[blockIdx.y];
     if (admits_histogram(range)) {
         const Storage ix = Storage(Bins) / (range.max_x - range.min_x);
         const Storage iy = Storage(Bins) / (range.max_y - range.min_y);
@@ -155,7 +169,7 @@ __global__ void shard_histograms(const Storage* x, const Storage* y, unsigned ro
     }
     __syncthreads();
     for (unsigned cell = threadIdx.x; cell < Bins * Bins; cell += blockDim.x) {
-        partials[blockIdx.x * Bins * Bins + cell] = joint[cell];
+        partials[(blockIdx.y * gridDim.x + blockIdx.x) * Bins * Bins + cell] = joint[cell];
     }
 }
 
@@ -164,8 +178,9 @@ __global__ void merge_histograms(const uint32_t* partials, unsigned shards, uint
     const unsigned cell = blockIdx.x * blockDim.x + threadIdx.x;
     if (cell >= Bins * Bins) return;
     uint64_t count = 0;
+    partials += blockIdx.y * shards * Bins * Bins;
     for (unsigned shard = 0; shard < shards; ++shard) count += partials[shard * Bins * Bins + cell];
-    joint[cell] = count;
+    joint[blockIdx.y * Bins * Bins + cell] = count;
 }
 
 template <typename T>
@@ -186,6 +201,9 @@ __device__ T sum_warp(T value) {
 // reduction order on this fixture's CUDA architecture at 96 bins.
 template <unsigned Bins, typename Storage, typename Result>
 __global__ void finalize(const uint64_t* joint, const Range<Storage>* global, Result* result) {
+    joint += blockIdx.x * Bins * Bins;
+    global += blockIdx.x;
+    result += blockIdx.x;
     if (!admits_histogram(*global)) {
         if (threadIdx.x == 0) *result = Result(0);
         return;
@@ -243,18 +261,69 @@ struct Measurements {
 };
 
 template <unsigned Bins, typename Storage, typename Result>
+class StreamedScore {
+  public:
+    explicit StreamedScore(Shape shape) : shape_(admitted(shape)) {}
+
+    void enqueue(const Storage* x, const Storage* y, Result* score, cudaStream_t stream) {
+        const unsigned rows = shape_.rows, candidates = shape_.candidates, shards = shape_.shards;
+        const dim3 shard_grid(shards, candidates);
+        shard_ranges<<<shard_grid, kThreads, 0, stream>>>(x, y, rows, partial_ranges_.get());
+        checked(cudaGetLastError(), "ranges");
+        global_ranges<<<candidates, kThreads, 0, stream>>>(partial_ranges_.get(), shards, range_.get());
+        checked(cudaGetLastError(), "global ranges");
+        shard_histograms<Bins><<<shard_grid, kThreads, 0, stream>>>(x, y, rows, range_.get(),
+                                                                 partial_histograms_.get());
+        checked(cudaGetLastError(), "histograms");
+        const dim3 merge_grid((Bins * Bins + kThreads - 1) / kThreads, candidates);
+        merge_histograms<Bins><<<merge_grid, kThreads, 0, stream>>>(partial_histograms_.get(), shards,
+                                                                   joint_.get());
+        checked(cudaGetLastError(), "global histograms");
+        finalize<Bins><<<candidates, Bins <= 4 ? 1 : kScoreThreads, 0, stream>>>(joint_.get(),
+                                                                            range_.get(), score);
+        checked(cudaGetLastError(), "global estimator");
+    }
+
+    void read_pair(unsigned candidate, Measurements<Bins, Storage, Result>& result) {
+        require(candidate < shape_.candidates, "candidate result is outside the experiment shape");
+        checked(cudaMemcpy(result.joint.data(), joint_.get() + candidate * Bins * Bins,
+            result.joint.size() * sizeof(uint64_t), cudaMemcpyDeviceToHost), "read joint");
+        checked(cudaMemcpy(&result.range, range_.get() + candidate, sizeof(result.range),
+                           cudaMemcpyDeviceToHost), "read range");
+    }
+
+    size_t scratch_bytes() const {
+        return partial_ranges_.bytes() + range_.bytes() + partial_histograms_.bytes() + joint_.bytes();
+    }
+
+  private:
+    static Shape admitted(Shape shape) {
+        static_assert(Bins == 4 || Bins == 96);
+        require(shape.rows > 0 && shape.rows <= kMaxRows &&
+                    shape.candidates > 0 && shape.candidates <= kMaxCandidates &&
+                    shape.shards > 0 && shape.shards <= kMaxShards &&
+                    size_t(shape.rows) * shape.candidates <= kMaxInputValues &&
+                    size_t(shape.shards) * shape.candidates * Bins * Bins * sizeof(uint32_t)
+                        <= kMaxPartialBytes,
+                "unsupported experimental shape");
+        return shape;
+    }
+
+    Shape shape_;
+    DeviceArray<Range<Storage>> partial_ranges_{shape_.candidates * shape_.shards};
+    DeviceArray<Range<Storage>> range_{shape_.candidates};
+    DeviceArray<uint32_t> partial_histograms_{shape_.candidates * shape_.shards * Bins * Bins};
+    DeviceArray<uint64_t> joint_{shape_.candidates * Bins * Bins};
+};
+
+template <unsigned Bins, typename Storage, typename Result>
 Measurements<Bins, Storage, Result> execute(
     const std::vector<Storage>& x, const std::vector<Storage>& y, unsigned shards
 ) {
-    static_assert(Bins == 4 || Bins == 96);
-    require(!x.empty() && x.size() == y.size() && x.size() <= kMaxRows &&
-                shards > 0 && shards <= kMaxShards,
-            "unsupported experimental shape");
+    require(x.size() == y.size() && x.size() <= kMaxRows, "unsupported experimental input");
     const auto rows = static_cast<unsigned>(x.size());
+    StreamedScore<Bins, Storage, Result> pipeline({rows, 1, shards});
     DeviceArray<Storage> device_x(rows), device_y(rows);
-    DeviceArray<Range<Storage>> partial_ranges(shards), range(1);
-    DeviceArray<uint32_t> partial_histograms(shards * Bins * Bins);
-    DeviceArray<uint64_t> joint(Bins * Bins);
     DeviceArray<Result> score(1);
     Stream stream;
     checked(cudaMemcpyAsync(device_x.get(), x.data(), device_x.bytes(), cudaMemcpyHostToDevice,
@@ -262,27 +331,11 @@ Measurements<Bins, Storage, Result> execute(
     checked(cudaMemcpyAsync(device_y.get(), y.data(), device_y.bytes(), cudaMemcpyHostToDevice,
                             stream.stream), "copy target");
 
-    shard_ranges<<<shards, kThreads, 0, stream.stream>>>(device_x.get(), device_y.get(), rows,
-                                                         partial_ranges.get());
-    checked(cudaGetLastError(), "ranges");
-    global_ranges<<<1, kThreads, 0, stream.stream>>>(partial_ranges.get(), shards, range.get());
-    checked(cudaGetLastError(), "global range");
-    shard_histograms<Bins><<<shards, kThreads, 0, stream.stream>>>(device_x.get(), device_y.get(),
-        rows, range.get(), partial_histograms.get());
-    checked(cudaGetLastError(), "histograms");
-    merge_histograms<Bins><<<(Bins * Bins + kThreads - 1) / kThreads, kThreads, 0, stream.stream>>>(
-        partial_histograms.get(), shards, joint.get());
-    checked(cudaGetLastError(), "global histogram");
-    finalize<Bins><<<1, Bins <= 4 ? 1 : kScoreThreads, 0, stream.stream>>>(
-        joint.get(), range.get(), score.get());
-    checked(cudaGetLastError(), "global estimator");
+    pipeline.enqueue(device_x.get(), device_y.get(), score.get(), stream.stream);
     checked(cudaStreamSynchronize(stream.stream), "finish CUDA MI");
 
     Measurements<Bins, Storage, Result> result;
-    checked(cudaMemcpy(result.joint.data(), joint.get(), joint.bytes(), cudaMemcpyDeviceToHost),
-            "read joint");
-    checked(cudaMemcpy(&result.range, range.get(), range.bytes(), cudaMemcpyDeviceToHost),
-            "read ranges");
+    pipeline.read_pair(0, result);
     checked(cudaMemcpy(&result.score, score.get(), score.bytes(), cudaMemcpyDeviceToHost),
             "read score");
     return result;
@@ -445,10 +498,128 @@ void check_profile(unsigned profile) {
     check<Bins, Storage, Result>("wide-span", x, y, profile);
 }
 
+#ifdef GAFIME_STREAMED_MI_TIMING
+class Event {
+  public:
+    Event() { checked(cudaEventCreate(&event), "create timing event"); }
+    ~Event() { static_cast<void>(cudaEventDestroy(event)); }
+    Event(const Event&) = delete;
+    Event& operator=(const Event&) = delete;
+    cudaEvent_t event = nullptr;
+};
+
+void timed_shape(Shape shape, bool streamed_first) {
+    constexpr unsigned bins = 96;
+    constexpr unsigned iterations = 4;
+    constexpr unsigned samples = 4;
+    const auto [rows, candidates, shards] = shape;
+    int device = 0;
+    cudaDeviceProp info{};
+    checked(cudaGetDevice(&device), "active device");
+    checked(cudaGetDeviceProperties(&info, device), "device properties");
+    const auto policy = gafime_cuda_v1::cuda_kernel_launch_policy_for_device(info.major,
+                                                                              info.maxThreadsPerBlock);
+    require(policy.threads_per_block == kScoreThreads, "timing geometry needs the native 256-lane scorer");
+    const auto* set = gafime_cuda_v1::cuda_precision_kernel_set(GAFIME_PRECISION_MIXED);
+    require(set != nullptr && set->mutual_info != nullptr && set->storage_bytes == sizeof(float) &&
+                set->result_bytes == sizeof(double), "missing native mixed route");
+
+    StreamedScore<bins, float, double> pipeline(shape);
+    std::vector<float> resident(size_t(rows) * candidates), target(rows);
+    uint32_t bits = 201;
+    const auto next = [&bits]() {
+        bits = bits * 1'664'525U + 1'013'904'223U;
+        return static_cast<float>((bits >> 8) % 10'001) / 10'000.0F;
+    };
+    for (auto& value : resident) value = next();
+    for (unsigned row = 0; row < rows; ++row) target[row] = (row % 11 == 0) ? next() : resident[row];
+    std::vector<uint32_t> cols(candidates);
+    for (unsigned i = 0; i < candidates; ++i) cols[i] = i;
+    DeviceArray<float> x(resident.size()), y(rows);
+    DeviceArray<uint32_t> device_cols(candidates);
+    DeviceArray<double> streamed_scores(candidates), native_scores(candidates);
+    Stream stream;
+    const auto upload = [&](void* destination, const void* host, size_t bytes) {
+        checked(cudaMemcpyAsync(destination, host, bytes, cudaMemcpyHostToDevice, stream.stream),
+                "upload benchmark inputs");
+    };
+    upload(x.get(), resident.data(), x.bytes());
+    upload(y.get(), target.data(), y.bytes());
+    upload(device_cols.get(), cols.data(), device_cols.bytes());
+
+    const auto launch = [&](bool streamed) {
+        if (streamed) pipeline.enqueue(x.get(), y.get(), streamed_scores.get(), stream.stream);
+        else checked(set->mutual_info(x.get(), y.get(), nullptr, device_cols.get(), rows, 1, 0, candidates,
+                         1, 0, bins, native_scores.get(), policy, stream.stream), "native timed kernel");
+    };
+    launch(false);
+    launch(true);
+    checked(cudaStreamSynchronize(stream.stream), "warmup");
+    std::vector<double> native(candidates), streamed(candidates);
+    checked(cudaMemcpy(native.data(), native_scores.get(), native_scores.bytes(), cudaMemcpyDeviceToHost),
+            "native result check");
+    checked(cudaMemcpy(streamed.data(), streamed_scores.get(), streamed_scores.bytes(), cudaMemcpyDeviceToHost),
+            "streamed result check");
+    for (unsigned col = 0; col < candidates; ++col) {
+        require(std::isfinite(native[col]) && std::isfinite(streamed[col]) &&
+                    std::abs(native[col] - streamed[col]) <= 2e-13, "timing shape has mismatched native scores");
+    }
+    require(native[0] > 0.5, "timing fixture lost its strong signal");
+    for (const unsigned col : {0U, candidates - 1}) {
+        const auto first = resident.begin() + size_t(col) * rows;
+        const std::vector<float> sample(first, first + rows);
+        Range<float> expected_range{};
+        const auto expected_joint = host_histogram<bins>(sample, target, expected_range);
+        Measurements<bins, float, double> checked_pair;
+        pipeline.read_pair(col, checked_pair);
+        require(checked_pair.range.count == expected_range.count && checked_pair.joint == expected_joint,
+                "timing shape has an incorrect joint histogram");
+    }
+
+    Event start, stop;
+    for (unsigned trial = 0; trial < samples; ++trial) {
+        const bool first = streamed_first != (trial % 2 != 0);
+        for (unsigned position = 0; position < 2; ++position) {
+            const bool run_streamed = first != (position != 0);
+            const auto wall_start = std::chrono::steady_clock::now();
+            checked(cudaEventRecord(start.event, stream.stream), "start timing");
+            for (unsigned rep = 0; rep < iterations; ++rep) launch(run_streamed);
+            checked(cudaEventRecord(stop.event, stream.stream), "end timing");
+            checked(cudaEventSynchronize(stop.event), "finish timing");
+            const auto wall_stop = std::chrono::steady_clock::now();
+            float ms = 0;
+            checked(cudaEventElapsedTime(&ms, start.event, stop.event), "event duration");
+            const double wall_ms = std::chrono::duration<double, std::milli>(wall_stop - wall_start).count();
+            std::printf("%u,%u,%u,%u,%u,%s,%u,%zu,%.9f,%.9f\n", rows, candidates, shards,
+                bins, trial, run_streamed ? "sharded" : "native", position,
+                run_streamed ? pipeline.scratch_bytes() : size_t(0), ms / iterations, wall_ms / iterations);
+        }
+    }
+}
+
+void benchmark(bool streamed_first) {
+    std::puts("rows,candidates,shards,bins,sample,route,position,device_global_scratch_bytes,event_ms,wall_ms");
+    for (const unsigned rows : {131'083U, 1'048'583U}) {
+        timed_shape({rows, 1, 64}, streamed_first);
+        timed_shape({rows, 32, 4}, !streamed_first);
+    }
+}
+#endif
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+#ifdef GAFIME_STREAMED_MI_TIMING
+        if (argc == 2 && (std::string_view(argv[1]) == "bench-native-first" ||
+                         std::string_view(argv[1]) == "bench-sharded-first")) {
+            benchmark(std::string_view(argv[1]) == "bench-sharded-first");
+            return 0;
+        }
+#else
+        (void)argv;
+#endif
+        require(argc == 1, "unknown standalone MI command");
         check_profile<4, float, float>(GAFIME_PRECISION_FP32);
         check_profile<4, float, double>(GAFIME_PRECISION_MIXED);
         check_profile<4, double, double>(GAFIME_PRECISION_FP64);
