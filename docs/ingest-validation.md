@@ -33,7 +33,10 @@ the full schema so that errors in other fields remain visible to the eager
 reader when the caller selects a subset. The loader requests a batch size based
 on the column count. Rust checks the ordered Arrow names and dtypes of
 each provider, then appends features and target from each record batch into
-their typed owned buffers. It constructs one acquisition after end of stream.
+their typed owned buffers. A target that already has the selected floating
+width is appended from its logical Arrow slice in one copy, preserving
+floating-point bits and source offsets. The loader constructs one
+acquisition after end of stream.
 The loader closes the provider before planning or executing against that
 snapshot. Polars retains control of its parser and prefetch memory. The
 owned buffers grow as rows arrive, since this route does not run a separate

@@ -7,9 +7,10 @@ use std::{collections::HashSet, ffi::CStr, sync::Arc};
 use arrow::{
     array::{
         Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array,
-        Int64Array, Int8Array, StructArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+        Int64Array, Int8Array, PrimitiveArray, StructArray, UInt16Array, UInt32Array, UInt64Array,
+        UInt8Array,
     },
-    datatypes::{DataType, Schema, SchemaRef},
+    datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type, Schema, SchemaRef},
     error::ArrowError,
     ffi::{from_ffi_and_data_type, FFI_ArrowArray, FFI_ArrowSchema},
     ffi_stream::FFI_ArrowArrayStream,
@@ -446,6 +447,30 @@ fn copy_numeric_column(
     Ok(())
 }
 
+fn append_native_target<T: ArrowPrimitiveType>(
+    output: &mut Vec<T::Native>,
+    column: &ArrayRef,
+    count: usize,
+) -> PyResult<()> {
+    let column = column
+        .as_any()
+        .downcast_ref::<PrimitiveArray<T>>()
+        .ok_or_else(|| PyValueError::new_err("Arrow target does not match its declared type"))?;
+    let values = column.values().as_ref();
+    if count.checked_sub(output.len()) != Some(values.len()) {
+        return Err(PyValueError::new_err(
+            "Arrow target length does not match the record batch",
+        ));
+    }
+    // The primitive slice applies the Arrow offset and remains borrowed only
+    // for this copy. No initialized target padding or retained foreign owner.
+    output.try_reserve(values.len()).map_err(|error| {
+        PyValueError::new_err(format!("numeric input allocation failed: {error}"))
+    })?;
+    output.extend_from_slice(values);
+    Ok(())
+}
+
 fn append_columns(
     output: &mut NumericStorage,
     columns: &[ArrayRef],
@@ -469,10 +494,24 @@ fn append_columns(
     let count = new_rows
         .checked_mul(cols)
         .ok_or_else(|| PyValueError::new_err("rows*cols exceed host address space"))?;
-    let base = output.len();
-    output.resize(count)?;
-    for (index, column) in columns.iter().enumerate() {
-        copy_numeric_column(output, column, base, cols, index, label)?;
+    match (&mut *output, columns, label) {
+        (NumericStorage::F32(values), [column], "y")
+            if column.data_type() == &DataType::Float32 =>
+        {
+            append_native_target::<Float32Type>(values, column, count)?;
+        }
+        (NumericStorage::F64(values), [column], "y")
+            if column.data_type() == &DataType::Float64 =>
+        {
+            append_native_target::<Float64Type>(values, column, count)?;
+        }
+        _ => {
+            let base = output.len();
+            output.resize(count)?;
+            for (index, column) in columns.iter().enumerate() {
+                copy_numeric_column(output, column, base, cols, index, label)?;
+            }
+        }
     }
     Ok(new_rows)
 }
