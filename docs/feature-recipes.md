@@ -170,3 +170,18 @@ and detaches the numerical work from Python. Invalid recipe values report the
 first affected row. The route admits up to ten million rows. A finite identity
 recipe borrows the resident typed column for evaluation. Other recipes use one
 typed signal buffer and the same native evaluator as new-input application.
+
+## Opt-in resident GPU replay
+
+A source build with `local-resident-recipe-experiment` and the matching
+opt-in native payload allows the two fitted replay methods on CUDA and
+ROCm in FP32, mixed and FP64, and on Metal in FP32. Each operation queries
+the library that owns the artifact's resident matrix. A missing query or
+unsupported profile fails explicitly and leaves ordinary analysis available.
+The experiment implements typed signal application and Pearson scoring.
+Standard distributions keep the supported Core replay route.
+
+[Native GPU replay evidence](evidence/v1.1-fitted-resident-gpu-recipes.md)
+describes the earlier source-specific device tests. A separate
+[CUDA DLPack experiment](evidence/v1.1-cuda-recipe-dlpack.md) transfers one
+independently owned FP32 signal with an additional source-build opt-in.
