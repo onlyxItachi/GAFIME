@@ -126,7 +126,7 @@ class CurrentTruthHelperTests(unittest.TestCase):
         )
         self.assertEqual(
             platform_fields["prerelease_install"],
-            'pip install --pre gafime gafime-cuda "polars>=1.3,<2"',
+            "pip install --pre gafime gafime-cuda",
         )
         self.assertNotIn("recommended_install", platform_fields)
 
@@ -135,7 +135,7 @@ class CurrentTruthHelperTests(unittest.TestCase):
         self.assertEqual(missing["release_status"], "see_docs_releases_status")
         self.assertEqual(
             missing["prerelease_install"],
-            'pip install --pre "gafime[sklearn]" "polars>=1.3,<2"',
+            'pip install --pre "gafime[sklearn]"',
         )
 
         for relative in (
@@ -164,7 +164,7 @@ class CurrentTruthHelperTests(unittest.TestCase):
             r"pip install[^\n]*'polars>=1\.3,<2'",
         )
         self.assertNotIn("will carry the prebuilt thin raw-linux wheel", guidance_and_helpers.lower())
-        self.assertIn("polars>=1.3,<2", guidance_and_helpers)
+        self.assertNotIn(' "polars>=1.3,<2"', guidance_and_helpers)
 
     def test_payload_versions_must_match_core_exactly(self) -> None:
         installed = {

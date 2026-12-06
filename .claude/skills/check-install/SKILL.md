@@ -34,19 +34,19 @@ The script checks:
 
 Treat `SKIP` for scikit-learn as expected unless the user needs
 `GafimeSelector`. Install a published prerelease with
-`pip install --pre "gafime[sklearn]" "polars>=1.3,<2"`, or pin an exact
+`pip install --pre "gafime[sklearn]"`, or pin an exact
 published version. Any `FAIL` is an installation or packaging problem and makes
 the health check return nonzero.
 
 Install Core and CUDA at the same exact version for
 visible NVIDIA hardware and provide a compatible system CUDA 13 runtime:
-`pip install --pre gafime gafime-cuda "polars>=1.3,<2"`.
+`pip install --pre gafime gafime-cuda`.
 For supported AMD hardware on Linux x86_64, install Core and ROCm at the same
 exact version. PyPI provides the buildable ROCm
 sdist, which needs the matching ROCm/HIP development toolchain; the matching
 GitHub Release is the prebuilt thin raw-Linux wheel channel. Both require the
 compatible system ROCm runtime. Use
-`pip install --pre gafime gafime-rocm "polars>=1.3,<2"` for the PyPI source
+`pip install --pre gafime gafime-rocm` for the PyPI source
 path, or pin both projects to one exact published version.
 Metal is bundled in the macOS arm64 Core wheel and supports
 `precision="fp32"` only. Backend presence must still be confirmed by the runtime
