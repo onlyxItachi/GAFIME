@@ -7,7 +7,7 @@ import math
 import struct
 from dataclasses import dataclass, field
 from itertools import combinations, islice, product
-from typing import Iterable, TypeVar
+from typing import Iterable, Literal, Protocol, TypeVar
 
 from ._precision import SUPPORTED_PRECISIONS, normalize_precision
 
@@ -53,6 +53,10 @@ _TRANSFORMS = frozenset(
 _COMBINERS = frozenset({"multiply", "add", "subtract", "divide", "maximum", "minimum"})
 _METRICS = frozenset({"pearson", "r2", "spearman", "mutual_info"})
 _T = TypeVar("_T")
+
+
+class _ArrowStreamProvider(Protocol):
+    def __arrow_c_stream__(self, requested_schema: object = None, /) -> object: ...
 
 
 def _bounded(values: Iterable[_T], limit: int, label: str) -> tuple[_T, ...]:
@@ -373,9 +377,11 @@ def generate_recipes(
 
 
 def materialize_recipes(
-    X: Iterable[Iterable[float]],
+    X: Iterable[Iterable[float]] | _ArrowStreamProvider,
     feature_names: Iterable[str],
     recipes: Iterable[tuple[str, FittedRecipe]],
+    *,
+    input_format: Literal["rows", "arrow"] = "rows",
 ):
     """Apply named fitted recipes to one dataset and export an owned Arrow batch.
 
@@ -384,7 +390,12 @@ def materialize_recipes(
     fp64. A domain or overflow error rejects the whole batch at the earliest row.
     If multiple recipes reject the same row, the first output column identifies
     the error. Row indices start at zero.
+
+    Set input_format="arrow" for a CPU Arrow C Stream provider whose column
+    names exactly match feature_names in order. The default reads numeric rows.
     """
+    if type(input_format) is not str or input_format not in ("rows", "arrow"):
+        raise ValueError("input_format must be 'rows' or 'arrow'")
     names = _indices(feature_names)
     entries = _bounded(recipes, _MAX_CANDIDATES, "fitted recipes")
     if not entries:
@@ -418,7 +429,10 @@ def materialize_recipes(
 
     from .gafime_py import _materialize_recipes
 
-    return _materialize_recipes(X, len(names), tuple(descriptors), precision)
+    arrow_names = tuple(names) if input_format == "arrow" else None
+    return _materialize_recipes(
+        X, len(names), tuple(descriptors), precision, arrow_names
+    )
 
 
 def score_recipes(

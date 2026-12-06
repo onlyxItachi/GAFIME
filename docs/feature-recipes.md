@@ -166,6 +166,28 @@ The result owns its buffers independently of the source and fitted recipe
 objects. Each Arrow consumer retains the buffers it imports, including after
 the original result goes out of scope.
 
+Set `input_format="arrow"` to acquire one CPU Arrow C Stream provider without
+iterating through Python rows. The provider's schema must have exactly the
+declared feature names in that order. Select and order columns on the provider
+first if needed. For example, a Polars frame can round-trip through the same
+fitted recipe without PyArrow.
+
+```python
+source = pl.DataFrame({"value": [4.0, 9.0]})
+result = materialize_recipes(
+    source, ["value"], [("sqrt_value", fitted)], input_format="arrow"
+)
+assert pl.Series(result).struct.field("sqrt_value").to_list() == [2.0, 3.0]
+```
+
+The Arrow route accepts bool, signed and unsigned integers up to 64 bits,
+Float32 and Float64. Nulls and out-of-range finite conversions are rejected.
+The reader copies each logical batch from a finite stream into
+precision-specific owned storage and releases the foreign references on
+the calling thread. The recipe evaluator runs on that owned snapshot after
+the entire input is admitted.
+The default `input_format="rows"` retains Python and NumPy row ingestion.
+
 The standard recipe limits bound a call to 1,024 recipes, 10 million input
 values and 10 million output cells. Empty requests fail validation. A domain
 or overflow error rejects the entire call at the earliest zero-based row.
