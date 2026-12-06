@@ -1,0 +1,360 @@
+"""Explicit tabular discovery and fitted feature recipes for native FP64 Core."""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass
+from itertools import combinations, islice, product
+from typing import Iterable, TypeVar
+
+__all__ = [
+    "CandidateScore",
+    "FeatureRecipe",
+    "FeatureTerm",
+    "FittedRecipe",
+    "generate_recipes",
+    "score_recipes",
+]
+
+_MAX_TERMS = 5
+_MAX_CANDIDATES = 1024
+_MAX_FEATURES = 100_000
+_MAX_NAME_LENGTH = 256
+_MAX_JSON_CHARACTERS = 32_768
+_FORMAT = "gafime.feature_recipe"
+_TRANSFORMS = frozenset(
+    {
+        "identity",
+        "log",
+        "exp",
+        "sqrt",
+        "tanh",
+        "sigmoid",
+        "square",
+        "negate",
+        "abs",
+        "inverse",
+        "cube",
+        "relu",
+        "leaky_relu",
+        "gelu_tanh",
+        "silu",
+        "softplus",
+    }
+)
+_COMBINERS = frozenset({"multiply", "add", "subtract", "divide", "maximum", "minimum"})
+_METRICS = frozenset({"pearson", "r2", "spearman", "mutual_info"})
+_T = TypeVar("_T")
+
+
+def _bounded(values: Iterable[_T], limit: int, label: str) -> tuple[_T, ...]:
+    if isinstance(values, (str, bytes)):
+        raise TypeError(f"{label} must be a sequence, not a string")
+    result = tuple(islice(values, limit + 1))
+    if len(result) > limit:
+        raise ValueError(f"{label} exceeds its limit of {limit}")
+    return result
+
+
+def _feature_name(name: object) -> None:
+    if type(name) is not str or not name or len(name) > _MAX_NAME_LENGTH:
+        raise ValueError(
+            "feature names must be nonempty strings of at most 256 characters"
+        )
+
+
+def _indices(
+    feature_names: Iterable[str], limit: int = _MAX_FEATURES
+) -> dict[str, int]:
+    names = _bounded(feature_names, limit, "feature names")
+    for name in names:
+        _feature_name(name)
+    if not names or len(set(names)) != len(names):
+        raise ValueError("feature names must be nonempty and unique")
+    return {name: index for index, name in enumerate(names)}
+
+
+def _parameter(name: str, parameter: float) -> float:
+    if type(name) is not str or name not in _TRANSFORMS:
+        raise ValueError("unknown recipe transform")
+    if type(parameter) not in (int, float) or not 0 <= parameter <= 1:
+        raise ValueError("transform parameter must be a finite number from zero to one")
+    if name != "leaky_relu" and parameter != 0:
+        raise ValueError("only leaky_relu accepts a nonzero parameter")
+    return float(parameter) if parameter else 0.0
+
+
+def _names(
+    values: Iterable[str], supported: frozenset[str], label: str
+) -> tuple[str, ...]:
+    names = _bounded(values, len(supported), label)
+    if not names or any(type(v) is not str or v not in supported for v in names):
+        raise ValueError(f"unknown or empty {label}")
+    if len(set(names)) != len(names):
+        raise ValueError(f"duplicate {label}")
+    return names
+
+
+@dataclass(frozen=True)
+class FeatureTerm:
+    """A named input, optionally mean-centered before its unary transform."""
+
+    feature: str
+    transform: str = "identity"
+    center: bool = False
+    parameter: float = 0.0
+
+    def __post_init__(self) -> None:
+        _feature_name(self.feature)
+        if type(self.center) is not bool:
+            raise TypeError("center must be a bool")
+        object.__setattr__(
+            self, "parameter", _parameter(self.transform, self.parameter)
+        )
+
+
+@dataclass(frozen=True)
+class FeatureRecipe:
+    """One to five input terms, a left fold of combiners, and a final transform."""
+
+    terms: tuple[FeatureTerm, ...]
+    combiners: tuple[str, ...] = ()
+    output: str = "identity"
+    output_parameter: float = 0.0
+
+    def __post_init__(self) -> None:
+        terms = _bounded(self.terms, _MAX_TERMS, "recipe terms")
+        combiners = _bounded(self.combiners, _MAX_TERMS - 1, "recipe combiners")
+        if not terms or any(type(term) is not FeatureTerm for term in terms):
+            raise ValueError("recipes require one to five FeatureTerm objects")
+        if len(combiners) != len(terms) - 1 or any(
+            type(name) is not str or name not in _COMBINERS for name in combiners
+        ):
+            raise ValueError("recipes require one valid combiner between terms")
+        object.__setattr__(self, "terms", terms)
+        object.__setattr__(self, "combiners", combiners)
+        object.__setattr__(
+            self, "output_parameter", _parameter(self.output, self.output_parameter)
+        )
+
+    def _descriptor(self, indices: dict[str, int]):
+        try:
+            terms = tuple(
+                (indices[t.feature], t.transform, t.parameter, t.center)
+                for t in self.terms
+            )
+        except KeyError as error:
+            raise ValueError(f"recipe feature {error.args[0]!r} is missing") from error
+        return terms, self.combiners, (self.output, self.output_parameter)
+
+
+@dataclass(frozen=True)
+class FittedRecipe:
+    """An executable FP64 recipe with its training means."""
+
+    recipe: FeatureRecipe
+    means: tuple[float | None, ...]
+
+    def __post_init__(self) -> None:
+        if type(self.recipe) is not FeatureRecipe:
+            raise TypeError("recipe must be a FeatureRecipe")
+        means = _bounded(self.means, _MAX_TERMS, "fitted means")
+        if len(means) != len(self.recipe.terms):
+            raise ValueError("one fitted mean entry is required per term")
+        checked = []
+        for term, mean in zip(self.recipe.terms, means):
+            if term.center:
+                if type(mean) not in (int, float) or not -math.inf < mean < math.inf:
+                    raise ValueError("centered terms require a finite fitted mean")
+                try:
+                    checked.append(float(mean))
+                except OverflowError as error:
+                    raise ValueError(
+                        "fitted means must be representable as FP64"
+                    ) from error
+            elif mean is None:
+                checked.append(None)
+            else:
+                raise ValueError("uncentered terms require a null mean")
+        object.__setattr__(self, "means", tuple(checked))
+
+    def apply(
+        self, X: Iterable[Iterable[float]], feature_names: Iterable[str]
+    ) -> list[float]:
+        """Materialize one signal on new data by feature name without refitting."""
+        indices = _indices(feature_names)
+        descriptor = self.recipe._descriptor(indices)
+        from .gafime_py import _apply_recipe_fp64
+
+        return _apply_recipe_fp64(X, len(indices), descriptor, self.means)
+
+    def to_json(self) -> str:
+        """Encode an executable versioned recipe, including its fitted state."""
+        return json.dumps(
+            {
+                "format": _FORMAT,
+                "version": 1,
+                "precision": "fp64",
+                "terms": [
+                    {
+                        "feature": term.feature,
+                        "transform": term.transform,
+                        "center": term.center,
+                        "parameter": term.parameter,
+                    }
+                    for term in self.recipe.terms
+                ],
+                "combiners": self.recipe.combiners,
+                "output": self.recipe.output,
+                "output_parameter": self.recipe.output_parameter,
+                "means": self.means,
+            },
+            allow_nan=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+
+    @classmethod
+    def from_json(cls, payload: str) -> FittedRecipe:
+        """Load a version-one fitted recipe and reject unknown formats."""
+        if type(payload) is not str or len(payload) > _MAX_JSON_CHARACTERS:
+            raise ValueError("expected a bounded recipe JSON string")
+        try:
+            data = json.loads(payload, object_pairs_hook=_unique_object)
+            if type(data) is not dict or set(data) != {
+                "format",
+                "version",
+                "precision",
+                "terms",
+                "combiners",
+                "output",
+                "output_parameter",
+                "means",
+            }:
+                raise ValueError("invalid recipe JSON fields")
+            if (
+                data["format"] != _FORMAT
+                or type(data["version"]) is not int
+                or (data["version"] != 1 or data["precision"] != "fp64")
+            ):
+                raise ValueError("unsupported recipe format, version or precision")
+            if any(
+                type(data[field]) is not list
+                for field in ("terms", "combiners", "means")
+            ):
+                raise ValueError(
+                    "recipe terms, combiners and means must be JSON arrays"
+                )
+            terms = _bounded(data["terms"], _MAX_TERMS, "recipe terms")
+            if any(
+                type(term) is not dict
+                or set(term) != {"feature", "transform", "center", "parameter"}
+                for term in terms
+            ):
+                raise ValueError("invalid recipe term fields")
+            recipe = FeatureRecipe(
+                tuple(FeatureTerm(**term) for term in terms),
+                data["combiners"],
+                data["output"],
+                data["output_parameter"],
+            )
+            return cls(recipe, data["means"])
+        except (TypeError, RecursionError) as error:
+            raise ValueError("invalid recipe JSON shape") from error
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate recipe JSON field")
+    return result
+
+
+@dataclass(frozen=True)
+class CandidateScore:
+    """One candidate's metric scores or its first invalid row."""
+
+    recipe: FeatureRecipe
+    scores: tuple[tuple[str, float], ...]
+    fitted: FittedRecipe | None
+    invalid_row: int | None
+
+
+def generate_recipes(
+    feature_names: Iterable[str],
+    *,
+    transforms: Iterable[str] = ("identity",),
+    combiners: Iterable[str] = ("multiply",),
+    include_unary: bool = True,
+    max_candidates: int = _MAX_CANDIDATES,
+) -> tuple[FeatureRecipe, ...]:
+    """Generate unary and unordered-pair candidates with explicit operator choices.
+
+    Pair order follows the feature-name declaration. Reversed subtraction and division
+    are available through explicit recipes. Leaky ReLU uses a slope of 0.01 here.
+    """
+    if type(max_candidates) is not int or not 1 <= max_candidates <= _MAX_CANDIDATES:
+        raise ValueError("max_candidates must be from 1 to 1024")
+    if type(include_unary) is not bool:
+        raise TypeError("include_unary must be a bool")
+    names = tuple(_indices(feature_names, _MAX_CANDIDATES + 1))
+    transforms = _names(transforms, _TRANSFORMS, "transforms")
+    combiners = _names(combiners, _COMBINERS, "combiners")
+    count = math.comb(len(names), 2) * len(transforms) ** 2 * len(combiners)
+    if include_unary:
+        count += len(names) * len(transforms)
+    if not 1 <= count <= max_candidates:
+        raise ValueError("generated recipe count is empty or exceeds max_candidates")
+    terms = {
+        name: tuple(
+            FeatureTerm(name, op, parameter=0.01 if op == "leaky_relu" else 0)
+            for op in transforms
+        )
+        for name in names
+    }
+    candidates = []
+    if include_unary:
+        candidates.extend(
+            FeatureRecipe((term,)) for name in names for term in terms[name]
+        )
+    for left, right in combinations(names, 2):
+        candidates.extend(
+            FeatureRecipe((a, b), (combiner,))
+            for a, b, combiner in product(terms[left], terms[right], combiners)
+        )
+    return tuple(candidates)
+
+
+def score_recipes(
+    X: Iterable[Iterable[float]],
+    y: Iterable[float],
+    feature_names: Iterable[str],
+    recipes: Iterable[FeatureRecipe],
+    *,
+    metrics: Iterable[str] = ("pearson",),
+    mi_bins: int = 32,
+) -> tuple[CandidateScore, ...]:
+    """Fit and score explicit recipes in input order using native FP64 Core."""
+    indices = _indices(feature_names)
+    recipes = _bounded(recipes, _MAX_CANDIDATES, "recipes")
+    if not recipes or any(type(r) is not FeatureRecipe for r in recipes):
+        raise ValueError("expected at least one FeatureRecipe")
+    if len(set(recipes)) != len(recipes):
+        raise ValueError("duplicate recipe")
+    metrics = _names(metrics, _METRICS, "metrics")
+    if type(mi_bins) is not int or not 2 <= mi_bins <= 96:
+        raise ValueError("mi_bins must be an integer from 2 to 96")
+    descriptors = tuple(recipe._descriptor(indices) for recipe in recipes)
+    from .gafime_py import _score_recipes_fp64
+
+    rows = _score_recipes_fp64(X, y, len(indices), descriptors, metrics, mi_bins)
+    return tuple(
+        CandidateScore(
+            recipe,
+            tuple(zip(metrics, values, strict=True)) if invalid_row is None else (),
+            FittedRecipe(recipe, means) if invalid_row is None else None,
+            invalid_row,
+        )
+        for recipe, (means, values, invalid_row) in zip(recipes, rows, strict=True)
+    )
