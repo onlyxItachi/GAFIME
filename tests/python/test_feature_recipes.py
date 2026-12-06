@@ -516,6 +516,187 @@ def test_recipe_batch_exports_shared_owned_buffers_to_pyarrow(precision):
     ]
 
 
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_recipe_batch_reads_polars_arrow_without_python_rows(precision):
+    import polars as pl
+
+    centered = FittedRecipe(
+        FeatureRecipe((FeatureTerm("a", center=True), FeatureTerm("b")), ("add",)),
+        (1.0, None),
+        precision=precision,
+    )
+    square_root = FittedRecipe(
+        FeatureRecipe((FeatureTerm("b", "sqrt"),)), (None,), precision=precision
+    )
+    names = ["b", "a"]
+    source = pl.concat(
+        [
+            pl.DataFrame({"b": [4, 9], "a": [1.5, 2.0]}),
+            pl.DataFrame({"b": [16], "a": [5.0]}),
+        ],
+        rechunk=False,
+    )
+
+    class Provider:
+        def __init__(self, frame):
+            self.frame = frame
+            self.calls = 0
+
+        def __iter__(self):
+            pytest.fail("explicit Arrow input tried to read Python rows")
+
+        def __arrow_c_stream__(self, requested_schema):
+            assert requested_schema is None
+            self.calls += 1
+            return self.frame.__arrow_c_stream__(requested_schema)
+
+    provider = Provider(source)
+    entries = [("centered", centered), ("root", square_root)]
+    output = materialize_recipes(provider, iter(names), entries, input_format="arrow")
+    assert provider.calls == 1
+    source.replace_column(0, pl.Series("b", [-1, -1, -1]))
+    del provider, source
+    frame = pl.Series(output).struct.unnest()
+    del output
+    dtype = np.float64 if precision == "fp64" else np.float32
+    assert frame.columns == ["centered", "root"]
+    assert frame.dtypes == [pl.Float64 if precision == "fp64" else pl.Float32] * 2
+    for name, exact in [("centered", [4.5, 10.0, 20.0]), ("root", [2.0, 3.0, 4.0])]:
+        assert (
+            frame[name].to_numpy().tobytes() == np.asarray(exact, dtype=dtype).tobytes()
+        )
+
+
+def test_recipe_batch_keeps_row_dispatch_explicit():
+    import polars as pl
+
+    class Source:
+        def __iter__(self):
+            return iter([[4.0]])
+
+        def __arrow_c_stream__(self, _requested_schema):
+            pytest.fail("default row input tried to request an Arrow stream")
+
+    recipe = FittedRecipe(FeatureRecipe((FeatureTerm("x"),)), (None,))
+    assert pl.Series(
+        materialize_recipes(Source(), ["x"], [("value", recipe)])
+    ).struct.field("value").to_list() == [4.0]
+    with pytest.raises(ValueError, match="input_format"):
+        materialize_recipes(Source(), ["x"], [("value", recipe)], input_format="auto")
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_recipe_batch_arrow_records_preserve_offsets_and_invalid_row(precision):
+    pa = pytest.importorskip("pyarrow")
+    fitted = FittedRecipe(
+        FeatureRecipe((FeatureTerm("x", "sqrt"),)), (None,), precision=precision
+    )
+    parent = pa.record_batch([pa.array([-1.0, 4.0, 9.0, 16.0, -1.0])], names=["x"])
+
+    def materialize(batches):
+        reader = pa.RecordBatchReader.from_batches(parent.schema, batches)
+        return materialize_recipes(
+            reader, ["x"], [("root", fitted)], input_format="arrow"
+        )
+
+    batches = [parent.slice(1, 1), parent.slice(4, 0), parent.slice(2, 2)]
+    exported = pa.array(materialize(batches)).field("root")
+    expected = np.asarray(
+        [2.0, 3.0, 4.0], dtype=np.float64 if precision == "fp64" else np.float32
+    )
+    assert exported.to_numpy().dtype == expected.dtype
+    assert exported.to_numpy().tobytes() == expected.tobytes()
+    with pytest.raises(ValueError, match='"root" domain or overflow error at row 2'):
+        materialize([*batches[:-1], parent.slice(3, 2), parent.slice(0, 1)])
+    with pytest.raises(ValueError, match="at least one sample"):
+        materialize([parent.slice(4, 0)])
+
+
+@pytest.mark.parametrize(
+    ("names", "fields"),
+    [(["x"], ["other"]), (["x"], ["x", "extra"]), (["x", "y"], ["y", "x"])],
+)
+def test_recipe_batch_arrow_checks_declared_schema_before_reading_records(
+    names, fields
+):
+    pa = pytest.importorskip("pyarrow")
+    recipe = FittedRecipe(FeatureRecipe((FeatureTerm("x"),)), (None,))
+
+    def unreadable():
+        pytest.fail("mismatched Arrow schema reached record acquisition")
+        yield  # pragma: no cover
+
+    schema = pa.schema([(name, pa.float64()) for name in fields])
+    reader = pa.RecordBatchReader.from_batches(schema, unreadable())
+    with pytest.raises(ValueError, match="must match feature names in order"):
+        materialize_recipes(reader, names, [("value", recipe)], input_format="arrow")
+
+
+@pytest.mark.parametrize(
+    ("storage", "values", "exception", "match"),
+    [
+        ("float64", [1.0, None], ValueError, "null feature"),
+        ("float64", [1.0, 1e200], ValueError, "outside fp32 range"),
+        ("string", ["1", "2"], NotImplementedError, "does not support"),
+    ],
+)
+def test_recipe_batch_arrow_retains_typed_acquisition_validation(
+    storage, values, exception, match
+):
+    pa = pytest.importorskip("pyarrow")
+    frame = pa.table({"x": pa.array(values, type=getattr(pa, storage)())})
+    recipe = FittedRecipe(FeatureRecipe((FeatureTerm("x"),)), (None,), precision="fp32")
+    with pytest.raises(exception, match=match):
+        materialize_recipes(frame, ["x"], [("value", recipe)], input_format="arrow")
+
+
+@pytest.mark.parametrize(
+    ("width", "count", "budget"),
+    [
+        (1, 1024, "recipe materialization budget"),
+        (1001, 1, "recipe input value budget"),
+    ],
+)
+def test_recipe_batch_arrow_admits_cumulative_size_before_over_limit_copy(
+    width, count, budget
+):
+    pa = pytest.importorskip("pyarrow")
+    names = [f"x{i}" for i in range(width)]
+    recipe = FittedRecipe(
+        FeatureRecipe((FeatureTerm("x0"),)), (None,), precision="fp32"
+    )
+    cap = 10_000_000 // max(width, count)
+    read = []
+
+    def records():
+        try:
+            valid = pa.array([1.0])
+            read.append("valid")
+            yield pa.record_batch([valid] * width, names=names)
+            rejected = pa.array([1e200] * cap)
+            read.append("over limit")
+            yield pa.record_batch([rejected] * width, names=names)
+            pytest.fail("Arrow acquisition continued after exceeding its budget")
+        finally:
+            read.append("closed")
+
+    schema = pa.schema([(name, pa.float64()) for name in names])
+
+    class Provider:
+        def __arrow_c_stream__(self, requested_schema):
+            reader = pa.RecordBatchReader.from_batches(schema, records())
+            return reader.__arrow_c_stream__(requested_schema)
+
+    with pytest.raises(ValueError, match=budget):
+        materialize_recipes(
+            Provider(),
+            names,
+            ((str(i), recipe) for i in range(count)),
+            input_format="arrow",
+        )
+    assert read == ["valid", "over limit", "closed"]
+
+
 def test_recipe_batch_reports_earliest_invalid_row_and_output_ties():
     late = FittedRecipe(FeatureRecipe((FeatureTerm("a", "log"),)), (None,))
     early = FittedRecipe(FeatureRecipe((FeatureTerm("b", "inverse"),)), (None,))
@@ -539,6 +720,9 @@ def test_recipe_batch_rejects_invalid_definitions_before_reading_input():
         def __iter__(self):
             pytest.fail("invalid request reached input acquisition")
 
+        def __arrow_c_stream__(self, _requested_schema):
+            pytest.fail("invalid request reached Arrow acquisition")
+
     recipe = FeatureRecipe((FeatureTerm("x"),))
     a = FittedRecipe(recipe, (None,), precision="fp32")
     b = FittedRecipe(recipe, (None,), precision="mixed")
@@ -556,6 +740,10 @@ def test_recipe_batch_rejects_invalid_definitions_before_reading_input():
             materialize_recipes(Unreadable(), ["x"], entries)
     with pytest.raises(ValueError, match="recipe feature 'x' is missing"):
         materialize_recipes(Unreadable(), ["wrong"], [("a", a)])
+    with pytest.raises(ValueError, match="same precision"):
+        materialize_recipes(
+            Unreadable(), ["x"], [("a", a), ("b", b)], input_format="arrow"
+        )
 
 
 def test_recipe_batch_rejects_row_budget_before_converting_over_limit_row():

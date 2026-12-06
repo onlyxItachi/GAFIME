@@ -23,7 +23,7 @@ use gafime_types::PrecisionProfile;
 use pyo3::{
     exceptions::{PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyBytes, PyCapsule, PyDict, PyString},
+    types::{PyAny, PyBytes, PyCapsule, PyDict, PyString, PyTuple},
 };
 
 use crate::{
@@ -477,10 +477,20 @@ fn append_batch(
 }
 
 fn read_stream(
+    reader: AcquisitionStreamReader,
+    profile: PrecisionProfile,
+    label: &str,
+    expected_rows: Option<usize>,
+) -> PyResult<(usize, usize, NumericStorage)> {
+    read_stream_with_admission(reader, profile, label, expected_rows, |_, _| Ok(()))
+}
+
+fn read_stream_with_admission(
     mut reader: AcquisitionStreamReader,
     profile: PrecisionProfile,
     label: &str,
     expected_rows: Option<usize>,
+    admit_batch: impl Fn(usize, usize) -> PyResult<()>,
 ) -> PyResult<(usize, usize, NumericStorage)> {
     let schema = reader.schema();
     let cols = schema.fields().len();
@@ -523,6 +533,7 @@ fn read_stream(
                 "Arrow {label} row count exceeds expected_rows"
             )));
         }
+        admit_batch(rows, batch.num_rows())?;
         append_batch(&mut storage, &batch, &mut rows, cols, label)?;
         // The previous batch's foreign owner is released here, while attached;
         // do not retain every chunk or concatenate/rechunk the Arrow source.
@@ -738,6 +749,53 @@ pub(crate) fn acquire_recipe_rows(
         usize::try_from(rows).map_err(|_| PyValueError::new_err("recipe row count overflow"))?;
     let values = acquire_recipe_target(py, target, count, profile)?;
     Ok((owned_input(profile, features, values)?, rows, cols))
+}
+
+pub(crate) fn acquire_recipe_arrow(
+    features: &Bound<'_, PyAny>,
+    names: &Bound<'_, PyTuple>,
+    cols: u32,
+    profile: PrecisionProfile,
+    max_rows: usize,
+) -> PyResult<OwnedNumericInput> {
+    let width = cols as usize;
+    if width == 0 || names.len() != width {
+        return Err(PyValueError::new_err(
+            "recipe feature names must match the input width",
+        ));
+    }
+    let reader = import_stream(features)?;
+    let schema = reader.schema();
+    let names_error =
+        || PyValueError::new_err("recipe Arrow columns must match feature names in order");
+    if schema.fields().len() != width {
+        return Err(names_error());
+    }
+    for (name, field) in names.iter().zip(schema.fields()) {
+        if name.extract::<&str>()? != field.name().as_str() {
+            return Err(names_error());
+        }
+    }
+    let max_input_rows = gafime_cpu::recipes::MAX_INPUT_VALUES / width;
+    let (rows, _, storage) =
+        read_stream_with_admission(reader, profile, "X", None, |rows, batch_rows| {
+            let next_rows = rows.checked_add(batch_rows).ok_or_else(|| {
+                PyValueError::new_err("Arrow row count exceeds host address space")
+            })?;
+            if next_rows > max_rows {
+                return Err(PyValueError::new_err(
+                    "recipe materialization budget exceeded",
+                ));
+            }
+            if next_rows > max_input_rows {
+                return Err(PyValueError::new_err("recipe input value budget exceeded"));
+            }
+            Ok(())
+        })?;
+    if rows == 0 {
+        return Err(PyValueError::new_err("X must contain at least one sample."));
+    }
+    owned_input(profile, storage, NumericStorage::empty(profile))
 }
 
 pub(crate) fn acquire_recipe_target(

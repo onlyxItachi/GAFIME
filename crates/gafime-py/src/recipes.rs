@@ -24,7 +24,9 @@ use pyo3::{
 };
 
 use crate::{
-    acquisition::{acquire_recipe_rows, acquire_recipe_target, NumericStorage},
+    acquisition::{
+        acquire_recipe_arrow, acquire_recipe_rows, acquire_recipe_target, NumericStorage,
+    },
     common::{OwnedNumericInput, PyBoundaryError},
     continuous::cpu_matrix_from_input,
     py_api::export_arrow_array,
@@ -309,12 +311,14 @@ impl PyRecipeArrowBatch {
 }
 
 #[pyfunction]
+#[pyo3(signature = (features, cols, entries, precision, arrow_names=None))]
 pub(crate) fn _materialize_recipes(
     py: Python<'_>,
     features: &Bound<'_, PyAny>,
     cols: u32,
     entries: &Bound<'_, PyTuple>,
     precision: &str,
+    arrow_names: Option<&Bound<'_, PyTuple>>,
 ) -> PyResult<PyRecipeArrowBatch> {
     const MAX_NAME_LENGTH: usize = 256;
     if entries.is_empty() || entries.len() > MAX_CANDIDATES {
@@ -347,14 +351,20 @@ pub(crate) fn _materialize_recipes(
     }
 
     let max_rows = MAX_CANDIDATE_ROWS / fitted.len();
-    let (input, _, cols) = acquire_recipe_rows(
-        py,
-        features,
-        None,
-        cols,
-        profile,
-        Some((max_rows, "recipe materialization budget exceeded")),
-    )?;
+    let input = match arrow_names {
+        Some(names) => acquire_recipe_arrow(features, names, cols, profile, max_rows)?,
+        None => {
+            let (input, _, _) = acquire_recipe_rows(
+                py,
+                features,
+                None,
+                cols,
+                profile,
+                Some((max_rows, "recipe materialization budget exceeded")),
+            )?;
+            input
+        }
+    };
     py.detach(move || {
         let columns = recipes::apply_batch(recipe_features(&input), cols, &fitted)
             .map_err(PyBoundaryError::from)?
