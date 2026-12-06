@@ -766,7 +766,11 @@ mod allocation_tests {
             PrecisionProfile::Mixed,
             PrecisionProfile::Fp64,
         ] {
-            for invalid in [false, true] {
+            for (transform, center_cache, invalid) in [
+                (Transform::Log, false, false),
+                (Transform::Log, false, true),
+                (Transform::Tanh, true, false),
+            ] {
                 let mut features = vec![1.0, 1.0, 2.0, 4.0, 4.0, 9.0, 8.0, 16.0];
                 if invalid {
                     features[3] = -1.0;
@@ -780,26 +784,25 @@ mod allocation_tests {
                     vec![1.0, 4.0, 9.0, 2.0],
                 )
                 .unwrap();
-                let mut interaction = unary(Transform::Log);
+                let shared = || {
+                    let mut recipe = unary(transform);
+                    recipe.terms[0].center = center_cache;
+                    recipe
+                };
+                let mut interaction = shared();
                 interaction.terms.push(Term {
                     column: 1,
                     transform: Transform::Sqrt,
                     center: false,
                 });
                 interaction.combiners.push(Combiner::Add);
-                let mut inverse = unary(Transform::Log);
+                let mut inverse = shared();
                 inverse.output = Transform::Negate;
-                let mut squared = unary(Transform::Log);
+                let mut squared = shared();
                 squared.output = Transform::Square;
-                let mut centered = unary(Transform::Log);
-                centered.terms[0].center = true;
-                let recipes = vec![
-                    unary(Transform::Log),
-                    interaction,
-                    inverse,
-                    squared,
-                    centered,
-                ];
+                let mut alternate_center = shared();
+                alternate_center.terms[0].center = !center_cache;
+                let recipes = vec![shared(), interaction, inverse, squared, alternate_center];
                 let metrics = vec![
                     MetricKernel::Pearson,
                     MetricKernel::Spearman,
@@ -820,6 +823,9 @@ mod allocation_tests {
                         assert_eq!(&actual[..4], &[Err(3), Err(1), Err(3), Err(3)]);
                     }
                     assert_eq!(actual, reference);
+                    if !invalid {
+                        assert_eq!(actual[0].as_ref().unwrap().0[0].is_some(), center_cache);
+                    }
                     for (result, expected) in actual.into_iter().zip(reference) {
                         if let (Ok((_, result)), Ok((_, expected))) = (result, expected) {
                             assert_eq!(
