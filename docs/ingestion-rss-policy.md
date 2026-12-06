@@ -36,6 +36,34 @@ The model accounts for that missing baseline without adding another native buffe
 allowance, changing layout, retaining foreign owners, or trimming production
 allocators. Required row-major/column-major overlap remains measured.
 
+## Development CI and release qualification
+
+PRs targeting `main` and pushes to `main` retain the historical per-cell RSS
+verdict and expose overruns as an Actions warning. The machine-readable verdict
+is `adverse` if the RSS reference was exceeded and every blocking check passed.
+Material trade-offs still require a disposition in the PR under [engineering
+governance](governance.md).
+
+The independent parser still must pass the strict RSS and wall caps. For the
+public workflow, use the smaller of the strict public RSS reference plus one
+typed feature matrix and `B + 2*A`. The matrix allowance is `N * 4` bytes for
+FP32 and mixed or `N * 8` bytes for FP64. It bounds the extra acquisition cost
+that development may accept while layouts and ownership change. The second
+term is the existing model's maximum public allowance. A failed parser keeps
+the original blocking verdict and cannot raise the public reference.
+
+The receipt records the mode, `B`, the existing allowance, the strict and
+development ceilings, and every overrun. `B` is the maximum of the file import
+and direct execution high-water marks across repeats in the same precision
+cell. This check measures incremental RSS relative to that same-run control.
+Separate allocation limits and process timeouts still apply.
+
+The reviewed wall ceilings, collection timeouts, producers, three-sample
+coverage, numerical checks and artifact/fixture binding are still required.
+Release branches, manual CI dispatch, and default CLI use retain the original
+strict RSS verdict. No CI result substitutes for candidate-specific release
+policy.
+
 ## Independent controls and provenance
 
 `tests/release_measure/perf_14_parser_control.py` runs isolated fresh processes

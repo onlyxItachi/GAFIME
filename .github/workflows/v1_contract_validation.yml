@@ -152,11 +152,19 @@ jobs:
           python tests/release_measure/perf_14_parser_control.py \
             --public-report "$RUNNER_TEMP/gafime-ingest-evidence/reference/report.json" \
             --repeats 3 --output "$RUNNER_TEMP/gafime-ingest-evidence/parser"
+          cost_mode=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main ]] \
+            || [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" == main ]]; then
+            cost_mode+=(--development)
+          fi
           python tests/release_measure/perf_14_ingest_budget.py \
             --report "$RUNNER_TEMP/gafime-ingest-evidence/reference/report.json" \
             --parser-report "$RUNNER_TEMP/gafime-ingest-evidence/parser/report.json" \
             --budget tests/release_measure/ingest_cost_budget.json --variant candidate \
-            --output "$RUNNER_TEMP/gafime-ingest-evidence/cost-verdict.json"
+            --output "$RUNNER_TEMP/gafime-ingest-evidence/cost-verdict.json" "${cost_mode[@]}"
+          if jq -e '.status == "adverse"' "$RUNNER_TEMP/gafime-ingest-evidence/cost-verdict.json" >/dev/null; then
+            echo "::warning::Public ingestion exceeded the strict RSS reference. See cost-verdict.json."
+          fi
           python tests/release_measure/perf_14_public_ingest.py \
             --python candidate="$(command -v python)" \
             --wheel candidate="${core_wheels[0]}" \

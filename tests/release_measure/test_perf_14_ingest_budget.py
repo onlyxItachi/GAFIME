@@ -562,6 +562,53 @@ def test_large_materialization_regression_still_fails_revised_memory_and_latency
     assert revised_case(verdict)["failures"] == ["latency", "memory"]
 
 
+def test_development_preserves_adverse_public_rss_within_one_typed_matrix():
+    report, budget, producer = parser_evidence()
+    for policy in budget["cells"]:
+        policy["fixed_format_allowance_bytes"] = 9_000_000
+    public = public_case_results(report)[0]
+    public["memory"]["after_call_before_snapshot"] = memory(15_000)
+    strict = gate.validate(report, budget, "candidate", producer)
+    verdict = gate.validate(report, budget, "candidate", producer, development=True)
+    cell = revised_case(verdict)
+    assert verdict["status"] == "adverse"
+    assert verdict["policy"] == "development"
+    assert strict["status"] == "failed"
+    assert cell["failures"] == revised_case(strict)["failures"] == ["memory"]
+    assert cell["blocking_failures"] == []
+    assert cell["parser_baseline_applied"] is True
+    assert cell["development_rss_ceiling_bytes"] == cell["rss_limit_bytes"] + 8_000_000
+    assert verdict["release_ready"] is False
+
+    public["memory"]["after_call_before_snapshot"] = memory(21_000)
+    verdict = gate.validate(report, budget, "candidate", producer, development=True)
+    assert verdict["status"] == "failed"
+    assert revised_case(verdict)["blocking_failures"] == ["memory"]
+
+
+def test_development_blocks_parser_and_latency_overruns():
+    report, budget, producer = parser_evidence()
+    parser_case_results(producer)[0]["memory"]["after_call_before_snapshot"] = memory(
+        5000
+    )
+    for result in public_case_results(report):
+        result["timing"]["wall_nanoseconds"] = 10_000
+    verdict = gate.validate(report, budget, "candidate", producer, development=True)
+    assert verdict["status"] == "failed"
+    assert revised_case(verdict)["blocking_failures"] == ["parser_memory", "latency"]
+    assert revised_case(verdict)["parser_baseline_applied"] is False
+
+
+def test_development_cost_requires_valid_parser_and_numerical_evidence():
+    report, budget = evidence()
+    with pytest.raises(ValueError, match="development policy requires"):
+        gate.validate(report, budget, "candidate", development=True)
+    report, budget, producer = parser_evidence()
+    report["public_numeric_parity"]["status"] = "failed"
+    with pytest.raises(ValueError, match="parity"):
+        gate.validate(report, budget, "candidate", producer, development=True)
+
+
 def test_checked_budget_selects_new_model_without_numeric_allowance_changes():
     current = json.loads(
         Path(gate.__file__).with_name("ingest_cost_budget.json").read_text()
@@ -868,6 +915,43 @@ def test_parser_cli_requires_and_hashes_producer_report(tmp_path):
         verdict["inputs"]["parser_report"]["sha256"]
         == hashlib.sha256(paths["parser_report"].read_bytes()).hexdigest()
     )
+
+
+def test_development_cli_adverse_output_is_one_json_object(tmp_path):
+    report, budget, producer = parser_evidence()
+    public_case_results(report)[0]["memory"]["after_call_before_snapshot"] = memory(
+        5000
+    )
+    report_bytes = json.dumps(report).encode()
+    producer["public_report"]["size_bytes"] = len(report_bytes)
+    producer["public_report"]["sha256"] = hashlib.sha256(report_bytes).hexdigest()
+    (tmp_path / "public.json").write_bytes(report_bytes)
+    (tmp_path / "parser.json").write_text(json.dumps(producer))
+    (tmp_path / "budget.json").write_text(json.dumps(budget))
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(gate.__file__),
+            "--report",
+            str(tmp_path / "public.json"),
+            "--parser-report",
+            str(tmp_path / "parser.json"),
+            "--budget",
+            str(tmp_path / "budget.json"),
+            "--variant",
+            "candidate",
+            "--output",
+            str(tmp_path / "verdict.json"),
+            "--development",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["status"] == "adverse"
+    receipt = json.loads((tmp_path / "verdict.json").read_text())
+    assert receipt["status"] == "adverse"
+    assert receipt["policy"] == "development"
 
 
 @pytest.mark.parametrize(
