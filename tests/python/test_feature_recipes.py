@@ -304,6 +304,23 @@ def test_fitting_precision_and_typed_round_trip(precision):
 
 
 @pytest.mark.parametrize(
+    ("precision", "bits"),
+    (("fp32", 32), ("mixed", 32), ("fp64", 64)),
+)
+def test_fitted_integer_means_must_be_exact_before_float_conversion(precision, bits):
+    recipe = FeatureRecipe((FeatureTerm("x", center=True),))
+    mean = 2**53
+    fitted = FittedRecipe(recipe, (mean,), precision=precision)
+    saved = json.loads(fitted.to_json())
+    assert saved["means"] == [mean]
+    with pytest.raises(ValueError, match=f"exact binary{bits}"):
+        FittedRecipe(recipe, (mean + 1,), precision=precision)
+    saved["means"] = [mean + 1]
+    with pytest.raises(ValueError, match=f"exact binary{bits}"):
+        FittedRecipe.from_json(json.dumps(saved))
+
+
+@pytest.mark.parametrize(
     ("precision", "difference"), (("fp32", 0.0), ("mixed", 0.0), ("fp64", 1.0))
 )
 def test_intermediate_precision_is_applied_before_the_next_combiner(
@@ -576,6 +593,10 @@ def test_fitted_resident_core_rejects_nonfinite_target_and_generated_state():
             artifact.native_handle._apply_fitted_resident_recipe(
                 (((0, "identity", 0.0, True),), (), ("identity", 0.0)), (0.1,)
             )
+        with pytest.raises(TypeError):
+            artifact.native_handle._apply_fitted_resident_recipe(
+                (((0, "identity", 0.0, True),), (), ("identity", 0.0)), (1,)
+            )
         artifact.update_target([*target[:-1], math.nan])
         with pytest.raises(ValueError, match="requires a finite target"):
             fitted.pearson_on_compiled(artifact)
@@ -610,8 +631,62 @@ def test_fitted_resident_core_rejects_nonfinite_target_and_generated_state():
         for operation in (fitted.apply_to_compiled, fitted.pearson_on_compiled):
             with pytest.raises(ValueError, match="require a continuous artifact"):
                 operation(generated)
+        generated.update_target(target[::-1])
+        with pytest.raises(ValueError, match="require a continuous artifact"):
+            fitted.apply_to_compiled(generated)
     finally:
         generated.close()
+
+
+def test_fitted_replay_rejects_decision_path_artifacts_with_no_base_candidates():
+    config = EngineConfig(
+        backend="core",
+        precision="fp64",
+        enable_decision_path_functions=True,
+        budget=ComputeBudget(max_feature_candidate=0),
+    )
+    artifact = GafimeEngine(config).compile([[1], [2], [4]], [2, 5, 1], ["a"])
+    fitted = FittedRecipe(FeatureRecipe((FeatureTerm("a"),)), (None,))
+    descriptor = (((0, "identity", 0.0, False),), (), ("identity", 0.0))
+    try:
+        for operation in (fitted.apply_to_compiled, fitted.pearson_on_compiled):
+            with pytest.raises(ValueError, match="require a continuous artifact"):
+                operation(artifact)
+        with pytest.raises(ValueError, match="require a continuous artifact"):
+            artifact.native_handle._apply_fitted_resident_recipe(descriptor, (None,))
+    finally:
+        artifact.close()
+
+
+def test_fitted_replay_requires_names_for_the_full_resident_width():
+    from gafime.v1_adapter import NativeCompiledGafime
+
+    config = EngineConfig(backend="core", precision="fp64")
+    artifact = GafimeEngine(config).compile(
+        [[1, 2], [3, 4], [5, 6]], [3, 2, 1], ["a", "b"]
+    )
+    fitted = FittedRecipe(FeatureRecipe((FeatureTerm("a"),)), (None,))
+    try:
+        incomplete = NativeCompiledGafime(
+            config, ["a"], artifact.native_handle, "gafime-py"
+        )
+        with pytest.raises(ValueError, match="resident matrix width"):
+            fitted.apply_to_compiled(incomplete)
+        assert fitted.apply_to_compiled(artifact) == struct.pack("<3d", 1, 3, 5)
+    finally:
+        artifact.close()
+
+
+@pytest.mark.parametrize("evaluate", [score_recipes, compile_recipes])
+def test_scoring_preserves_target_iterator_failure_at_exact_length(evaluate):
+    recipe = FeatureRecipe((FeatureTerm("x"),))
+
+    def target():
+        yield from [1, 4, 2]
+        raise OSError("target sequence read failed")
+
+    with pytest.raises(OSError, match="target sequence read failed"):
+        evaluate([[1], [3], [5]], target(), ["x"], [recipe])
 
 
 @pytest.mark.parametrize("evaluate", [score_recipes, compile_recipes])

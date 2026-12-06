@@ -134,8 +134,8 @@ fn digest_f32(profile: PrecisionProfile, values: &[f32]) -> [u8; 16] {
     // cache exactly, without constructing a second full-size byte snapshot.
     let mut block = [0_u8; 4096];
     for chunk in values.chunks(block.len() / 4) {
-        for (value, bytes) in chunk.iter().zip(block.chunks_exact_mut(4)) {
-            bytes.copy_from_slice(&value.to_le_bytes());
+        for (value, bytes) in chunk.iter().zip(block.as_chunks_mut::<4>().0) {
+            *bytes = value.to_le_bytes();
         }
         digest.update(&block[..chunk.len() * 4]);
     }
@@ -146,8 +146,8 @@ fn digest_f64(profile: PrecisionProfile, values: &[f64]) -> [u8; 16] {
     let mut digest = digest_start(profile, values.len());
     let mut block = [0_u8; 4096];
     for chunk in values.chunks(block.len() / 8) {
-        for (value, bytes) in chunk.iter().zip(block.chunks_exact_mut(8)) {
-            bytes.copy_from_slice(&value.to_le_bytes());
+        for (value, bytes) in chunk.iter().zip(block.as_chunks_mut::<8>().0) {
+            *bytes = value.to_le_bytes();
         }
         digest.update(&block[..chunk.len() * 8]);
     }
@@ -748,18 +748,20 @@ pub(crate) fn acquire_recipe_target(
 ) -> PyResult<NumericStorage> {
     let mut values = NumericStorage::empty(profile);
     if let Some(target) = target {
-        values.reserve_exact_count(count)?;
         if target.is_instance_of::<PyString>() || target.is_instance_of::<PyBytes>() {
             return Err(PyValueError::new_err("y must be a numeric sequence"));
         }
+        let iter = target.try_iter()?;
+        values.reserve_exact_count(count)?;
         let float = py.import("builtins")?.getattr("float")?;
-        for value in target.try_iter()? {
+        for value in iter {
+            let value = value?;
             if values.len() == count {
                 return Err(PyValueError::new_err(
                     "recipe target length must match input rows",
                 ));
             }
-            values.push(compatibility_float(&float, &value?, "y", profile)?, "y")?;
+            values.push(compatibility_float(&float, &value, "y", profile)?, "y")?;
         }
         if values.len() != count {
             return Err(PyValueError::new_err(

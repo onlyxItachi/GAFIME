@@ -620,31 +620,23 @@ pub(crate) fn validate_shape(
 }
 
 pub(crate) fn decode_f32_le(bytes: &[u8], label: &str) -> Result<Vec<f32>, PyBoundaryError> {
-    if !bytes.len().is_multiple_of(std::mem::size_of::<f32>()) {
+    let (words, tail) = bytes.as_chunks::<4>();
+    if !tail.is_empty() {
         return Err(PyBoundaryError::InvalidInput(format!(
             "{label} byte length is not divisible by four"
         )));
     }
-    Ok(bytes
-        .chunks_exact(4)
-        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-        .collect())
+    Ok(words.iter().copied().map(f32::from_le_bytes).collect())
 }
 
 pub(crate) fn decode_f64_le(bytes: &[u8], label: &str) -> Result<Vec<f64>, PyBoundaryError> {
-    if !bytes.len().is_multiple_of(std::mem::size_of::<f64>()) {
+    let (words, tail) = bytes.as_chunks::<8>();
+    if !tail.is_empty() {
         return Err(PyBoundaryError::InvalidInput(format!(
             "{label} byte length is not divisible by eight"
         )));
     }
-    Ok(bytes
-        .chunks_exact(8)
-        .map(|chunk| {
-            f64::from_le_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ])
-        })
-        .collect())
+    Ok(words.iter().copied().map(f64::from_le_bytes).collect())
 }
 
 #[derive(Clone, Debug, PartialEq)]

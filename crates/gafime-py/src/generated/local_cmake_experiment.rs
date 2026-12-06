@@ -625,6 +625,7 @@ pub(crate) fn try_compile(
         decision_path_state: None,
         time_series_state: None,
         feature_names: Vec::new(),
+        generated_family: true,
         target_updates_supported: false,
         closed: false,
     }))
@@ -959,6 +960,7 @@ mod tests {
             decision_path_state: None,
             time_series_state: None,
             feature_names: Vec::new(),
+            generated_family: true,
             target_updates_supported: false,
             closed: false,
         };

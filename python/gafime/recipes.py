@@ -186,9 +186,12 @@ class FittedRecipe:
                     raise ValueError(
                         "fitted means must be representable as FP64"
                     ) from error
-                if precision != "fp64" and (
+                if precision == "fp64":
+                    if value != mean:
+                        raise ValueError("fitted means must be exact binary64 values")
+                elif (
                     abs(value) > float.fromhex("0x1.fffffep+127")
-                    or struct.unpack("<f", struct.pack("<f", value))[0] != value
+                    or struct.unpack("<f", struct.pack("<f", value))[0] != mean
                 ):
                     raise ValueError("fitted means must be exact binary32 values")
                 checked.append(value)
@@ -232,7 +235,12 @@ class FittedRecipe:
             raise V1UnsupportedError("the native artifact cannot replay fitted recipes")
         if handle.precision != self.precision:
             raise ValueError("compiled artifact precision must match the fitted recipe")
-        descriptor = self.recipe._descriptor(_indices(artifact._source_feature_names))
+        indices = _indices(artifact._source_feature_names)
+        if len(indices) != handle.cols:
+            raise ValueError(
+                "recipe feature names must match the resident matrix width"
+            )
+        descriptor = self.recipe._descriptor(indices)
         try:
             return execute(descriptor, self.means)
         except NotImplementedError as error:
