@@ -458,7 +458,7 @@ def test_ordinary_build_rejects_fitted_resident_methods():
 def test_fitted_recipe_replays_on_existing_core_owner(precision, acquisition):
     from gafime import gafime_py, v1_adapter
 
-    rows = [[5.75, 2.0, 3.0], [7.0, 3.5, 2.0], [4.25, 5.0, 0.0], [1.0, 9.25, 0.0]]
+    rows = [[5.75, 2.0, 3.0], [7.0, 3.5, 2.0], [4.25, 5.0, -0.0], [1.0, 9.25, 0.0]]
     names = ["b", "a", "c"]
     target = [3.25, -2.5, 5.125, 8]
     config = EngineConfig(
@@ -521,6 +521,24 @@ def test_fitted_recipe_replays_on_existing_core_owner(precision, acquisition):
         assert updated == reference(replacement)
         assert updated != original
 
+        identity_c = FeatureRecipe((FeatureTerm("c"),))
+        fitted_c = FittedRecipe(identity_c, (None,), precision=precision)
+        saved_bytes = fitted_c.apply_to_compiled(artifact)
+        assert saved_bytes == struct.pack(
+            f"<{len(rows)}{lane}", *(row[2] for row in rows)
+        )
+        (expected_c,) = score_recipes(
+            rows,
+            replacement,
+            names,
+            (identity_c,),
+            metrics=("pearson",),
+            precision=precision,
+        )
+        assert struct.pack("<d", fitted_c.pearson_on_compiled(artifact)) == struct.pack(
+            "<d", dict(expected_c.scores)["pearson"]
+        )
+
         invalid = FittedRecipe(
             FeatureRecipe((FeatureTerm("c", "inverse"),)), (None,), precision=precision
         )
@@ -543,6 +561,7 @@ def test_fitted_recipe_replays_on_existing_core_owner(precision, acquisition):
         artifact.close()
 
     assert output == expected_bytes
+    assert saved_bytes == struct.pack(f"<{len(rows)}{lane}", *(row[2] for row in rows))
     with pytest.raises(RuntimeError, match="closed"):
         fitted.apply_to_compiled(artifact)
 
@@ -570,6 +589,16 @@ def test_fitted_resident_core_rejects_nonfinite_target_and_generated_state():
         assert fitted.pearson_on_compiled(artifact) > 0.0
     finally:
         artifact.close()
+
+    nonfinite = GafimeEngine(config).compile(
+        [[1], [2], [math.inf], [math.nan], [16]], target, ["a"]
+    )
+    try:
+        for operation in (fitted.apply_to_compiled, fitted.pearson_on_compiled):
+            with pytest.raises(ValueError, match="rejected row 2$"):
+                operation(nonfinite)
+    finally:
+        nonfinite.close()
 
     generated_config = EngineConfig(
         backend="core",
