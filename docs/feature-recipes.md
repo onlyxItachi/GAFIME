@@ -103,7 +103,9 @@ candidate. Files saved with the selected precision replay in that same profile.
 - Fitted means use the selected Core profile's column means for the training
   matrix. JSON stores finite values through round-trippable decimal text
   with the precision field. FP32 and mixed files require means exactly
-  representable in binary32. Existing version-one FP64 files still load.
+  representable in binary32. Integer means must be exact in the selected
+  lane before conversion, including binary64 means in FP64. Existing
+  version-one FP64 files still load when their saved means meet this contract.
   Replay binds means to the recipe terms by name. It rejects absent or
   duplicate names and reports the first row violating the domain. New
   datasets may reorder columns and carry additional named columns.

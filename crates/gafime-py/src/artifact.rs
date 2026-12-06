@@ -85,6 +85,7 @@ pub(crate) fn compile_continuous_input(
         decision_path_state: None,
         time_series_state: None,
         feature_names: Vec::new(),
+        generated_family: false,
         target_updates_supported: true,
         closed: false,
     })
@@ -176,6 +177,7 @@ pub(crate) struct PyCompiledContinuousArtifact {
     pub(crate) decision_path_state: Option<PrecisionDecisionPathCompiledState>,
     pub(crate) time_series_state: Option<PrecisionTimeSeriesCompiledState>,
     pub(crate) feature_names: Vec<String>,
+    pub(crate) generated_family: bool,
     pub(crate) target_updates_supported: bool,
     pub(crate) closed: bool,
 }

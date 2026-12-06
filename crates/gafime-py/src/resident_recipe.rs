@@ -45,7 +45,7 @@ pub(crate) fn pearson(
 }
 
 fn core_matrix(artifact: &PyCompiledContinuousArtifact) -> PyResult<&CpuPrecisionMatrix> {
-    if artifact.time_series_state.is_some() || artifact.decision_path_state.is_some() {
+    if artifact.generated_family {
         return Err(PyValueError::new_err(
             "fitted resident recipes require a continuous artifact",
         ));

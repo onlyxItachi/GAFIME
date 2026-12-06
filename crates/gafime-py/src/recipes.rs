@@ -15,7 +15,7 @@ use gafime_types::PrecisionProfile;
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyTuple},
+    types::{PyAny, PyFloat, PyFloatMethods, PyTuple},
 };
 
 use crate::{
@@ -81,7 +81,17 @@ pub(crate) fn decode_fitted(
             "fitted means do not match recipe arity",
         ));
     }
-    Ok((recipe, centers.extract()?))
+    let centers = centers
+        .iter()
+        .map(|mean| {
+            if mean.is_none() {
+                Ok(None)
+            } else {
+                Ok(Some(mean.cast::<PyFloat>()?.value()))
+            }
+        })
+        .collect::<PyResult<_>>()?;
+    Ok((recipe, centers))
 }
 
 fn parse_metric(name: &str) -> PyResult<MetricKernel> {

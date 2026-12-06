@@ -1429,6 +1429,7 @@ impl PrecisionTimeSeriesCompiledState {
             expanded.input,
         )?;
         artifact.feature_names = expanded.names;
+        artifact.generated_family = true;
         // Commit retained discovery inputs only after native preparation succeeds.
         // The caller's final artifact/state swap is infallible.
         self.input = input;
@@ -2218,6 +2219,7 @@ pub(crate) fn compile_decision_path_input(
             .map(|path| precision_path_label(&base_names, path)),
     );
     artifact.feature_names.clone_from(&names);
+    artifact.generated_family = true;
     if base_candidate_cols != 0 {
         artifact.decision_path_state = Some(PrecisionDecisionPathCompiledState::new(
             retained_input,
