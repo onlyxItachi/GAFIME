@@ -6,10 +6,11 @@ import math
 import struct
 
 import gafime
+from gafime.errors import V1UnsupportedError
 from gafime.recipes import FeatureRecipe, FeatureTerm, FittedRecipe, score_recipes
 
 
-def check(backend: str, precision: str) -> None:
+def check(backend: str, precision: str, standard_wheel: bool = False) -> None:
     recipe = FeatureRecipe(
         (FeatureTerm("a", center=True), FeatureTerm("b", center=True)),
         ("multiply",),
@@ -39,6 +40,13 @@ def check(backend: str, precision: str) -> None:
     )
     compiled = gafime.compile(new_rows, expected, feature_names=names, config=config)
     try:
+        if standard_wheel:
+            try:
+                fitted.apply_to_compiled(compiled)
+            except V1UnsupportedError:
+                compiled.analyze()
+                return
+            raise AssertionError("ordinary wheel exposed local recipe dispatch")
         # Display metadata is mutable. Resolution must use the original,
         # ordered feature names that accompanied this acquired matrix.
         compiled.feature_names[:] = ["a", "b"]
@@ -56,6 +64,19 @@ def check(backend: str, precision: str) -> None:
             assert "precision" in str(error)
         else:
             raise AssertionError("accepted mismatched fitted and resident profiles")
+        invalid = FittedRecipe(
+            FeatureRecipe((FeatureTerm("a", "log", center=True),)),
+            (10.0,),
+            precision=precision,
+        )
+        try:
+            invalid.pearson_on_compiled(compiled)
+        except ValueError as error:
+            assert "rejected row 0" in str(error)
+        else:
+            raise AssertionError("accepted invalid fitted logarithm")
+        assert fitted.apply_to_compiled(compiled) == output
+        assert math.isclose(fitted.pearson_on_compiled(compiled), -1.0, abs_tol=1e-6)
     finally:
         compiled.close()
     assert output == struct.pack(f"<4{width}", *expected)
@@ -63,10 +84,13 @@ def check(backend: str, precision: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("backend", choices=("cuda", "rocm"))
+    parser.add_argument("backend", choices=("core", "cuda", "rocm"))
+    parser.add_argument("--standard-wheel", action="store_true")
     args = parser.parse_args()
+    if args.backend == "core" and not args.standard_wheel:
+        parser.error("Core uses the standalone native recipes API")
     for precision in ("fp32", "mixed", "fp64"):
-        check(args.backend, precision)
+        check(args.backend, precision, args.standard_wheel)
         print(f"{args.backend} fitted resident {precision} PASS")
 
 
