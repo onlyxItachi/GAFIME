@@ -14,8 +14,8 @@
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
 #include "cuda_resident_recipe_pearson_private.cuh"
 #endif
-#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL
-#include "cuda_recipe_parallel_pearson.cuh"
+#if defined(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL) || defined(GAFIME_ROCM_LOCAL_RECIPE_PEARSON_PARALLEL)
+#include "device_recipe_parallel_pearson.cuh"
 #endif
 #ifdef GAFIME_ROCM_LOCAL_RECIPE_PEARSON
 #include "rocm_resident_recipe_pearson_private.hpp"
@@ -205,6 +205,41 @@ GafimeLocalRecipeResultV1 score_resident_pearson(
 }  // namespace
 #endif
 
+#if defined(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL) || defined(GAFIME_ROCM_LOCAL_RECIPE_PEARSON_PARALLEL)
+namespace {
+GafimeLocalRecipeResultV1 score_parallel_resident_pearson(
+    const void* features, const void* target, uint32_t rows, uint32_t cols,
+    const GafimeLocalRecipeRequestV1& wire, void* host_result
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
+    , CudaRecipeTargetCache& cache, uint64_t target_generation
+#endif
+) noexcept {
+    return consume_recipe(features, rows, cols, wire,
+        [&](const void* signal, size_t, GPU(Stream_t) stream) {
+            const auto compute = [&]<typename Storage, typename Result>() {
+#ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
+                return parallel_pearson::compute_with_cache<Storage, Result>(
+                    signal, target, rows, host_result, stream, cache, target_generation);
+#else
+                return parallel_pearson::compute<Storage, Result>(
+                    signal, target, rows, host_result, stream);
+#endif
+            };
+            GPU(Error_t) status;
+            if (wire.profile == GAFIME_PRECISION_FP32) {
+                status = compute.template operator()<float, float>();
+            } else if (wire.profile == GAFIME_PRECISION_MIXED) {
+                status = compute.template operator()<float, double>();
+            } else {
+                status = compute.template operator()<double, double>();
+            }
+            if (status != GPU(Success)) return gpu_error(status);
+            return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, kNoRow};
+        });
+}
+}  // namespace
+#endif
+
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON
 GafimeLocalRecipeResultV1 score_cuda_resident_pearson(
     const void* features, const void* target, uint32_t rows, uint32_t cols,
@@ -218,27 +253,11 @@ GafimeLocalRecipeResultV1 score_cuda_resident_pearson(
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL
     (void)kernels;
     (void)launch_policy;
-    return consume_recipe(features, rows, cols, wire,
-        [&](const void* signal, size_t, cudaStream_t stream) {
-            const auto compute = [&]<typename Storage, typename Result>() {
+    return score_parallel_resident_pearson(features, target, rows, cols, wire, host_result
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
-                return parallel_pearson::compute_with_cache<Storage, Result>(
-                    signal, target, rows, host_result, stream, cache, target_generation);
-#else
-                return parallel_pearson::compute<Storage, Result>(signal, target, rows, host_result, stream);
+        , cache, target_generation
 #endif
-            };
-            cudaError_t status;
-            if (wire.profile == GAFIME_PRECISION_FP32) {
-                status = compute.template operator()<float, float>();
-            } else if (wire.profile == GAFIME_PRECISION_MIXED) {
-                status = compute.template operator()<float, double>();
-            } else {
-                status = compute.template operator()<double, double>();
-            }
-            if (status != cudaSuccess) return gpu_error(status);
-            return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, kNoRow};
-        });
+    );
 #else
     return score_resident_pearson(features, rows, cols, wire, host_result, kernels.result_bytes,
         [&](const void* signal, const uint32_t* ids, void* result, cudaStream_t stream) {
@@ -256,10 +275,16 @@ GafimeLocalRecipeResultV1 score_hip_resident_pearson(
     const GafimeLocalRecipeRequestV1& wire, void* host_result,
     size_t result_bytes, HipPearsonLaunch launch
 ) noexcept {
+#ifdef GAFIME_ROCM_LOCAL_RECIPE_PEARSON_PARALLEL
+    (void)result_bytes;
+    (void)launch;
+    return score_parallel_resident_pearson(features, target, rows, cols, wire, host_result);
+#else
     return score_resident_pearson(features, rows, cols, wire, host_result, result_bytes,
         [&](const void* signal, const uint32_t* ids, void* result, hipStream_t stream) {
             return launch(signal, target, rows, ids, result, stream);
         });
+#endif
 }
 #endif
 

@@ -3,7 +3,7 @@
 #include "cuda_resident_recipe_pearson.h"
 #include "precision_kernels.cuh"
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
-#include "cuda_recipe_target_cache_private.hpp"
+#include "device_recipe_pearson_stats.hpp"
 #endif
 
 namespace recipe_experiment {

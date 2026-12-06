@@ -2,7 +2,7 @@
 
 #include <cmath>
 
-#include "cuda_recipe_target_cache_private.hpp"
+#include "device_recipe_pearson_stats.hpp"
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
 #include <cstring>
 #endif
@@ -145,76 +145,76 @@ __global__ void reduce_partials(Partial<T>* scratch, unsigned blocks, unsigned r
 
 template <typename T>
 struct Scratch {
-    cudaStream_t stream;
+    GPU(Stream_t) stream;
     Partial<T>* values = nullptr;
 
     ~Scratch() {
         if (values != nullptr) {
-            static_cast<void>(cudaStreamSynchronize(stream));
-            static_cast<void>(cudaFree(values));
+            static_cast<void>(GPU(StreamSynchronize)(stream));
+            static_cast<void>(GPU(Free)(values));
         }
     }
 };
 
 template <Phase phase, bool Prepared = false, bool CaptureTarget = false, typename Storage, typename T>
-cudaError_t launch_phase(const Storage* signal, const Storage* target, unsigned rows,
-    Partial<T>* scratch, unsigned blocks, cudaStream_t stream, ShiftedTargetStats<T> prepared = {}) {
+GPU(Error_t) launch_phase(const Storage* signal, const Storage* target, unsigned rows,
+    Partial<T>* scratch, unsigned blocks, GPU(Stream_t) stream, ShiftedTargetStats<T> prepared = {}) {
     reduce_rows<phase, Prepared><<<blocks, kThreads, 0, stream>>>(signal, target, rows, scratch, prepared);
-    auto status = cudaGetLastError();
-    if (status != cudaSuccess) return status;
+    auto status = GPU(GetLastError)();
+    if (status != GPU(Success)) return status;
     reduce_partials<phase, Prepared, CaptureTarget><<<1, kThreads, 0, stream>>>(scratch, blocks, rows, prepared);
-    return cudaGetLastError();
+    return GPU(GetLastError)();
 }
 
 template <typename Storage, typename T, bool Prepared = false, bool CaptureTarget = false>
-cudaError_t launch_pearson(const void* signal, const void* target, unsigned rows,
-    Partial<T>* scratch, unsigned blocks, cudaStream_t stream, ShiftedTargetStats<T> prepared = {}) {
+GPU(Error_t) launch_pearson(const void* signal, const void* target, unsigned rows,
+    Partial<T>* scratch, unsigned blocks, GPU(Stream_t) stream, ShiftedTargetStats<T> prepared = {}) {
     const auto* x = static_cast<const Storage*>(signal);
     const auto* y = static_cast<const Storage*>(target);
     auto status = launch_phase<Phase::scale, Prepared>(x, y, rows, scratch, blocks, stream, prepared);
-    if (status != cudaSuccess) return status;
+    if (status != GPU(Success)) return status;
     status = launch_phase<Phase::mean, Prepared>(x, y, rows, scratch, blocks, stream, prepared);
-    if (status != cudaSuccess) return status;
+    if (status != GPU(Success)) return status;
     return launch_phase<Phase::covariance, Prepared, CaptureTarget>(x, y, rows, scratch, blocks, stream, prepared);
 }
 
 template <typename Storage, typename T>
-cudaError_t compute(const void* signal, const void* target, unsigned rows, void* result,
-    cudaStream_t stream) {
+GPU(Error_t) compute(const void* signal, const void* target, unsigned rows, void* result,
+    GPU(Stream_t) stream) {
     unsigned blocks = (rows + kRowsPerBlock - 1) / kRowsPerBlock;
     if (blocks > kMaxBlocks) blocks = kMaxBlocks;
     Scratch<T> scratch{stream};
-    auto status = cudaMalloc(reinterpret_cast<void**>(&scratch.values),
+    auto status = GPU(Malloc)(reinterpret_cast<void**>(&scratch.values),
         (blocks + 3) * sizeof(Partial<T>));
-    if (status != cudaSuccess) return status;
+    if (status != GPU(Success)) return status;
     status = launch_pearson<Storage>(signal, target, rows, scratch.values, blocks, stream);
-    if (status != cudaSuccess) return status;
-    status = cudaMemcpyAsync(result, &scratch.values[blocks + 2].x, sizeof(T),
-        cudaMemcpyDeviceToHost, stream);
-    if (status != cudaSuccess) return status;
-    return cudaStreamSynchronize(stream);
+    if (status != GPU(Success)) return status;
+    status = GPU(MemcpyAsync)(result, &scratch.values[blocks + 2].x, sizeof(T),
+        GPU(MemcpyDeviceToHost), stream);
+    if (status != GPU(Success)) return status;
+    return GPU(StreamSynchronize)(stream);
 }
 
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
 template <bool Prepared, typename Storage, typename T>
-cudaError_t compute_cache_lane(const void* signal, const void* target, unsigned rows, void* result,
-    cudaStream_t stream, ShiftedTargetStats<T> prepared, CudaRecipeTargetCache& cache, uint64_t generation) {
+GPU(Error_t) compute_cache_lane(const void* signal, const void* target, unsigned rows, void* result,
+    GPU(Stream_t) stream, ShiftedTargetStats<T> prepared, CudaRecipeTargetCache& cache, uint64_t generation) {
     unsigned blocks = (rows + kRowsPerBlock - 1) / kRowsPerBlock;
     if (blocks > kMaxBlocks) blocks = kMaxBlocks;
     Partial<T> readback[2]{};
     // Stack readback must remain live through any failed queued transfer.
     Scratch<T> scratch{stream};
-    auto status = cudaMalloc(reinterpret_cast<void**>(&scratch.values),
+    auto status = GPU(Malloc)(reinterpret_cast<void**>(&scratch.values),
         (blocks + 3) * sizeof(Partial<T>));
-    if (status != cudaSuccess) return status;
+    if (status != GPU(Success)) return status;
     status = launch_pearson<Storage, T, Prepared, !Prepared>(
         signal, target, rows, scratch.values, blocks, stream, prepared);
-    if (status != cudaSuccess) return status;
-    status = cudaMemcpyAsync(readback, scratch.values + blocks + (Prepared ? 2 : 1),
-        Prepared ? sizeof(T) : sizeof(readback), cudaMemcpyDeviceToHost, stream);
-    if (status != cudaSuccess) return status;
-    status = cudaStreamSynchronize(stream);
-    if (status != cudaSuccess) return status;
+    if (status != GPU(Success)) return status;
+    status = GPU(MemcpyAsync)(readback, scratch.values + blocks + (Prepared ? 2 : 1),
+        Prepared ? sizeof(T) : sizeof(readback), GPU(MemcpyDeviceToHost), stream);
+    if (status != GPU(Success)) return status;
+    status = GPU(StreamSynchronize)(stream);
+    if (status != GPU(Success)) return status;
 
     if constexpr (!Prepared) {
         const auto& stats = readback[0];
@@ -225,12 +225,12 @@ cudaError_t compute_cache_lane(const void* signal, const void* target, unsigned 
         }
     }
     std::memcpy(result, &readback[Prepared ? 0 : 1].x, sizeof(T));
-    return cudaSuccess;
+    return GPU(Success);
 }
 
 template <typename Storage, typename T>
-cudaError_t compute_with_cache(const void* signal, const void* target, unsigned rows, void* result,
-    cudaStream_t stream, CudaRecipeTargetCache& cache, uint64_t generation) {
+GPU(Error_t) compute_with_cache(const void* signal, const void* target, unsigned rows, void* result,
+    GPU(Stream_t) stream, CudaRecipeTargetCache& cache, uint64_t generation) {
     if (generation == 0) return compute<Storage, T>(signal, target, rows, result, stream);
     if (cache.generation == generation) {
         if (const auto* stats = std::get_if<ShiftedTargetStats<T>>(&cache.stats)) {
