@@ -4,6 +4,7 @@ use std::{collections::HashMap, mem};
 
 use gafime_orchestrator::{OrchestratorError, OrchestratorResult};
 use gafime_types::PrecisionProfile;
+use rayon::prelude::*;
 
 use crate::kernels::{
     precision::{
@@ -96,7 +97,7 @@ impl Combiner {
     }
 }
 
-trait RecipeValue: Copy + std::ops::Sub<Output = Self> + Into<f64> {
+trait RecipeValue: Copy + Send + Sync + std::ops::Sub<Output = Self> + Into<f64> {
     fn column(matrix: &CpuPrecisionMatrix, index: usize) -> Option<&[Self]>;
     fn mean(matrix: &CpuPrecisionMatrix, index: usize) -> Option<Self>;
     fn slice(values: &[Self]) -> CpuPrecisionSlice<'_>;
@@ -381,8 +382,39 @@ impl CompiledRecipes {
         metrics: Vec<MetricKernel>,
         mi_bins: u32,
     ) -> OrchestratorResult<Self> {
+        Self::new_with_parallel_groups(matrix, recipes, metrics, mi_bins, 1)
+    }
+
+    /// Opt in to scoring contiguous recipe groups on the current Rayon pool.
+    /// The matrix and any cached term have one owner. Each group owns its
+    /// signal and metric scratch. Results remain in declaration order.
+    pub fn new_with_parallel_groups(
+        matrix: CpuPrecisionMatrix,
+        recipes: Vec<Recipe>,
+        metrics: Vec<MetricKernel>,
+        mi_bins: u32,
+        max_groups: usize,
+    ) -> OrchestratorResult<Self> {
+        if !(1..=4).contains(&max_groups) {
+            return Err(OrchestratorError::InvalidPlan(
+                "recipe scratch groups must be between one and four",
+            ));
+        }
         let rows = validate_scoring(&matrix, &recipes, &metrics, mi_bins)?;
-        let scratch = ScoreScratch::new(&matrix, &recipes, rows, select_shared_term(&recipes))?;
+        let groups = if max_groups > 1 && recipes.len() > 1 {
+            max_groups
+                .min(recipes.len())
+                .min(rayon::current_num_threads())
+        } else {
+            1
+        };
+        let scratch = ScoreScratch::new(
+            &matrix,
+            &recipes,
+            rows,
+            select_shared_term(&recipes),
+            groups,
+        )?;
         Ok(Self {
             matrix,
             recipes,
@@ -413,7 +445,7 @@ pub fn score(
     mi_bins: u32,
 ) -> OrchestratorResult<Vec<CandidateResult>> {
     let rows = validate_scoring(matrix, recipes, metrics, mi_bins)?;
-    ScoreScratch::new(matrix, recipes, rows, None)?.score(matrix, recipes, metrics, mi_bins)
+    ScoreScratch::new(matrix, recipes, rows, None, 1)?.score(matrix, recipes, metrics, mi_bins)
 }
 
 fn validate_scoring(
@@ -459,24 +491,14 @@ impl ScoreScratch {
         recipes: &[Recipe],
         rows: usize,
         shared: Option<Term>,
+        groups: usize,
     ) -> OrchestratorResult<Self> {
-        let signal_rows = if recipes
-            .iter()
-            .all(|recipe| recipe.direct_column(matrix).is_some())
-        {
-            0
-        } else {
-            rows
-        };
-        let profile = matrix.profile();
-        match profile {
+        match matrix.profile() {
             PrecisionProfile::Fp64 => Ok(Self::F64(TypedScoreScratch::new(
-                matrix,
-                signal_rows,
-                shared,
+                matrix, recipes, rows, shared, groups,
             )?)),
             PrecisionProfile::Fp32 | PrecisionProfile::Mixed => Ok(Self::F32(
-                TypedScoreScratch::new(matrix, signal_rows, shared)?,
+                TypedScoreScratch::new(matrix, recipes, rows, shared, groups)?,
             )),
         }
     }
@@ -535,24 +557,31 @@ fn materialize<T>(
 }
 
 struct TypedScoreScratch<T> {
-    signal: Vec<T>,
-    metrics: PrecisionScoreScratch,
+    first: RecipeScoreGroup<T>,
+    additional: Vec<RecipeScoreGroup<T>>,
+    chunk_size: usize,
     shared: Option<CachedTerm<T>>,
 }
 
 impl<T: RecipeValue> TypedScoreScratch<T> {
     fn new(
         matrix: &CpuPrecisionMatrix,
+        recipes: &[Recipe],
         rows: usize,
         shared: Option<Term>,
+        groups: usize,
     ) -> OrchestratorResult<Self> {
-        let mut signal = Vec::new();
-        signal
-            .try_reserve_exact(rows)
-            .map_err(|_| OrchestratorError::InvalidPlan("cannot reserve recipe signal"))?;
+        let chunk_size = recipes.len().div_ceil(groups);
+        let (first, rest) = recipes.split_at(chunk_size);
+        let first = RecipeScoreGroup::new(matrix, first, rows)?;
+        let additional = rest
+            .chunks(chunk_size)
+            .map(|chunk| RecipeScoreGroup::new(matrix, chunk, rows))
+            .collect::<OrchestratorResult<_>>()?;
         Ok(Self {
-            signal,
-            metrics: PrecisionScoreScratch::new(matrix.profile()),
+            first,
+            additional,
+            chunk_size,
             shared: shared.and_then(|term| CachedTerm::new(matrix, term)),
         })
     }
@@ -563,6 +592,63 @@ impl<T: RecipeValue> TypedScoreScratch<T> {
         recipes: &[Recipe],
         metrics: &[MetricKernel],
         mi_bins: u32,
+    ) -> OrchestratorResult<Vec<CandidateResult>> {
+        let shared = self.shared.as_ref();
+        if self.additional.is_empty() {
+            return self.first.score(matrix, recipes, metrics, mi_bins, shared);
+        }
+        let chunks = recipes.par_chunks(self.chunk_size);
+        let groups = rayon::iter::once(&mut self.first).chain(self.additional.par_iter_mut());
+        if chunks.len() != groups.len() {
+            return Err(OrchestratorError::InvalidPlan(
+                "recipe score group count changed",
+            ));
+        }
+        let results: Vec<_> = chunks
+            .zip(groups)
+            .map(|(chunk, group)| group.score(matrix, chunk, metrics, mi_bins, shared))
+            .collect();
+        let mut ordered = Vec::with_capacity(recipes.len());
+        for result in results {
+            ordered.extend(result?);
+        }
+        Ok(ordered)
+    }
+}
+
+struct RecipeScoreGroup<T> {
+    signal: Vec<T>,
+    metrics: PrecisionScoreScratch,
+}
+
+impl<T: RecipeValue> RecipeScoreGroup<T> {
+    fn new(
+        matrix: &CpuPrecisionMatrix,
+        recipes: &[Recipe],
+        rows: usize,
+    ) -> OrchestratorResult<Self> {
+        let mut signal = Vec::new();
+        if recipes
+            .iter()
+            .any(|recipe| recipe.direct_column(matrix).is_none())
+        {
+            signal
+                .try_reserve_exact(rows)
+                .map_err(|_| OrchestratorError::InvalidPlan("cannot reserve recipe signal"))?;
+        }
+        Ok(Self {
+            signal,
+            metrics: PrecisionScoreScratch::new(matrix.profile()),
+        })
+    }
+
+    fn score(
+        &mut self,
+        matrix: &CpuPrecisionMatrix,
+        recipes: &[Recipe],
+        metrics: &[MetricKernel],
+        mi_bins: u32,
+        shared: Option<&CachedTerm<T>>,
     ) -> OrchestratorResult<Vec<CandidateResult>> {
         let signal = &mut self.signal;
         let mut results = Vec::with_capacity(recipes.len());
@@ -586,7 +672,7 @@ impl<T: RecipeValue> TypedScoreScratch<T> {
                 columns[0]
             } else {
                 let mut reuse = [false; MAX_TERMS];
-                let cached = self.shared.as_ref().filter(|cached| {
+                let cached = shared.filter(|cached| {
                     for (slot, &term) in reuse.iter_mut().zip(&recipe.terms) {
                         *slot = term.reusable_key() == Some(cached.key);
                     }
@@ -830,10 +916,21 @@ mod allocation_tests {
         }
     }
 
-    fn score_capacity(scratch: &ScoreScratch) -> usize {
+    fn scratch_counts(scratch: &ScoreScratch) -> (usize, usize, usize, usize) {
+        fn counts<T>(scratch: &TypedScoreScratch<T>) -> (usize, usize, usize, usize) {
+            let capacities = std::iter::once(&scratch.first)
+                .chain(&scratch.additional)
+                .map(|group| group.signal.capacity());
+            (
+                scratch.additional.len() + 1,
+                capacities.clone().sum(),
+                capacities.filter(|capacity| *capacity > 0).count(),
+                scratch.shared.as_ref().map_or(0, |term| term.values.len()),
+            )
+        }
         match scratch {
-            ScoreScratch::F32(value) => value.signal.capacity(),
-            ScoreScratch::F64(value) => value.signal.capacity(),
+            ScoreScratch::F32(value) => counts(value),
+            ScoreScratch::F64(value) => counts(value),
         }
     }
 
@@ -858,7 +955,7 @@ mod allocation_tests {
             let mut identities =
                 CompiledRecipes::new(matrix, vec![unary(Transform::Identity)], metrics.clone(), 8)
                     .unwrap();
-            assert_eq!(score_capacity(&identities.scratch), 0);
+            assert_eq!(scratch_counts(&identities.scratch), (1, 0, 0, 0));
             let matrix =
                 CpuPrecisionMatrix::from_row_major_f64(profile, 4, 1, features, target.clone())
                     .unwrap();
@@ -869,7 +966,9 @@ mod allocation_tests {
                 8,
             )
             .unwrap();
-            assert!(score_capacity(&mixed.scratch) >= 4);
+            let (groups, capacity, allocated, shared) = scratch_counts(&mixed.scratch);
+            assert_eq!((groups, allocated, shared), (1, 1, 0));
+            assert!(capacity >= 4);
             assert_eq!(
                 identities.analyze().unwrap()[0],
                 mixed.analyze().unwrap()[0]
@@ -885,7 +984,52 @@ mod allocation_tests {
                 identities.analyze().unwrap()[0],
                 mixed.analyze().unwrap()[0]
             );
-            assert_eq!(score_capacity(&identities.scratch), 0);
+            assert_eq!(scratch_counts(&identities.scratch), (1, 0, 0, 0));
+        }
+    }
+
+    #[test]
+    fn parallel_groups_share_one_term_and_reserve_only_needed_signals() {
+        for workers in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                    PrecisionProfile::Fp64,
+                    3,
+                    1,
+                    vec![1.0, 2.0, 3.0],
+                    vec![3.0, 5.0, 1.0],
+                )
+                .unwrap();
+                let recipes = [
+                    Transform::Identity,
+                    Transform::Identity,
+                    Transform::Softplus,
+                    Transform::Softplus,
+                    Transform::Softplus,
+                    Transform::Softplus,
+                    Transform::Identity,
+                ]
+                .into_iter()
+                .map(unary)
+                .collect();
+                let mut compiled = CompiledRecipes::new_with_parallel_groups(
+                    matrix,
+                    recipes,
+                    vec![MetricKernel::Pearson],
+                    8,
+                    4,
+                )
+                .unwrap();
+                let before = scratch_counts(&compiled.scratch);
+                assert_eq!((before.0, before.3), (workers, 3));
+                assert_eq!(before.2, if workers == 4 { 2 } else { 1 });
+                assert_eq!(compiled.analyze().unwrap().len(), 7);
+                assert_eq!(scratch_counts(&compiled.scratch), before);
+            });
         }
     }
 
