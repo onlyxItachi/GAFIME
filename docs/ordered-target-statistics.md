@@ -120,10 +120,12 @@ results independently from the encoder and input.
 ```python
 inference = pl.DataFrame({"id": pl.Series([1, 0, 3], dtype=pl.UInt32)})
 encoded = encoder.transform_arrow_batch(inference.select("id"), category="id")
-assert pl.Series("encoded", encoded).to_list() == [0.75, 0.5, 0.5]
+column = pl.Series(encoded).rename("encoded")
+assert column.to_list() == [0.75, 0.5, 0.5]
 ```
 
 Use `pl.Series` or, if installed, `pyarrow.array` to import the column.
+Name the imported column before adding it to a dataset with a named schema.
 Supply one finite, caller-sized batch per call. The provider can contain
 multiple Arrow record batches. GAFIME materializes the Float32 result for
 the whole provider before returning. To process live input, bound each
