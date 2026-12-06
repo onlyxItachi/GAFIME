@@ -599,11 +599,16 @@ class InterpreterInvocationTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "POSIX virtualenv symlink regression")
     def test_main_keeps_venv_symlink_and_validates_actual_prefix(self):
         with tempfile.TemporaryDirectory() as directory:
-            environment = Path(directory) / "candidate-venv"
+            root = Path(directory).resolve()
+            canonical_parent = root / "parent"
+            canonical_parent.mkdir()
+            alias = root / "alias"
+            alias.symlink_to(canonical_parent, target_is_directory=True)
+            environment = canonical_parent / "candidate-venv"
             venv.EnvBuilder(with_pip=False, symlinks=True).create(environment)
             executable = environment / "bin" / "python"
             self.assertTrue(executable.is_symlink())
-            spelling = executable.parent / ".." / "bin" / "python"
+            spelling = alias / environment.name / "bin" / ".." / "bin" / "python"
             # This main-path check stops before launching any GAFIME child.
             fixture = Path(__file__).resolve()
             arguments = [
