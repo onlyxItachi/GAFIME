@@ -147,12 +147,15 @@ fn acquire_scoring_input(
     profile: PrecisionProfile,
     candidate_count: usize,
 ) -> PyResult<(OwnedNumericInput, u64, u32)> {
-    let (input, rows, cols) =
-        acquire_recipe_rows(py, features, Some(target), cols, profile, usize::MAX)?;
-    if rows > (MAX_CANDIDATE_ROWS / candidate_count) as u64 {
-        return Err(PyValueError::new_err("recipe scoring budget exceeded"));
-    }
-    Ok((input, rows, cols))
+    let max_rows = MAX_CANDIDATE_ROWS / candidate_count;
+    acquire_recipe_rows(
+        py,
+        features,
+        Some(target),
+        cols,
+        profile,
+        Some((max_rows, "recipe scoring budget exceeded")),
+    )
 }
 
 #[pyclass(name = "_CompiledRecipes", frozen)]
@@ -272,7 +275,7 @@ pub(crate) fn _apply_recipe(
     }
     let centers = centers.extract::<Vec<Option<f64>>>()?;
     let profile = validate_precision_request(precision)?;
-    let (input, _, cols) = acquire_recipe_rows(py, features, None, cols, profile, usize::MAX)?;
+    let (input, _, cols) = acquire_recipe_rows(py, features, None, cols, profile, None)?;
     let signal = py
         .detach(move || recipes::apply(recipe_features(&input), cols, &descriptor, &centers))
         .map_err(PyBoundaryError::from)?;
@@ -344,7 +347,14 @@ pub(crate) fn _materialize_recipes(
     }
 
     let max_rows = MAX_CANDIDATE_ROWS / fitted.len();
-    let (input, _, cols) = acquire_recipe_rows(py, features, None, cols, profile, max_rows)?;
+    let (input, _, cols) = acquire_recipe_rows(
+        py,
+        features,
+        None,
+        cols,
+        profile,
+        Some((max_rows, "recipe materialization budget exceeded")),
+    )?;
     py.detach(move || {
         let columns = recipes::apply_batch(recipe_features(&input), cols, &fitted)
             .map_err(PyBoundaryError::from)?

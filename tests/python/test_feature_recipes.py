@@ -575,3 +575,38 @@ def test_recipe_batch_rejects_row_budget_before_converting_over_limit_row():
             input_rows(), ["x"], ((str(i), fitted) for i in range(1024))
         )
     assert rows_read == 10_000_000 // 1024
+
+
+@pytest.mark.parametrize("evaluate", [score_recipes, compile_recipes])
+def test_recipe_scoring_checks_row_budget_before_overage_or_target(evaluate):
+    recipes = [
+        FeatureRecipe((FeatureTerm("x", "leaky_relu", parameter=i / 1024),))
+        for i in range(1024)
+    ]
+    max_rows = 10_000_000 // len(recipes)
+
+    def rows():
+        for _ in range(max_rows):
+            yield [1.0]
+        # The outer iterator must see an excess row to distinguish an exact fit.
+        yield object()
+        pytest.fail("input continued after row budget")
+
+    class UnreadableTarget:
+        def __iter__(self):
+            pytest.fail("target read before input row budget was satisfied")
+
+    with pytest.raises(ValueError, match="recipe scoring budget exceeded"):
+        evaluate(rows(), UnreadableTarget(), ["x"], recipes)
+
+
+def test_recipe_row_budget_preserves_iterator_failure_at_exact_boundary():
+    fitted = FittedRecipe(FeatureRecipe((FeatureTerm("x"),)), (None,))
+
+    def rows():
+        for _ in range(10_000_000 // 1024):
+            yield [1.0]
+        raise RuntimeError("source stopped unexpectedly")
+
+    with pytest.raises(RuntimeError, match="source stopped unexpectedly"):
+        materialize_recipes(rows(), ["x"], ((str(i), fitted) for i in range(1024)))
