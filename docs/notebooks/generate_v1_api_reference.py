@@ -235,6 +235,7 @@ PUBLIC_METHOD_COVERAGE = {
         "total_rows",
         "estimate_optimal_batch_size",
         "stream",
+        "stream_frames",
         "stream_with_target",
     ),
     "DecisionPathCandidate": ("combo", "params"),
@@ -1136,10 +1137,15 @@ def _cells() -> list:
             not a top-level `analyze()` input; use the shipped file-oriented
             `dataload()` boundary for Arrow IPC.
 
-            GAFIME v1 deliberately supports `polars>=1.3,<2`. Polars 2 changes API
-            and its migration cost is outside the v1 objective; dedicated v1.1 or
-            v1.2 work will handle that migration. The upper bound keeps file ingest
-            and streaming on the compatibility surface validated for v1.
+            `GafimeStreamer.stream_frames(batch_size=..., include_target=True)`
+            yields ordered Polars batches with features and target together.
+            It preserves reader dtypes for checked numeric ingestion. The list
+            methods keep their existing precision conversion. The available
+            Polars batch API uses one streaming query, with the sliced fallback
+            on older versions. See [ordered acquisition](../ingest-validation.md#ordered-file-batch-acquisition).
+
+            GAFIME validates `polars>=1.3,<2` for distribution. Experimental
+            compatibility with newer Polars APIs is tracked in issue #87.
             """
         ),
         _code(
@@ -1175,9 +1181,11 @@ def _cells() -> list:
             a conservative batch size, yields feature rows, and optionally yields a
             target. It does **not** execute `GafimeEngine`, and it does not support
             Arrow IPC. `target_cols` is the retained compatibility name for an
-            explicit feature-column list; `y_col` identifies the target used by
-            `stream_with_target()`. An explicit `batch_size` must be positive and is
-            validated before the reader evaluates the source row count.
+            explicit feature-column list. Set `y_col` to read the paired target
+            with `stream_with_target()` or `stream_frames(include_target=True)`.
+            `stream_frames()` yields Polars DataFrames and preserves source column
+            dtypes. An explicit `batch_size` must be positive and is validated
+            before the reader evaluates the source row count.
             """
         ),
         _code(
@@ -1193,6 +1201,9 @@ def _cells() -> list:
                 streamer = GafimeStreamer(path, y_col="y", precision="mixed")
                 batches = list(streamer.stream_with_target(batch_size=2))
                 assert sum(len(rows) for rows, _ in batches) == 3
+                frames = list(streamer.stream_frames(batch_size=2, include_target=True))
+                assert [frame.height for frame in frames] == [2, 1]
+                assert frames[0].columns == ["a", "b", "y"]
             """,
             test="polars",
         ),
@@ -1479,7 +1490,8 @@ def _cells() -> list:
             `DiagnosticReport.configured_backend` and deprecated `to_dict()`;
             `GafimeSelector.fit()`, `transform()`, `fit_transform()`, `get_params()`,
             and `set_params()`; `GafimeStreamer.total_rows`,
-            `estimate_optimal_batch_size()`, `stream()`, and `stream_with_target()`;
+            `estimate_optimal_batch_size()`, `stream()`, `stream_frames()`, and
+            `stream_with_target()`;
             `DecisionPathCandidate.combo` and `params()`; and
             `FamilyCapability.supported`, `scoring_backends`, and
             `generation_backend`.
