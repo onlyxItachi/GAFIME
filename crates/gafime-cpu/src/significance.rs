@@ -6616,7 +6616,9 @@ mod tests {
             fp64_source.push((row * row + 1) as f64);
         }
         assert!(fp64_source
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|row| row[0] as f32)
             .collect::<Vec<_>>()
             .windows(2)
