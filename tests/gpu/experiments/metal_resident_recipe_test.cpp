@@ -1,11 +1,14 @@
 #include "metal_resident_recipe_lowering.hpp"
+#include "cuda_resident_recipe_pearson.h"
 
 #include <dlfcn.h>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <memory>
+#include <numeric>
 #include <stdexcept>
 #include <string_view>
 
@@ -58,13 +61,17 @@ void check_status(GafimeLocalRecipeResultV1 result, int status, uint32_t row) {
     require(result.status == status && result.invalid_row == row, "wrong status or invalid row");
 }
 
-void check_payload(const char* library_path, bool default_payload) {
-    std::unique_ptr<void, decltype(&dlclose)> lib(dlopen(library_path, RTLD_NOW | RTLD_LOCAL), dlclose);
+void check_payload(const char* library_path, bool default_payload, bool expect_pearson) {
+    const auto close = [](void* library) { static_cast<void>(dlclose(library)); };
+    std::unique_ptr<void, decltype(close)> lib(dlopen(library_path, RTLD_NOW | RTLD_LOCAL), close);
     require(lib != nullptr, "could not load Metal payload");
     auto* const library = lib.get();
     const auto query = reinterpret_cast<GafimeLocalRecipeQueryFnV1>(
         dlsym(library, "gafime_gpu_query_recipe_apply_v1"));
     require((query == nullptr) == default_payload, "wrong optional query availability");
+    const auto score_query = reinterpret_cast<GafimeLocalRecipePearsonQueryFnV1>(
+        dlsym(library, "gafime_gpu_query_recipe_pearson_v1"));
+    require((score_query != nullptr) == expect_pearson, "wrong Pearson query availability");
     if (default_payload) return;
     const auto api = query(GAFIME_LOCAL_RECIPE_APPLY_V1, sizeof(GafimeLocalRecipeApiV1));
     require(api && api->apply && api->reserved == 0 &&
@@ -91,6 +98,7 @@ void check_payload(const char* library_path, bool default_payload) {
         features[row * cols + 1] = float(row % 5 + 1) * 0.5f;
     }
     std::array<float, rows> target{}, signal{};
+    for (uint32_t row = 0; row < rows; ++row) target[row] = float(int(row % 11) - 5);
     GafimeNumericMatrixDesc spec{
         GAFIME_PRECISION_ABI_VERSION, sizeof(spec), route, GAFIME_MATRIX_ROW_MAJOR, 0,
         rows, cols, cols, sizeof(features), {},
@@ -131,6 +139,57 @@ void check_payload(const char* library_path, bool default_payload) {
     check_status(api->apply(raw, &valid, &wrong_dtype), GAFIME_STATUS_INVALID_ARGUMENT, no_row);
     require(signal == accepted, "rejected call wrote to caller output");
     check_valid();
+
+    if (score_query == nullptr) return;
+    const auto scoring = score_query(
+        GAFIME_LOCAL_RECIPE_PEARSON_V1, sizeof(GafimeLocalRecipePearsonApiV1));
+    require(scoring && scoring->score && scoring->reserved == 0 &&
+        scoring->profile_mask == GAFIME_PRECISION_PROFILE_MASK_FP32, "wrong Pearson route");
+    require(score_query(scoring->version + 1, scoring->struct_size) == nullptr &&
+        score_query(scoring->version, scoring->struct_size - 1) == nullptr,
+        "unknown Pearson query accepted");
+    float score = -17.0f;
+    const GafimeMutableBufferView scalar{
+        GAFIME_PRECISION_ABI_VERSION, sizeof(scalar), GAFIME_DTYPE_F32, host_contiguous,
+        &score, 1, sizeof(score), sizeof(score), {},
+    };
+    check_status(scoring->score(raw, &domain, &scalar), GAFIME_STATUS_OK, 19);
+    double wide_score = -19.0;
+    const GafimeMutableBufferView wide_scalar{
+        GAFIME_PRECISION_ABI_VERSION, sizeof(wide_scalar), GAFIME_DTYPE_F64, host_contiguous,
+        &wide_score, 1, sizeof(wide_score), sizeof(wide_score), {},
+    };
+    check_status(scoring->score(raw, &valid, &wide_scalar), GAFIME_STATUS_INVALID_ARGUMENT, no_row);
+    require(score == -17.0f && wide_score == -19.0, "invalid score changed output");
+    check_status(scoring->score(raw, &valid, &scalar), GAFIME_STATUS_OK, no_row);
+    const double mx = std::accumulate(accepted.begin(), accepted.end(), 0.0) / rows;
+    const double my = std::accumulate(target.begin(), target.end(), 0.0) / rows;
+    double xx = 0.0, xy = 0.0, yy = 0.0;
+    for (uint32_t row = 0; row < rows; ++row) {
+        const double x = accepted[row] - mx;
+        const double y = target[row] - my;
+        xx += x * x;
+        xy += x * y;
+        yy += y * y;
+    }
+    const double expected = xy / std::sqrt(xx * yy);
+    require(std::isfinite(score) && std::abs(score - expected) < 2e-6, "wrong resident Pearson");
+    const auto update = reinterpret_cast<decltype(&gafime_gpu_matrix_update_target_v2)>(
+        dlsym(library, "gafime_gpu_matrix_update_target_v2"));
+    require(update != nullptr, "missing target update");
+    for (auto& value : target) value = -value;
+    require(update(raw, &route, &labels, rows) == GAFIME_STATUS_OK, "target update failed");
+    check_status(scoring->score(raw, &valid, &scalar), GAFIME_STATUS_OK, no_row);
+    require(std::abs(score + expected) < 2e-6, "score ignored target replacement");
+    target.fill(1.0f);
+    require(update(raw, &route, &labels, rows) == GAFIME_STATUS_OK, "constant target update failed");
+    check_status(scoring->score(raw, &valid, &scalar), GAFIME_STATUS_OK, no_row);
+    require(score == 0.0f, "constant target should give a zero score");
+    target[0] = std::numeric_limits<float>::quiet_NaN();
+    require(update(raw, &route, &labels, rows) == GAFIME_STATUS_OK, "nonfinite target update failed");
+    score = -17.0f;
+    check_status(scoring->score(raw, &valid, &scalar), GAFIME_STATUS_INVALID_ARGUMENT, no_row);
+    require(score == -17.0f, "rejected target changed the score");
 }
 }  // namespace
 
@@ -138,8 +197,9 @@ int main(int argc, char** argv) try {
     check_lowering();
     if (argc == 2 && std::string_view(argv[1]) == "--host-only") return 0;
     const bool default_payload = argc == 3 && std::string_view(argv[2]) == "--expect-absent";
-    require(argc == 2 || default_payload, "pass a Metal DSO and optionally --expect-absent");
-    check_payload(argv[1], default_payload);
+    const bool expect_pearson = argc == 3 && std::string_view(argv[2]) == "--expect-pearson";
+    require(argc == 2 || default_payload || expect_pearson, "pass a Metal DSO and optional expectation");
+    check_payload(argv[1], default_payload, expect_pearson);
     std::puts("Metal resident recipe fixture passed");
     return 0;
 } catch (const std::exception& error) {
