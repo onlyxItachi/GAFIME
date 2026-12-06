@@ -2,7 +2,7 @@
 //! Normal wheels omit these methods.
 
 use gafime_cpu::{
-    precision::{CpuPrecisionMatrix, CpuPrecisionValues},
+    precision::{CpuPrecisionMatrix, CpuPrecisionSlice},
     recipes as core_recipes,
 };
 use gafime_gpu_sys::{
@@ -70,13 +70,14 @@ pub(crate) fn apply<'py>(
     validate_request(artifact, terms, combiners)?;
     if let Some(matrix) = core_matrix(artifact) {
         let (recipe, means) = decode_core_recipe(terms, combiners, output)?;
-        return match core_recipes::apply_resident_fitted(matrix, &recipe, &means)
-            .map_err(PyBoundaryError::from)?
-        {
-            Ok(CpuPrecisionValues::F32(values)) => output_bytes(py, values, f32::to_le_bytes),
-            Ok(CpuPrecisionValues::F64(values)) => output_bytes(py, values, f64::to_le_bytes),
-            Err(row) => Err(rejected_row(row)),
-        };
+        return core_recipes::with_resident_fitted_signal(matrix, &recipe, &means, |signal| {
+            match signal {
+                CpuPrecisionSlice::F32(values) => output_bytes(py, values, f32::to_le_bytes),
+                CpuPrecisionSlice::F64(values) => output_bytes(py, values, f64::to_le_bytes),
+            }
+        })
+        .map_err(PyBoundaryError::from)?
+        .map_err(rejected_row)?;
     }
     with_resident_recipe(artifact, terms, combiners, output, |matrix, recipe| {
         let rows = matrix
@@ -263,15 +264,15 @@ where
     })?;
     values.resize(rows, T::default());
     match apply(matrix, recipe, &mut values) {
-        Ok(None) => output_bytes(py, values, to_bytes).map(Ok),
+        Ok(None) => output_bytes(py, &values, to_bytes).map(Ok),
         Ok(Some(row)) => Err(rejected_row(row)),
         Err(error) => Ok(Err(error)),
     }
 }
 
-fn output_bytes<'py, T, const WIDTH: usize>(
+fn output_bytes<'py, T: Copy, const WIDTH: usize>(
     py: Python<'py>,
-    values: Vec<T>,
+    values: &[T],
     to_bytes: impl Fn(T) -> [u8; WIDTH],
 ) -> PyResult<Bound<'py, PyBytes>> {
     let bytes_len = values
@@ -279,7 +280,7 @@ fn output_bytes<'py, T, const WIDTH: usize>(
         .checked_mul(WIDTH)
         .ok_or_else(|| PyValueError::new_err("local recipe byte size overflow"))?;
     PyBytes::new_with(py, bytes_len, |bytes| {
-        for (value, destination) in values.into_iter().zip(bytes.chunks_exact_mut(WIDTH)) {
+        for (&value, destination) in values.iter().zip(bytes.chunks_exact_mut(WIDTH)) {
             destination.copy_from_slice(&to_bytes(value));
         }
         Ok(())

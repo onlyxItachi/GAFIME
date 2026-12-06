@@ -9,9 +9,7 @@ use crate::kernels::{
     },
     MetricKernel,
 };
-use crate::precision::{
-    CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice, CpuPrecisionValues,
-};
+use crate::precision::{CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice};
 
 pub const MAX_TERMS: usize = 5;
 pub const MAX_CANDIDATES: usize = 1024;
@@ -230,6 +228,23 @@ impl Recipe {
         Ok(())
     }
 
+    fn direct_column(&self, matrix: &CpuPrecisionMatrix) -> Option<usize> {
+        let [Term {
+            column,
+            transform: Transform::Identity,
+            center: false,
+        }] = self.terms.as_slice()
+        else {
+            return None;
+        };
+        let column = *column as usize;
+        (matches!(self.output, Transform::Identity)
+            && matrix
+                .column_facts(column)
+                .is_some_and(|facts| !facts.has_nonfinite))
+        .then_some(column)
+    }
+
     fn validate_fitted_shape(&self, cols: u32, centers: &[Option<f64>]) -> OrchestratorResult<()> {
         self.validate(cols)?;
         if centers.len() != self.terms.len() {
@@ -438,18 +453,7 @@ impl<T: RecipeValue> TypedScoreScratch<T> {
                     )?);
                 }
             }
-            let direct = matches!(
-                recipe.terms.as_slice(),
-                [Term {
-                    transform: Transform::Identity,
-                    center: false,
-                    ..
-                }]
-            ) && matches!(recipe.output, Transform::Identity)
-                && matrix
-                    .column_facts(recipe.terms[0].column as usize)
-                    .is_some_and(|facts| !facts.has_nonfinite);
-            let values = if direct {
+            let values = if recipe.direct_column(matrix).is_some() {
                 // The resident column already satisfies the recipe's entire
                 // pointwise contract, including rejection of nonfinite values.
                 columns[0]
@@ -535,13 +539,14 @@ fn apply_typed<T: RecipeValue>(
     Ok(Ok(signal))
 }
 
-/// Replay a fitted pointwise recipe on an already-owned Core matrix.
-/// The returned signal owns its storage; features and target stay resident.
-pub fn apply_resident_fitted(
+/// Consume a fitted signal while its existing column or temporary replay
+/// buffer is live. The consumer cannot return a borrow of that signal.
+pub fn with_resident_fitted_signal<T>(
     matrix: &CpuPrecisionMatrix,
     recipe: &Recipe,
     centers: &[Option<f64>],
-) -> OrchestratorResult<Result<CpuPrecisionValues, usize>> {
+    consume: impl FnOnce(CpuPrecisionSlice<'_>) -> T,
+) -> OrchestratorResult<Result<T, usize>> {
     recipe.validate_fitted_shape(matrix.cols(), centers)?;
     let rows = usize::try_from(matrix.rows())
         .map_err(|_| OrchestratorError::InvalidPlan("recipe row count overflow"))?;
@@ -550,13 +555,16 @@ pub fn apply_resident_fitted(
             "resident recipe row budget exceeded",
         ));
     }
+    if let Some(column) = recipe.direct_column(matrix).filter(|_| centers == [None]) {
+        return Ok(Ok(consume(matrix.column(column))));
+    }
     match matrix.profile() {
         PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
-            Ok(replay_resident::<f32>(matrix, rows, recipe, centers)?.map(CpuPrecisionValues::F32))
+            Ok(replay_resident::<f32>(matrix, rows, recipe, centers)?
+                .map(|values| consume(CpuPrecisionSlice::F32(&values))))
         }
-        PrecisionProfile::Fp64 => {
-            Ok(replay_resident::<f64>(matrix, rows, recipe, centers)?.map(CpuPrecisionValues::F64))
-        }
+        PrecisionProfile::Fp64 => Ok(replay_resident::<f64>(matrix, rows, recipe, centers)?
+            .map(|values| consume(CpuPrecisionSlice::F64(&values)))),
     }
 }
 
@@ -597,24 +605,71 @@ pub fn score_resident_fitted_pearson(
             "recipe scoring requires a finite target",
         ));
     }
-    let signal = match apply_resident_fitted(matrix, recipe, centers)? {
-        Ok(signal) => signal,
+    let score = match with_resident_fitted_signal(matrix, recipe, centers, |signal| {
+        score_precision_signal(
+            matrix.profile(),
+            signal,
+            matrix.target(),
+            MetricKernel::Pearson,
+            2,
+            false,
+        )
+    })? {
+        Ok(score) => score?,
         Err(row) => return Ok(Err(row)),
     };
-    let signal = match &signal {
-        CpuPrecisionValues::F32(values) => CpuPrecisionSlice::F32(values),
-        CpuPrecisionValues::F64(values) => CpuPrecisionSlice::F64(values),
-    };
-    let score = score_precision_signal(
-        matrix.profile(),
-        signal,
-        matrix.target(),
-        MetricKernel::Pearson,
-        2,
-        false,
-    )?;
     Ok(Ok(match score {
         CpuPrecisionScalar::F32(score) => f64::from(score),
         CpuPrecisionScalar::F64(score) => score,
     }))
+}
+
+#[cfg(test)]
+mod fitted_signal_tests {
+    use super::*;
+
+    #[test]
+    fn finite_identity_reuses_the_typed_column_with_its_zero_signs() {
+        let recipe = Recipe {
+            terms: vec![Term {
+                column: 1,
+                transform: Transform::Identity,
+                center: false,
+            }],
+            combiners: Vec::new(),
+            output: Transform::Identity,
+        };
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                3,
+                2,
+                vec![1.0, -0.0, 2.0, 0.0, 3.0, 4.0],
+                vec![3.0, 5.0, 1.0],
+            )
+            .unwrap();
+            with_resident_fitted_signal(&matrix, &recipe, &[None], |signal| {
+                match (signal, matrix.column(1)) {
+                    (CpuPrecisionSlice::F32(signal), CpuPrecisionSlice::F32(column)) => {
+                        assert!(std::ptr::eq(signal, column));
+                        assert_eq!(signal[0].to_bits(), (-0.0_f32).to_bits());
+                        assert_eq!(signal[1].to_bits(), 0.0_f32.to_bits());
+                    }
+                    (CpuPrecisionSlice::F64(signal), CpuPrecisionSlice::F64(column)) => {
+                        assert!(std::ptr::eq(signal, column));
+                        assert_eq!(signal[0].to_bits(), (-0.0_f64).to_bits());
+                        assert_eq!(signal[1].to_bits(), 0.0_f64.to_bits());
+                    }
+                    _ => panic!("fitted signal had a different storage width"),
+                }
+            })
+            .unwrap()
+            .unwrap();
+            assert!(with_resident_fitted_signal(&matrix, &recipe, &[Some(1.0)], |_| ()).is_err());
+        }
+    }
 }
