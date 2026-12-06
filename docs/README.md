@@ -23,6 +23,7 @@ documents that own each subject.
 - [Native Core tabular feature recipes](feature-recipes.md)
 - [Eager, resident, and compiled lifecycles](eager-resident-compiled-execution.md)
 - [Checked file ingest](ingest-validation.md)
+- [Ordered target statistics](ordered-target-statistics.md)
 - [Adaptive time-series significance and target updates](adaptive-time-series.md)
 - [Native CUDA/HIP execution coordination](gpu-execution-coordination.md)
 - [ROCm distribution policy](rocm-wheel-policy.md)

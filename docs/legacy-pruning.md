@@ -42,10 +42,10 @@ Future replacement is tracked by [issue #87](https://github.com/onlyxItachi/GAFI
 for the Polars migration in v1.1/v1.2. It must be explicitly requested by the
 caller, with no silent cleaning, feature deletion or caller-data mutation.
 
-OTSEncoder's source and behavior are retained unchanged. Backend-neutral OTS
-modernization is [issue #119](https://github.com/onlyxItachi/GAFIME/issues/119),
-not v1.0.0 work. No categorical kernels, embeddings or pipeline integration are
-introduced here. The maintained Rust home is `gafime-py/src/subfunctions/`.
+The v1.0.0 pruning retained OTSEncoder. Current behavior is documented in
+[Ordered target statistics](ordered-target-statistics.md), with further
+backend-consumption evidence tracked in
+[issue #119](https://github.com/onlyxItachi/GAFIME/issues/119).
 
 ## Other Surfaces: Deliberately Not Pruned
 
