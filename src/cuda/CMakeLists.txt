@@ -13,6 +13,7 @@ option(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL
     "Compare row-parallel CUDA resident recipe Pearson scoring" OFF)
 option(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
     "Reuse prepared target statistics in local row-parallel recipe Pearson" OFF)
+option(GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT "Enable local CUDA recipe device signal export" OFF)
 set(GAFIME_CUDA_RT_BUILD_MODE "" CACHE STRING "CUDA RT-core build mode: off, on, or both")
 set_property(CACHE GAFIME_CUDA_RT_BUILD_MODE PROPERTY STRINGS off on both)
 set(GAFIME_CUDA_OPTIX_PTX_ARCH "compute_75" CACHE STRING "Virtual architecture used for OptiX PTX")
@@ -49,6 +50,9 @@ if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL AND NOT GAFIME_CUDA_LOCAL_RECIPE_PE
 endif()
 if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE AND NOT GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL)
     message(FATAL_ERROR "Prepared recipe targets require local row-parallel Pearson")
+endif()
+if(GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT AND NOT GAFIME_CUDA_LOCAL_RECIPE_APPLY)
+    message(FATAL_ERROR "Local recipe device export requires the resident recipe experiment")
 endif()
 if(GAFIME_CUDA_LOCAL_RECIPE_APPLY)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT GAFIME_CUDA_RT_BUILD_MODE STREQUAL "off")
@@ -128,6 +132,10 @@ function(gafime_cuda_add_v1_target target_name output_name enable_optix_rt)
             if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE)
                 target_compile_definitions(${target_name}
                     PRIVATE GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE=1)
+            endif()
+            if(GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT)
+                target_compile_definitions(${target_name} PRIVATE GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT=1)
+                string(APPEND gafime_local_recipe_symbols "    gafime_gpu_query_recipe_device_export_v1;\n")
             endif()
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${gafime_cuda_exports_map}")
             file(READ "${gafime_cuda_exports_map}" gafime_default_exports)
@@ -227,6 +235,18 @@ if(GAFIME_CUDA_BUILD_TESTS)
             add_test(NAME gafime_cuda_resident_recipe_apply
                 COMMAND gafime_cuda_resident_recipe_apply_test $<TARGET_FILE:gafime_cuda_v1>)
         endif()
+    endif()
+
+    if(GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT)
+        add_executable(gafime_cuda_recipe_device_export_test
+            "${gafime_local_recipe_src}/cuda_resident_recipe_device_export_test.cpp")
+        target_compile_features(gafime_cuda_recipe_device_export_test PRIVATE cxx_std_20)
+        target_include_directories(gafime_cuda_recipe_device_export_test PRIVATE
+            "${CMAKE_CURRENT_LIST_DIR}/../common")
+        target_link_libraries(gafime_cuda_recipe_device_export_test PRIVATE
+            CUDA::cudart Threads::Threads ${CMAKE_DL_LIBS})
+        add_test(NAME gafime_cuda_recipe_device_export
+            COMMAND gafime_cuda_recipe_device_export_test $<TARGET_FILE:gafime_cuda_v1>)
     endif()
 
     if(UNIX AND NOT APPLE)
