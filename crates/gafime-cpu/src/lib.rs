@@ -2229,7 +2229,7 @@ mod tests {
                         snapshot.combo_indices.len(),
                         snapshot.row_count as usize * 3
                     );
-                    for row in snapshot.combo_indices.chunks_exact(3) {
+                    for row in snapshot.combo_indices.as_chunks::<3>().0 {
                         assert_eq!(row[2], u32::MAX);
                     }
                 }
@@ -2251,7 +2251,7 @@ mod tests {
             for ranked in [false, true] {
                 let snapshot =
                     pool.install(|| execute_precision_oracle_case(profile, ranked, ranked, 2, 6));
-                for row in snapshot.metric_bits.chunks_exact(6) {
+                for row in snapshot.metric_bits.as_chunks::<6>().0 {
                     assert_eq!(&row[4..], &[0, 0]);
                 }
             }
@@ -2525,7 +2525,9 @@ mod tests {
         let matrix = CpuMatrix::from_row_major(ROWS as u64, 5, features, target).unwrap();
         let combos = vec![0, 1, 0, 2, 0, 3, 0, 4, 1, 2, 1, 3, 1, 4, 2, 3, 2, 4, 3, 4];
         let mut expected: Vec<(u64, Vec<u32>, f32)> = combos
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .enumerate()
             .map(|(candidate_id, combo)| {
                 let mut interaction = vec![1.0f32; ROWS];
