@@ -1,0 +1,36 @@
+name: Metal Recipe Experiment
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/metal_recipe_experiment.yml'
+      - 'tests/gpu/experiments/metal_recipe_*'
+
+permissions:
+  contents: read
+
+jobs:
+  metal_pointwise:
+    name: Compile and execute FP32 recipe experiment
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Compile Metal shader and execute fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          system_profiler SPHardwareDataType SPDisplaysDataType
+          xcodebuild -version
+          xcrun --find metal
+          dir="$(mktemp -d "${RUNNER_TEMP}/metal-recipe.XXXXXX")"
+          src=tests/gpu/experiments
+          xcrun -sdk macosx metal -fno-fast-math -c "$src/metal_recipe_pointwise.metal" -o "$dir/recipe.air"
+          xcrun -sdk macosx metallib "$dir/recipe.air" -o "$dir/recipe.metallib"
+          xcrun -sdk macosx clang++ -std=c++20 -O2 -fobjc-arc -fno-fast-math -ffp-contract=off \
+            -Wall -Wextra -Werror -framework Foundation -framework Metal \
+            "$src/metal_recipe_pointwise_test.mm" -o "$dir/recipe"
+          "$dir/recipe" "$dir/recipe.metallib"
