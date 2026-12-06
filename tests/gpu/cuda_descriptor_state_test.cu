@@ -74,5 +74,19 @@ int main() {
     invalidate_precision_descriptors(&matrix);
     CHECK(matrix.covariance_chunks.empty() && matrix.covariance_modes.empty());
     CHECK(!descriptors_resident(&matrix, &protocol));
+    // A restore can copy the saved target back while refreshing its statistics
+    // still fails. Leave the matrix and its derived graph ineligible.
+    gafime_cuda_v1::CudaPrecisionKernelSet kernels{};
+    kernels.target_stats = [](const void*, uint64_t, void*,
+                             const gafime_cuda_v1::CudaKernelLaunchPolicy&, cudaStream_t) {
+        return cudaErrorInvalidValue;
+    };
+    matrix.kernels = &kernels;
+    matrix.content_valid = true;
+    matrix.graph_valid = true;
+    matrix.spearman_target_ranks_ready = true;
+    begin_precision_target_mutation(&matrix);
+    CHECK(finish_permutation_target_restore(&matrix) == GAFIME_STATUS_DEVICE_ERROR);
+    CHECK(!matrix.content_valid && !matrix.graph_valid && !matrix.spearman_target_ranks_ready);
     std::puts("CUDA host descriptor-state controls passed (no CUDA calls)");
 }
