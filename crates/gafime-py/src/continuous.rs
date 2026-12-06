@@ -281,7 +281,7 @@ pub(crate) fn build_continuous_state(
     })
 }
 
-fn cpu_matrix_from_input(
+pub(crate) fn cpu_matrix_from_input(
     precision: PrecisionProfile,
     rows: u64,
     cols: u32,

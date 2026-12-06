@@ -361,7 +361,7 @@ def _analyze_continuous_resident_input(
                                 coerced.native_input
                             )
                         else:
-                            entry.artifact.update_target(coerced.target)
+                            entry.artifact._update_target_from_cache(coerced)
                         entry.target_digest = coerced.target_digest
                     return entry.artifact.analyze()
         except BaseException:
@@ -1384,6 +1384,12 @@ class NativeCompiledGafime:
     _owner_thread_id: int = field(
         default_factory=threading.get_ident, init=False, repr=False
     )
+    _source_feature_names: tuple[str, ...] = field(
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        self._source_feature_names = tuple(self.feature_names)
 
     @property
     def flags(self):
@@ -1502,19 +1508,31 @@ class NativeCompiledGafime:
         chaining."""
         self._ensure_open()
         target = _coerce_target_storage(y, precision=self.config.precision)
+        self._update_target_storage(target)
+        return self
+
+    def _update_target_from_cache(self, acquired: _CachedCoercedInput) -> None:
+        """Use the selected-width target whose bytes supplied the cache digest."""
+        self._ensure_open()
+        self._update_target_storage(acquired.target, snapshot=acquired.target_snapshot)
+
+    def _update_target_storage(
+        self, target: object, *, snapshot: bytes | None = None
+    ) -> None:
         update_buffer = getattr(self.native_handle, "update_target_buffer", None)
         try:
             if callable(update_buffer):
-                update_buffer(
-                    _numeric_storage_to_le_bytes(target, self.config.precision)
-                )
+                if snapshot is None:
+                    snapshot = _numeric_storage_to_le_bytes(
+                        target, self.config.precision
+                    )
+                update_buffer(snapshot)
             else:
                 self.native_handle.update_target(_numeric_storage_to_list(target))
         except BaseException:
             self._close_after_native_failure()
             raise
         self._refresh_generated_feature_names()
-        return self
 
     def _update_target_from_acquired(self, acquired: object) -> None:
         """Move a checked native target without reserializing its values."""
