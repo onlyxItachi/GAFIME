@@ -8,7 +8,7 @@ use gafime_types::GAFIME_BACKEND_CPU;
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
-    types::{PyAny, PyBytes},
+    types::{PyAny, PyBytes, PyTuple},
 };
 
 use crate::acquisition::PyAcquiredNumericInput;
@@ -440,6 +440,24 @@ impl PyCompiledContinuousArtifact {
     #[getter]
     fn precision(&self) -> &'static str {
         precision_name(self.config.precision)
+    }
+
+    fn _apply_fitted_resident_recipe<'py>(
+        &mut self,
+        py: Python<'py>,
+        descriptor: &Bound<'_, PyTuple>,
+        centers: &Bound<'_, PyTuple>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        crate::resident_recipe::apply(self, py, descriptor, centers)
+    }
+
+    fn _score_fitted_resident_recipe_pearson(
+        &mut self,
+        py: Python<'_>,
+        descriptor: &Bound<'_, PyTuple>,
+        centers: &Bound<'_, PyTuple>,
+    ) -> PyResult<f64> {
+        crate::resident_recipe::pearson(self, py, descriptor, centers)
     }
 
     #[getter]
