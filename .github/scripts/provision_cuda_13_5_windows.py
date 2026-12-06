@@ -15,6 +15,7 @@ MANIFEST = "redistrib_13.5.0.json"
 MANIFEST_SHA256 = "401529e951b845788177f999c0756c520c4d0db1cd4cd05c0a295e331884b596"
 ARCHITECTURE = "windows-x86_64"
 COMPONENTS = ("cuda_nvcc", "cuda_crt", "cuda_cudart", "libnvvm", "cccl")
+INSPECTION_COMPONENTS = ("cuda_cuobjdump", "cuda_nvdisasm")
 TOOLKIT_DIRECTORIES = frozenset(("bin", "include", "lib", "nvvm"))
 REQUIRED_FILES = (
     "bin/nvcc.exe",
@@ -27,6 +28,7 @@ REQUIRED_FILES = (
     "nvvm/bin/cicc.exe",
     "nvvm/libdevice/libdevice.10.bc",
 )
+INSPECTION_FILES = ("bin/cuobjdump.exe", "bin/nvdisasm.exe")
 
 
 def download_manifest() -> dict:
@@ -88,12 +90,13 @@ def stage_archive(archive: Path, toolkit: Path) -> None:
                 shutil.copyfileobj(data, sink)
 
 
-def provision(toolkit: Path, archives: Path) -> dict:
+def provision(toolkit: Path, archives: Path, *, inspection_tools: bool = False) -> dict:
     manifest = download_manifest()
     toolkit.mkdir(parents=True)
     archives.mkdir(parents=True, exist_ok=True)
     components = {}
-    for name in COMPONENTS:
+    requested = COMPONENTS + INSPECTION_COMPONENTS if inspection_tools else COMPONENTS
+    for name in requested:
         component = manifest[name][ARCHITECTURE]
         archive = fetch_archive(
             archives,
@@ -104,7 +107,8 @@ def provision(toolkit: Path, archives: Path) -> dict:
         stage_archive(archive, toolkit)
         components[name] = {**component, "version": manifest[name]["version"]}
         print(f"Verified {archive.name} {component['sha256']}", flush=True)
-    for name in REQUIRED_FILES:
+    required = REQUIRED_FILES + INSPECTION_FILES if inspection_tools else REQUIRED_FILES
+    for name in required:
         if not (toolkit / name).is_file():
             raise FileNotFoundError(toolkit / name)
     return {
@@ -119,8 +123,11 @@ def main() -> None:
     parser.add_argument("toolkit", type=Path)
     parser.add_argument("archives", type=Path)
     parser.add_argument("receipt", type=Path)
+    parser.add_argument("--with-inspection-tools", action="store_true")
     args = parser.parse_args()
-    result = provision(args.toolkit, args.archives)
+    result = provision(
+        args.toolkit, args.archives, inspection_tools=args.with_inspection_tools
+    )
     args.receipt.write_bytes(
         (json.dumps(result, indent=2, sort_keys=True) + "\n").encode("utf-8")
     )
