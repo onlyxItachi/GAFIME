@@ -11,6 +11,8 @@ rust-version.workspace = true
 [features]
 default = []
 local-cmake-experiment = ["gafime-types/local-cmake-experiment"]
+local-resident-recipe-experiment = []
+local-cuda-recipe-dlpack = ["local-resident-recipe-experiment"]
 
 [dependencies]
 gafime-orchestrator = { path = "../gafime-orchestrator" }

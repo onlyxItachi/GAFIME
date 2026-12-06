@@ -18,6 +18,11 @@ local-cmake-experiment = [
     "gafime-gpu-sys/local-cmake-experiment",
     "gafime-types/local-cmake-experiment",
 ]
+local-resident-recipe-experiment = ["gafime-gpu-sys/local-resident-recipe-experiment"]
+local-cuda-recipe-dlpack = [
+    "local-resident-recipe-experiment",
+    "gafime-gpu-sys/local-cuda-recipe-dlpack",
+]
 
 [dependencies]
 arrow = { version = "54.3.1", default-features = false, features = ["ffi"] }
