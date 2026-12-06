@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import struct
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,6 +19,7 @@ if os.environ.get("GAFIME_TEST_INSTALLED_PACKAGE") != "1":
 pytest.importorskip("gafime.gafime_py")
 
 from gafime import ComputeBudget, EngineConfig, GafimeEngine  # noqa: E402
+from gafime.errors import V1UnsupportedError  # noqa: E402
 from gafime.recipes import (  # noqa: E402
     FeatureRecipe,
     FeatureTerm,
@@ -433,3 +435,154 @@ def test_resident_identity_column_preserves_native_scores_and_rejection(precisio
         assert direct.fitted.apply(X, names) == transformed.fitted.apply(X, names)
         assert invalid.invalid_row == 2
         assert invalid.fitted is None
+
+
+def test_ordinary_build_rejects_fitted_resident_methods():
+    config = EngineConfig(backend="core", precision="fp64", metric_names=("pearson",))
+    artifact = GafimeEngine(config).compile([[1], [2], [4]], [2, 3, 7], ["a"])
+    try:
+        if hasattr(artifact.native_handle, "_apply_local_resident_recipe"):
+            pytest.skip("requires the ordinary build without resident recipe methods")
+        fitted = FittedRecipe(FeatureRecipe((FeatureTerm("a"),)), (None,))
+        for operation in (fitted.apply_to_compiled, fitted.pearson_on_compiled):
+            with pytest.raises(
+                V1UnsupportedError, match="require a local source build"
+            ):
+                operation(artifact)
+    finally:
+        artifact.close()
+
+
+@pytest.mark.parametrize("precision", ("fp32", "mixed", "fp64"))
+@pytest.mark.parametrize("acquisition", ("nested", "arrow"))
+def test_fitted_recipe_replays_on_existing_core_owner(precision, acquisition):
+    from gafime import gafime_py, v1_adapter
+
+    rows = [[5.75, 2.0, 3.0], [7.0, 3.5, 2.0], [4.25, 5.0, 0.0], [1.0, 9.25, 0.0]]
+    names = ["b", "a", "c"]
+    target = [3.25, -2.5, 5.125, 8]
+    config = EngineConfig(
+        backend="core", precision=precision, metric_names=("pearson",), random_seed=33
+    )
+    if acquisition == "arrow":
+        import polars as pl
+
+        payload = v1_adapter._config_payload(config)
+        acquired = gafime_py._acquire_arrow_input(
+            payload,
+            pl.DataFrame(rows, schema=names, orient="row"),
+            pl.DataFrame({"y": target}),
+        )
+        handle = gafime_py._compile_acquired_continuous(payload, acquired)
+        artifact = v1_adapter.NativeCompiledGafime(
+            config, names.copy(), handle, "gafime-py"
+        )
+    else:
+        artifact = GafimeEngine(config).compile(rows, target, names)
+
+    try:
+        if not hasattr(artifact.native_handle, "_apply_local_resident_recipe"):
+            pytest.skip("requires the resident recipe source-build opt-in")
+        if acquisition == "arrow":
+            with pytest.raises(ValueError, match="consum"):
+                gafime_py._compile_acquired_continuous(payload, acquired)
+        recipe = FeatureRecipe(
+            (FeatureTerm("a", "log", center=True), FeatureTerm("b", "sqrt")),
+            ("multiply",),
+            output="tanh",
+        )
+        fitted = FittedRecipe.from_json(
+            FittedRecipe(recipe, (1.0, None), precision=precision).to_json()
+        )
+        expected = fitted.apply(rows, names)
+        lane = "d" if precision == "fp64" else "f"
+        expected_bytes = struct.pack(f"<{len(rows)}{lane}", *expected)
+        identity = FeatureRecipe((FeatureTerm("signal"),))
+
+        def reference(current_target):
+            (result,) = score_recipes(
+                [[value] for value in expected],
+                current_target,
+                ["signal"],
+                (identity,),
+                precision=precision,
+                metrics=("pearson",),
+            )
+            return struct.pack("<d", dict(result.scores)["pearson"])
+
+        artifact.feature_names[:] = ["wrong", "names", "ignored"]
+        output = fitted.apply_to_compiled(artifact)
+        assert output == expected_bytes
+        original = struct.pack("<d", fitted.pearson_on_compiled(artifact))
+        assert original == reference(target)
+        replacement = [-value for value in target]
+        artifact.update_target(replacement)
+        updated = struct.pack("<d", fitted.pearson_on_compiled(artifact))
+        assert updated == reference(replacement)
+        assert updated != original
+
+        invalid = FittedRecipe(
+            FeatureRecipe((FeatureTerm("c", "inverse"),)), (None,), precision=precision
+        )
+        for operation in (invalid.apply_to_compiled, invalid.pearson_on_compiled):
+            with pytest.raises(ValueError, match="rejected row 2$"):
+                operation(artifact)
+
+        mismatched = FittedRecipe(
+            recipe, (1.0, None), precision="fp32" if precision == "fp64" else "fp64"
+        )
+        with pytest.raises(ValueError, match="precision must match"):
+            mismatched.apply_to_compiled(artifact)
+        assert fitted.apply_to_compiled(artifact) == output
+        assert struct.pack("<d", fitted.pearson_on_compiled(artifact)) == updated
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            future = worker.submit(fitted.apply_to_compiled, artifact)
+            with pytest.raises(RuntimeError, match="thread-affine"):
+                future.result(timeout=10)
+    finally:
+        artifact.close()
+
+    assert output == expected_bytes
+    with pytest.raises(RuntimeError, match="closed"):
+        fitted.apply_to_compiled(artifact)
+
+
+def test_fitted_resident_core_rejects_nonfinite_target_and_generated_state():
+    config = EngineConfig(backend="core", precision="fp32", metric_names=("pearson",))
+    rows = [[1], [2], [4], [8], [16]]
+    target = [2, 3, 7, 10, 15]
+    fitted = FittedRecipe(FeatureRecipe((FeatureTerm("a"),)), (None,), precision="fp32")
+    artifact = GafimeEngine(config).compile(rows, target, ["a"])
+    try:
+        if not hasattr(artifact.native_handle, "_apply_local_resident_recipe"):
+            pytest.skip("requires the resident recipe source-build opt-in")
+        with pytest.raises(ValueError, match="invalid fitted recipe means"):
+            artifact.native_handle._apply_local_resident_recipe(
+                ((0, "identity", 0.0, 0.1),), (), ("identity", 0.0)
+            )
+        artifact.update_target([*target[:-1], math.nan])
+        with pytest.raises(ValueError, match="requires a finite target"):
+            fitted.pearson_on_compiled(artifact)
+        assert fitted.apply_to_compiled(artifact) == struct.pack(
+            "<5f", *(r[0] for r in rows)
+        )
+        artifact.update_target(target)
+        assert fitted.pearson_on_compiled(artifact) > 0.0
+    finally:
+        artifact.close()
+
+    generated_config = EngineConfig(
+        backend="core",
+        precision="fp32",
+        metric_names=("pearson",),
+        enable_time_series_functions=True,
+        time_series_lags=(1,),
+        time_series_windows=(),
+    )
+    generated = GafimeEngine(generated_config).compile(rows, target, ["a"])
+    try:
+        for operation in (fitted.apply_to_compiled, fitted.pearson_on_compiled):
+            with pytest.raises(ValueError, match="require a continuous artifact"):
+                operation(generated)
+    finally:
+        generated.close()

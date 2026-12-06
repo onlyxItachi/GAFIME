@@ -1,6 +1,10 @@
-//! Source-build-only adapter between a Python-owned compiled artifact and its
-//! resident CUDA/ROCm recipe capability. Normal wheels omit this method.
+//! Source-build-only adapter for fitted recipes on existing compiled artifacts.
+//! Normal wheels omit these methods.
 
+use gafime_cpu::{
+    precision::{CpuPrecisionMatrix, CpuPrecisionValues},
+    recipes as core_recipes,
+};
 use gafime_gpu_sys::{
     resident_recipe::{Combiner, Operation, PearsonOutcome, Recipe, Term, Transform},
     GpuSysError, OwnedGpuMatrix,
@@ -63,6 +67,17 @@ pub(crate) fn apply<'py>(
     combiners: &Bound<'_, PyTuple>,
     output: (&str, f64),
 ) -> PyResult<Bound<'py, PyBytes>> {
+    validate_request(artifact, terms, combiners)?;
+    if let Some(matrix) = core_matrix(artifact) {
+        let (recipe, means) = decode_core_recipe(terms, combiners, output)?;
+        return match core_recipes::apply_resident_fitted(matrix, &recipe, &means)
+            .map_err(PyBoundaryError::from)?
+        {
+            Ok(CpuPrecisionValues::F32(values)) => output_bytes(py, values, f32::to_le_bytes),
+            Ok(CpuPrecisionValues::F64(values)) => output_bytes(py, values, f64::to_le_bytes),
+            Err(row) => Err(rejected_row(row)),
+        };
+    }
     with_resident_recipe(artifact, terms, combiners, output, |matrix, recipe| {
         let rows = matrix
             .local_recipe_output_len()
@@ -95,6 +110,13 @@ pub(crate) fn pearson(
     combiners: &Bound<'_, PyTuple>,
     output: (&str, f64),
 ) -> PyResult<f64> {
+    validate_request(artifact, terms, combiners)?;
+    if let Some(matrix) = core_matrix(artifact) {
+        let (recipe, means) = decode_core_recipe(terms, combiners, output)?;
+        return core_recipes::score_resident_fitted_pearson(matrix, &recipe, &means)
+            .map_err(PyBoundaryError::from)?
+            .map_err(rejected_row);
+    }
     with_resident_recipe(artifact, terms, combiners, output, |matrix, recipe| {
         let result = match matrix.score_local_recipe_pearson(recipe) {
             Ok(PearsonOutcome::F32(value)) => Ok(f64::from(value)),
@@ -106,13 +128,11 @@ pub(crate) fn pearson(
     })
 }
 
-fn with_resident_recipe<T>(
-    artifact: &mut PyCompiledContinuousArtifact,
+fn validate_request(
+    artifact: &PyCompiledContinuousArtifact,
     terms: &Bound<'_, PyTuple>,
     combiners: &Bound<'_, PyTuple>,
-    output: (&str, f64),
-    execute: impl FnOnce(&mut OwnedGpuMatrix, Recipe<'_>) -> PyResult<Result<T, GpuSysError>>,
-) -> PyResult<T> {
+) -> PyResult<()> {
     if artifact.closed {
         return Err(PyValueError::new_err("compiled artifact is closed"));
     }
@@ -121,9 +141,59 @@ fn with_resident_recipe<T>(
             "local resident recipes require a continuous artifact",
         ));
     }
-    if !(1..=5).contains(&terms.len()) || combiners.len() != terms.len() - 1 {
+    if !(1..=core_recipes::MAX_TERMS).contains(&terms.len()) || combiners.len() != terms.len() - 1 {
         return Err(PyValueError::new_err("invalid local recipe arity"));
     }
+    Ok(())
+}
+
+fn core_matrix(artifact: &PyCompiledContinuousArtifact) -> Option<&CpuPrecisionMatrix> {
+    match &artifact.state.as_ref()?.backend {
+        CompiledContinuousBackend::Cpu { matrix } => Some(matrix),
+        _ => None,
+    }
+}
+
+fn decode_core_recipe(
+    terms: &Bound<'_, PyTuple>,
+    combiners: &Bound<'_, PyTuple>,
+    output: (&str, f64),
+) -> PyResult<(core_recipes::Recipe, Vec<Option<f64>>)> {
+    let mut native_terms = Vec::with_capacity(terms.len());
+    let mut means = Vec::with_capacity(terms.len());
+    for value in terms.iter() {
+        let (column, name, parameter, mean) = value.extract::<(u32, &str, f64, Option<f64>)>()?;
+        native_terms.push(core_recipes::Term {
+            column,
+            transform: core_recipes::Transform::parse(name, parameter)
+                .map_err(PyBoundaryError::from)?,
+            center: mean.is_some(),
+        });
+        means.push(mean);
+    }
+    let native_combiners = combiners
+        .iter()
+        .map(|value| {
+            core_recipes::Combiner::parse(value.extract::<&str>()?)
+                .map_err(|error| PyBoundaryError::from(error).into())
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let recipe = core_recipes::Recipe {
+        terms: native_terms,
+        combiners: native_combiners,
+        output: core_recipes::Transform::parse(output.0, output.1)
+            .map_err(PyBoundaryError::from)?,
+    };
+    Ok((recipe, means))
+}
+
+fn with_resident_recipe<T>(
+    artifact: &mut PyCompiledContinuousArtifact,
+    terms: &Bound<'_, PyTuple>,
+    combiners: &Bound<'_, PyTuple>,
+    output: (&str, f64),
+    execute: impl FnOnce(&mut OwnedGpuMatrix, Recipe<'_>) -> PyResult<Result<T, GpuSysError>>,
+) -> PyResult<T> {
     let terms = terms
         .iter()
         .map(|item| {
@@ -172,7 +242,7 @@ fn with_resident_recipe<T>(
     result?.map_err(|error| PyBoundaryError::from(error).into())
 }
 
-fn rejected_row(row: u32) -> PyErr {
+fn rejected_row(row: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(format!("local recipe rejected row {row}"))
 }
 
@@ -193,14 +263,25 @@ where
     })?;
     values.resize(rows, T::default());
     match apply(matrix, recipe, &mut values) {
-        Ok(None) => PyBytes::new_with(py, rows * WIDTH, |bytes| {
-            for (value, destination) in values.into_iter().zip(bytes.chunks_exact_mut(WIDTH)) {
-                destination.copy_from_slice(&to_bytes(value));
-            }
-            Ok(())
-        })
-        .map(Ok),
+        Ok(None) => output_bytes(py, values, to_bytes).map(Ok),
         Ok(Some(row)) => Err(rejected_row(row)),
         Err(error) => Ok(Err(error)),
     }
+}
+
+fn output_bytes<'py, T, const WIDTH: usize>(
+    py: Python<'py>,
+    values: Vec<T>,
+    to_bytes: impl Fn(T) -> [u8; WIDTH],
+) -> PyResult<Bound<'py, PyBytes>> {
+    let bytes_len = values
+        .len()
+        .checked_mul(WIDTH)
+        .ok_or_else(|| PyValueError::new_err("local recipe byte size overflow"))?;
+    PyBytes::new_with(py, bytes_len, |bytes| {
+        for (value, destination) in values.into_iter().zip(bytes.chunks_exact_mut(WIDTH)) {
+            destination.copy_from_slice(&to_bytes(value));
+        }
+        Ok(())
+    })
 }
