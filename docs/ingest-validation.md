@@ -36,7 +36,10 @@ scaled by the number of columns. The smaller CSV request reduces live
 parser and Arrow batch overlap. Polars owns its own parser buffers and may
 fragment batches independently. Rust checks the ordered Arrow names and dtypes of
 each provider, then appends features and target from each record batch into
-their typed owned buffers. It constructs one acquisition after end of stream.
+their typed owned buffers. A target that already has the selected floating
+width is appended from its logical Arrow slice in one copy, preserving
+floating-point bits and source offsets. The loader constructs one
+acquisition after end of stream.
 The loader closes the provider before planning or executing against that
 snapshot. Polars retains control of its parser and prefetch memory. The
 owned buffers grow as rows arrive, since this route does not run a separate

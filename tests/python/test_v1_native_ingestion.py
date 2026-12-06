@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -735,6 +736,66 @@ def test_paired_batches_match_exact_owned_features_and_target(native, precision)
     assert (actual.rows, actual.cols) == (4, 2)
     assert actual.feature_digest == expected.feature_digest
     assert actual.target_digest == expected.target_digest
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_same_width_arrow_target_appends_the_logical_slice_bit_for_bit(
+    native, precision
+):
+    pa = pytest.importorskip("pyarrow")
+    _, boundary = native
+    acquire = _paired_acquisition(boundary)
+    config = v1_adapter._config_payload(
+        gafime.EngineConfig(backend="core", precision=precision)
+    )
+    if precision == "fp64":
+        dtype, bits_dtype = np.float64, np.uint64
+        body = [
+            0x8000000000000000,
+            0x7FF8000000012345,
+            0xFFF0000000000000,
+            0x3FF0000000000000,
+        ]
+    else:
+        dtype, bits_dtype = np.float32, np.uint32
+        body = [0x80000000, 0x7FC12345, 0xFF800000, 0x3F800000]
+    bits = np.array([1, *body, 2], dtype=bits_dtype)
+    target = pa.array(bits.view(dtype), from_pandas=False)
+    frame = pa.record_batch(
+        [pa.array(np.arange(6, dtype=dtype)), target], names=["x", "target"]
+    )
+    parts = [frame.slice(1, 2), frame.slice(3, 0), frame.slice(3, 2)]
+    table = pa.Table.from_batches(parts)
+    providers = []
+
+    class Provider:
+        def __init__(self, batch):
+            self.reader = pa.RecordBatchReader.from_batches(batch.schema, [batch])
+
+        def __arrow_c_stream__(self, requested_schema):
+            return self.reader.__arrow_c_stream__(requested_schema)
+
+    def source():
+        for batch in parts:
+            provider = Provider(batch)
+            providers.append(weakref.ref(provider))
+            yield provider
+
+    paired = acquire(config, source(), ["x", "target"])
+    separate = boundary._acquire_arrow_input(
+        config, table.select(["x"]), table.select(["target"]), expected_rows=4
+    )
+    assert all(owner() is None for owner in providers)
+    bits[:] = 0
+    payload = (
+        np.asarray(body, dtype=bits_dtype)
+        .astype(np.dtype(bits_dtype).newbyteorder("<"))
+        .tobytes()
+    )
+    identity = precision.encode() + b"\x00" + struct.pack("<Q", len(body)) + payload
+    expected = hashlib.blake2b(identity, digest_size=16).digest()
+    assert paired.rows == separate.rows == 4
+    assert paired.target_digest == separate.target_digest == expected
 
 
 @pytest.mark.parametrize(
