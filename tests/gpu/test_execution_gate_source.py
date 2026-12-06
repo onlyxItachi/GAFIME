@@ -529,18 +529,20 @@ class TimedRunnerTest(unittest.TestCase):
                     self.assertFalse(status["passed"])
 
     def test_hard_timeout_fails_without_gpu_imports(self):
+        # Reserve time for the OS to reap a killed child on a loaded runner.
+        # The synthetic test below checks the exact remaining-budget policy.
         with tempfile.TemporaryDirectory() as directory:
             status = run_bounded_subprocess(
-                [sys.executable, "-I", "-c", "import time; time.sleep(2)"],
+                [sys.executable, "-I", "-c", "import time; time.sleep(10)"],
                 Path(directory),
-                0.2,
+                1.0,
                 expected_config=synthetic_completion()[0],
             )
-            self.assertTrue(status["timed_out"])
-            self.assertFalse(status["passed"])
-            self.assertTrue(status["reaped"])
-            self.assertFalse(status["reap_timed_out"])
-            self.assertLess(status["elapsed_seconds"], 1.0)
+            self.assertTrue(status["timed_out"], status)
+            self.assertFalse(status["passed"], status)
+            self.assertTrue(status["reaped"], status)
+            self.assertFalse(status["reap_timed_out"], status)
+            self.assertLess(status["elapsed_seconds"], 2.0)
 
     def test_post_kill_reap_uses_only_remaining_budget(self):
         class NeverReaped:
