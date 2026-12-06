@@ -11,6 +11,8 @@ from inspect import signature
 from pathlib import Path
 from typing import Generator, List, Optional, Union
 
+from .dataloader import _IPC_SUFFIXES
+
 try:
     import polars as pl
     from polars import selectors as cs
@@ -19,7 +21,7 @@ except ImportError:  # pragma: no cover - package metadata requires Polars
 
 
 class GafimeStreamer:
-    """Stream numeric CSV or Parquet batches through Polars.
+    """Stream numeric CSV, Parquet or Arrow IPC batches through Polars.
 
     ``target_cols`` selects feature columns (the historical name is retained);
     otherwise every column except ``y_col`` is used.  ``precision`` controls
@@ -69,7 +71,17 @@ class GafimeStreamer:
             return pl.scan_parquet(self.file_path)
         if suffix == ".csv":
             return pl.scan_csv(self.file_path)
-        raise ValueError("Unsupported file format. Use .csv or .parquet.")
+        if suffix in _IPC_SUFFIXES:
+            # Match the single file schema. Explicitly disable memory mapping
+            # on Polars versions that still expose the option.
+            parameters = signature(pl.scan_ipc).parameters
+            options = {"hive_partitioning": False}
+            if "memory_map" in parameters:
+                options["memory_map"] = False
+            if "glob" in parameters:
+                options["glob"] = False
+            return pl.scan_ipc(self.file_path, **options)
+        raise ValueError("Unsupported file format. Use CSV, Parquet, or Arrow IPC.")
 
     @property
     def total_rows(self) -> int:

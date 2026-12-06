@@ -26,15 +26,16 @@ converted there. For fp32 and mixed precision, acquisition checks finite
 overflow before narrowing. No Python row/scalar collection or full-buffer
 Python byte serialization is used on this numeric path.
 
-For a single local CSV or Parquet file with default reader options and an
-available ordered Polars batch API, the loader can scan one joint projection
+For a single local CSV, Parquet or Arrow IPC file with default reader options
+and an available ordered Polars batch API, the loader can scan one joint projection
 of primitive feature columns followed by the target. The CSV route requires
 the full schema so that errors in other fields remain visible to the eager
-reader when the caller selects a subset. The loader requests about 2 MiB of
-maximum-width primitive values per CSV batch and 8 MiB per Parquet batch,
+reader when the caller selects a subset. Arrow IPC files support literal column
+projection for `.ipc`, `.arrow` and `.feather`. The loader requests about 2 MiB
+of maximum-width primitive values per CSV batch and 8 MiB for Parquet and IPC,
 scaled by the number of columns. The smaller CSV request reduces live
-parser and Arrow batch overlap. Polars owns its own parser buffers and may
-fragment batches independently. Rust checks the ordered Arrow names and dtypes of
+parser and Arrow batch overlap. Polars may fragment batches independently.
+Rust checks the ordered Arrow names and dtypes of
 each provider, then appends features and target from each record batch into
 their typed owned buffers. It constructs one acquisition after end of stream.
 The loader closes the provider before planning or executing against that
@@ -180,7 +181,7 @@ candidate/metric/significance content with independent NumPy acquisition, and
 checks profile-typed digests, chunks, bounded compatibility and cache invalidation.
 The cost/acceptance plan is in [RC3 ingestion hardening](rc3-ingestion-hardening.md).
 `tests/python/test_ordered_streamer.py` exercises ordered acquisition and
-fallback on CSV and Parquet, including literal names, batch bounds, and
+fallback on CSV, Parquet and Arrow IPC, including literal names, batch bounds, and
 releasing the iterator on a short read or parser failure.
 
 Run native cases with `GAFIME_TEST_INSTALLED_PACKAGE=1` from outside the checkout

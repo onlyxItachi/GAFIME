@@ -1363,10 +1363,7 @@ def _run_configured_file_ingest_cases(
                         direct, backend, precision, case, f"{label}/direct"
                     )
                     acquisitions: list[str] = []
-                    expect_paired = ordered_batch_support and file_format in {
-                        "csv",
-                        "parquet",
-                    }
+                    expect_paired = ordered_batch_support
 
                     def check_native_payload(payload: Mapping[str, object]) -> None:
                         _assert_equal(
