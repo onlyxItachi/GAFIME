@@ -535,6 +535,87 @@ def test_current_boundary_uses_contiguous_f32_bytes_without_float_lists(
     assert boundary.compile_calls == []
 
 
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+@pytest.mark.parametrize("buffers", [False, True])
+def test_warm_target_update_uses_the_validated_cache_input(
+    monkeypatch, buffers, precision
+):
+    np = pytest.importorskip("numpy")
+    transferred = []
+    acquired = []
+
+    def make_handle():
+        handle = _FakeHandle()
+        handle.update_target_buffer = transferred.append if buffers else None
+        return handle
+
+    boundary = _fake_boundary(buffers=buffers, handle_factory=make_handle)
+    monkeypatch.setattr(v1_adapter, "_load_boundary_for_backend", lambda _: boundary)
+    coerce_cache = v1_adapter._coerce_row_major_f32_for_cache
+
+    def capture(*args, **kwargs):
+        snapshot = coerce_cache(*args, **kwargs)
+        acquired.append(snapshot)
+        return snapshot
+
+    def duplicate_validation(*args, **kwargs):
+        pytest.fail("the cache target has already been checked and converted")
+
+    monkeypatch.setattr(v1_adapter, "_coerce_row_major_f32_for_cache", capture)
+    monkeypatch.setattr(v1_adapter, "_coerce_target_storage", duplicate_validation)
+    engine = GafimeEngine(
+        EngineConfig(
+            backend="core",
+            precision=precision,
+            metric_names=("pearson",),
+            permutation_tests=0,
+            num_repeats=1,
+            budget=ComputeBudget(max_comb_size=1, keep_in_vram=True),
+        )
+    )
+    features = np.arange(16, dtype=np.float64).reshape(4, 4)[:, ::2]
+    original = np.arange(4, dtype=np.float64)
+    target = np.array([1.0, -0.0, float("inf"), -2.0])[::-1]
+
+    engine.analyze(features, original, ["a", "b"])
+    engine.analyze(features, target, ["a", "b"])
+    engine.analyze(features, target, ["a", "b"])
+
+    assert len(boundary.handles) == 1
+    snapshot = acquired[1].target_snapshot
+    assert snapshot is not None
+    assert snapshot == target.astype("<f8" if precision == "fp64" else "<f4").tobytes()
+    if buffers:
+        assert len(transferred) == 1
+        assert transferred[0] is snapshot
+        assert not boundary.handles[0].updated_targets
+    else:
+        assert not transferred
+        assert boundary.handles[0].updated_targets == [target.tolist()]
+        assert math.copysign(1, boundary.handles[0].updated_targets[0][2]) == -1
+
+
+def test_failed_warm_target_update_retires_the_cached_artifact(monkeypatch):
+    first = _ClosingUpdateHandle()
+    handles = iter((first, _FakeHandle()))
+    boundary = _fake_boundary(buffers=True, handle_factory=lambda: next(handles))
+    monkeypatch.setattr(v1_adapter, "_load_boundary_for_backend", lambda _: boundary)
+    engine = GafimeEngine(_config(keep_in_vram=True))
+    features = [[1.0], [2.0]]
+    original = [0.0, 1.0]
+    changed = [1.0, 0.0]
+
+    engine.analyze(features, original)
+    with pytest.raises(RuntimeError, match="native target update failed closed"):
+        engine.analyze(features, changed)
+
+    assert first.closed
+    assert not v1_adapter._current_analyze_cache()
+    engine.analyze(features, changed)
+    assert len(boundary.compile_buffer_calls) == 2
+    assert boundary.compile_buffer_calls[1][2] == struct.pack("<2f", *changed)
+
+
 @pytest.mark.parametrize(
     ("handle_factory", "operation"),
     [(_ClosingAnalyzeHandle, "analyze"), (_ClosingUpdateHandle, "update")],
