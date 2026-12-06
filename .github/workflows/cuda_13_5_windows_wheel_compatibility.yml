@@ -66,7 +66,13 @@ jobs:
           $env:CUDA_HOME = $toolkit
           $env:CUDA_PATH = $toolkit
           $env:PATH = "$toolkit\bin;$toolkit\bin\x64;$toolkit\nvvm\bin\x64;$env:PATH"
-          $env:NVCC_PREPEND_FLAGS = "--compiler-bindir=`"$compiler`" --threads=1"
+          # Keep host compiler selection separate from CUDA's free-form
+          # flag parsing, using cl.exe from the initialized MSVC PATH.
+          if ((Get-Command cl.exe -CommandType Application).Source -ne $compiler) {
+            throw 'CUDA toolkit staging changed the selected MSVC compiler'
+          }
+          $env:NVCC_CCBIN = 'cl.exe'
+          $env:NVCC_PREPEND_FLAGS = '--threads=1'
           $env:NVCC_APPEND_FLAGS = ''
           $nvccVersion = (& $nvcc --version | Out-String).Trim()
           $cuobjdumpVersion = (& $cuobjdump --version | Out-String).Trim()
@@ -76,6 +82,15 @@ jobs:
               throw "Unexpected CUDA executable version: $version"
             }
           }
+
+          $probe = Join-Path $root 'compiler-probe.cu'
+          @'
+          #if !defined(_MSC_VER) || _MSC_VER != 1952
+          #error Expected the pinned MSVC 14.52 compiler
+          #endif
+          int host_compiler_probe;
+          '@ | Set-Content -Encoding Ascii $probe
+          & $nvcc --preprocess $probe --output-file (Join-Path $root 'compiler-probe.i')
 
           python -m venv (Join-Path $root 'venv')
           $python = Join-Path $root 'venv\Scripts\python.exe'
