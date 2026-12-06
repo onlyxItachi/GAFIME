@@ -147,6 +147,15 @@ pub(crate) fn execute_compiled_artifact(
     }
     result
 }
+
+fn core_target_for_primary<T: Copy>(target: &mut Vec<T>, has_mirror: bool) -> Vec<T> {
+    if has_mirror {
+        target.clone()
+    } else {
+        std::mem::take(target)
+    }
+}
+
 #[pyclass(name = "CompiledContinuousArtifact", unsendable)]
 pub(crate) struct PyCompiledContinuousArtifact {
     pub(crate) config: EngineConfig,
@@ -180,7 +189,7 @@ impl PyCompiledContinuousArtifact {
         self.config.precision != PrecisionProfile::Fp32
     }
 
-    fn replace_target(&mut self, target: PrecisionTarget) -> PyResult<()> {
+    fn replace_target(&mut self, mut target: PrecisionTarget) -> PyResult<()> {
         if self.closed {
             return Err(PyValueError::new_err("compiled artifact is closed"));
         }
@@ -205,12 +214,15 @@ impl PyCompiledContinuousArtifact {
             let Some(state) = self.state.as_mut() else {
                 return Err(PyValueError::new_err("compiled artifact is closed"));
             };
-            match (&mut state.backend, &target) {
+            // Core can adopt the acquired target directly when no second
+            // resident matrix needs an owned copy of the same values.
+            let has_mirror = state.significance_matrix.is_some();
+            match (&mut state.backend, &mut target) {
                 (CompiledContinuousBackend::Cpu { matrix }, PrecisionTarget::F32(target)) => matrix
-                    .replace_target_f32(target.clone())
+                    .replace_target_f32(core_target_for_primary(target, has_mirror))
                     .map_err(PyBoundaryError::from),
                 (CompiledContinuousBackend::Cpu { matrix }, PrecisionTarget::F64(target)) => matrix
-                    .replace_target_f64(target.clone())
+                    .replace_target_f64(core_target_for_primary(target, has_mirror))
                     .map_err(PyBoundaryError::from),
                 (
                     CompiledContinuousBackend::Cuda { matrix, .. }
@@ -678,11 +690,91 @@ fn precision_name(precision: PrecisionProfile) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gafime_cpu::precision::{CpuPrecisionMatrix, CpuPrecisionSlice};
     use gafime_types::{
         GAFIME_BACKEND_CUDA, GAFIME_BACKEND_METAL, GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2,
     };
 
     use crate::continuous::continuous_config_for_cpu;
+
+    fn target_pointer(matrix: &CpuPrecisionMatrix) -> *const () {
+        match matrix.target() {
+            CpuPrecisionSlice::F32(target) => target.as_ptr().cast(),
+            CpuPrecisionSlice::F64(target) => target.as_ptr().cast(),
+        }
+    }
+
+    #[test]
+    fn compiled_core_target_moves_unless_a_second_matrix_needs_it() {
+        for precision in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            for has_mirror in [false, true] {
+                let mut config =
+                    continuous_config_for_cpu(1, 10, vec![GAFIME_METRIC_PEARSON]).unwrap();
+                config.precision = precision;
+                let input = if precision == PrecisionProfile::Fp64 {
+                    OwnedNumericInput::from_f64(precision, vec![1.0, 2.0, 3.0, 4.0], vec![1.0; 4])
+                } else {
+                    OwnedNumericInput::from_f32(precision, vec![1.0, 2.0, 3.0, 4.0], vec![1.0; 4])
+                }
+                .unwrap();
+                let mut artifact = compile_continuous_input(config, 4, 1, input).unwrap();
+                if has_mirror {
+                    let state = artifact.state.as_mut().unwrap();
+                    let CompiledContinuousBackend::Cpu { matrix } = &state.backend else {
+                        panic!("expected a Core resident matrix");
+                    };
+                    state.significance_matrix = Some(matrix.clone());
+                }
+                let replacement = if precision == PrecisionProfile::Fp64 {
+                    PrecisionTarget::F64(vec![4.0, 3.0, 2.0, 1.0])
+                } else {
+                    PrecisionTarget::F32(vec![4.0, 3.0, 2.0, 1.0])
+                };
+                let acquired = match &replacement {
+                    PrecisionTarget::F32(target) => target.as_ptr().cast(),
+                    PrecisionTarget::F64(target) => target.as_ptr().cast(),
+                };
+                artifact.replace_target(replacement).unwrap();
+                let state = artifact.state.as_ref().unwrap();
+                let CompiledContinuousBackend::Cpu { matrix } = &state.backend else {
+                    panic!("expected a Core resident matrix");
+                };
+                if let Some(mirror) = &state.significance_matrix {
+                    assert_ne!(target_pointer(matrix), acquired);
+                    assert_eq!(target_pointer(mirror), acquired);
+                    match (matrix.target(), mirror.target()) {
+                        (CpuPrecisionSlice::F32(a), CpuPrecisionSlice::F32(b)) => assert_eq!(a, b),
+                        (CpuPrecisionSlice::F64(a), CpuPrecisionSlice::F64(b)) => assert_eq!(a, b),
+                        _ => panic!("Core target widths differ across the resident matrices"),
+                    }
+                } else {
+                    assert_eq!(target_pointer(matrix), acquired);
+                }
+                let current = target_pointer(matrix);
+                let wrong_len = if precision == PrecisionProfile::Fp64 {
+                    PrecisionTarget::F64(vec![0.0; 3])
+                } else {
+                    PrecisionTarget::F32(vec![0.0; 3])
+                };
+                assert!(artifact.replace_target(wrong_len).is_err());
+                let live = artifact
+                    .state
+                    .as_ref()
+                    .expect("rejected target retired Core");
+                let CompiledContinuousBackend::Cpu { matrix } = &live.backend else {
+                    panic!("expected a Core resident matrix");
+                };
+                assert_eq!(target_pointer(matrix), current);
+                if let Some(mirror) = &live.significance_matrix {
+                    assert_eq!(target_pointer(mirror), acquired);
+                }
+            }
+        }
+    }
 
     #[test]
     fn explicit_cuda_requires_configured_cabi_payload() {
