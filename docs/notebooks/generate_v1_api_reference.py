@@ -1462,13 +1462,18 @@ def _cells() -> list:
             caller-opt-in Polars replacement belongs to issue #87 (v1.1/v1.2).
 
             `subfunctions.OTSEncoder(prior=0.5, prior_weight=1.0, seed=42,
-            n_permutations=4)` remains unchanged. `fit_transform(categories,
-            targets)` accepts u32 category IDs and f32 targets; `transform`,
-            `n_categories`, and `get_prior` retain their existing fitted-state
-            behavior. Backend-neutral integration is deferred to issue #119,
-            not part of v1.0.0. The explicit native-function allowlist is indexed
-            in the public coverage document. The three obsolete helper
-            schedulers and old module-lookup paths are removed.
+            n_permutations=4, *, max_ordered_updates=100_000_000)` is explicit
+            native preprocessing. Use
+            `fit_transform(categories, targets)` for ordered training encodings,
+            or `fit(categories, targets)` to learn only inference statistics.
+            `transform(categories)` uses the fitted training totals. Category IDs
+            are u32 and targets and outputs are f32. Inspect state with `is_fitted`,
+            `n_categories` and `get_prior`, or clear it with `reset`.
+            [Ordered target statistics](../ordered-target-statistics.md) describes
+            split isolation, precision and the numeric handoff tracked in
+            issue #119. The explicit native-function allowlist is in the public
+            coverage document. The three obsolete helper schedulers and old
+            module-lookup paths are removed.
 
             Public method/property index: `GafimeEngine.analyze()` and `compile()`;
             `NativeCompiledGafime.flags`, `backend`, `from_engine()`,
