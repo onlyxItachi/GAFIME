@@ -54,6 +54,7 @@ class DeviceArray {
     DeviceArray(const DeviceArray&) = delete;
     DeviceArray& operator=(const DeviceArray&) = delete;
     T* get() { return data_; }
+    const T* get() const { return data_; }
     size_t bytes() const { return bytes_; }
 
   private:
@@ -498,6 +499,10 @@ void check_profile(unsigned profile) {
     check<Bins, Storage, Result>("wide-span", x, y, profile);
 }
 
+#ifdef GAFIME_COMPACT_BMMA_EXPERIMENT
+#include "cuda_compact_bmma_mi.cuh"
+#endif
+
 #ifdef GAFIME_STREAMED_MI_TIMING
 class Event {
   public:
@@ -604,13 +609,130 @@ void benchmark(bool streamed_first) {
         timed_shape({rows, 32, 4}, !streamed_first);
     }
 }
+#ifdef GAFIME_COMPACT_BMMA_EXPERIMENT
+
+void benchmark_compact(bool reverse) {
+    static constexpr Shape shape{1'048'583, 8, 4};
+    constexpr unsigned samples = 6;
+    constexpr unsigned iterations = 4;
+    using Storage = float;
+    using Result = double;
+    const auto x = make_mi_features<Storage>(shape);
+    const auto y = make_mi_target(shape, x);
+    CompactFeatures<Storage> features(shape, x.size());
+    CompactTarget<Storage> target(shape.rows);
+    CompactMi<Storage, Result> compact(shape);
+    DeviceArray<Result> output(shape.candidates);
+    DeviceArray<uint32_t> columns(shape.candidates);
+    std::array<uint32_t, shape.candidates> host_columns{};
+    Stream stream;
+
+    for (unsigned col = 0; col < shape.candidates; ++col) host_columns[col] = col;
+    features.acquire(x, stream.stream);
+    target.acquire(y, stream.stream);
+    checked(cudaMemcpyAsync(columns.get(), host_columns.data(), columns.bytes(),
+        cudaMemcpyHostToDevice, stream.stream), "upload native column descriptor");
+    checked(cudaStreamSynchronize(stream.stream), "finish common input upload");
+    const auto prep_start = std::chrono::steady_clock::now();
+    require(target.prepare(stream.stream) && compact.can_score(features, target) && compact.bmma_available(),
+            "timing inputs or physical image do not support compact BMMA");
+    const auto prep_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - prep_start).count();
+
+    int device = 0;
+    cudaDeviceProp info{};
+    checked(cudaGetDevice(&device), "benchmark device");
+    checked(cudaGetDeviceProperties(&info, device), "benchmark device properties");
+    const auto policy = gafime_cuda_v1::cuda_kernel_launch_policy_for_device(info.major, info.maxThreadsPerBlock);
+    require(policy.threads_per_block == kScoreThreads, "benchmark requires a 256-lane native MI finalizer");
+    const auto* kernels = gafime_cuda_v1::cuda_precision_kernel_set(GAFIME_PRECISION_MIXED);
+    require(kernels != nullptr && kernels->mutual_info != nullptr &&
+                kernels->storage_bytes == sizeof(Storage) && kernels->result_bytes == sizeof(Result),
+            "native mixed MI scorer unavailable");
+
+    const std::array<const char*, 3> routes{"native", "scalar_compact", "binary_compact"};
+    const auto launch = [&](unsigned route) {
+        if (route == 0) {
+            checked(kernels->mutual_info(features.values(), target.values(), nullptr, columns.get(),
+                shape.rows, 1, 0, shape.candidates, 1, 0, kCompactBins, output.get(), policy, stream.stream),
+                "ordinary native MI");
+        } else {
+            compact.enqueue(route == 1 ? CompactMode::scalar : CompactMode::binary,
+                            features, target, output.get(), stream.stream);
+        }
+    };
+    using Joint = std::array<uint64_t, kCompactBins * kCompactBins>;
+    std::vector<Joint> expected_counts(shape.candidates);
+    std::array<Result, shape.candidates> references{};
+    for (unsigned col = 0; col < shape.candidates; ++col) {
+        const auto begin = x.begin() + size_t(col) * shape.rows;
+        const std::vector<Storage> signal(begin, begin + shape.rows);
+        Range<Storage> range{};
+        expected_counts[col] = host_histogram<kCompactBins>(signal, y, range);
+        references[col] = native_score<kCompactBins, Storage, Result>(signal, y, GAFIME_PRECISION_MIXED);
+    }
+    for (unsigned route = 0; route < routes.size(); ++route) {
+        launch(route);
+        checked(cudaStreamSynchronize(stream.stream), "complete comparison warmup");
+        std::array<Result, shape.candidates> scores{};
+        checked(cudaMemcpy(scores.data(), output.get(), output.bytes(), cudaMemcpyDeviceToHost),
+                "comparison score precheck");
+        if (route == 0) require(scores[0] > 0.7, "benchmark lost the strong binary-target signal");
+        for (unsigned col = 0; col < shape.candidates; ++col) {
+            require(std::isfinite(scores[col]) && std::abs(scores[col] - references[col]) <= 2e-13,
+                    "timing shape differs from native ABI score");
+            if (route != 0) {
+                Joint actual{};
+                compact.read_joint(col, actual);
+                require(actual == expected_counts[col], "timing shape differs from the exact global histogram");
+            }
+        }
+    }
+
+    Event start, stop;
+    std::puts("rows,candidates,bins,sample,position,route,event_ms,wall_ms,target_prep_ms,mask_bytes,scratch_bytes");
+    for (unsigned sample = 0; sample < samples; ++sample) {
+        for (unsigned pos = 0; pos < routes.size(); ++pos) {
+            const unsigned rotated = (sample + pos) % routes.size();
+            const unsigned route = reverse ? routes.size() - 1 - rotated : rotated;
+            const auto wall = std::chrono::steady_clock::now();
+            checked(cudaEventRecord(start.event, stream.stream), "start compact score interval");
+            for (unsigned i = 0; i < iterations; ++i) launch(route);
+            checked(cudaEventRecord(stop.event, stream.stream), "end compact score interval");
+            checked(cudaEventSynchronize(stop.event), "finish compact score interval");
+            const double wall_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - wall).count();
+            float event_ms = 0;
+            checked(cudaEventElapsedTime(&event_ms, start.event, stop.event), "compact score event duration");
+            std::printf("%u,%u,%u,%u,%u,%s,%.9f,%.9f,%.9f,%zu,%zu\n",
+                shape.rows, shape.candidates, kCompactBins, sample, pos, routes[route],
+                event_ms / iterations, wall_ms / iterations, route == 0 ? 0.0 : prep_ms,
+                route == 0 ? size_t(0) : target.mask_bytes(), route == 0 ? size_t(0) : compact.scratch_bytes());
+        }
+    }
+}
+
+#endif
 #endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
+#ifdef GAFIME_COMPACT_BMMA_EXPERIMENT
+        if (argc == 2 && std::string_view(argv[1]) == "check-compact") {
+            compact_correctness();
+            return 0;
+        }
+#endif
 #ifdef GAFIME_STREAMED_MI_TIMING
+#ifdef GAFIME_COMPACT_BMMA_EXPERIMENT
+        if (argc == 2 && (std::string_view(argv[1]) == "bench-compact-native-first" ||
+                         std::string_view(argv[1]) == "bench-compact-binary-first")) {
+            benchmark_compact(std::string_view(argv[1]) == "bench-compact-binary-first");
+            return 0;
+        }
+#endif
         if (argc == 2 && (std::string_view(argv[1]) == "bench-native-first" ||
                          std::string_view(argv[1]) == "bench-sharded-first")) {
             benchmark(std::string_view(argv[1]) == "bench-sharded-first");
