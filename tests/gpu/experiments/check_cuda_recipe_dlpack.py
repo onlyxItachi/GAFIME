@@ -17,8 +17,9 @@ import gafime
 ROWS = 517
 DEVICE = (2, 0)
 VERSION = (1, 0)
-TERMS = ((0, 0, 0.0, 1.5), (1, 0, 0.0, None))
-IDENTITY = (0, 0.0)
+TERMS = ((0, "identity", 0.0, 1.5), (1, "identity", 0.0, None))
+IDENTITY = ("identity", 0.0)
+MULTIPLY = ("multiply",)
 METHOD = "_apply_local_cuda_recipe_dlpack"
 
 
@@ -116,7 +117,7 @@ def check_controls(mode: str) -> None:
             expect_error(
                 ValueError,
                 "gafime_gpu_query_recipe_device_export_v1 is missing",
-                lambda: export(TERMS, (0,), IDENTITY),
+                lambda: export(TERMS, MULTIPLY, IDENTITY),
             )
             assert artifact.analyze().backend.selected_backend == "cuda"
     finally:
@@ -128,11 +129,11 @@ def check_device() -> None:
     export = getattr(artifact.native_handle, METHOD)
     try:
         assert artifact.analyze().backend.selected_backend == "cuda"
-        invalid_terms = ((0, 1, 0.0, None), TERMS[1])
+        invalid_terms = ((0, "log", 0.0, None), TERMS[1])
         expect_error(
-            ValueError, "rejected row 17", lambda: export(invalid_terms, (0,), IDENTITY)
+            ValueError, "rejected row 17", lambda: export(invalid_terms, MULTIPLY, IDENTITY)
         )
-        signal = export(TERMS, (0,), IDENTITY)
+        signal = export(TERMS, MULTIPLY, IDENTITY)
         assert signal.__dlpack_device__() == DEVICE
         assert not hasattr(signal, "__cuda_array_interface__")
         expect_error(
@@ -153,7 +154,7 @@ def check_device() -> None:
             "invalid DLPack CUDA stream",
             lambda: signal.__dlpack__(max_version=VERSION, stream=0),
         )
-        unconsumed = export(TERMS, (0,), IDENTITY).__dlpack__(max_version=VERSION)
+        unconsumed = export(TERMS, MULTIPLY, IDENTITY).__dlpack__(max_version=VERSION)
         unused_address = capsule_address(unconsumed)
         del unconsumed
         gc.collect()
@@ -188,7 +189,7 @@ def check_device() -> None:
         expect_error(
             ValueError,
             "requires a CUDA ABI 1.1 FP32 matrix",
-            lambda: getattr(mixed.native_handle, METHOD)(TERMS, (0,), IDENTITY),
+            lambda: getattr(mixed.native_handle, METHOD)(TERMS, MULTIPLY, IDENTITY),
         )
     finally:
         mixed.close()

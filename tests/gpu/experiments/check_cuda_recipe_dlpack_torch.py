@@ -67,7 +67,9 @@ def main():
     artifact = gafime.compile(features, target, config=config)
     try:
         signal = artifact.native_handle._apply_local_cuda_recipe_dlpack(
-            ((0, 0, 0.0, 1.5), (1, 0, 0.0, None)), (0,), (0, 0.0)
+            ((0, "identity", 0.0, 1.5), (1, "identity", 0.0, None)),
+            ("multiply",),
+            ("identity", 0.0),
         )
     finally:
         artifact.close()

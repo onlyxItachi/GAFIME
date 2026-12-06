@@ -449,7 +449,7 @@ impl PyCompiledContinuousArtifact {
         &mut self,
         terms: &Bound<'_, pyo3::types::PyTuple>,
         combiners: &Bound<'_, pyo3::types::PyTuple>,
-        output: (usize, f64),
+        output: (&str, f64),
     ) -> PyResult<crate::cuda_recipe_dlpack::PyCudaRecipeDLPack> {
         crate::resident_recipe::cuda_dlpack(self, terms, combiners, output)
     }

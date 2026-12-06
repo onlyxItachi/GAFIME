@@ -106,12 +106,12 @@ pub(crate) fn pearson(
     })
 }
 
-#[cfg(feature = "local-cuda-recipe-dlpack")]
+#[cfg(all(feature = "local-cuda-recipe-dlpack", target_os = "linux"))]
 pub(crate) fn cuda_dlpack(
     artifact: &mut PyCompiledContinuousArtifact,
     terms: &Bound<'_, PyTuple>,
     combiners: &Bound<'_, PyTuple>,
-    output: (usize, f64),
+    output: (&str, f64),
 ) -> PyResult<crate::cuda_recipe_dlpack::PyCudaRecipeDLPack> {
     use gafime_gpu_sys::resident_recipe::CudaRecipeOutcome;
 

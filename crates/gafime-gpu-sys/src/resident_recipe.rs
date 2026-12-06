@@ -12,9 +12,9 @@ use crate::{
     GpuSysError, OwnedGpuMatrix,
 };
 
-#[cfg(feature = "local-cuda-recipe-dlpack")]
+#[cfg(all(feature = "local-cuda-recipe-dlpack", target_os = "linux"))]
 mod cuda_device;
-#[cfg(feature = "local-cuda-recipe-dlpack")]
+#[cfg(all(feature = "local-cuda-recipe-dlpack", target_os = "linux"))]
 pub use cuda_device::{CudaRecipeOutcome, CudaRecipeSignal};
 
 const VERSION: u32 = 1;
