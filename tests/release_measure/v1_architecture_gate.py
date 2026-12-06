@@ -906,6 +906,8 @@ def check_native_abi_exports() -> None:
     cuda_cmake = (ROOT / "src/cuda/CMakeLists.txt").read_text()
     cuda_rt_abi = (ROOT / "src/cuda/rt_abi.hpp").read_text()
     cuda_rt_exports_map = (ROOT / "src/cuda/gafime_gpu_rt_exports.map").read_text()
+    rocm_cmake = (ROOT / "src/rocm/CMakeLists.txt").read_text()
+    rocm_exports_map = (ROOT / "src/rocm/gafime_rocm_exports.map").read_text()
     cuda_precision_launcher = (ROOT / "src/cuda/precision_launcher.cu").read_text()
     rocm_launcher = (ROOT / "src/rocm/launcher.hip").read_text()
     metal_launcher = (ROOT / "src/metal/launcher.mm").read_text()
@@ -961,6 +963,16 @@ def check_native_abi_exports() -> None:
     assert "gafime_gpu_decision_path_release_device_state" not in common_header
     assert "gafime_gpu_decision_path_release_device_state" in cuda_rt_abi
     assert "gafime_gpu_rt_exports.map" in cuda_cmake
+    assert "gafime_rocm_exports.map" in rocm_cmake
+    rocm_unsupported_legacy = {
+        "gafime_gpu_permutation_memory_peak;",
+        "gafime_gpu_permutation_pvalues;",
+    }
+    assert rocm_exports_map.split() == [
+        token
+        for token in common_exports_map.split()
+        if token not in rocm_unsupported_legacy
+    ]
     assert "gafime_gpu_*;" not in common_exports_map
     assert "gafime_gpu_*;" not in cuda_rt_exports_map
     for symbol in (

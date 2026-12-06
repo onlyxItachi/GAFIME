@@ -47,7 +47,9 @@ set_target_properties(gafime_rocm_v1 PROPERTIES
 # keep only those names in .dynsym so CMake and staged wheel builds enforce the
 # same export contract.
 set(GAFIME_ROCM_V1_EXPORTS_MAP
-    "${CMAKE_CURRENT_LIST_DIR}/../common/gafime_gpu_exports.map")
+    "${CMAKE_CURRENT_LIST_DIR}/gafime_rocm_exports.map")
+set_property(TARGET gafime_rocm_v1 APPEND PROPERTY LINK_DEPENDS
+    "${GAFIME_ROCM_V1_EXPORTS_MAP}")
 target_link_options(gafime_rocm_v1 PRIVATE
     "-Wl,--version-script=${GAFIME_ROCM_V1_EXPORTS_MAP}")
 

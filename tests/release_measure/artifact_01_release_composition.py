@@ -310,10 +310,10 @@ CUDA_SDIST_SOURCES = {
 ROCM_SDIST_SOURCES = {
     "src/common/covariance_policy.hpp",
     "src/common/gafime_gpu_abi.hpp",
-    "src/common/gafime_gpu_exports.map",
     "src/common/gafime_gpu_internal_abi.hpp",
     "src/common/gpu_abi_impl.hpp",
     "src/common/gpu_execution_gate.hpp",
+    "src/rocm/gafime_rocm_exports.map",
     "src/rocm/kernels.hip",
     "src/rocm/kernels.hpp",
     "src/rocm/launcher.hip",
