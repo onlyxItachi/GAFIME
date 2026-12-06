@@ -1,0 +1,154 @@
+name: CUDA 13.5 Windows Wheel Compatibility
+
+on:
+  pull_request:
+    branches: [main, 'ci/v1.1-cuda-13.5-windows']
+    paths:
+      - '.github/workflows/cuda_13_5_windows_wheel_compatibility.yml'
+      - '.github/scripts/provision_cuda_13_5_windows.py'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-cuda-compatibility-wheel:
+    name: CUDA 13.5 and VS 2026 CP314 payload wheel diagnostic
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.14'
+          architecture: x64
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: amd64
+          toolset: '14.52'
+
+      - name: Stage pinned CUDA development and inspection components
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'gafime-cuda-135-wheel'
+          $evidence = Join-Path $root 'evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          python .github/scripts/provision_cuda_13_5_windows.py `
+            (Join-Path $root 'toolkit') (Join-Path $root 'archives') `
+            (Join-Path $evidence 'toolkit.json') --with-inspection-tools
+
+      - name: Build, repair and validate one standard CP314 CUDA wheel
+        shell: pwsh
+        env:
+          GAFIME_CUDA_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:VisualStudioVersion -notmatch '^18\.' -or $env:VCToolsVersion -notmatch '^14\.52\.') {
+            throw "Expected VS 2026 / MSVC 14.52, found VS $env:VisualStudioVersion / MSVC $env:VCToolsVersion"
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'gafime-cuda-135-wheel'
+          $toolkit = Join-Path $root 'toolkit'
+          $evidence = Join-Path $root 'evidence'
+          $staged = Join-Path $root 'payload-src'
+          $raw = Join-Path $root 'raw'
+          $repaired = Join-Path $root 'repaired'
+          $compiler = (Get-Command cl.exe -CommandType Application).Source
+          $nvcc = Join-Path $toolkit 'bin\nvcc.exe'
+          $cuobjdump = Join-Path $toolkit 'bin\cuobjdump.exe'
+          $nvdisasm = Join-Path $toolkit 'bin\nvdisasm.exe'
+          $env:CUDA_HOME = $toolkit
+          $env:CUDA_PATH = $toolkit
+          $env:PATH = "$toolkit\bin;$toolkit\bin\x64;$toolkit\nvvm\bin\x64;$env:PATH"
+          $compilerDirectory = Split-Path -Parent $compiler
+          $env:NVCC_PREPEND_FLAGS = "--compiler-bindir=`"$compilerDirectory`" --threads=1"
+          $env:NVCC_APPEND_FLAGS = ''
+          $nvccVersion = (& $nvcc --version | Out-String).Trim()
+          $cuobjdumpVersion = (& $cuobjdump --version | Out-String).Trim()
+          $nvdisasmVersion = (& $nvdisasm --version | Out-String).Trim()
+          foreach ($version in @($nvccVersion, $cuobjdumpVersion, $nvdisasmVersion)) {
+            if ($version -notmatch '\bV13\.5\.37\b') {
+              throw "Unexpected CUDA executable version: $version"
+            }
+          }
+
+          python -m venv (Join-Path $root 'venv')
+          $python = Join-Path $root 'venv\Scripts\python.exe'
+          & $python -c 'import sys, sysconfig; assert sys.version_info[:2] == (3, 14) and sysconfig.get_platform() == "win-amd64" and not sysconfig.get_config_var("Py_GIL_DISABLED")'
+          & $python -m pip install --only-binary=:all: 'setuptools==84.2.1' 'wheel==0.48.0' 'delvewheel==1.13.4' 'polars==1.44.2'
+          & $python .github/scripts/stage_gpu_payload.py cuda $staged
+          & $python -m pip wheel --no-deps --no-build-isolation --wheel-dir $raw $staged
+          $rawWheel = Join-Path $raw 'gafime_cuda-1.0.0-cp314-cp314-win_amd64.whl'
+          & $python -m delvewheel repair --exclude 'cudart64_13.dll;nvcudart_hybrid64.dll' -w $repaired $rawWheel
+          $wheel = Join-Path $repaired 'gafime_cuda-1.0.0-cp314-cp314-win_amd64.whl'
+          & $python tests/release_measure/artifact_01_release_composition.py --scope cuda-wheel --artifacts $repaired
+
+          $coreWheel = Join-Path $root 'gafime-1.0.0-cp314-cp314-win_amd64.whl'
+          $coreUrl = 'https://files.pythonhosted.org/packages/d6/88/70fc03bba292a75dc1bdb46c8e4752a01cf49b8e6dcc58371ec47d6e8659/gafime-1.0.0-cp314-cp314-win_amd64.whl'
+          Invoke-WebRequest -Uri $coreUrl -OutFile $coreWheel
+          $coreDigest = (Get-FileHash -Algorithm SHA256 $coreWheel).Hash.ToLowerInvariant()
+          if ($coreDigest -ne 'd57135ccde2e05aa61d229b178c060ff23fc61c0aca1ffbdb42316bd8e77f8c8') {
+            throw 'Published Windows Core wheel SHA-256 mismatch'
+          }
+          & $python -m pip install --no-deps $coreWheel $wheel
+          & $python -m pip check
+          & $python tests/release_measure/installed_payload_smoke.py --source-root $PWD.Path --backend cuda `
+            --machine-code-evidence-dir $evidence --machine-code-wheel $wheel
+
+          $binary = Join-Path $root 'venv\Lib\site-packages\gafime_cuda\gafime_cuda.dll'
+          $headers = dumpbin /nologo /headers $binary | Out-String
+          if ($headers -notmatch '(?m)^\s*8664 machine \(x64\)') {
+            throw 'The installed diagnostic wheel does not contain an x64 CUDA DLL'
+          }
+          dumpbin /nologo /exports $binary | Set-Content (Join-Path $evidence 'exports.txt')
+          dumpbin /nologo /dependents $binary | Set-Content (Join-Path $evidence 'dependencies.txt')
+          $cubinList = & $cuobjdump --list-elf $binary
+          $ptxList = & $cuobjdump --all-fatbin --list-ptx $binary
+          $cubinList | Set-Content (Join-Path $evidence 'cubins.txt')
+          $ptxList | Set-Content (Join-Path $evidence 'ptx.txt')
+          $expected = @('75', '80', '86', '89', '90', '100', '120')
+          $cubins = @([regex]::Matches(($cubinList -join "`n"), '\.sm_(\d+)\.cubin\b') |
+            ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+          $ptx = @([regex]::Matches(($ptxList -join "`n"), '\.sm_(\d+)\.ptx\b') |
+            ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+          if (($cubins -join ',') -ne (($expected | Sort-Object) -join ',') -or ($ptx -join ',') -ne '120') {
+            throw "Unexpected CUDA fatbins: CUBIN [$($cubins -join ',')], PTX [$($ptx -join ',')]"
+          }
+
+          [ordered]@{
+            scope = 'hosted Windows x64 CP314 staged non-RT CUDA wheel and no-device validation'
+            source_pr_head = $env:GAFIME_CUDA_PR_HEAD
+            source_checkout = (git rev-parse HEAD)
+            source_tree = (git rev-parse 'HEAD^{tree}')
+            actions_run_id = $env:GITHUB_RUN_ID
+            runner_image = $env:ImageVersion
+            python_version = (& $python --version | Out-String).Trim()
+            visual_studio = $env:VisualStudioVersion
+            msvc_toolset = $env:VCToolsVersion
+            cl_version = (Get-Item $compiler).VersionInfo.FileVersion
+            cl_sha256 = (Get-FileHash -Algorithm SHA256 $compiler).Hash.ToLowerInvariant()
+            nvcc_version = $nvccVersion
+            cuobjdump_version = $cuobjdumpVersion
+            nvdisasm_version = $nvdisasmVersion
+            core_wheel_sha256 = $coreDigest
+            raw_wheel_sha256 = (Get-FileHash -Algorithm SHA256 $rawWheel).Hash.ToLowerInvariant()
+            wheel_sha256 = (Get-FileHash -Algorithm SHA256 $wheel).Hash.ToLowerInvariant()
+            dll_sha256 = (Get-FileHash -Algorithm SHA256 $binary).Hash.ToLowerInvariant()
+            cubin_targets = $expected
+            ptx_target = '120'
+            physical_execution = $false
+          } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $evidence 'wheel-build.json')
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cuda-13.5-windows-cp314-wheel-diagnostic
+          path: |
+            ${{ runner.temp }}/gafime-cuda-135-wheel/evidence
+            ${{ runner.temp }}/gafime-cuda-135-wheel/repaired/*.whl
+          if-no-files-found: error
