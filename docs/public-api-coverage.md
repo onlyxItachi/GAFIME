@@ -33,10 +33,10 @@ Coverage classes:
 | `gafime.EngineConfig` | primary | class and every field | complete parameter table | field/signature and Core smokes | precision/family controls are keyword-only |
 | `gafime.FamilyCapability` | result model | class, fields, properties | family/capability sections | family smoke | separates generation from scoring placement |
 | `gafime.FamilySignificanceSupport` | result model | class and fields | family/significance sections | family smoke | family-specific significance truth |
-| `gafime.dataload` | integration | arguments, formats, return/failures | input section | supported Polars 1.x Arrow-IPC smoke | reads and analyzes one file through Polars |
-| `gafime.GafimeEngine` | primary | constructor, `analyze`, `compile` | execution sections | Core/compiled smokes | safe public execution boundary |
+| `gafime.dataload` | integration | arguments, formats, return/failures | input section | installed Polars profiles and Arrow-IPC smoke | reads and analyzes one file through Polars |
+| `gafime.GafimeEngine` | primary | constructor, `analyze`, `compile`, `compile_arrow_batches` | execution sections | Core/compiled smokes and paired Polars/PyArrow compilation tests | safe public execution boundary |
 | `gafime.GafimeSelector` | integration | constructor and estimator methods | sklearn section | sklearn smoke | `n_jobs`/`verbose` are stored compatibility parameters; negative `k` fails validation |
-| `gafime.GafimeStreamer` | integration | constructor and batch methods | input/streaming section | supported Polars 1.x CSV smoke | reader only; non-positive `batch_size` fails before reading |
+| `gafime.GafimeStreamer` | integration | constructor, list and frame batch methods | input/streaming section | installed Polars profiles and ordered-batch regression tests | `stream_frames()` preserves source dtypes. Non-positive `batch_size` fails before evaluating the row count. |
 | `gafime.GafimeV1Error` | result model | exception purpose | fail-closed section | expected-error smoke | base explicit v1 runtime error |
 | `gafime.InteractionResult` | result model | class and every field | report table | Core report smoke | includes candidate/provenance/numeric diagnostics |
 | `gafime.NativeCompiledGafime` | primary | factory-only construction and every public method/property | compiled lifecycle section | compile/update/close smoke | factory-returned, thread-affine lifecycle; explicit close; no context manager |
@@ -52,6 +52,15 @@ Coverage classes:
 The table covers every name in `gafime.__all__` plus the public runtime version
 attribute. CI fails if either side changes without updating this record and the
 long-form generator.
+
+## Native tabular recipes
+
+The supported `gafime.recipes` namespace exposes `FeatureTerm`, `FeatureRecipe`,
+`FittedRecipe`, `CandidateScore`, `generate_recipes`, `score_recipes`,
+`CompiledRecipes`, `compile_recipes`, `RecipeAdmission` and `materialize_recipes`.
+The [recipe specification](feature-recipes.md) covers ordering, fitted JSON,
+replay and capability boundaries. The installed-package regressions exercise each
+operator, numerical scoring, rejection, generation admission and new-data replay.
 
 ## Public Configuration Fields
 
@@ -132,26 +141,39 @@ unexplained import accident.
 | `gafime.io` | `GafimeStreamer`, `benchmark_streaming`, `create_streamer` | streamer is supported integration; functions are compatibility/diagnostic helpers |
 | `gafime.compile` | `compile`, `CompileFlags`, `CompiledGafime`, `NativeCompiledGafime` | callable module and top-level aliases |
 
+`NativeContinuousInteractions.metric_snapshot()` returns a typed CPU buffer
+and its logical shape for the full native result sequence. See the [host metric
+snapshot contract](eager-resident-compiled-execution.md#host-metric-snapshots).
+
 `gafime.subfunctions` lazily forwards this explicit allowlist from
 `gafime.gafime_py`: `BOUNDARY_NAME`, `CompiledContinuousArtifact`,
 `ContinuousRecord`, `ContinuousReport`, `DataQualityAnalyzer`, `OTSEncoder`,
 `analyze_continuous`, `analyze_continuous_arrow`, `analyze_continuous_buffers`,
 `analyze_continuous_cpu`, `analyze_continuous_rows`, `analyze_decision_path`,
 `analyze_time_series`, `compile_continuous`, `compile_continuous_buffers`,
-`compile_continuous_rows`, `compile_decision_path`, `compile_time_series`,
+`compile_continuous_rows`, `compile_decision_path`, `compile_time_series`, `core_mutual_info`,
 `native_version`, and `runtime_capabilities`. These are advanced compatibility
 exports. Import, `dir` and `__all__` do not load the extension; removed schedulers
 and unlisted native/private names are not forwarded. Obsolete `gafime_cpu`
 module lookup paths are removed. New analysis code should use `GafimeEngine`, `compile`,
 `backend_capabilities`, `dataload`, and structured reports.
+The [direct Core MI primitive](precision-contract.md#direct-core-mutual-information)
+documents its immutable CPU input, scoring precision and bounds.
 
 DataQualityAnalyzer retains its current f32 column-oriented methods and
 constructor parameters; construction emits `DeprecationWarning`, while import
 and attribute lookup do not. The future caller-opt-in Polars replacement is
 tracked under #87 for v1.1/v1.2; there is no silent cleaning/deletion/mutation.
-OTSEncoder retains its current constructor and `fit_transform`, `transform`,
-`n_categories`, `get_prior` behavior unchanged. Backend-neutral integration is
-deferred to #119. See [the pruning disposition](legacy-pruning.md).
+`OTSEncoder` is opt-in [ordered target statistics preprocessing](ordered-target-statistics.md).
+It preserves the existing constructor and seeded `fit_transform`, `transform`,
+`n_categories`, and `get_prior` entry points. `fit`, `reset` and `is_fitted`
+expose its training and inference lifecycle. `fit_arrow_batches()` accepts
+paired CPU Arrow category and target columns for inference-only fitting.
+`transform_arrow_batch()` provides a Float32 Arrow column from a caller-sized
+UInt32 category batch.
+`export_fitted_state()` and
+`from_fitted_state()` save and restore versioned inference aggregates. Its
+float32 outputs can be passed to the ordinary numeric input boundary.
 
 The supported CLI entry points are `gafime` and `python -m gafime`, with
 `--version` and `--check --backend ... --device-id ... --precision ...`.
@@ -173,7 +195,8 @@ before reading input.
 Removed scheduler classes are asserted absent from both the helper namespace
 and installed native module; unknown names cannot cause fallback module loads.
 Retained native helper tests cover DQA warning/category/location, missing and
-non-finite values, entropy/feature quality, and unchanged OTS outputs.
+non-finite values, and entropy/feature quality. OTS tests cover ordered
+training, fit isolation, work admission, and numeric Core input.
 
 Resident NumPy input ownership is covered by deterministic external-writer
 regressions across all three profiles, for arrays and memmaps. Fingerprints,

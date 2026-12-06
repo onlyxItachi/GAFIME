@@ -207,7 +207,7 @@ DOCUMENTED_DATACLASS_FIELDS = {
 }
 
 PUBLIC_METHOD_COVERAGE = {
-    "GafimeEngine": ("analyze", "compile"),
+    "GafimeEngine": ("analyze", "compile", "compile_arrow_batches"),
     "NativeCompiledGafime": (
         "flags",
         "backend",
@@ -235,6 +235,7 @@ PUBLIC_METHOD_COVERAGE = {
         "total_rows",
         "estimate_optimal_batch_size",
         "stream",
+        "stream_frames",
         "stream_with_target",
     ),
     "DecisionPathCandidate": ("combo", "params"),
@@ -274,7 +275,7 @@ def _top_level_index() -> str:
         "dataload": "Polars-backed file ingest and analysis",
         "GafimeEngine": "one-shot and compiled execution entry point",
         "GafimeSelector": "scikit-learn-style interaction transformer",
-        "GafimeStreamer": "CSV/Parquet batch reader; not an execution engine",
+        "GafimeStreamer": "Polars-backed CSV, Parquet and Arrow IPC batch reader",
         "GafimeV1Error": "base explicit v1 error",
         "InteractionResult": "one surfaced candidate result",
         "NativeCompiledGafime": "thread-affine compiled artifact",
@@ -820,6 +821,11 @@ def _cells() -> list:
             """
             `gafime.compile(...)` and `GafimeEngine.compile(...)` return the same
             `NativeCompiledGafime` type (`CompiledGafime` is its compatibility alias).
+            `GafimeEngine.compile_arrow_batches(batches, feature_names=..., target=...)`
+            returns the same artifact from an ordered iterable of Arrow C Stream
+            providers. Each provider supplies the feature columns in the declared
+            order followed by the target. Keep those values stable until native
+            acquisition finishes. See [paired Arrow compilation](../ingest-validation.md#compile-paired-arrow-batches).
             A compiled artifact owns its coerced matrix, compact plan, backend
             session, and optional graph/export state. It is thread-affine: analyze,
             target update, export, and close must occur on its creation thread.
@@ -1136,10 +1142,16 @@ def _cells() -> list:
             not a top-level `analyze()` input; use the shipped file-oriented
             `dataload()` boundary for Arrow IPC.
 
-            GAFIME v1 deliberately supports `polars>=1.3,<2`. Polars 2 changes API
-            and its migration cost is outside the v1 objective; dedicated v1.1 or
-            v1.2 work will handle that migration. The upper bound keeps file ingest
-            and streaming on the compatibility surface validated for v1.
+            `GafimeStreamer.stream_frames(batch_size=..., include_target=True)`
+            yields ordered Polars batches with features and target together.
+            It preserves reader dtypes for checked numeric ingestion. The list
+            methods keep their existing precision conversion. The available
+            Polars batch API uses one streaming query, with the sliced fallback
+            on older versions. See [ordered acquisition](../ingest-validation.md#ordered-file-batch-acquisition).
+
+            Distribution metadata selects `polars>=1.3,<2` on Python 3.10
+            and `polars>=2.2,<3` on Python 3.11 and newer.
+            Issue #87 tracks further Arrow-native ingestion work.
             """
         ),
         _code(
@@ -1171,13 +1183,15 @@ def _cells() -> list:
         ),
         _md(
             """
-            `GafimeStreamer` is a Polars-backed CSV/Parquet batch reader. It estimates
-            a conservative batch size, yields feature rows, and optionally yields a
-            target. It does **not** execute `GafimeEngine`, and it does not support
-            Arrow IPC. `target_cols` is the retained compatibility name for an
-            explicit feature-column list; `y_col` identifies the target used by
-            `stream_with_target()`. An explicit `batch_size` must be positive and is
-            validated before the reader evaluates the source row count.
+            `GafimeStreamer` reads CSV, Parquet, and Arrow IPC batches through Polars.
+            It estimates a conservative batch size and yields feature rows with an
+            optional target. Use `dataload()` to analyze the file as one dataset.
+            `target_cols` is the retained compatibility name for an explicit
+            feature-column list. Set `y_col` to read the paired target
+            with `stream_with_target()` or `stream_frames(include_target=True)`.
+            `stream_frames()` yields Polars DataFrames and preserves source column
+            dtypes. An explicit `batch_size` must be positive and is validated
+            before the reader evaluates the source row count.
             """
         ),
         _code(
@@ -1193,6 +1207,9 @@ def _cells() -> list:
                 streamer = GafimeStreamer(path, y_col="y", precision="mixed")
                 batches = list(streamer.stream_with_target(batch_size=2))
                 assert sum(len(rows) for rows, _ in batches) == 3
+                frames = list(streamer.stream_frames(batch_size=2, include_target=True))
+                assert [frame.height for frame in frames] == [2, 1]
+                assert frames[0].columns == ["a", "b", "y"]
             """,
             test="polars",
         ),
@@ -1392,7 +1409,7 @@ def _cells() -> list:
             - Do not interpret bootstrap variability as generalization evidence.
             - Do not let time-series windows cross entities or unsorted time order.
             - Do not build a compiled artifact on one thread and use/close it on another.
-            - Do not expect `GafimeStreamer` to execute analysis or read Arrow IPC.
+            - Use `dataload()` for analysis across the entire file.
             - Do not expect selector `n_jobs`/`verbose` to schedule/log current work.
             - Do not pass negative selector `k`; it fails validation.
             - Do not pass a non-positive streamer `batch_size`; it fails validation.
@@ -1462,15 +1479,27 @@ def _cells() -> list:
             caller-opt-in Polars replacement belongs to issue #87 (v1.1/v1.2).
 
             `subfunctions.OTSEncoder(prior=0.5, prior_weight=1.0, seed=42,
-            n_permutations=4)` remains unchanged. `fit_transform(categories,
-            targets)` accepts u32 category IDs and f32 targets; `transform`,
-            `n_categories`, and `get_prior` retain their existing fitted-state
-            behavior. Backend-neutral integration is deferred to issue #119,
-            not part of v1.0.0. The explicit native-function allowlist is indexed
-            in the public coverage document. The three obsolete helper
-            schedulers and old module-lookup paths are removed.
+            n_permutations=4, *, max_ordered_updates=100_000_000)` is explicit
+            native preprocessing. Use
+            `fit_transform(categories, targets)` for ordered training encodings,
+            or `fit(categories, targets)` to learn only inference statistics.
+            `fit_arrow_batches(batches, *, category, target)` fits the same
+            statistics from paired CPU Arrow uint32 and float32 fields.
+            `transform_arrow_batch(batch, *, category)` produces a Float32
+            Arrow column from a caller-sized UInt32 category batch.
+            `transform(categories)` uses the fitted training totals. Category IDs
+            are u32 and targets and outputs are f32. Inspect state with `is_fitted`,
+            `n_categories` and `get_prior`, or clear it with `reset`.
+            Use `export_fitted_state()` and `OTSEncoder.from_fitted_state(...)`
+            to save and restore inference on the same training split.
+            [Ordered target statistics](../ordered-target-statistics.md) describes
+            split isolation, precision and the numeric handoff tracked in
+            issue #119. The explicit native-function allowlist is in the public
+            coverage document. The three obsolete helper schedulers and old
+            module-lookup paths are removed.
 
-            Public method/property index: `GafimeEngine.analyze()` and `compile()`;
+            Public method/property index: `GafimeEngine.analyze()`, `compile()`, and
+            `compile_arrow_batches()`;
             `NativeCompiledGafime.flags`, `backend`, `from_engine()`,
             `graph_replayed`, `continuous_metric_cache_hits`,
             `continuous_metric_cache_builds`, `candidate_table_cache_hits`,
@@ -1479,7 +1508,8 @@ def _cells() -> list:
             `DiagnosticReport.configured_backend` and deprecated `to_dict()`;
             `GafimeSelector.fit()`, `transform()`, `fit_transform()`, `get_params()`,
             and `set_params()`; `GafimeStreamer.total_rows`,
-            `estimate_optimal_batch_size()`, `stream()`, and `stream_with_target()`;
+            `estimate_optimal_batch_size()`, `stream()`, `stream_frames()`, and
+            `stream_with_target()`;
             `DecisionPathCandidate.combo` and `params()`; and
             `FamilyCapability.supported`, `scoring_backends`, and
             `generation_backend`.

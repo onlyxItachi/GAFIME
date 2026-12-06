@@ -460,7 +460,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --no-cache-dir --only-binary=:all: \
-            "packaging==25.0" "polars>=1.3,<2"
+            "packaging==25.0" -r requirements.txt
           requirements=("gafime==$PYPI_VERSION")
           receipt_projects=(--receipt-project gafime)
           if [ "$INSTALL_CUDA" = "true" ]; then
@@ -487,6 +487,7 @@ jobs:
             sleep 10
           done
           python -m pip install --no-cache-dir --no-deps "$receipt_dir"/*.whl
+          python -m pip check
 
       - name: Verify public dependency direction
         shell: bash
@@ -525,7 +526,7 @@ jobs:
           set -euo pipefail
           cp tests/release_measure/installed_wheel_smoke.py "$RUNNER_TEMP/installed_wheel_smoke.py"
           cd "$RUNNER_TEMP"
-          python installed_wheel_smoke.py --source-root "$GITHUB_WORKSPACE"
+          python installed_wheel_smoke.py --source-root "$GITHUB_WORKSPACE" --check-polars-profile
 
       - name: Verify public CUDA payload separation and precision ABI exports
         if: matrix.platform.cuda == true
@@ -622,7 +623,7 @@ jobs:
           PYPI_VERSION: ${{ needs.publication_preflight.outputs.pep440 }}
         run: |
           & $env:TARGET_PYTHON -m pip install --no-cache-dir --only-binary=:all: `
-            "packaging==25.0" "polars>=1.3,<2"
+            "packaging==25.0" -r requirements.txt
           if ($LASTEXITCODE -ne 0) {
             throw "The target interpreter could not install public non-GAFIME dependencies."
           }
@@ -657,6 +658,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "The verified Core receipt could not be installed."
           }
+          & $env:TARGET_PYTHON -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $env:TARGET_PYTHON -c "import gafime, os; assert gafime.__version__ == os.environ['PYPI_VERSION']"
           if ($LASTEXITCODE -ne 0) {
             throw "The verified Core receipt installed an unexpected version."
@@ -667,7 +670,7 @@ jobs:
         run: |
           Copy-Item tests/release_measure/installed_wheel_smoke.py "$env:RUNNER_TEMP\installed_wheel_smoke.py"
           Push-Location $env:RUNNER_TEMP
-          & $env:TARGET_PYTHON installed_wheel_smoke.py --source-root "$env:GITHUB_WORKSPACE"
+          & $env:TARGET_PYTHON installed_wheel_smoke.py --source-root "$env:GITHUB_WORKSPACE" --check-polars-profile
           if ($LASTEXITCODE -ne 0) {
             throw "Public Windows ARM64 Core precision smoke failed."
           }
@@ -737,7 +740,8 @@ jobs:
               export GAFIME_ROCM_ARCHS=linux-release
               export GAFIME_ROCM_WHEEL_POLICY=system
               python=/opt/python/cp314-cp314/bin/python
-              "$python" -m pip install --no-cache-dir "polars>=1.3,<2"
+              "$python" -m pip install --no-cache-dir --only-binary=:all: \
+                -r /project/requirements.txt
               receipt_dir=""
               for attempt in $(seq 1 18); do
                 candidate_receipt="$(mktemp -d /tmp/gafime-pypi-receipt-XXXXXX)"
@@ -763,10 +767,11 @@ jobs:
               done
               "$python" -m pip install --no-cache-dir --no-deps \
                 "$receipt_dir"/*.whl "$receipt_dir"/*.tar.gz
+              "$python" -m pip check
               cp /project/tests/release_measure/installed_wheel_smoke.py /tmp/
               cp /project/tests/release_measure/installed_payload_smoke.py /tmp/
               "$python" /tmp/installed_wheel_smoke.py \
-                --source-root /project
+                --source-root /project --check-polars-profile
               "$python" /tmp/installed_payload_smoke.py \
                 --source-root /project \
                 --backend rocm

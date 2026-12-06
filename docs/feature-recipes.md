@@ -1,0 +1,229 @@
+# Tabular feature recipes
+
+The v1.1 recipe route scores explicit mathematical features through native
+Core and saves the state needed to apply the same feature to new data.
+Use `gafime.recipes` for this route. Ordinary `GafimeEngine.analyze`, the existing
+continuous centered-product planner, compiled execution and Arrow result exports
+keep their existing contracts.
+
+```python
+from gafime.recipes import FeatureRecipe, FeatureTerm, FittedRecipe, score_recipes
+
+recipe = FeatureRecipe(
+    (FeatureTerm("a", "log"), FeatureTerm("b", "sqrt"), FeatureTerm("c", center=True)),
+    ("multiply", "subtract"),
+)
+result, = score_recipes(
+    [[1, 4, 1], [2, 9, 4], [3, 16, 2]],
+    [1, 8, 4],
+    ["a", "b", "c"],
+    [recipe],
+)
+if result.fitted is not None:
+    payload = result.fitted.to_json()
+    fitted = FittedRecipe.from_json(payload)
+    values = fitted.apply([[9, 2, 4]], ["b", "c", "a"])
+```
+
+`FeatureRecipe` holds one to five ordered `FeatureTerm` declarations. Each term
+identifies an input by its exact name and can center it by subtracting its
+training column mean before applying a unary transform. Combiners form a left
+fold over those terms. The optional output transform applies once after the fold.
+A recipe's identity is its ordered declaration, including operator parameters
+and centering flags. Fitted identity also includes the saved means and
+precision. Orders that might coincide algebraically remain separate.
+
+## Capability inventory
+
+| Capability | Recipe route |
+| --- | --- |
+| Historical unary operations | Identity, natural log, exp, square root, tanh, sigmoid, square, negate, absolute value, inverse and cube |
+| Additional nonlinear operations | ReLU, leaky ReLU with slope from zero to one, tanh-approximation GELU, SiLU and Softplus |
+| Historical combiners | Multiplication, addition, subtraction, division, maximum and minimum |
+| Transformed interactions | A transform per input and one transform after an ordered fold |
+| Candidate generation | Explicit recipes or bounded deterministic generation through arity five |
+| Numerical profiles | Core `fp32`, `mixed`, and `fp64` |
+| Scores | Existing Core Pearson, R², Spearman and adaptive mutual information |
+| Executable export | Version-one JSON with input names, operator parameters, fitted means and precision |
+| Application | Owned Python float list or named Arrow batch for new input, plus typed bytes for an existing Core continuous artifact |
+
+The historical v0.4.7 operator declarations and v0.4.1 recipe export inform
+the inventory. The historical exporter saved integer operators and positional
+column indices. Its replay used absolute-value log and square root, clipped
+exponentials and epsilon-adjusted division. Version-one JSON uses named
+columns, explicit parameters and the domains below. Historical JSON requires
+a separately reviewed migration of its clipping and domain behavior.
+
+## Domains, scoring and bounds
+
+`score_recipes(..., precision="fp64")` defaults to FP64 for compatibility.
+The profile selects storage, pointwise arithmetic and statistical reduction
+using the [Core precision contract](precision-contract.md). FP32 and mixed
+both round each pointwise operation in binary32, including centering,
+combiner results, and transform parameters. FP32 computes training column
+means and score reductions in binary32. Mixed computes those reductions in
+binary64, then rounds fitted means to binary32 before pointwise execution.
+FP64 uses binary64 throughout. The scalar values exposed to Python preserve
+the native result width's value.
+
+Domain checks run on the selected pointwise values. An input rounded to zero
+can make its inverse or a division invalid. Finite inputs outside the chosen
+storage range fail acquisition. Operation overflow rejects only the affected
+candidate. Files saved with the selected precision replay in that same profile.
+
+- Each selected input, centered value, transform and intermediate combiner
+  result must be finite. Log requires a positive input. Square root accepts
+  zero and positive inputs. Inverse and division require a nonzero argument
+  or denominator. Overflow rejects that candidate at the first invalid row.
+  Maximum and minimum keep the left value on ties. Exp uses the selected
+  pointwise width. Sigmoid and Softplus use overflow-safe evaluations. `gelu_tanh`
+  uses the tanh approximation with cubic coefficient 0.044715 and saturates
+  outside ±10. Cube uses two multiplications at the selected pointwise width.
+- Scoring requires a rectangular, nonempty numeric row iterable and a finite
+  target of matching length. Column names are unique. `CandidateScore` results
+  follow input candidate order. A domain or overflow rejection has an
+  `invalid_row` and empty scores. Other candidates remain eligible. Existing
+  Core metric semantics apply, including their handling of degenerate
+  statistics. The adaptive MI bin ceiling accepts values from 2 to 96.
+- `generate_recipes` defaults to unary terms and pairs. Set
+  `interaction_arities=(2, 3, 4, 5)` to select higher arities. Term transforms,
+  each combiner in the left fold and optional `output_transforms` are selected
+  independently. The complete count is checked against `max_candidates` before
+  creating recipes, with a ceiling of 1,024. Generated interactions use distinct
+  features in declaration order. Explicit recipes can reorder or repeat features.
+  Generated leaky ReLU uses slope 0.01.
+- The initial implementation admits up to ten million input values and ten
+  million candidate-row evaluations. Eager and compiled scoring stop after
+  fetching the first excess feature row, before converting it or reading the
+  target. The native scorer uses one signal
+  buffer at the selected pointwise width and reuses metric scratch. Input
+  data is owned before releasing the
+  Python interpreter lock. Scoring uses the existing column-oriented Core
+  matrix. Application walks owned rows directly and returns a new list.
+- Fitted means use the selected Core profile's column means for the training
+  matrix. JSON stores finite values through round-trippable decimal text
+  with the precision field. FP32 and mixed files require means exactly
+  representable in binary32. Integer means must be exact in the selected
+  lane before conversion, including binary64 means in FP64. Existing
+  version-one FP64 files still load when their saved means meet this contract.
+  Replay binds means to the recipe terms by name. It rejects absent or
+  duplicate names and reports the first row violating the domain. New
+  datasets may reorder columns and carry additional named columns.
+  Recipe JSON and Arrow score-table export serve different interfaces.
+
+Further stages can extend candidate generation, device coverage and
+interoperable array output through these ownership and numerical boundaries.
+
+## Compile and reuse
+
+`compile_recipes(X, y, names, recipes, precision="mixed")` captures the
+feature and target arrays in owned Core storage, validates the recipe
+declaration, and reserves scoring scratch. Call `analyze()` repeatedly to
+score against this snapshot. Changing the original Python arrays has no
+effect. Compilation reserves the resident layout and evaluator state.
+Each analysis calculates its metrics and ordinarily builds candidate
+signals in reusable scratch.
+
+An uncentered identity recipe with no final transform can score its
+resident column directly when the cached finiteness fact covers every row.
+The transpose records that fact alongside the minimum and maximum finite
+values in the selected storage precision. This path avoids building a copy
+of the column as a candidate signal. If any value is nonfinite, ordinary
+evaluation still determines and reports the first invalid row.
+When every recipe can score its resident column directly, compilation
+skips the signal scratch reservation. Groups containing other recipes
+reserve one reusable signal at the selected pointwise width.
+
+`replace_target(y)` captures a finite target of the same length and
+precision. The feature columns, recipe declarations and fitted means stay
+resident. If conversion or validation fails, the old target remains
+available. Results already returned to Python keep their own fitted recipes
+and scores.
+
+Use the object as a context manager or call `close()` to release its
+resident storage. Each handle admits one native operation at a time and
+reports a busy error on competing operations. Independent Core handles can
+score concurrently. Input conversion happens before native work is detached
+from the Python interpreter. This route covers Core only.
+
+To bound concurrent scoring across several compiled handles, create one
+`RecipeAdmission(max_candidate_rows=...)` and pass it as `admission` when
+compiling each handle. The declared cost is training row count multiplied by
+recipe count. Compilation rejects a declaration larger than its group's
+budget. Analysis reserves that declared cost while scoring natively and
+releases it on return or unwind. The group reports a busy error when
+concurrent use would exceed its limit. The optional policy counts actual
+admitted candidate rows. It does not estimate memory, impose a process-wide
+limit, queue work, or change target replacement.
+
+## Replay on an existing Core artifact
+
+`FittedRecipe.apply_to_compiled(artifact)` applies saved state to the matrix of
+an existing continuous Core artifact from `GafimeEngine.compile`.
+`FittedRecipe.pearson_on_compiled(artifact)` scores against its current target.
+Use the artifact on its creation thread and request the same precision profile
+as the recipe. The original name-to-column mapping stays fixed after compile.
+Generated time-series and decision-path artifacts are outside this route.
+
+Application returns owned, little-endian binary32 bytes for FP32 and mixed or
+binary64 bytes for FP64. These bytes remain valid after target replacement or
+close. Scoring rejects a nonfinite target, uses the profile's native score width
+and detaches the numerical work from Python. Invalid recipe values report the
+first affected row. The route admits up to ten million rows. A finite identity
+recipe borrows the resident typed column for evaluation. Other recipes use one
+typed signal buffer and the same native evaluator as new-input application.
+
+## Materialize multiple fitted features
+
+Pass ordered pairs of output names and fitted recipes to
+`gafime.recipes.materialize_recipes`. A call acquires the new input once,
+uses the saved parameters and means, and returns one independently owned
+Arrow C Data struct. Supply nonempty, unique UTF-8 output names of at most
+256 characters without NUL characters.
+All fitted recipes in one call must have the same precision. The result
+columns use Arrow Float32 for fp32 and mixed, and Float64 for fp64.
+Input rows and output columns retain the supplied order.
+
+```python
+from gafime.recipes import FeatureRecipe, FeatureTerm, FittedRecipe, materialize_recipes
+import polars as pl
+
+fitted = FittedRecipe(FeatureRecipe((FeatureTerm("value", "sqrt"),)), (None,))
+result = materialize_recipes([[4.0], [9.0]], ["value"], [("sqrt_value", fitted)])
+frame = pl.Series(result).struct.unnest()
+assert frame["sqrt_value"].to_list() == [2.0, 3.0]
+```
+
+PyArrow can import the same result with
+`pyarrow.RecordBatch.from_struct_array(pyarrow.array(result))`.
+The result owns its buffers independently of the source and fitted recipe
+objects. Each Arrow consumer retains the buffers it imports, including after
+the original result goes out of scope.
+
+Set `input_format="arrow"` to acquire one CPU Arrow C Stream provider without
+iterating through Python rows. The provider's schema must have exactly the
+declared feature names in that order. Select and order columns on the provider
+first if needed. For example, a Polars frame can round-trip through the same
+fitted recipe without PyArrow.
+
+```python
+source = pl.DataFrame({"value": [4.0, 9.0]})
+result = materialize_recipes(
+    source, ["value"], [("sqrt_value", fitted)], input_format="arrow"
+)
+assert pl.Series(result).struct.field("sqrt_value").to_list() == [2.0, 3.0]
+```
+
+The Arrow route accepts bool, signed and unsigned integers up to 64 bits,
+Float32 and Float64. Nulls and out-of-range finite conversions are rejected.
+The reader copies each logical batch from a finite stream into
+precision-specific owned storage and releases the foreign references on
+the calling thread. The recipe evaluator runs on that owned snapshot after
+the entire input is admitted.
+The default `input_format="rows"` retains Python and NumPy row ingestion.
+
+The standard recipe limits bound a call to 1,024 recipes, 10 million input
+values and 10 million output cells. Empty requests fail validation. A domain
+or overflow error rejects the entire call at the earliest zero-based row.
+When multiple recipes reject that row, the first one in the requested output
+order identifies the error.

@@ -1376,26 +1376,33 @@ def check_native_kernel_structure() -> None:
     )
     assert "crate::simd::fixed_bin_histogram2d" in precision_fixed_mi
     assert "fixed_bin_f32(" not in precision_fixed_mi
-    for function in (
-        "mutual_info_fixed_f32_with_scratch",
-        "mutual_info_fixed_mixed_with_scratch",
+    for function, accumulator in (
+        ("mutual_info_fixed_f32_with_scratch", "fill_fixed_histogram_f32"),
+        ("mutual_info_fixed_mixed_with_scratch", "fill_fixed_histogram_f32"),
+        ("mutual_info_fixed_f64_with_scratch", "fill_fixed_histogram_f64"),
     ):
-        fixed_mi_body = _require_rust_function_markers(
+        _require_rust_function_markers(
             cpu_precision_kernels,
             function,
-            "resize_fixed_histograms(hist_x, hist_y, joint, bins);",
-            "crate::simd::fixed_bin_histogram2d(",
+            accumulator,
+            "fixed_mi_stripes::for_rows",
         )
-        resize_offset = fixed_mi_body.index("resize_fixed_histograms")
-        histogram_offset = fixed_mi_body.index("crate::simd::fixed_bin_histogram2d")
-        assert resize_offset < histogram_offset
-        assert (
-            "clear_fixed_histograms"
-            not in fixed_mi_body[resize_offset:histogram_offset]
-        )
+    fixed_mi_f32_body = _require_rust_function_markers(
+        cpu_precision_kernels,
+        "fill_fixed_histogram_f32",
+        "resize_fixed_histograms(hist_x, hist_y, joint, bins);",
+        "crate::simd::fixed_bin_histogram2d(",
+    )
+    resize_offset = fixed_mi_f32_body.index("resize_fixed_histograms")
+    histogram_offset = fixed_mi_f32_body.index("crate::simd::fixed_bin_histogram2d")
+    assert resize_offset < histogram_offset
+    assert (
+        "clear_fixed_histograms"
+        not in fixed_mi_f32_body[resize_offset:histogram_offset]
+    )
     fixed_mi_f64_body = _require_rust_function_markers(
         cpu_precision_kernels,
-        "mutual_info_fixed_f64_with_scratch",
+        "fill_fixed_histogram_f64",
         "resize_fixed_histograms(hist_x, hist_y, joint, bins);",
         "clear_fixed_histograms(hist_x, hist_y, joint);",
         "for (&x_value, &y_value)",
@@ -1405,6 +1412,27 @@ def check_native_kernel_structure() -> None:
         < fixed_mi_f64_body.index("clear_fixed_histograms")
         < fixed_mi_f64_body.index("for (&x_value, &y_value)")
     )
+    striped_mi = (
+        ROOT / "crates/gafime-cpu/src/kernels/precision/fixed_mi_stripes.rs"
+    ).read_text(encoding="utf-8")
+    for function, update in (
+        ("fill_f32", "crate::simd::accumulate_fixed_bin_histogram2d"),
+        ("fill_f64", "fixed_bin_f64"),
+    ):
+        striped_body = _require_rust_function_markers(
+            striped_mi,
+            function,
+            "finite_pair_bounds",
+            "clear_fixed_histograms",
+            "x.chunks(stripe_rows)",
+            update,
+        )
+        assert (
+            striped_body.index("finite_pair_bounds")
+            < striped_body.index("clear_fixed_histograms")
+            < striped_body.index("x.chunks(stripe_rows)")
+            < striped_body.index(update)
+        )
     assert "simd::fixed_bin_indices(&x_values" not in kernels_text
     assert "Vec::with_capacity(rows)" not in kernels_text
     histogram_avx2 = histogram_text.split("unsafe fn fixed_bin_histogram2d_avx2", 1)[

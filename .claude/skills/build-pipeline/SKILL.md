@@ -42,7 +42,7 @@ paths across folds or permutations.
 
 Consult `docs/releases/STATUS.md`, GitHub Releases, and PyPI for current
 publication state. Install a published prerelease with
-`pip install --pre "gafime[sklearn]" "polars>=1.3,<2"`, or use an exact
+`pip install --pre "gafime[sklearn]"`, or use an exact
 published version when reproducibility is required. Before presenting a
 generated script, run `python -m py_compile` on it and confirm the selected
 third-party model is installed. Never describe `backend="auto"` as guaranteed GPU execution; report

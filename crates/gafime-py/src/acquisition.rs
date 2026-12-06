@@ -2,14 +2,15 @@
 //! owners are released while attached to Python; only validated, owned numeric
 //! storage crosses into the existing planner and resident artifact lifecycle.
 
-use std::{ffi::CStr, sync::Arc};
+use std::{collections::HashSet, ffi::CStr, sync::Arc};
 
 use arrow::{
     array::{
         Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array,
-        Int64Array, Int8Array, StructArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+        Int64Array, Int8Array, PrimitiveArray, StructArray, UInt16Array, UInt32Array, UInt64Array,
+        UInt8Array,
     },
-    datatypes::{DataType, Schema, SchemaRef},
+    datatypes::{ArrowPrimitiveType, DataType, Float32Type, Float64Type, Schema, SchemaRef},
     error::ArrowError,
     ffi::{from_ffi_and_data_type, FFI_ArrowArray, FFI_ArrowSchema},
     ffi_stream::FFI_ArrowArrayStream,
@@ -21,9 +22,13 @@ use blake2::{
 };
 use gafime_types::PrecisionProfile;
 use pyo3::{
-    exceptions::{PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError},
+    buffer::{Element, PyBuffer},
+    exceptions::{
+        PyBufferError, PyMemoryError, PyNotImplementedError, PyOverflowError, PyTypeError,
+        PyValueError,
+    },
     prelude::*,
-    types::{PyAny, PyBytes, PyCapsule, PyDict, PyString},
+    types::{PyAny, PyBytes, PyCapsule, PyDict, PyString, PyTuple},
 };
 
 use crate::{
@@ -289,7 +294,7 @@ fn supported_dtype(dtype: &DataType) -> bool {
     )
 }
 
-enum NumericStorage {
+pub(crate) enum NumericStorage {
     F32(Vec<f32>),
     F64(Vec<f64>),
 }
@@ -442,17 +447,38 @@ fn copy_numeric_column(
     Ok(())
 }
 
-fn append_batch(
-    output: &mut NumericStorage,
-    batch: &RecordBatch,
-    rows: &mut usize,
-    cols: usize,
-    label: &str,
+fn append_native_target<T: ArrowPrimitiveType>(
+    output: &mut Vec<T::Native>,
+    column: &ArrayRef,
+    count: usize,
 ) -> PyResult<()> {
-    if batch.num_columns() != cols {
-        return Err(PyValueError::new_err("Arrow batch column count changed"));
+    let column = column
+        .as_any()
+        .downcast_ref::<PrimitiveArray<T>>()
+        .ok_or_else(|| PyValueError::new_err("Arrow target does not match its declared type"))?;
+    let values = column.values().as_ref();
+    if count.checked_sub(output.len()) != Some(values.len()) {
+        return Err(PyValueError::new_err(
+            "Arrow target length does not match the record batch",
+        ));
     }
-    for column in batch.columns() {
+    // The primitive slice applies the Arrow offset and remains borrowed only
+    // for this copy. No initialized target padding or retained foreign owner.
+    output.try_reserve(values.len()).map_err(|error| {
+        PyValueError::new_err(format!("numeric input allocation failed: {error}"))
+    })?;
+    output.extend_from_slice(values);
+    Ok(())
+}
+
+fn append_columns(
+    output: &mut NumericStorage,
+    columns: &[ArrayRef],
+    batch_rows: usize,
+    rows: usize,
+    label: &str,
+) -> PyResult<usize> {
+    for column in columns {
         if column.null_count() != 0 {
             return Err(PyValueError::new_err(if label == "X" {
                 "null feature values are not supported"
@@ -462,25 +488,61 @@ fn append_batch(
         }
     }
     let new_rows = rows
-        .checked_add(batch.num_rows())
+        .checked_add(batch_rows)
         .ok_or_else(|| PyValueError::new_err("Arrow row count exceeds host address space"))?;
+    let cols = columns.len();
     let count = new_rows
         .checked_mul(cols)
         .ok_or_else(|| PyValueError::new_err("rows*cols exceed host address space"))?;
-    let base = output.len();
-    output.resize(count)?;
-    for (index, column) in batch.columns().iter().enumerate() {
-        copy_numeric_column(output, column, base, cols, index, label)?;
+    match (&mut *output, columns, label) {
+        (NumericStorage::F32(values), [column], "y")
+            if column.data_type() == &DataType::Float32 =>
+        {
+            append_native_target::<Float32Type>(values, column, count)?;
+        }
+        (NumericStorage::F64(values), [column], "y")
+            if column.data_type() == &DataType::Float64 =>
+        {
+            append_native_target::<Float64Type>(values, column, count)?;
+        }
+        _ => {
+            let base = output.len();
+            output.resize(count)?;
+            for (index, column) in columns.iter().enumerate() {
+                copy_numeric_column(output, column, base, cols, index, label)?;
+            }
+        }
     }
-    *rows = new_rows;
+    Ok(new_rows)
+}
+
+fn validate_numeric_schema(schema: &Schema) -> PyResult<()> {
+    for field in schema.fields() {
+        if !supported_dtype(field.data_type()) {
+            return Err(PyNotImplementedError::new_err(format!(
+                "native Arrow acquisition does not support {:?}",
+                field.data_type()
+            )));
+        }
+    }
     Ok(())
 }
 
 fn read_stream(
+    reader: AcquisitionStreamReader,
+    profile: PrecisionProfile,
+    label: &str,
+    expected_rows: Option<usize>,
+) -> PyResult<(usize, usize, NumericStorage)> {
+    read_stream_with_admission(reader, profile, label, expected_rows, |_, _| Ok(()))
+}
+
+fn read_stream_with_admission(
     mut reader: AcquisitionStreamReader,
     profile: PrecisionProfile,
     label: &str,
     expected_rows: Option<usize>,
+    admit_batch: impl Fn(usize, usize) -> PyResult<()>,
 ) -> PyResult<(usize, usize, NumericStorage)> {
     let schema = reader.schema();
     let cols = schema.fields().len();
@@ -494,14 +556,7 @@ fn read_stream(
     }
     u32::try_from(cols)
         .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
-    for field in schema.fields() {
-        if !supported_dtype(field.data_type()) {
-            return Err(PyNotImplementedError::new_err(format!(
-                "native Arrow acquisition does not support {:?}",
-                field.data_type()
-            )));
-        }
-    }
+    validate_numeric_schema(&schema)?;
     let mut rows = 0;
     let mut storage = NumericStorage::empty(profile);
     if let Some(expected_rows) = expected_rows {
@@ -523,7 +578,11 @@ fn read_stream(
                 "Arrow {label} row count exceeds expected_rows"
             )));
         }
-        append_batch(&mut storage, &batch, &mut rows, cols, label)?;
+        if batch.num_columns() != cols {
+            return Err(PyValueError::new_err("Arrow batch column count changed"));
+        }
+        admit_batch(rows, batch.num_rows())?;
+        rows = append_columns(&mut storage, batch.columns(), batch.num_rows(), rows, label)?;
         // The previous batch's foreign owner is released here, while attached;
         // do not retain every chunk or concatenate/rechunk the Arrow source.
     }
@@ -551,6 +610,85 @@ fn owned_input(
             "acquisition changed the selected storage dtype",
         )),
     }
+}
+
+fn copy_contiguous_pair<T: Element + Default>(
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+) -> PyResult<(u64, u32, Vec<T>, Vec<T>)> {
+    let py = features.py();
+    let features = PyBuffer::<T>::get(features)?;
+    let target = PyBuffer::<T>::get(target)?;
+    // PyBuffer checks element type, width and alignment. Restrict acquisition
+    // to the canonical native byte formats explicitly: PyO3 0.27.2 can accept
+    // an explicit opposite-endian prefix, which raw copying would misread.
+    if ![features.format(), target.format()]
+        .into_iter()
+        .all(|format| matches!(format.to_bytes(), [b'f' | b'd'] | [b'@', b'f' | b'd']))
+    {
+        return Err(PyBufferError::new_err(
+            "X and y float buffers must use native byte order",
+        ));
+    }
+    let [rows, cols] = features.shape() else {
+        return Err(PyValueError::new_err("X must have two dimensions"));
+    };
+    if target.shape() != [*rows] {
+        return Err(PyValueError::new_err(
+            "y must be one-dimensional and match the X rows",
+        ));
+    }
+    if !features.is_c_contiguous() || !target.is_c_contiguous() {
+        return Err(PyValueError::new_err(
+            "X and y must be C-contiguous native float buffers",
+        ));
+    }
+    let rows = u64::try_from(*rows)
+        .map_err(|_| PyValueError::new_err("X row count exceeds supported range"))?;
+    let cols = u32::try_from(*cols)
+        .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
+    validate_shape(rows, cols, features.item_count(), target.item_count())?;
+
+    // PyBuffer copies into initialized Rust-owned storage while Python stays
+    // attached. Neither foreign pointer survives this function. Layout and
+    // length were checked before allocation, and NumPy's writeable flag plays
+    // no part in the decision to copy.
+    let copy = |buffer: &PyBuffer<T>| -> PyResult<Vec<T>> {
+        let len = buffer.item_count();
+        let mut owned = Vec::new();
+        owned.try_reserve_exact(len).map_err(|error| {
+            PyMemoryError::new_err(format!(
+                "could not allocate numeric input snapshot: {error}"
+            ))
+        })?;
+        owned.resize(len, T::default());
+        buffer.copy_to_slice(py, &mut owned)?;
+        Ok(owned)
+    };
+    Ok((rows, cols, copy(&features)?, copy(&target)?))
+}
+
+/// Internal acquisition for stable CPU buffer exporters. Direct callers
+/// must keep both contents and shapes stable until the synchronous copy
+/// completes; attachment alone cannot exclude independent foreign writers.
+#[pyfunction(name = "_acquire_contiguous_float_buffers")]
+pub(crate) fn acquire_contiguous_float_buffers(
+    config: &Bound<'_, PyDict>,
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+) -> PyResult<PyAcquiredNumericInput> {
+    let profile = parse_engine_config(config)?.precision;
+    let (rows, cols, input) = match profile {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            let (rows, cols, features, target) = copy_contiguous_pair::<f32>(features, target)?;
+            (rows, cols, OwnedNumericInput::F32 { features, target })
+        }
+        PrecisionProfile::Fp64 => {
+            let (rows, cols, features, target) = copy_contiguous_pair::<f64>(features, target)?;
+            (rows, cols, OwnedNumericInput::F64 { features, target })
+        }
+    };
+    PyAcquiredNumericInput::new(profile, rows, cols, input)
 }
 
 #[pyfunction(name = "_acquire_arrow_input")]
@@ -587,6 +725,76 @@ pub(crate) fn acquire_arrow_input(
     PyAcquiredNumericInput::new(config.precision, rows, cols, input)
 }
 
+/// Capture ordered feature and target columns from the same projected batches.
+#[pyfunction(name = "_acquire_paired_arrow_batches")]
+pub(crate) fn acquire_paired_arrow_batches(
+    config: &Bound<'_, PyDict>,
+    providers: &Bound<'_, PyAny>,
+    columns: Vec<String>,
+) -> PyResult<PyAcquiredNumericInput> {
+    let config = parse_engine_config(config)?;
+    if columns.len() < 2 || columns.iter().collect::<HashSet<_>>().len() != columns.len() {
+        return Err(PyValueError::new_err(
+            "paired Arrow input requires unique features followed by one target column",
+        ));
+    }
+    let cols = columns.len() - 1;
+    let width = u32::try_from(cols)
+        .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
+    let mut features = NumericStorage::empty(config.precision);
+    let mut target = NumericStorage::empty(config.precision);
+    let mut rows = 0;
+    let mut initial_schema: Option<SchemaRef> = None;
+
+    for provider in providers.try_iter()? {
+        let provider = provider?;
+        let mut reader = import_stream(&provider)?;
+        let schema = reader.schema();
+        let fields = schema.fields();
+        if fields.len() != columns.len()
+            || fields
+                .iter()
+                .zip(&columns)
+                .any(|(field, name)| field.name() != name)
+        {
+            return Err(PyValueError::new_err("paired Arrow column layout changed"));
+        }
+        if let Some(initial) = &initial_schema {
+            if fields
+                .iter()
+                .zip(initial.fields())
+                .any(|(field, prior)| field.data_type() != prior.data_type())
+            {
+                return Err(PyValueError::new_err("paired Arrow column dtype changed"));
+            }
+        } else {
+            validate_numeric_schema(&schema)?;
+            initial_schema = Some(schema);
+        }
+        for batch in &mut reader {
+            let batch = batch
+                .map_err(|error| PyValueError::new_err(format!("paired Arrow batch: {error}")))?;
+            if batch.num_columns() != columns.len() {
+                return Err(PyValueError::new_err(
+                    "paired Arrow batch column count changed",
+                ));
+            }
+            let (feature_columns, target_column) = batch.columns().split_at(cols);
+            let feature_rows =
+                append_columns(&mut features, feature_columns, batch.num_rows(), rows, "X")?;
+            rows = append_columns(&mut target, target_column, batch.num_rows(), rows, "y")?;
+            debug_assert_eq!(feature_rows, rows);
+        }
+        // Readers and their producer are released before asking Python for the
+        // next provider. Accumulated storage contains only owned numeric values.
+    }
+
+    let rows = u64::try_from(rows)
+        .map_err(|_| PyValueError::new_err("X row count exceeds supported range"))?;
+    let input = owned_input(config.precision, features, target)?;
+    PyAcquiredNumericInput::new(config.precision, rows, width, input)
+}
+
 fn compatibility_float(
     float: &Bound<'_, PyAny>,
     value: &Bound<'_, PyAny>,
@@ -618,17 +826,15 @@ fn compatibility_float(
         })
 }
 
-#[pyfunction(name = "_acquire_rows_input")]
-pub(crate) fn acquire_rows_input(
+fn read_numeric_rows<const MAX_VALUES: usize>(
     py: Python<'_>,
-    config: &Bound<'_, PyDict>,
     features: &Bound<'_, PyAny>,
-    target: &Bound<'_, PyAny>,
-) -> PyResult<PyAcquiredNumericInput> {
-    let config = parse_engine_config(config)?;
+    profile: PrecisionProfile,
+    row_budget: Option<(usize, &'static str)>,
+) -> PyResult<(NumericStorage, u64, u32)> {
     let float = py.import("builtins")?.getattr("float")?;
-    let mut feature_storage = NumericStorage::empty(config.precision);
-    let mut target_storage = NumericStorage::empty(config.precision);
+    let mut feature_storage = NumericStorage::empty(profile);
+    let mut values = 0_usize;
     let mut rows = 0_usize;
     let mut cols = None;
     if features.is_instance_of::<PyString>() || features.is_instance_of::<PyBytes>() {
@@ -639,6 +845,9 @@ pub(crate) fn acquire_rows_input(
         .map_err(|_| PyValueError::new_err("X must be an iterable numeric sequence."))?
     {
         let row = row?;
+        if let Some((_, message)) = row_budget.filter(|(limit, _)| rows == *limit) {
+            return Err(PyValueError::new_err(message));
+        }
         if row.is_instance_of::<PyString>() || row.is_instance_of::<PyBytes>() {
             return Err(PyValueError::new_err(format!(
                 "X[{rows}] must be numeric, not a string."
@@ -649,10 +858,13 @@ pub(crate) fn acquire_rows_input(
             PyValueError::new_err(format!("X[{rows}] must be an iterable numeric sequence."))
         })? {
             let value = value?;
-            feature_storage.push(
-                compatibility_float(&float, &value, "X", config.precision)?,
-                "X",
-            )?;
+            if MAX_VALUES != usize::MAX {
+                if values == MAX_VALUES {
+                    return Err(PyValueError::new_err("recipe input value budget exceeded"));
+                }
+                values += 1;
+            }
+            feature_storage.push(compatibility_float(&float, &value, "X", profile)?, "X")?;
             count = count
                 .checked_add(1)
                 .ok_or_else(|| PyValueError::new_err("X feature count exceeds supported range"))?;
@@ -678,6 +890,25 @@ pub(crate) fn acquire_rows_input(
     if rows == 0 {
         return Err(PyValueError::new_err("X must contain at least one sample."));
     }
+    let cols = u32::try_from(cols.unwrap_or(0))
+        .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
+    let rows = u64::try_from(rows)
+        .map_err(|_| PyValueError::new_err("X row count exceeds supported range"))?;
+    Ok((feature_storage, rows, cols))
+}
+
+#[pyfunction(name = "_acquire_rows_input")]
+pub(crate) fn acquire_rows_input(
+    py: Python<'_>,
+    config: &Bound<'_, PyDict>,
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+) -> PyResult<PyAcquiredNumericInput> {
+    let config = parse_engine_config(config)?;
+    let (feature_storage, rows, cols) =
+        read_numeric_rows::<{ usize::MAX }>(py, features, config.precision, None)?;
+    let float = py.import("builtins")?.getattr("float")?;
+    let mut target_storage = NumericStorage::empty(config.precision);
     if target.is_instance_of::<PyString>() || target.is_instance_of::<PyBytes>() {
         return Err(PyValueError::new_err("y must be numeric, not a string."));
     }
@@ -691,12 +922,109 @@ pub(crate) fn acquire_rows_input(
             "y",
         )?;
     }
-    let cols = u32::try_from(cols.unwrap_or(0))
-        .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
-    let rows = u64::try_from(rows)
-        .map_err(|_| PyValueError::new_err("X row count exceeds supported range"))?;
     let input = owned_input(config.precision, feature_storage, target_storage)?;
     PyAcquiredNumericInput::new(config.precision, rows, cols, input)
+}
+
+pub(crate) fn acquire_recipe_rows(
+    py: Python<'_>,
+    features: &Bound<'_, PyAny>,
+    target: Option<&Bound<'_, PyAny>>,
+    expected_cols: u32,
+    profile: PrecisionProfile,
+    row_budget: Option<(usize, &'static str)>,
+) -> PyResult<(OwnedNumericInput, u64, u32)> {
+    let (features, rows, cols) = read_numeric_rows::<{ gafime_cpu::recipes::MAX_INPUT_VALUES }>(
+        py, features, profile, row_budget,
+    )?;
+    if cols != expected_cols {
+        return Err(PyValueError::new_err(
+            "recipe feature names must match the input width",
+        ));
+    }
+    let count =
+        usize::try_from(rows).map_err(|_| PyValueError::new_err("recipe row count overflow"))?;
+    let values = acquire_recipe_target(py, target, count, profile)?;
+    Ok((owned_input(profile, features, values)?, rows, cols))
+}
+
+pub(crate) fn acquire_recipe_arrow(
+    features: &Bound<'_, PyAny>,
+    names: &Bound<'_, PyTuple>,
+    cols: u32,
+    profile: PrecisionProfile,
+    max_rows: usize,
+) -> PyResult<OwnedNumericInput> {
+    let width = cols as usize;
+    if width == 0 || names.len() != width {
+        return Err(PyValueError::new_err(
+            "recipe feature names must match the input width",
+        ));
+    }
+    let reader = import_stream(features)?;
+    let schema = reader.schema();
+    let names_error =
+        || PyValueError::new_err("recipe Arrow columns must match feature names in order");
+    if schema.fields().len() != width {
+        return Err(names_error());
+    }
+    for (name, field) in names.iter().zip(schema.fields()) {
+        if name.extract::<&str>()? != field.name().as_str() {
+            return Err(names_error());
+        }
+    }
+    let max_input_rows = gafime_cpu::recipes::MAX_INPUT_VALUES / width;
+    let (rows, _, storage) =
+        read_stream_with_admission(reader, profile, "X", None, |rows, batch_rows| {
+            let next_rows = rows.checked_add(batch_rows).ok_or_else(|| {
+                PyValueError::new_err("Arrow row count exceeds host address space")
+            })?;
+            if next_rows > max_rows {
+                return Err(PyValueError::new_err(
+                    "recipe materialization budget exceeded",
+                ));
+            }
+            if next_rows > max_input_rows {
+                return Err(PyValueError::new_err("recipe input value budget exceeded"));
+            }
+            Ok(())
+        })?;
+    if rows == 0 {
+        return Err(PyValueError::new_err("X must contain at least one sample."));
+    }
+    owned_input(profile, storage, NumericStorage::empty(profile))
+}
+
+pub(crate) fn acquire_recipe_target(
+    py: Python<'_>,
+    target: Option<&Bound<'_, PyAny>>,
+    count: usize,
+    profile: PrecisionProfile,
+) -> PyResult<NumericStorage> {
+    let mut values = NumericStorage::empty(profile);
+    if let Some(target) = target {
+        if target.is_instance_of::<PyString>() || target.is_instance_of::<PyBytes>() {
+            return Err(PyValueError::new_err("y must be a numeric sequence"));
+        }
+        let iter = target.try_iter()?;
+        values.reserve_exact_count(count)?;
+        let float = py.import("builtins")?.getattr("float")?;
+        for value in iter {
+            let value = value?;
+            if values.len() == count {
+                return Err(PyValueError::new_err(
+                    "recipe target length must match input rows",
+                ));
+            }
+            values.push(compatibility_float(&float, &value, "y", profile)?, "y")?;
+        }
+        if values.len() != count {
+            return Err(PyValueError::new_err(
+                "recipe target length must match input rows",
+            ));
+        }
+    }
+    Ok(values)
 }
 
 #[pyfunction(name = "_compile_acquired_continuous")]
@@ -983,14 +1311,12 @@ mod tests {
             None,
         )
         .is_err());
-        assert!(usize::MAX.checked_mul(2).is_none());
         let column = Arc::new(Float32Array::from(vec![1.0])) as ArrayRef;
-        let batch = batch(vec![("x", column)]);
+        let columns = [column.clone(), column.clone(), column];
         let mut storage = NumericStorage::empty(PrecisionProfile::Mixed);
-        let mut rows = usize::MAX;
-        assert!(append_batch(&mut storage, &batch, &mut rows, 1, "X").is_err());
-        let mut rows = usize::MAX / 2;
-        assert!(append_batch(&mut storage, &batch, &mut rows, 3, "X").is_err());
+        assert!(append_columns(&mut storage, &columns[..1], 1, usize::MAX, "X").is_err());
+        assert!(append_columns(&mut storage, &columns, 1, usize::MAX / 2, "X").is_err());
+        assert_eq!(storage.len(), 0);
     }
 
     #[test]

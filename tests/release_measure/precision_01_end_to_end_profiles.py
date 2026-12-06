@@ -22,6 +22,7 @@ from array import array
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from inspect import signature
 import json
 import math
 import os
@@ -1312,6 +1313,23 @@ def _run_configured_file_ingest_cases(
         raise AssertionError(
             f"{backend}: installed wheel lacks native Arrow acquisition"
         )
+    acquire_paired = getattr(boundary, "_acquire_paired_arrow_batches", None)
+    collect_batches = getattr(pl.LazyFrame(), "collect_batches", None)
+    try:
+        signature(collect_batches).bind(
+            chunk_size=1, maintain_order=True, lazy=True, engine="streaming"
+        )
+    except (TypeError, ValueError):
+        ordered_batch_support = False
+    else:
+        ordered_batch_support = callable(
+            getattr(pl.DataFrame, "__arrow_c_stream__", None)
+        )
+    if ordered_batch_support and not callable(acquire_paired):
+        raise AssertionError(
+            f"{backend}: installed wheel lacks paired Arrow acquisition"
+        )
+
     with tempfile.TemporaryDirectory(prefix="gafime-configured-ingest-") as directory:
         for case in (_continuous_case(), _time_series_case(), _decision_path_case()):
             frame = pl.DataFrame(
@@ -1344,12 +1362,10 @@ def _run_configured_file_ingest_cases(
                     _validate_report(
                         direct, backend, precision, case, f"{label}/direct"
                     )
-                    acquisition_calls = 0
+                    acquisitions: list[str] = []
+                    expect_paired = ordered_batch_support
 
-                    def checked_acquire(
-                        payload: Mapping[str, object], *args: Any, **kwargs: Any
-                    ) -> Any:
-                        nonlocal acquisition_calls
+                    def check_native_payload(payload: Mapping[str, object]) -> None:
                         _assert_equal(
                             payload["backend"], backend, f"{label}/request-backend"
                         )
@@ -1365,13 +1381,38 @@ def _run_configured_file_ingest_cases(
                             ALL_METRICS,
                             f"{label}/metrics",
                         )
+
+                    def checked_acquire(
+                        payload: Mapping[str, object], *args: Any, **kwargs: Any
+                    ) -> Any:
+                        check_native_payload(payload)
                         _assert_equal(
                             kwargs.get("expected_rows"),
                             parsed.height,
                             f"{label}/row-reservation",
                         )
-                        acquisition_calls += 1
-                        return acquire(payload, *args, **kwargs)
+                        result = acquire(payload, *args, **kwargs)
+                        acquisitions.append("eager")
+                        return result
+
+                    def checked_paired(
+                        payload: Mapping[str, object], batches: Any, columns: list[str]
+                    ) -> Any:
+                        check_native_payload(payload)
+                        _assert_equal(
+                            columns,
+                            [*case.feature_names, "target"],
+                            f"{label}/paired-projection",
+                        )
+                        result = acquire_paired(payload, batches, columns)
+                        _assert_equal(
+                            result.rows, parsed.height, f"{label}/paired-rows"
+                        )
+                        _assert_equal(
+                            result.cols, len(case.feature_names), f"{label}/paired-cols"
+                        )
+                        acquisitions.append("paired")
+                        return result
 
                     def forbidden_materialization(*_args: Any, **_kwargs: Any) -> Any:
                         raise AssertionError(
@@ -1387,6 +1428,14 @@ def _run_configured_file_ingest_cases(
                                 boundary, "_acquire_arrow_input", checked_acquire
                             )
                         )
+                        if callable(acquire_paired):
+                            guards.enter_context(
+                                patch.object(
+                                    boundary,
+                                    "_acquire_paired_arrow_batches",
+                                    checked_paired,
+                                )
+                            )
                         for name in ("iter_rows", "rows", "to_dicts", "rechunk"):
                             guards.enter_context(
                                 patch.object(
@@ -1410,11 +1459,14 @@ def _run_configured_file_ingest_cases(
                                 )
                             )
                         loaded = gafime.dataload(path, target="target", config=config)
-                    _assert_equal(acquisition_calls, 1, f"{label}/native-acquisition")
+                    expected_route = "paired" if expect_paired else "eager"
+                    _assert_equal(
+                        acquisitions, [expected_route], f"{label}/native-acquisition"
+                    )
                     stats.eager_analyses += 1
                     stats.arrow_dataload_cases += 1
                     stats.configured_arrow_dataload_cases += 1
-                    stats.native_acquisition_calls += acquisition_calls
+                    stats.native_acquisition_calls += len(acquisitions)
                     if file_format == "csv":
                         stats.csv_parsed_oracle_cases += 1
                     _validate_report(
@@ -1442,7 +1494,8 @@ def _run_configured_file_ingest_cases(
                                 for name in EXPECTED_DOMAINS[precision]
                             },
                             "rows": int(parsed.height),
-                            "native_acquisition_calls": acquisition_calls,
+                            "native_acquisition_calls": len(acquisitions),
+                            "native_acquisition_route": acquisitions[0],
                             "permutation_rows": len(loaded.permutations),
                             "stability_rows": len(loaded.stability),
                         }

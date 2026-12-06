@@ -9,14 +9,17 @@ mod common;
 mod continuous;
 mod generated;
 mod py_api;
+mod recipes;
+mod resident_recipe;
 mod runtime;
 mod subfunctions;
 
 use pyo3::prelude::*;
 
 use acquisition::{
-    acquire_arrow_input, acquire_rows_input, compile_acquired_continuous,
-    compile_acquired_decision_path, compile_acquired_time_series, PyAcquiredNumericInput,
+    acquire_arrow_input, acquire_contiguous_float_buffers, acquire_paired_arrow_batches,
+    acquire_rows_input, compile_acquired_continuous, compile_acquired_decision_path,
+    compile_acquired_time_series, PyAcquiredNumericInput,
 };
 use artifact::PyCompiledContinuousArtifact;
 use common::native_version;
@@ -29,7 +32,7 @@ use py_api::{
     compile_continuous_buffers, compile_continuous_nested, PyContinuousRecord, PyContinuousReport,
 };
 use runtime::runtime_capabilities;
-use subfunctions::{PyDataQualityAnalyzer, PyOTSEncoder};
+use subfunctions::{core_mutual_info, PyDataQualityAnalyzer, PyOTSEncoder};
 
 pub use common::{
     boundary_name, public_package_version, result_table_to_arrow, ContinuousRecord,
@@ -46,10 +49,13 @@ fn gafime_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BOUNDARY_NAME", BOUNDARY_NAME)?;
     m.add_class::<PyCompiledContinuousArtifact>()?;
     m.add_class::<PyAcquiredNumericInput>()?;
+    m.add_class::<recipes::PyCompiledRecipes>()?;
+    m.add_class::<recipes::PyRecipeAdmission>()?;
     m.add_class::<PyContinuousRecord>()?;
     m.add_class::<PyContinuousReport>()?;
     m.add_class::<PyOTSEncoder>()?;
     m.add_class::<PyDataQualityAnalyzer>()?;
+    m.add_function(wrap_pyfunction!(core_mutual_info, m)?)?;
     m.add_function(wrap_pyfunction!(compile_continuous, m)?)?;
     m.add_function(wrap_pyfunction!(compile_continuous_nested, m)?)?;
     m.add_function(wrap_pyfunction!(compile_continuous_buffers, m)?)?;
@@ -59,6 +65,8 @@ fn gafime_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analyze_continuous_cpu, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_continuous_arrow, m)?)?;
     m.add_function(wrap_pyfunction!(acquire_arrow_input, m)?)?;
+    m.add_function(wrap_pyfunction!(acquire_contiguous_float_buffers, m)?)?;
+    m.add_function(wrap_pyfunction!(acquire_paired_arrow_batches, m)?)?;
     m.add_function(wrap_pyfunction!(acquire_rows_input, m)?)?;
     m.add_function(wrap_pyfunction!(compile_acquired_continuous, m)?)?;
     m.add_function(wrap_pyfunction!(compile_acquired_time_series, m)?)?;
@@ -67,6 +75,10 @@ fn gafime_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analyze_time_series, m)?)?;
     m.add_function(wrap_pyfunction!(compile_decision_path, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_decision_path, m)?)?;
+    m.add_function(wrap_pyfunction!(recipes::_score_recipes, m)?)?;
+    m.add_function(wrap_pyfunction!(recipes::_compile_recipes, m)?)?;
+    m.add_function(wrap_pyfunction!(recipes::_apply_recipe, m)?)?;
+    m.add_function(wrap_pyfunction!(recipes::_materialize_recipes, m)?)?;
     m.add_function(wrap_pyfunction!(native_version, m)?)?;
     m.add_function(wrap_pyfunction!(runtime_capabilities, m)?)?;
     Ok(())

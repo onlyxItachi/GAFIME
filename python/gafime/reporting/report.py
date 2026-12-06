@@ -404,6 +404,23 @@ class NativeContinuousInteractions(SequenceABC):
 
         return self._indices
 
+    def metric_snapshot(self) -> tuple[memoryview, tuple[int, int]]:
+        """Copy native metrics into a writable CPU buffer and return its shape.
+
+        The result is ``(values, (candidate_count, metric_count))``. The flat
+        view uses row-major order and the report's result precision. Its storage
+        is independent of the report. Ranked views and subsets raise ``ValueError``.
+        """
+
+        if self._indices is not None:
+            raise ValueError(
+                "metric_snapshot requires the full native interaction view"
+            )
+        snapshot = getattr(self._native_report, "metric_snapshot", None)
+        if not callable(snapshot):
+            raise TypeError("the native report does not provide a metric snapshot")
+        return snapshot()
+
     def __len__(self) -> int:
         if self._indices is not None:
             return len(self._indices)

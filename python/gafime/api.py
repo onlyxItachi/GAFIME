@@ -9,6 +9,7 @@ from .v1_adapter import (
     analyze_decision_path_with_v1_boundary,
     analyze_time_series_with_v1_boundary,
     analyze_with_v1_boundary,
+    compile_paired_arrow_batches_with_v1_boundary,
     compile_with_v1_boundary,
 )
 
@@ -84,6 +85,27 @@ class GafimeEngine:
             y,
             feature_names,
             flags=flags,
+        )
+
+    def compile_arrow_batches(
+        self,
+        batches: Iterable[object],
+        *,
+        feature_names: Iterable[str],
+        target: str,
+        flags=None,
+    ) -> NativeCompiledGafime:
+        """Compile a caller-owned artifact from ordered Arrow C Stream providers.
+
+        Every provider contains the same host-backed primitive columns in
+        `feature_names` order, followed by the named target. Supply one iterable
+        for a coherent dataset and keep its values stable during compilation. GAFIME copies the
+        values into owned native storage and releases the exported Arrow owners.
+        The resulting artifact uses the ordinary compile flags, target update,
+        and explicit close semantics.
+        """
+        return compile_paired_arrow_batches_with_v1_boundary(
+            self.config, batches, feature_names, target, flags=flags
         )
 
 

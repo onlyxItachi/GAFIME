@@ -2,10 +2,13 @@
 
 ``DataQualityAnalyzer`` is deprecated on construction; its existing behavior
 is retained and it never cleans or removes data without the caller requesting
-it. ``OTSEncoder`` remains available. The listed report/artifact types and
+it. ``OTSEncoder`` provides explicit ordered target statistics preprocessing.
+The listed report/artifact types and
 low-level functions preserve the advanced native boundary; their inputs are
 native protocol-shaped, not an alternative Python-owned production data plane.
 Ordinary analysis should use :class:`gafime.GafimeEngine` instead.
+``core_mutual_info`` scores an existing pair of immutable CPU signals with the
+native Core estimator and an explicit precision.
 
 Importing this module, inspecting ``__all__``, or calling ``dir`` does not
 load the extension. Only the names listed below are forwarded; other native
@@ -39,6 +42,7 @@ __all__ = [
     "compile_continuous_rows",
     "compile_decision_path",
     "compile_time_series",
+    "core_mutual_info",
     "native_version",
     "runtime_capabilities",
 ]

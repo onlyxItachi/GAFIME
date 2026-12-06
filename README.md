@@ -28,9 +28,9 @@ python -m pip install gafime gafime-rocm  # Linux x86_64 + system ROCm
 Use `--pre` to allow beta or release-candidate versions:
 
 ```bash
-python -m pip install --pre gafime "polars>=1.3,<2"
-python -m pip install --pre gafime gafime-cuda "polars>=1.3,<2"  # Linux/Windows x86_64 + CUDA
-python -m pip install --pre gafime gafime-rocm "polars>=1.3,<2"  # Linux x86_64 + system ROCm
+python -m pip install --pre gafime
+python -m pip install --pre gafime gafime-cuda  # Linux/Windows x86_64 + CUDA
+python -m pip install --pre gafime gafime-rocm  # Linux x86_64 + system ROCm
 ```
 
 For the published v1.0.0 release, pin Core and any vendor payload to the

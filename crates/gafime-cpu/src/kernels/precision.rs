@@ -20,6 +20,12 @@ use crate::precision::{
     CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice, CpuPrecisionValues,
 };
 
+#[cfg(test)]
+mod fixed_mi_preparation_probe;
+mod fixed_mi_stripes;
+#[cfg(test)]
+mod streamed_mi_oracle;
+
 /// Reusable profile-typed materialization and result buffers for a worker.
 ///
 /// A caller creates it for one profile and retains it through a candidate
@@ -631,6 +637,22 @@ fn mutual_info_fixed_f32_with_scratch(
     scratch: &mut FixedMiScratch,
 ) -> f32 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
+    if !fill_fixed_histogram_f32(x, y, bins, scratch, fixed_mi_stripes::for_rows(x.len())) {
+        return 0.0;
+    }
+    corrected_mi_f32_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
+}
+
+fn fill_fixed_histogram_f32(
+    x: &[f32],
+    y: &[f32],
+    bins: usize,
+    scratch: &mut FixedMiScratch,
+    stripe_rows: Option<usize>,
+) -> bool {
+    if let Some(stripe_rows) = stripe_rows {
+        return fixed_mi_stripes::fill_f32(x, y, bins, scratch, stripe_rows);
+    }
     let FixedMiScratch {
         finite_f32_x,
         finite_f32_y,
@@ -639,15 +661,11 @@ fn mutual_info_fixed_f32_with_scratch(
         joint,
         ..
     } = scratch;
-    finite_pairs_f32_into(x, y, finite_f32_x, finite_f32_y);
-    if finite_f32_x.len() <= 1 {
-        return 0.0;
+    let [(min_x, max_x), (min_y, max_y)] = fixed_pair_ranges_f32(x, y, finite_f32_x, finite_f32_y);
+    if finite_f32_x.len() <= 1 || max_x <= min_x || max_y <= min_y {
+        return false;
     }
-    let (min_x, max_x) = min_max_f32(finite_f32_x);
-    let (min_y, max_y) = min_max_f32(finite_f32_y);
-    if max_x <= min_x || max_y <= min_y {
-        return 0.0;
-    }
+    // Mixed uses the same pointwise bounds and bin placement as fp32.
     let inv_x = bins as f32 / (max_x - min_x);
     let inv_y = bins as f32 / (max_y - min_y);
     resize_fixed_histograms(hist_x, hist_y, joint, bins);
@@ -663,7 +681,7 @@ fn mutual_info_fixed_f32_with_scratch(
         hist_y,
         joint,
     );
-    corrected_mi_f32_with_marginals(joint, hist_x, hist_y, true)
+    true
 }
 
 pub fn mutual_info_fixed_mixed(x: &[f32], y: &[f32], bins: u32) -> f64 {
@@ -678,41 +696,10 @@ fn mutual_info_fixed_mixed_with_scratch(
     scratch: &mut FixedMiScratch,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
-    let FixedMiScratch {
-        finite_f32_x,
-        finite_f32_y,
-        hist_x,
-        hist_y,
-        joint,
-        ..
-    } = scratch;
-    finite_pairs_f32_into(x, y, finite_f32_x, finite_f32_y);
-    if finite_f32_x.len() <= 1 {
+    if !fill_fixed_histogram_f32(x, y, bins, scratch, fixed_mi_stripes::for_rows(x.len())) {
         return 0.0;
     }
-    let (min_x, max_x) = min_max_f32(finite_f32_x);
-    let (min_y, max_y) = min_max_f32(finite_f32_y);
-    if max_x <= min_x || max_y <= min_y {
-        return 0.0;
-    }
-    // Binning is pointwise arithmetic, so mixed intentionally retains f32
-    // bounds and mapping before its f64 probability/logarithm phase.
-    let inv_x = bins as f32 / (max_x - min_x);
-    let inv_y = bins as f32 / (max_y - min_y);
-    resize_fixed_histograms(hist_x, hist_y, joint, bins);
-    crate::simd::fixed_bin_histogram2d(
-        finite_f32_x,
-        finite_f32_y,
-        min_x,
-        inv_x,
-        min_y,
-        inv_y,
-        bins as u32,
-        hist_x,
-        hist_y,
-        joint,
-    );
-    corrected_mi_f64_with_marginals(joint, hist_x, hist_y, true)
+    corrected_mi_f64_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
 }
 
 pub fn mutual_info_fixed_f64(x: &[f64], y: &[f64], bins: u32) -> f64 {
@@ -727,6 +714,22 @@ fn mutual_info_fixed_f64_with_scratch(
     scratch: &mut FixedMiScratch,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
+    if !fill_fixed_histogram_f64(x, y, bins, scratch, fixed_mi_stripes::for_rows(x.len())) {
+        return 0.0;
+    }
+    corrected_mi_f64_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
+}
+
+fn fill_fixed_histogram_f64(
+    x: &[f64],
+    y: &[f64],
+    bins: usize,
+    scratch: &mut FixedMiScratch,
+    stripe_rows: Option<usize>,
+) -> bool {
+    if let Some(stripe_rows) = stripe_rows {
+        return fixed_mi_stripes::fill_f64(x, y, bins, scratch, stripe_rows);
+    }
     let FixedMiScratch {
         finite_f64_x,
         finite_f64_y,
@@ -735,14 +738,9 @@ fn mutual_info_fixed_f64_with_scratch(
         joint,
         ..
     } = scratch;
-    finite_pairs_f64_into(x, y, finite_f64_x, finite_f64_y);
-    if finite_f64_x.len() <= 1 {
-        return 0.0;
-    }
-    let (min_x, max_x) = min_max_f64(finite_f64_x);
-    let (min_y, max_y) = min_max_f64(finite_f64_y);
-    if max_x <= min_x || max_y <= min_y {
-        return 0.0;
+    let [(min_x, max_x), (min_y, max_y)] = fixed_pair_ranges_f64(x, y, finite_f64_x, finite_f64_y);
+    if finite_f64_x.len() <= 1 || max_x <= min_x || max_y <= min_y {
+        return false;
     }
     let inv_x = bins as f64 / (max_x - min_x);
     let inv_y = bins as f64 / (max_y - min_y);
@@ -755,7 +753,7 @@ fn mutual_info_fixed_f64_with_scratch(
         hist_y[y_bin] += 1;
         joint[x_bin * bins + y_bin] += 1;
     }
-    corrected_mi_f64_with_marginals(joint, hist_x, hist_y, true)
+    true
 }
 
 fn resize_fixed_histograms(
@@ -782,11 +780,17 @@ fn clear_fixed_histograms(hist_x: &mut [u32], hist_y: &mut [u32], joint: &mut [u
 fn finite_pairs_f32(x: &[f32], y: &[f32]) -> (Vec<f32>, Vec<f32>) {
     let mut out_x = Vec::with_capacity(x.len());
     let mut out_y = Vec::with_capacity(y.len());
-    finite_pairs_f32_into(x, y, &mut out_x, &mut out_y);
+    finite_pairs_f32_into(x, y, &mut out_x, &mut out_y, |_, _| {});
     (out_x, out_y)
 }
 
-fn finite_pairs_f32_into(x: &[f32], y: &[f32], out_x: &mut Vec<f32>, out_y: &mut Vec<f32>) {
+fn finite_pairs_f32_into(
+    x: &[f32],
+    y: &[f32],
+    out_x: &mut Vec<f32>,
+    out_y: &mut Vec<f32>,
+    mut observe: impl FnMut(f32, f32),
+) {
     out_x.clear();
     out_y.clear();
     if x.len() != y.len() {
@@ -798,18 +802,42 @@ fn finite_pairs_f32_into(x: &[f32], y: &[f32], out_x: &mut Vec<f32>, out_y: &mut
         if x_value.is_finite() && y_value.is_finite() {
             out_x.push(x_value);
             out_y.push(y_value);
+            observe(x_value, y_value);
         }
     }
+}
+
+fn fixed_pair_ranges_f32(
+    x: &[f32],
+    y: &[f32],
+    out_x: &mut Vec<f32>,
+    out_y: &mut Vec<f32>,
+) -> [(f32, f32); 2] {
+    let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+    finite_pairs_f32_into(x, y, out_x, out_y, |a, b| {
+        min_x = min_x.min(a);
+        max_x = max_x.max(a);
+        min_y = min_y.min(b);
+        max_y = max_y.max(b);
+    });
+    [(min_x, max_x), (min_y, max_y)]
 }
 
 fn finite_pairs_f64(x: &[f64], y: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let mut out_x = Vec::with_capacity(x.len());
     let mut out_y = Vec::with_capacity(y.len());
-    finite_pairs_f64_into(x, y, &mut out_x, &mut out_y);
+    finite_pairs_f64_into(x, y, &mut out_x, &mut out_y, |_, _| {});
     (out_x, out_y)
 }
 
-fn finite_pairs_f64_into(x: &[f64], y: &[f64], out_x: &mut Vec<f64>, out_y: &mut Vec<f64>) {
+fn finite_pairs_f64_into(
+    x: &[f64],
+    y: &[f64],
+    out_x: &mut Vec<f64>,
+    out_y: &mut Vec<f64>,
+    mut observe: impl FnMut(f64, f64),
+) {
     out_x.clear();
     out_y.clear();
     if x.len() != y.len() {
@@ -821,8 +849,26 @@ fn finite_pairs_f64_into(x: &[f64], y: &[f64], out_x: &mut Vec<f64>, out_y: &mut
         if x_value.is_finite() && y_value.is_finite() {
             out_x.push(x_value);
             out_y.push(y_value);
+            observe(x_value, y_value);
         }
     }
+}
+
+fn fixed_pair_ranges_f64(
+    x: &[f64],
+    y: &[f64],
+    out_x: &mut Vec<f64>,
+    out_y: &mut Vec<f64>,
+) -> [(f64, f64); 2] {
+    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+    finite_pairs_f64_into(x, y, out_x, out_y, |a, b| {
+        min_x = min_x.min(a);
+        max_x = max_x.max(a);
+        min_y = min_y.min(b);
+        max_y = max_y.max(b);
+    });
+    [(min_x, max_x), (min_y, max_y)]
 }
 
 /// Return twice each average rank.  The rank position itself stays an exact
@@ -1089,6 +1135,7 @@ fn corrected_mi_f64_with_marginals_and_total(
     }
 }
 
+#[cfg(test)]
 fn min_max_f32(values: &[f32]) -> (f32, f32) {
     let mut min = values[0];
     let mut max = values[0];
@@ -1099,6 +1146,7 @@ fn min_max_f32(values: &[f32]) -> (f32, f32) {
     (min, max)
 }
 
+#[cfg(test)]
 fn min_max_f64(values: &[f64]) -> (f64, f64) {
     let mut min = values[0];
     let mut max = values[0];
