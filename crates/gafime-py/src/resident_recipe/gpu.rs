@@ -63,9 +63,10 @@ pub(super) fn apply<'py>(
     centers: &Bound<'_, PyTuple>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     with_resident_recipe(artifact, descriptor, centers, |matrix, recipe| {
-        let rows = matrix
-            .local_recipe_output_len()
-            .map_err(PyBoundaryError::from)?;
+        let rows = match matrix.local_recipe_output_len() {
+            Ok(rows) => rows,
+            Err(error) => return Ok(Err(error)),
+        };
         if matrix.precision() == PrecisionProfile::Fp64 {
             materialize(
                 py,
