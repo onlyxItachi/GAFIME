@@ -45,7 +45,7 @@ precision. Orders that might coincide algebraically remain separate.
 | Numerical profiles | Core `fp32`, `mixed`, and `fp64` |
 | Scores | Existing Core Pearson, R², Spearman and adaptive mutual information |
 | Executable export | Version-one JSON with input names, operator parameters, fitted means and precision |
-| Application | Owned Python float list for new input and typed bytes for an existing Core continuous artifact |
+| Application | Owned Python float list or named Arrow batch for new input, plus typed bytes for an existing Core continuous artifact |
 
 The historical v0.4.7 operator declarations and v0.4.1 recipe export inform
 the inventory. The historical exporter saved integer operators and positional
@@ -170,3 +170,58 @@ and detaches the numerical work from Python. Invalid recipe values report the
 first affected row. The route admits up to ten million rows. A finite identity
 recipe borrows the resident typed column for evaluation. Other recipes use one
 typed signal buffer and the same native evaluator as new-input application.
+
+## Materialize multiple fitted features
+
+Pass ordered pairs of output names and fitted recipes to
+`gafime.recipes.materialize_recipes`. A call acquires the new input once,
+uses the saved parameters and means, and returns one independently owned
+Arrow C Data struct. Supply nonempty, unique UTF-8 output names of at most
+256 characters without NUL characters.
+All fitted recipes in one call must have the same precision. The result
+columns use Arrow Float32 for fp32 and mixed, and Float64 for fp64.
+Input rows and output columns retain the supplied order.
+
+```python
+from gafime.recipes import FeatureRecipe, FeatureTerm, FittedRecipe, materialize_recipes
+import polars as pl
+
+fitted = FittedRecipe(FeatureRecipe((FeatureTerm("value", "sqrt"),)), (None,))
+result = materialize_recipes([[4.0], [9.0]], ["value"], [("sqrt_value", fitted)])
+frame = pl.Series(result).struct.unnest()
+assert frame["sqrt_value"].to_list() == [2.0, 3.0]
+```
+
+PyArrow can import the same result with
+`pyarrow.RecordBatch.from_struct_array(pyarrow.array(result))`.
+The result owns its buffers independently of the source and fitted recipe
+objects. Each Arrow consumer retains the buffers it imports, including after
+the original result goes out of scope.
+
+Set `input_format="arrow"` to acquire one CPU Arrow C Stream provider without
+iterating through Python rows. The provider's schema must have exactly the
+declared feature names in that order. Select and order columns on the provider
+first if needed. For example, a Polars frame can round-trip through the same
+fitted recipe without PyArrow.
+
+```python
+source = pl.DataFrame({"value": [4.0, 9.0]})
+result = materialize_recipes(
+    source, ["value"], [("sqrt_value", fitted)], input_format="arrow"
+)
+assert pl.Series(result).struct.field("sqrt_value").to_list() == [2.0, 3.0]
+```
+
+The Arrow route accepts bool, signed and unsigned integers up to 64 bits,
+Float32 and Float64. Nulls and out-of-range finite conversions are rejected.
+The reader copies each logical batch from a finite stream into
+precision-specific owned storage and releases the foreign references on
+the calling thread. The recipe evaluator runs on that owned snapshot after
+the entire input is admitted.
+The default `input_format="rows"` retains Python and NumPy row ingestion.
+
+The standard recipe limits bound a call to 1,024 recipes, 10 million input
+values and 10 million output cells. Empty requests fail validation. A domain
+or overflow error rejects the entire call at the earliest zero-based row.
+When multiple recipes reject that row, the first one in the requested output
+order identifies the error.

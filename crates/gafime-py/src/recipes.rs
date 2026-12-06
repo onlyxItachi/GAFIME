@@ -1,11 +1,19 @@
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc, Mutex, MutexGuard, TryLockError,
+use std::{
+    collections::HashSet,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, MutexGuard, TryLockError,
+    },
+};
+
+use arrow::{
+    array::{Array, ArrayRef, Float32Array, Float64Array, StructArray},
+    datatypes::Field,
 };
 
 use gafime_cpu::{
     kernels::MetricKernel,
-    precision::CpuPrecisionSlice,
+    precision::{CpuPrecisionSlice, CpuPrecisionValues},
     recipes::{
         self, CandidateResult, Combiner, CompiledRecipes, Recipe, Term, Transform, MAX_CANDIDATES,
         MAX_CANDIDATE_ROWS, MAX_TERMS,
@@ -15,13 +23,16 @@ use gafime_types::PrecisionProfile;
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyTuple},
+    types::{PyAny, PyCapsule, PyString, PyTuple},
 };
 
 use crate::{
-    acquisition::{acquire_recipe_rows, acquire_recipe_target, NumericStorage},
+    acquisition::{
+        acquire_recipe_arrow, acquire_recipe_rows, acquire_recipe_target, NumericStorage,
+    },
     common::{OwnedNumericInput, PyBoundaryError},
     continuous::cpu_matrix_from_input,
+    py_api::export_arrow_array,
     runtime::validate_precision_request,
 };
 
@@ -410,15 +421,111 @@ pub(crate) fn _apply_recipe(
     let profile = validate_precision_request(precision)?;
     let (input, _, cols) = acquire_recipe_rows(py, features, None, cols, profile, None)?;
     let signal = py
-        .detach(move || {
-            let features = match &input {
-                OwnedNumericInput::F32 { features, .. } => CpuPrecisionSlice::F32(features),
-                OwnedNumericInput::F64 { features, .. } => CpuPrecisionSlice::F64(features),
-            };
-            recipes::apply(features, cols, &descriptor, &centers)
-        })
+        .detach(move || recipes::apply(recipe_features(&input), cols, &descriptor, &centers))
         .map_err(PyBoundaryError::from)?;
     signal.map_err(|row| {
         PyValueError::new_err(format!("recipe domain or overflow error at row {row}"))
+    })
+}
+
+fn recipe_features(input: &OwnedNumericInput) -> CpuPrecisionSlice<'_> {
+    match input {
+        OwnedNumericInput::F32 { features, .. } => CpuPrecisionSlice::F32(features),
+        OwnedNumericInput::F64 { features, .. } => CpuPrecisionSlice::F64(features),
+    }
+}
+
+/// Fixed-schema Arrow C Data owner, independent of the acquired feature rows.
+#[pyclass(name = "_RecipeArrowBatch", frozen)]
+pub(crate) struct PyRecipeArrowBatch(StructArray);
+
+#[pymethods]
+impl PyRecipeArrowBatch {
+    #[pyo3(signature = (requested_schema=None))]
+    fn __arrow_c_array__<'py>(
+        &self,
+        py: Python<'py>,
+        requested_schema: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<(Bound<'py, PyCapsule>, Bound<'py, PyCapsule>)> {
+        let _ = requested_schema; // The fitted precision fixes the public column dtype.
+        export_arrow_array(py, &self.0.to_data())
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (features, cols, entries, precision, arrow_names=None))]
+pub(crate) fn _materialize_recipes(
+    py: Python<'_>,
+    features: &Bound<'_, PyAny>,
+    cols: u32,
+    entries: &Bound<'_, PyTuple>,
+    precision: &str,
+    arrow_names: Option<&Bound<'_, PyTuple>>,
+) -> PyResult<PyRecipeArrowBatch> {
+    const MAX_NAME_LENGTH: usize = 256;
+    if entries.is_empty() || entries.len() > MAX_CANDIDATES {
+        return Err(PyValueError::new_err("invalid fitted recipe batch count"));
+    }
+    let profile = validate_precision_request(precision)?;
+    let mut names = Vec::with_capacity(entries.len());
+    let mut fitted = Vec::with_capacity(entries.len());
+    for entry in entries.iter() {
+        let (name, descriptor, centers): (
+            Bound<'_, PyString>,
+            Bound<'_, PyTuple>,
+            Bound<'_, PyTuple>,
+        ) = entry.extract()?;
+        let name = name.to_str()?;
+        if name.is_empty() || name.contains('\0') || name.chars().count() > MAX_NAME_LENGTH {
+            return Err(PyValueError::new_err("invalid Arrow output column name"));
+        }
+        names.push(name.to_owned());
+        fitted.push(decode_fitted(&descriptor, &centers)?);
+    }
+    if names.iter().collect::<HashSet<_>>().len() != names.len() {
+        return Err(PyValueError::new_err("duplicate Arrow output column name"));
+    }
+
+    let max_rows = MAX_CANDIDATE_ROWS / fitted.len();
+    let input = match arrow_names {
+        Some(names) => acquire_recipe_arrow(features, names, cols, profile, max_rows)?,
+        None => {
+            let (input, _, _) = acquire_recipe_rows(
+                py,
+                features,
+                None,
+                cols,
+                profile,
+                Some((max_rows, "recipe materialization budget exceeded")),
+            )?;
+            input
+        }
+    };
+    py.detach(move || {
+        let columns = recipes::apply_batch(recipe_features(&input), cols, &fitted)
+            .map_err(PyBoundaryError::from)?
+            .map_err(|rejection| {
+                PyValueError::new_err(format!(
+                    "recipe {:?} domain or overflow error at row {}",
+                    names[rejection.recipe], rejection.row
+                ))
+            })?;
+        let arrays: Vec<ArrayRef> = columns
+            .into_iter()
+            .map(|values| match values {
+                CpuPrecisionValues::F32(values) => Arc::new(Float32Array::from(values)) as ArrayRef,
+                CpuPrecisionValues::F64(values) => Arc::new(Float64Array::from(values)) as ArrayRef,
+            })
+            .collect();
+        let fields: Vec<_> = names
+            .into_iter()
+            .zip(&arrays)
+            .map(|(name, array)| Field::new(name, array.data_type().clone(), false))
+            .collect();
+        StructArray::try_new(fields.into(), arrays, None)
+            .map(PyRecipeArrowBatch)
+            .map_err(|error| {
+                PyValueError::new_err(format!("could not build recipe Arrow batch: {error}"))
+            })
     })
 }
