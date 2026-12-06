@@ -444,6 +444,16 @@ impl PyCompiledContinuousArtifact {
         crate::resident_recipe::pearson(self, terms, combiners, output)
     }
 
+    #[cfg(all(feature = "local-cuda-recipe-dlpack", target_os = "linux"))]
+    fn _apply_local_cuda_recipe_dlpack(
+        &mut self,
+        terms: &Bound<'_, pyo3::types::PyTuple>,
+        combiners: &Bound<'_, pyo3::types::PyTuple>,
+        output: (usize, f64),
+    ) -> PyResult<crate::cuda_recipe_dlpack::PyCudaRecipeDLPack> {
+        crate::resident_recipe::cuda_dlpack(self, terms, combiners, output)
+    }
+
     #[getter]
     fn device(&self) -> &'static str {
         backend_device_for_kind(self.backend_kind())

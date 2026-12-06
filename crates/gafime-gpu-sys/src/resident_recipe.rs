@@ -12,6 +12,11 @@ use crate::{
     GpuSysError, OwnedGpuMatrix,
 };
 
+#[cfg(feature = "local-cuda-recipe-dlpack")]
+mod cuda_device;
+#[cfg(feature = "local-cuda-recipe-dlpack")]
+pub use cuda_device::{CudaRecipeOutcome, CudaRecipeSignal};
+
 const VERSION: u32 = 1;
 const APPLY_QUERY: &str = "gafime_gpu_query_recipe_apply_v1";
 const PEARSON_QUERY: &str = "gafime_gpu_query_recipe_pearson_v1";
