@@ -36,6 +36,27 @@ The model accounts for that missing baseline without adding another native buffe
 allowance, changing layout, retaining foreign owners, or trimming production
 allocators. Required row-major/column-major overlap remains measured.
 
+## Development CI and release qualification
+
+PRs targeting `main` and pushes to `main` retain the historical per-cell RSS
+verdict and expose overruns as an Actions warning. The machine-readable verdict
+is `adverse` if the RSS reference was exceeded and every blocking check passed.
+Material trade-offs still require a disposition in the PR under [engineering
+governance](governance.md).
+
+For these development runs neither the independent parser nor the public
+workflow may exceed `B + 2*A`. This is the existing model's maximum possible
+public allowance. It provides an explicit limit when the parser is cheap or
+misses its historical reference. A failed parser control still cannot raise the
+public reference or the blocking limit. This is an incremental RSS guard
+relative to the same-run direct control. It does not establish an absolute
+process memory budget.
+
+The reviewed wall ceilings, collection timeouts, producers, three-sample
+coverage, numerical checks and artifact/fixture binding are still mandatory.
+Release branches and default CLI use retain the original strict RSS verdict.
+No CI result substitutes for candidate-specific release policy.
+
 ## Independent controls and provenance
 
 `tests/release_measure/perf_14_parser_control.py` runs isolated fresh processes

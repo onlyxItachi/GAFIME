@@ -166,8 +166,10 @@ export follows the measured public call. `perf_14_ingest_budget.py` evaluates
 `ingest_cost_budget.json` separately and never sets release readiness. See the
 [matched baseline and cost rationale](../../docs/evidence/rc3-ingestion-baseline.md)
 for source/artifact limits, negative controls, reproduction commands and the
-historical direct-baseline formulas. A declared source SHA is not frozen-bundle
-provenance.
+historical direct-baseline formulas. Development CI records an adverse RSS
+result separately from a failed development ceiling. See the [ingestion cost
+policy](../../docs/ingestion-rss-policy.md) for the limits and release behavior.
+A declared source SHA does not bind a frozen bundle.
 
 The current parser-aware model additionally requires independent producer
 controls from `perf_14_parser_control.py` across all six shape/format cells.
@@ -574,6 +576,11 @@ derived distribution fields excluded. It independently re-derives the repeat
 count, positive loop count, 100 ms raw floor, `raw/loop` normalization, target
 and observed minimum. It never lets the leaf diagnostic satisfy the production
 claim.
+The dedicated workflow is manually dispatched for historical comparisons or
+release qualification. Development PRs use focused measurements when their
+change or performance claim requires them, with an exact baseline selected
+for the affected route. They do not run the PR #70 comparison automatically.
+
 For PR #70, the before-product is the recorded pre-repair precision head
 `d52199f44aa80ab8ef50c18db95dd1630961cdaf`. The PR base on `main` does not
 contain the precision executor API consumed by this common harness and is not

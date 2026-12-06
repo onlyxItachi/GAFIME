@@ -562,6 +562,53 @@ def test_large_materialization_regression_still_fails_revised_memory_and_latency
     assert revised_case(verdict)["failures"] == ["latency", "memory"]
 
 
+def test_development_preserves_adverse_reference_and_blocks_severe_cost():
+    report, budget, producer = parser_evidence()
+    parser_case_results(producer)[0]["memory"]["after_call_before_snapshot"] = memory(
+        5000
+    )
+    public_case_results(report)[0]["memory"]["after_call_before_snapshot"] = memory(
+        5000
+    )
+    strict = gate.validate(report, budget, "candidate", producer)
+    verdict = gate.validate(report, budget, "candidate", producer, development=True)
+    original = revised_case(strict)
+    cell = revised_case(verdict)
+    assert verdict["status"] == "adverse"
+    assert strict["status"] == "failed"
+    assert cell["failures"] == original["failures"] == ["parser_memory", "memory"]
+    assert cell["blocking_failures"] == []
+    assert cell["parser_baseline_applied"] is False
+    assert cell["development_rss_ceiling_bytes"] == (
+        2 * cell["old_rss_limit_bytes"] - 2000 * 1024
+    )
+    assert verdict["release_ready"] is False
+
+    parser_case_results(producer)[0]["memory"]["after_call_before_snapshot"] = memory(
+        100_000
+    )
+    for result in public_case_results(report):
+        result["memory"]["after_call_before_snapshot"] = memory(100_000)
+        result["timing"]["wall_nanoseconds"] = 10_000
+    verdict = gate.validate(report, budget, "candidate", producer, development=True)
+    assert verdict["status"] == "failed"
+    assert revised_case(verdict)["blocking_failures"] == [
+        "parser_memory",
+        "latency",
+        "memory",
+    ]
+
+
+def test_development_cost_requires_valid_parser_and_numerical_evidence():
+    report, budget = evidence()
+    with pytest.raises(ValueError, match="development policy requires"):
+        gate.validate(report, budget, "candidate", development=True)
+    report, budget, producer = parser_evidence()
+    report["public_numeric_parity"]["status"] = "failed"
+    with pytest.raises(ValueError, match="parity"):
+        gate.validate(report, budget, "candidate", producer, development=True)
+
+
 def test_checked_budget_selects_new_model_without_numeric_allowance_changes():
     current = json.loads(
         Path(gate.__file__).with_name("ingest_cost_budget.json").read_text()
