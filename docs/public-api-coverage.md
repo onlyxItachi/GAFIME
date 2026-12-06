@@ -141,18 +141,24 @@ unexplained import accident.
 | `gafime.io` | `GafimeStreamer`, `benchmark_streaming`, `create_streamer` | streamer is supported integration; functions are compatibility/diagnostic helpers |
 | `gafime.compile` | `compile`, `CompileFlags`, `CompiledGafime`, `NativeCompiledGafime` | callable module and top-level aliases |
 
+`NativeContinuousInteractions.metric_snapshot()` returns a typed CPU buffer
+and its logical shape for the full native result sequence. See the [host metric
+snapshot contract](eager-resident-compiled-execution.md#host-metric-snapshots).
+
 `gafime.subfunctions` lazily forwards this explicit allowlist from
 `gafime.gafime_py`: `BOUNDARY_NAME`, `CompiledContinuousArtifact`,
 `ContinuousRecord`, `ContinuousReport`, `DataQualityAnalyzer`, `OTSEncoder`,
 `analyze_continuous`, `analyze_continuous_arrow`, `analyze_continuous_buffers`,
 `analyze_continuous_cpu`, `analyze_continuous_rows`, `analyze_decision_path`,
 `analyze_time_series`, `compile_continuous`, `compile_continuous_buffers`,
-`compile_continuous_rows`, `compile_decision_path`, `compile_time_series`,
+`compile_continuous_rows`, `compile_decision_path`, `compile_time_series`, `core_mutual_info`,
 `native_version`, and `runtime_capabilities`. These are advanced compatibility
 exports. Import, `dir` and `__all__` do not load the extension; removed schedulers
 and unlisted native/private names are not forwarded. Obsolete `gafime_cpu`
 module lookup paths are removed. New analysis code should use `GafimeEngine`, `compile`,
 `backend_capabilities`, `dataload`, and structured reports.
+The [direct Core MI primitive](precision-contract.md#direct-core-mutual-information)
+documents its immutable CPU input, scoring precision and bounds.
 
 DataQualityAnalyzer retains its current f32 column-oriented methods and
 constructor parameters; construction emits `DeprecationWarning`, while import

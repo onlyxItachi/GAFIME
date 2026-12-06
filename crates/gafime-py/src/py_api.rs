@@ -9,6 +9,9 @@ use pyo3::{
     types::{PyAny, PyBytes, PyCapsule, PyDict},
 };
 
+mod score_buffer;
+use score_buffer::MetricSnapshot;
+
 use crate::acquisition::import_stream;
 use crate::artifact::{compile_continuous_input, PyCompiledContinuousArtifact};
 use crate::common::{
@@ -228,6 +231,11 @@ impl PyContinuousReport {
         let values = metric_values_from_table(&self.table, index)
             .ok_or_else(|| PyValueError::new_err("continuous report index out of range"))?;
         precision_values_to_python_array(py, &values)
+    }
+
+    /// Copy the active host metric table into a detached Python buffer.
+    fn metric_snapshot<'py>(&self, py: Python<'py>) -> PyResult<MetricSnapshot<'py>> {
+        score_buffer::snapshot(py, &self.table)
     }
 
     fn candidate_id(&self, index: usize) -> PyResult<u64> {
