@@ -7,9 +7,13 @@ import math
 import struct
 from dataclasses import dataclass, field
 from itertools import combinations, islice, product
-from typing import Iterable, TypeVar
+from typing import TYPE_CHECKING, Iterable, TypeVar
 
 from ._precision import SUPPORTED_PRECISIONS, normalize_precision
+from .errors import V1UnsupportedError
+
+if TYPE_CHECKING:
+    from .v1_adapter import NativeCompiledGafime
 
 __all__ = [
     "CandidateScore",
@@ -203,6 +207,40 @@ class FittedRecipe:
         from .gafime_py import _apply_recipe
 
         return _apply_recipe(X, len(indices), descriptor, self.means, self.precision)
+
+    def apply_to_compiled(self, artifact: NativeCompiledGafime) -> bytes:
+        """Return a typed, little-endian signal from an opt-in compiled GPU artifact."""
+        return self._execute_compiled(artifact, "_apply_local_resident_recipe")
+
+    def pearson_on_compiled(self, artifact: NativeCompiledGafime) -> float:
+        """Score against the current resident target on an opt-in compiled GPU artifact."""
+        return self._execute_compiled(artifact, "_score_local_resident_recipe_pearson")
+
+    def _execute_compiled(self, artifact: NativeCompiledGafime, operation: str):
+        from .v1_adapter import NativeCompiledGafime
+
+        if not isinstance(artifact, NativeCompiledGafime):
+            raise TypeError("expected a compiled GAFIME artifact")
+        artifact._ensure_open()
+        handle = artifact.native_handle
+        execute = getattr(handle, operation, None)
+        if not callable(execute):
+            raise V1UnsupportedError(
+                "compiled GPU recipes require a local source build"
+            )
+        if handle.precision != self.precision:
+            raise ValueError("compiled artifact precision must match the fitted recipe")
+        indices = _indices(artifact._source_feature_names)
+        terms, combiners, output = self.recipe._descriptor(indices)
+        fitted_terms = tuple(
+            (column, name, parameter, mean)
+            for (column, name, parameter, _), mean in zip(terms, self.means)
+        )
+        try:
+            return execute(fitted_terms, combiners, output)
+        except BaseException:
+            artifact._close_after_native_failure()
+            raise
 
     def to_json(self) -> str:
         """Encode an executable versioned recipe, including its fitted state."""
