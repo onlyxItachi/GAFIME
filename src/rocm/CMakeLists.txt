@@ -3,6 +3,9 @@ project(gafime_rocm_v1 LANGUAGES CXX HIP)
 
 find_package(Threads REQUIRED)
 
+option(GAFIME_ROCM_LOCAL_RECIPE_APPLY "Enable the local ROCm resident recipe experiment" OFF)
+option(GAFIME_ROCM_LOCAL_RECIPE_PEARSON "Enable local ROCm resident recipe Pearson scoring" OFF)
+
 if(NOT DEFINED CMAKE_HIP_ARCHITECTURES)
     set(CMAKE_HIP_ARCHITECTURES "gfx1150")
 endif()
@@ -48,6 +51,39 @@ set_target_properties(gafime_rocm_v1 PROPERTIES
 # same export contract.
 set(GAFIME_ROCM_V1_EXPORTS_MAP
     "${CMAKE_CURRENT_LIST_DIR}/../common/gafime_gpu_exports.map")
+if(GAFIME_ROCM_LOCAL_RECIPE_PEARSON AND NOT GAFIME_ROCM_LOCAL_RECIPE_APPLY)
+    message(FATAL_ERROR "Local recipe Pearson scoring requires the resident recipe experiment")
+endif()
+if(GAFIME_ROCM_LOCAL_RECIPE_APPLY)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "The local ROCm recipe experiment requires the Linux source build")
+    endif()
+    set(gafime_rocm_recipe_src "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/experiments")
+    set(gafime_rocm_recipe_kernel "${gafime_rocm_recipe_src}/cuda_resident_recipe_apply.cu")
+    if(NOT EXISTS "${gafime_rocm_recipe_kernel}")
+        message(FATAL_ERROR "The local recipe experiment requires the repository source fixtures")
+    endif()
+    target_sources(gafime_rocm_v1 PRIVATE "${gafime_rocm_recipe_kernel}")
+    set_source_files_properties("${gafime_rocm_recipe_kernel}" PROPERTIES
+        LANGUAGE HIP COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-fdenormal-fp-math=ieee,ieee")
+    target_include_directories(gafime_rocm_v1 PRIVATE "${gafime_rocm_recipe_src}")
+    target_compile_definitions(gafime_rocm_v1 PRIVATE GAFIME_ROCM_LOCAL_RECIPE_APPLY=1)
+    set(gafime_local_recipe_symbols "    gafime_gpu_query_recipe_apply_v1;\n")
+    if(GAFIME_ROCM_LOCAL_RECIPE_PEARSON)
+        target_compile_definitions(gafime_rocm_v1 PRIVATE GAFIME_ROCM_LOCAL_RECIPE_PEARSON=1)
+        string(APPEND gafime_local_recipe_symbols "    gafime_gpu_query_recipe_pearson_v1;\n")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GAFIME_ROCM_V1_EXPORTS_MAP}")
+    file(READ "${GAFIME_ROCM_V1_EXPORTS_MAP}" gafime_default_exports)
+    string(REPLACE "\n  local:" "\n${gafime_local_recipe_symbols}  local:"
+        gafime_local_recipe_exports "${gafime_default_exports}")
+    if(gafime_default_exports STREQUAL gafime_local_recipe_exports)
+        message(FATAL_ERROR "Unable to extend the ROCm export map for local recipes")
+    endif()
+    set(GAFIME_ROCM_V1_EXPORTS_MAP "${CMAKE_CURRENT_BINARY_DIR}/gafime_local_recipe_exports.map")
+    file(WRITE "${GAFIME_ROCM_V1_EXPORTS_MAP}" "${gafime_local_recipe_exports}")
+    set_property(TARGET gafime_rocm_v1 APPEND PROPERTY LINK_DEPENDS "${GAFIME_ROCM_V1_EXPORTS_MAP}")
+endif()
 target_link_options(gafime_rocm_v1 PRIVATE
     "-Wl,--version-script=${GAFIME_ROCM_V1_EXPORTS_MAP}")
 
@@ -83,6 +119,22 @@ endif()
 option(GAFIME_ROCM_BUILD_TESTS "Build ROCm v1 ABI smoke tests" OFF)
 if(GAFIME_ROCM_BUILD_TESTS)
     include(CTest)
+    if(GAFIME_ROCM_LOCAL_RECIPE_APPLY)
+        add_executable(gafime_rocm_resident_recipe_apply_test
+            "${gafime_rocm_recipe_src}/cuda_resident_recipe_apply_test.cpp")
+        target_compile_features(gafime_rocm_resident_recipe_apply_test PRIVATE cxx_std_20)
+        target_include_directories(gafime_rocm_resident_recipe_apply_test PRIVATE
+            "${CMAKE_CURRENT_LIST_DIR}/../common")
+        target_link_libraries(gafime_rocm_resident_recipe_apply_test PRIVATE ${CMAKE_DL_LIBS})
+        if(GAFIME_ROCM_LOCAL_RECIPE_PEARSON)
+            add_test(NAME gafime_rocm_resident_recipe_pearson
+                COMMAND gafime_rocm_resident_recipe_apply_test $<TARGET_FILE:gafime_rocm_v1>
+                    --expect-pearson)
+        else()
+            add_test(NAME gafime_rocm_resident_recipe_apply
+                COMMAND gafime_rocm_resident_recipe_apply_test $<TARGET_FILE:gafime_rocm_v1>)
+        endif()
+    endif()
     add_executable(
         gafime_rocm_v1_abi_smoke
         "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/rocm_v1_abi_smoke.cpp"
