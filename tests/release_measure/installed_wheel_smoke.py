@@ -422,6 +422,27 @@ def _assert_fp64_ingest_never_rounds_through_fp32(gafime: object) -> None:
         )
 
 
+def _assert_polars_package_profile(source_root: Path) -> None:
+    import polars
+
+    _assert_installed(polars, source_root, "polars")
+    version = importlib.metadata.version("polars")
+    if version != polars.__version__:
+        raise AssertionError(
+            f"Polars distribution/import mismatch: {version} != {polars.__version__}"
+        )
+    major, minor = map(int, version.split(".")[:2])
+    expected_major, minimum_minor = (1, 3) if sys.version_info < (3, 11) else (2, 2)
+    if major != expected_major or minor < minimum_minor:
+        raise AssertionError(
+            f"Python {sys.version_info.major}.{sys.version_info.minor} resolved Polars {version}; "
+            f"expected >={expected_major}.{minimum_minor},<{expected_major + 1}"
+        )
+    print(
+        f"POLARS PACKAGE PROFILE: PASS python={sys.version_info.major}.{sys.version_info.minor} polars={version}"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -430,9 +451,16 @@ def main() -> None:
         default=None,
         help="checkout root that must not provide the imported gafime package",
     )
+    parser.add_argument(
+        "--check-polars-profile",
+        action="store_true",
+        help="verify the Polars version resolved for this checkout's package policy",
+    )
     args = parser.parse_args()
     source_root = (args.source_root or Path.cwd()).resolve()
     _remove_checkout_paths(source_root)
+    if args.check_polars_profile:
+        _assert_polars_package_profile(source_root)
 
     gafime = importlib.import_module("gafime")
     boundary = importlib.import_module("gafime.gafime_py")

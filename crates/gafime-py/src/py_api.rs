@@ -1,6 +1,6 @@
 use std::ffi::CString;
 
-use arrow::array::{Array, Float32Array, Float64Array, StructArray};
+use arrow::array::{Array, ArrayData, Float32Array, Float64Array, StructArray};
 use gafime_cpu::precision::CpuPrecisionValues;
 use gafime_types::PrecisionProfile;
 use pyo3::{
@@ -446,14 +446,21 @@ impl PyContinuousReport {
     ) -> PyResult<(Bound<'py, PyCapsule>, Bound<'py, PyCapsule>)> {
         let _ = requested_schema; // schema is fixed; no cast negotiation
         let data = result_table_view_to_arrow(&self.table).into_data();
-        let (ffi_array, ffi_schema) = arrow::ffi::to_ffi(&data)
-            .map_err(|err| PyValueError::new_err(format!("arrow ffi export failed: {err}")))?;
-        let schema_name = CString::new("arrow_schema").expect("static capsule name");
-        let array_name = CString::new("arrow_array").expect("static capsule name");
-        let schema_capsule = PyCapsule::new(py, ffi_schema, Some(schema_name))?;
-        let array_capsule = PyCapsule::new(py, ffi_array, Some(array_name))?;
-        Ok((schema_capsule, array_capsule))
+        export_arrow_array(py, &data)
     }
+}
+
+pub(crate) fn export_arrow_array<'py>(
+    py: Python<'py>,
+    data: &ArrayData,
+) -> PyResult<(Bound<'py, PyCapsule>, Bound<'py, PyCapsule>)> {
+    let (ffi_array, ffi_schema) = arrow::ffi::to_ffi(data)
+        .map_err(|err| PyValueError::new_err(format!("arrow ffi export failed: {err}")))?;
+    let schema_name = CString::new("arrow_schema").expect("static capsule name");
+    let array_name = CString::new("arrow_array").expect("static capsule name");
+    let schema_capsule = PyCapsule::new(py, ffi_schema, Some(schema_name))?;
+    let array_capsule = PyCapsule::new(py, ffi_array, Some(array_name))?;
+    Ok((schema_capsule, array_capsule))
 }
 
 impl From<ContinuousReport> for PyContinuousReport {

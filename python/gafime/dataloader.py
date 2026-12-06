@@ -3,9 +3,9 @@
 ``gafime.dataload(path, target)`` reads a parquet/CSV/Arrow file with Polars,
 preserves the source numeric dtype until ingest, and runs the engine. Polars is
 the *external* loader; GAFIME still owns all compute memory internally. The
-Polars import is lazy so importing this module never requires Polars. GAFIME v1
-supports Polars 1.x from 1.3 onward; Polars 2 migration is deferred to the
-dedicated v1.1/v1.2 compatibility work.
+Polars import is lazy so importing this module never requires Polars. Package
+metadata selects Polars 1.3+ on Python 3.10 and Polars 2.2+ on Python 3.11 and
+newer, within the applicable major version.
 
 Arrow transfers the source values to checked Rust acquisition independently of
 the requested execution configuration. GAFIME owns the selected-profile numeric
@@ -14,6 +14,8 @@ snapshot; acquisition is not a promise of zero-copy resident storage.
 
 from __future__ import annotations
 
+from contextlib import closing
+from glob import has_magic
 from pathlib import Path
 from typing import Any, List, Sequence
 
@@ -22,7 +24,12 @@ from .reporting import DiagnosticReport
 
 _PARQUET = {".parquet", ".pq"}
 _CSV = {".csv", ".tsv", ".txt"}
-_ARROW = {".ipc", ".arrow", ".feather"}
+_IPC_SUFFIXES = frozenset({".ipc", ".arrow", ".feather"})
+# Request about 8 MiB of maximum-width primitive values per collected batch.
+_ARROW_BATCH_VALUES = 1 << 20
+# CSV decoding can overlap the yielded batch with the parser's next batch.
+# Request about 2 MiB of maximum-width payload to reduce that overlap.
+_CSV_ARROW_BATCH_VALUES = 1 << 18
 
 
 def _resolve_feature_columns(
@@ -62,11 +69,58 @@ def _read_frame(path: Path, **read_kwargs: Any):
         return pl.read_parquet(path, **read_kwargs)
     if suffix in _CSV:
         return pl.read_csv(path, **read_kwargs)
-    if suffix in _ARROW:
+    if suffix in _IPC_SUFFIXES:
         return pl.read_ipc(path, **read_kwargs)
     raise ValueError(
         f"unsupported file type {suffix!r}; use parquet, csv, or arrow/ipc"
     )
+
+
+def _load_paired_file(
+    path: Path,
+    config: EngineConfig,
+    target: str,
+    features: Sequence[str] | None,
+) -> DiagnosticReport | None:
+    import polars as pl
+
+    from .io import GafimeStreamer
+    from .v1_adapter import (
+        _analyze_prepared_frame_acquisition,
+        _load_boundary_for_backend,
+        _native_arrow_columns_supported,
+        _prepare_paired_frames_with_native_acquisition,
+    )
+
+    if not callable(getattr(pl.LazyFrame, "collect_batches", None)) or not callable(
+        getattr(pl.DataFrame, "__arrow_c_stream__", None)
+    ):
+        return None
+    boundary = _load_boundary_for_backend(config.backend)
+    if not callable(getattr(boundary, "_acquire_paired_arrow_batches", None)):
+        return None
+
+    streamer = GafimeStreamer(path, precision=config.precision)
+    schema = streamer._schema
+    columns = [*_resolve_feature_columns(schema.names(), target, features), target]
+    # A CSV projection can hide a parse error in an omitted column. Keep the
+    # eager validator when the requested columns do not cover its full schema.
+    is_csv = path.suffix.lower() == ".csv"
+    if is_csv and len(set(columns)) != len(schema):
+        return None
+    dtypes = [schema[name] for name in columns]
+    if not _native_arrow_columns_supported(dtypes):
+        return None
+    query = streamer._project_columns(columns)
+    batch_values = _CSV_ARROW_BATCH_VALUES if is_csv else _ARROW_BATCH_VALUES
+    batches = streamer._ordered_batches(query, max(1, batch_values // len(columns)))
+    if batches is None:
+        return None
+    with closing(batches):
+        prepared = _prepare_paired_frames_with_native_acquisition(
+            config, boundary, batches, columns, dtypes
+        )
+    return _analyze_prepared_frame_acquisition(config, boundary, prepared)
 
 
 def dataload(
@@ -115,7 +169,19 @@ def dataload(
     # fail closed without an fp32 intermediate.
     _validate_precision_config(effective_config)
 
-    frame = _read_frame(Path(path), **read_kwargs)
+    path = Path(path)
+    # Reader options belong to the eager Polars API. Only the default-options
+    # single-file route can substitute the matching lazy reader.
+    if (
+        not read_kwargs
+        and path.suffix.lower() in {".csv", ".parquet", *_IPC_SUFFIXES}
+        and not has_magic(str(path))
+        and path.is_file()
+    ):
+        paired = _load_paired_file(path, effective_config, target, features)
+        if paired is not None:
+            return paired
+    frame = _read_frame(path, **read_kwargs)
     feature_cols = _resolve_feature_columns(frame.columns, target, features)
 
     # Preserve finite f64 values until checked ingest. A Polars Float32 cast

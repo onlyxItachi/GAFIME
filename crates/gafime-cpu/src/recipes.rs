@@ -1,0 +1,1086 @@
+//! Bounded, ordered tabular feature recipes for native Core precision routes.
+
+use std::{collections::HashMap, mem};
+
+use gafime_orchestrator::{OrchestratorError, OrchestratorResult};
+use gafime_types::PrecisionProfile;
+
+use crate::kernels::{
+    precision::{
+        score_precision_signal, score_precision_signal_metrics_into, PrecisionScoreScratch,
+    },
+    MetricKernel,
+};
+use crate::precision::{
+    CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice, CpuPrecisionValues,
+};
+
+pub const MAX_TERMS: usize = 5;
+pub const MAX_CANDIDATES: usize = 1024;
+pub const MAX_INPUT_VALUES: usize = 10_000_000;
+pub const MAX_CANDIDATE_ROWS: usize = 10_000_000;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Transform {
+    Identity,
+    Log,
+    Exp,
+    Sqrt,
+    Tanh,
+    Sigmoid,
+    Square,
+    Negate,
+    Abs,
+    Inverse,
+    Cube,
+    Relu,
+    LeakyRelu(f64),
+    GeluTanh,
+    Silu,
+    Softplus,
+}
+
+impl Transform {
+    pub fn parse(name: &str, parameter: f64) -> OrchestratorResult<Self> {
+        if name == "leaky_relu" {
+            if !(0.0..=1.0).contains(&parameter) {
+                return Err(OrchestratorError::InvalidPlan("invalid leaky ReLU slope"));
+            }
+            return Ok(Self::LeakyRelu(parameter));
+        }
+        if parameter != 0.0 {
+            return Err(OrchestratorError::InvalidPlan(
+                "only leaky ReLU accepts a parameter",
+            ));
+        }
+        match name {
+            "identity" => Ok(Self::Identity),
+            "log" => Ok(Self::Log),
+            "exp" => Ok(Self::Exp),
+            "sqrt" => Ok(Self::Sqrt),
+            "tanh" => Ok(Self::Tanh),
+            "sigmoid" => Ok(Self::Sigmoid),
+            "square" => Ok(Self::Square),
+            "negate" => Ok(Self::Negate),
+            "abs" => Ok(Self::Abs),
+            "inverse" => Ok(Self::Inverse),
+            "cube" => Ok(Self::Cube),
+            "relu" => Ok(Self::Relu),
+            "gelu_tanh" => Ok(Self::GeluTanh),
+            "silu" => Ok(Self::Silu),
+            "softplus" => Ok(Self::Softplus),
+            _ => Err(OrchestratorError::Unsupported("unknown recipe transform")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Combiner {
+    Multiply,
+    Add,
+    Subtract,
+    Divide,
+    Maximum,
+    Minimum,
+}
+
+impl Combiner {
+    pub fn parse(name: &str) -> OrchestratorResult<Self> {
+        match name {
+            "multiply" => Ok(Self::Multiply),
+            "add" => Ok(Self::Add),
+            "subtract" => Ok(Self::Subtract),
+            "divide" => Ok(Self::Divide),
+            "maximum" => Ok(Self::Maximum),
+            "minimum" => Ok(Self::Minimum),
+            _ => Err(OrchestratorError::Unsupported("unknown recipe combiner")),
+        }
+    }
+}
+
+trait RecipeValue: Copy + std::ops::Sub<Output = Self> + Into<f64> {
+    fn column(matrix: &CpuPrecisionMatrix, index: usize) -> Option<&[Self]>;
+    fn mean(matrix: &CpuPrecisionMatrix, index: usize) -> Option<Self>;
+    fn slice(values: &[Self]) -> CpuPrecisionSlice<'_>;
+    fn saved_mean(value: f64) -> Option<Self>;
+    fn sigmoid(self) -> Self;
+    fn transform(self, operator: Transform) -> Option<Self>;
+    fn combine(self, operator: Combiner, right: Self) -> Option<Self>;
+}
+
+macro_rules! impl_recipe_value {
+    ($float:ty, $column:ident, $mean:ident, $variant:ident) => {
+        impl RecipeValue for $float {
+            fn column(matrix: &CpuPrecisionMatrix, index: usize) -> Option<&[Self]> {
+                matrix.$column(index)
+            }
+
+            fn mean(matrix: &CpuPrecisionMatrix, index: usize) -> Option<Self> {
+                matrix.$mean(index)
+            }
+
+            fn slice(values: &[Self]) -> CpuPrecisionSlice<'_> {
+                CpuPrecisionSlice::$variant(values)
+            }
+
+            fn saved_mean(value: f64) -> Option<Self> {
+                let native = value as Self;
+                (native.is_finite() && f64::from(native) == value).then_some(native)
+            }
+
+            fn transform(self, operator: Transform) -> Option<Self> {
+                let x = self;
+                if !x.is_finite() {
+                    return None;
+                }
+                let result = match operator {
+                    Transform::Identity => x,
+                    Transform::Log if x > 0.0 => x.ln(),
+                    Transform::Exp => x.exp(),
+                    Transform::Sqrt if x >= 0.0 => x.sqrt(),
+                    Transform::Tanh => x.tanh(),
+                    Transform::Sigmoid => x.sigmoid(),
+                    Transform::Square => x * x,
+                    Transform::Negate => -x,
+                    Transform::Abs => x.abs(),
+                    Transform::Inverse if x != 0.0 => x.recip(),
+                    Transform::Cube => (x * x) * x,
+                    Transform::Relu if x < 0.0 => 0.0,
+                    Transform::LeakyRelu(slope) if x < 0.0 => (slope as Self) * x,
+                    Transform::Relu | Transform::LeakyRelu(_) => x,
+                    Transform::GeluTanh if x <= -10.0 => -0.0,
+                    Transform::GeluTanh if x >= 10.0 => x,
+                    Transform::GeluTanh => {
+                        let scale =
+                            (std::f64::consts::FRAC_2_SQRT_PI / std::f64::consts::SQRT_2) as Self;
+                        0.5 * x * (1.0 + (scale * (x + 0.044715 * x * x * x)).tanh())
+                    }
+                    Transform::Silu => x * x.sigmoid(),
+                    Transform::Softplus => x.max(0.0) + (-x.abs()).exp().ln_1p(),
+                    Transform::Log | Transform::Sqrt | Transform::Inverse => return None,
+                };
+                result.is_finite().then_some(result)
+            }
+
+            fn combine(self, operator: Combiner, right: Self) -> Option<Self> {
+                let left = self;
+                let result = match operator {
+                    Combiner::Multiply => left * right,
+                    Combiner::Add => left + right,
+                    Combiner::Subtract => left - right,
+                    Combiner::Divide if right != 0.0 => left / right,
+                    Combiner::Divide => return None,
+                    Combiner::Maximum => {
+                        if right > left {
+                            right
+                        } else {
+                            left
+                        }
+                    }
+                    Combiner::Minimum => {
+                        if right < left {
+                            right
+                        } else {
+                            left
+                        }
+                    }
+                };
+                result.is_finite().then_some(result)
+            }
+
+            fn sigmoid(self) -> Self {
+                let x = self;
+                if x < 0.0 {
+                    let e = x.exp();
+                    e / (1.0 + e)
+                } else {
+                    1.0 / (1.0 + (-x).exp())
+                }
+            }
+        }
+    };
+}
+
+impl_recipe_value!(f32, column_f32, column_mean_f32, F32);
+impl_recipe_value!(f64, column_f64, column_mean_f64, F64);
+
+#[derive(Clone, Copy, Debug)]
+pub struct Term {
+    pub column: u32,
+    pub transform: Transform,
+    pub center: bool,
+}
+
+impl Term {
+    fn evaluate<T: RecipeValue>(self, value: T, center: Option<T>) -> Option<T> {
+        let centered = match center {
+            Some(mean) => value - mean,
+            None => value,
+        };
+        centered.transform(self.transform)
+    }
+
+    fn reusable_key(self) -> Option<SharedTermKey> {
+        match self.transform {
+            Transform::Log
+            | Transform::Exp
+            | Transform::Tanh
+            | Transform::Sigmoid
+            | Transform::GeluTanh
+            | Transform::Silu
+            | Transform::Softplus => Some(SharedTermKey {
+                column: self.column,
+                center: self.center,
+                transform: mem::discriminant(&self.transform),
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SharedTermKey {
+    column: u32,
+    center: bool,
+    transform: mem::Discriminant<Transform>,
+}
+
+fn select_shared_term(recipes: &[Recipe]) -> Option<Term> {
+    const MIN_REUSE: usize = 4;
+    if recipes.len() < MIN_REUSE {
+        return None;
+    }
+    let mut counts = HashMap::new();
+    let mut best = None;
+    let mut best_count = MIN_REUSE - 1;
+    for recipe in recipes {
+        for (i, &term) in recipe.terms.iter().enumerate() {
+            let Some(key) = term.reusable_key() else {
+                continue;
+            };
+            if recipe.terms[..i]
+                .iter()
+                .any(|previous| previous.reusable_key() == Some(key))
+            {
+                continue;
+            }
+            let count = counts.entry(key).or_insert(0);
+            *count += 1;
+            if *count > best_count {
+                best_count = *count;
+                best = Some(term);
+            }
+        }
+    }
+    best
+}
+
+#[derive(Debug)]
+pub struct Recipe {
+    pub terms: Vec<Term>,
+    pub combiners: Vec<Combiner>,
+    pub output: Transform,
+}
+
+impl Recipe {
+    fn validate(&self, cols: u32) -> OrchestratorResult<()> {
+        if self.terms.is_empty()
+            || self.terms.len() > MAX_TERMS
+            || self.combiners.len() != self.terms.len() - 1
+            || self.terms.iter().any(|term| term.column >= cols)
+        {
+            return Err(OrchestratorError::InvalidPlan(
+                "invalid recipe arity or column",
+            ));
+        }
+        Ok(())
+    }
+
+    fn direct_column(&self, matrix: &CpuPrecisionMatrix) -> Option<usize> {
+        let [Term {
+            column,
+            transform: Transform::Identity,
+            center: false,
+        }] = self.terms.as_slice()
+        else {
+            return None;
+        };
+        let column = *column as usize;
+        (matches!(self.output, Transform::Identity)
+            && matrix
+                .column_facts(column)
+                .is_some_and(|facts| !facts.has_nonfinite))
+        .then_some(column)
+    }
+
+    fn validate_fitted_shape(&self, cols: u32, centers: &[Option<f64>]) -> OrchestratorResult<()> {
+        self.validate(cols)?;
+        if centers.len() != self.terms.len() {
+            return Err(OrchestratorError::InvalidPlan(
+                "invalid fitted recipe means",
+            ));
+        }
+        Ok(())
+    }
+
+    fn fitted_centers<T: RecipeValue>(
+        &self,
+        centers: &[Option<f64>],
+    ) -> OrchestratorResult<[Option<T>; MAX_TERMS]> {
+        let mut native = [None; MAX_TERMS];
+        for (index, (&mean, term)) in centers.iter().zip(&self.terms).enumerate() {
+            native[index] = match (term.center, mean) {
+                (false, None) => None,
+                (true, Some(value)) => Some(T::saved_mean(value).ok_or(
+                    OrchestratorError::InvalidPlan("invalid fitted recipe means"),
+                )?),
+                _ => {
+                    return Err(OrchestratorError::InvalidPlan(
+                        "invalid fitted recipe means",
+                    ))
+                }
+            };
+        }
+        Ok(native)
+    }
+
+    fn evaluate<T: RecipeValue>(
+        &self,
+        centers: &[Option<T>],
+        input: impl Fn(usize) -> T,
+    ) -> Option<T> {
+        self.evaluate_operands(|index| self.terms[index].evaluate(input(index), centers[index]))
+    }
+
+    fn evaluate_row<T: RecipeValue>(&self, row: &[T], centers: &[Option<T>]) -> Option<T> {
+        self.evaluate(centers, |term| row[self.terms[term].column as usize])
+    }
+
+    fn evaluate_operands<T: RecipeValue>(
+        &self,
+        transformed: impl Fn(usize) -> Option<T>,
+    ) -> Option<T> {
+        let mut value = transformed(0)?;
+        for (offset, &operator) in self.combiners.iter().enumerate() {
+            value = value.combine(operator, transformed(offset + 1)?)?;
+        }
+        value.transform(self.output)
+    }
+}
+
+pub type CandidateResult = Result<(Vec<Option<f64>>, Vec<f64>), usize>;
+
+/// Owned Core data and validated scoring declarations for repeat execution.
+/// Target updates leave column storage and fitted feature means unchanged.
+pub struct CompiledRecipes {
+    matrix: CpuPrecisionMatrix,
+    recipes: Vec<Recipe>,
+    metrics: Vec<MetricKernel>,
+    mi_bins: u32,
+    scratch: ScoreScratch,
+}
+
+impl CompiledRecipes {
+    pub fn new(
+        matrix: CpuPrecisionMatrix,
+        recipes: Vec<Recipe>,
+        metrics: Vec<MetricKernel>,
+        mi_bins: u32,
+    ) -> OrchestratorResult<Self> {
+        let rows = validate_scoring(&matrix, &recipes, &metrics, mi_bins)?;
+        let scratch = ScoreScratch::new(&matrix, &recipes, rows, select_shared_term(&recipes))?;
+        Ok(Self {
+            matrix,
+            recipes,
+            metrics,
+            mi_bins,
+            scratch,
+        })
+    }
+
+    pub fn analyze(&mut self) -> OrchestratorResult<Vec<CandidateResult>> {
+        self.scratch
+            .score(&self.matrix, &self.recipes, &self.metrics, self.mi_bins)
+    }
+
+    pub fn replace_target_f32(&mut self, target: Vec<f32>) -> OrchestratorResult<()> {
+        self.matrix.replace_target_f32_checked(target, true)
+    }
+
+    pub fn replace_target_f64(&mut self, target: Vec<f64>) -> OrchestratorResult<()> {
+        self.matrix.replace_target_f64_checked(target, true)
+    }
+}
+
+pub fn score(
+    matrix: &CpuPrecisionMatrix,
+    recipes: &[Recipe],
+    metrics: &[MetricKernel],
+    mi_bins: u32,
+) -> OrchestratorResult<Vec<CandidateResult>> {
+    let rows = validate_scoring(matrix, recipes, metrics, mi_bins)?;
+    ScoreScratch::new(matrix, recipes, rows, None)?.score(matrix, recipes, metrics, mi_bins)
+}
+
+fn validate_scoring(
+    matrix: &CpuPrecisionMatrix,
+    recipes: &[Recipe],
+    metrics: &[MetricKernel],
+    mi_bins: u32,
+) -> OrchestratorResult<usize> {
+    let rows = usize::try_from(matrix.rows())
+        .map_err(|_| OrchestratorError::InvalidPlan("recipe row count overflow"))?;
+    if recipes.is_empty()
+        || recipes.len() > MAX_CANDIDATES
+        || rows > MAX_CANDIDATE_ROWS / recipes.len()
+    {
+        return Err(OrchestratorError::InvalidPlan(
+            "recipe scoring budget exceeded",
+        ));
+    }
+    if metrics.is_empty() || metrics.len() > 4 || !(2..=96).contains(&mi_bins) {
+        return Err(OrchestratorError::InvalidPlan(
+            "invalid recipe scoring configuration",
+        ));
+    }
+    if matrix.target_has_nonfinite() {
+        return Err(OrchestratorError::InvalidPlan(
+            "recipe scoring requires a finite target",
+        ));
+    }
+    for recipe in recipes {
+        recipe.validate(matrix.cols())?;
+    }
+    Ok(rows)
+}
+
+enum ScoreScratch {
+    F32(TypedScoreScratch<f32>),
+    F64(TypedScoreScratch<f64>),
+}
+
+impl ScoreScratch {
+    fn new(
+        matrix: &CpuPrecisionMatrix,
+        recipes: &[Recipe],
+        rows: usize,
+        shared: Option<Term>,
+    ) -> OrchestratorResult<Self> {
+        let signal_rows = if recipes
+            .iter()
+            .all(|recipe| recipe.direct_column(matrix).is_some())
+        {
+            0
+        } else {
+            rows
+        };
+        let profile = matrix.profile();
+        match profile {
+            PrecisionProfile::Fp64 => Ok(Self::F64(TypedScoreScratch::new(
+                matrix,
+                signal_rows,
+                shared,
+            )?)),
+            PrecisionProfile::Fp32 | PrecisionProfile::Mixed => Ok(Self::F32(
+                TypedScoreScratch::new(matrix, signal_rows, shared)?,
+            )),
+        }
+    }
+
+    fn score(
+        &mut self,
+        matrix: &CpuPrecisionMatrix,
+        recipes: &[Recipe],
+        metrics: &[MetricKernel],
+        mi_bins: u32,
+    ) -> OrchestratorResult<Vec<CandidateResult>> {
+        match self {
+            Self::F32(scratch) => scratch.score(matrix, recipes, metrics, mi_bins),
+            Self::F64(scratch) => scratch.score(matrix, recipes, metrics, mi_bins),
+        }
+    }
+}
+
+struct CachedTerm<T> {
+    key: SharedTermKey,
+    values: Vec<T>,
+}
+
+impl<T: RecipeValue> CachedTerm<T> {
+    fn new(matrix: &CpuPrecisionMatrix, term: Term) -> Option<Self> {
+        let key = term.reusable_key()?;
+        let column = T::column(matrix, term.column as usize)?;
+        let center = if term.center {
+            Some(T::mean(matrix, term.column as usize)?)
+        } else {
+            None
+        };
+        let mut values = Vec::new();
+        values.try_reserve_exact(column.len()).ok()?;
+        for &value in column {
+            // No consumer can proceed beyond this term's first invalid row.
+            let Some(transformed) = term.evaluate(value, center) else {
+                break;
+            };
+            values.push(transformed);
+        }
+        Some(Self { key, values })
+    }
+}
+
+fn materialize<T>(
+    signal: &mut Vec<T>,
+    rows: usize,
+    value_at: impl Fn(usize) -> Option<T>,
+) -> Result<(), usize> {
+    signal.clear();
+    for row in 0..rows {
+        signal.push(value_at(row).ok_or(row)?);
+    }
+    Ok(())
+}
+
+struct TypedScoreScratch<T> {
+    signal: Vec<T>,
+    metrics: PrecisionScoreScratch,
+    shared: Option<CachedTerm<T>>,
+}
+
+impl<T: RecipeValue> TypedScoreScratch<T> {
+    fn new(
+        matrix: &CpuPrecisionMatrix,
+        rows: usize,
+        shared: Option<Term>,
+    ) -> OrchestratorResult<Self> {
+        let mut signal = Vec::new();
+        signal
+            .try_reserve_exact(rows)
+            .map_err(|_| OrchestratorError::InvalidPlan("cannot reserve recipe signal"))?;
+        Ok(Self {
+            signal,
+            metrics: PrecisionScoreScratch::new(matrix.profile()),
+            shared: shared.and_then(|term| CachedTerm::new(matrix, term)),
+        })
+    }
+
+    fn score(
+        &mut self,
+        matrix: &CpuPrecisionMatrix,
+        recipes: &[Recipe],
+        metrics: &[MetricKernel],
+        mi_bins: u32,
+    ) -> OrchestratorResult<Vec<CandidateResult>> {
+        let signal = &mut self.signal;
+        let mut results = Vec::with_capacity(recipes.len());
+        for recipe in recipes {
+            let mut columns = [&[][..]; MAX_TERMS];
+            let mut centers = [None; MAX_TERMS];
+            for (index, term) in recipe.terms.iter().enumerate() {
+                let column = term.column as usize;
+                columns[index] = T::column(matrix, column).ok_or(
+                    OrchestratorError::InvalidPlan("recipe column precision mismatch"),
+                )?;
+                if term.center {
+                    centers[index] = Some(T::mean(matrix, column).ok_or(
+                        OrchestratorError::InvalidPlan("recipe mean precision mismatch"),
+                    )?);
+                }
+            }
+            let values = if recipe.direct_column(matrix).is_some() {
+                // The resident column already satisfies the recipe's entire
+                // pointwise contract, including rejection of nonfinite values.
+                columns[0]
+            } else {
+                let mut reuse = [false; MAX_TERMS];
+                let cached = self.shared.as_ref().filter(|cached| {
+                    for (slot, &term) in reuse.iter_mut().zip(&recipe.terms) {
+                        *slot = term.reusable_key() == Some(cached.key);
+                    }
+                    reuse.contains(&true)
+                });
+                let result = if let Some(cached) = cached {
+                    materialize(signal, columns[0].len(), |row| {
+                        recipe.evaluate_operands(|index| {
+                            if reuse[index] {
+                                cached.values.get(row).copied()
+                            } else {
+                                recipe.terms[index].evaluate(columns[index][row], centers[index])
+                            }
+                        })
+                    })
+                } else {
+                    materialize(signal, columns[0].len(), |row| {
+                        recipe.evaluate(&centers, |index| columns[index][row])
+                    })
+                };
+                if let Err(row) = result {
+                    results.push(Err(row));
+                    continue;
+                }
+                signal.as_slice()
+            };
+            let scores = score_precision_signal_metrics_into(
+                matrix.profile(),
+                T::slice(values),
+                matrix.target(),
+                metrics,
+                mi_bins,
+                false,
+                &mut self.metrics,
+            )?;
+            let scores = match scores {
+                CpuPrecisionSlice::F32(scores) => scores.iter().copied().map(f64::from).collect(),
+                CpuPrecisionSlice::F64(scores) => scores.to_vec(),
+            };
+            let means = centers[..recipe.terms.len()]
+                .iter()
+                .map(|mean| mean.map(Into::into))
+                .collect();
+            results.push(Ok((means, scores)));
+        }
+        Ok(results)
+    }
+}
+
+/// The earliest invalid row, with ties resolved in output recipe order.
+pub struct RecipeBatchRejection {
+    pub row: usize,
+    pub recipe: usize,
+}
+
+/// Materialize an ordered batch of fitted recipes on one typed row-major input.
+pub fn apply_batch(
+    features: CpuPrecisionSlice<'_>,
+    cols: u32,
+    recipes: &[(Recipe, Vec<Option<f64>>)],
+) -> OrchestratorResult<Result<Vec<CpuPrecisionValues>, RecipeBatchRejection>> {
+    let stride = cols as usize;
+    let rows = validate_apply_input(features.len(), stride)?;
+    if recipes.is_empty()
+        || recipes.len() > MAX_CANDIDATES
+        || rows > MAX_CANDIDATE_ROWS / recipes.len()
+    {
+        return Err(OrchestratorError::InvalidPlan(
+            "recipe materialization budget exceeded",
+        ));
+    }
+    for (recipe, centers) in recipes {
+        recipe.validate_fitted_shape(cols, centers)?;
+    }
+    match features {
+        CpuPrecisionSlice::F32(features) => {
+            apply_batch_typed(features, stride, rows, recipes, CpuPrecisionValues::F32)
+        }
+        CpuPrecisionSlice::F64(features) => {
+            apply_batch_typed(features, stride, rows, recipes, CpuPrecisionValues::F64)
+        }
+    }
+}
+
+pub fn apply(
+    features: CpuPrecisionSlice<'_>,
+    cols: u32,
+    recipe: &Recipe,
+    centers: &[Option<f64>],
+) -> OrchestratorResult<Result<Vec<f64>, usize>> {
+    recipe.validate_fitted_shape(cols, centers)?;
+    match features {
+        CpuPrecisionSlice::F32(features) => {
+            apply_typed(features, cols as usize, recipe, centers, f64::from)
+        }
+        CpuPrecisionSlice::F64(features) => apply_typed(
+            features,
+            cols as usize,
+            recipe,
+            centers,
+            std::convert::identity,
+        ),
+    }
+}
+
+fn validate_apply_input(len: usize, stride: usize) -> OrchestratorResult<usize> {
+    if len == 0 || stride == 0 || !len.is_multiple_of(stride) || len > MAX_INPUT_VALUES {
+        return Err(OrchestratorError::InvalidPlan(
+            "invalid recipe matrix shape",
+        ));
+    }
+    Ok(len / stride)
+}
+
+fn reserve_signal<T>(rows: usize) -> OrchestratorResult<Vec<T>> {
+    let mut signal = Vec::new();
+    signal
+        .try_reserve_exact(rows)
+        .map_err(|_| OrchestratorError::InvalidPlan("cannot reserve recipe signal"))?;
+    Ok(signal)
+}
+
+fn apply_typed<T: RecipeValue, Output>(
+    features: &[T],
+    stride: usize,
+    recipe: &Recipe,
+    centers: &[Option<f64>],
+    convert: impl Fn(T) -> Output,
+) -> OrchestratorResult<Result<Vec<Output>, usize>> {
+    let rows = validate_apply_input(features.len(), stride)?;
+    let centers = recipe.fitted_centers(centers)?;
+    let mut signal = reserve_signal(rows)?;
+    for (index, row) in features.chunks_exact(stride).enumerate() {
+        let Some(value) = recipe.evaluate_row(row, &centers) else {
+            return Ok(Err(index));
+        };
+        signal.push(convert(value));
+    }
+    Ok(Ok(signal))
+}
+
+fn apply_batch_typed<T: RecipeValue>(
+    features: &[T],
+    stride: usize,
+    rows: usize,
+    recipes: &[(Recipe, Vec<Option<f64>>)],
+    into_values: impl Fn(Vec<T>) -> CpuPrecisionValues,
+) -> OrchestratorResult<Result<Vec<CpuPrecisionValues>, RecipeBatchRejection>> {
+    let mut plans = recipes
+        .iter()
+        .map(|(recipe, centers)| {
+            Ok((
+                recipe,
+                recipe.fitted_centers(centers)?,
+                reserve_signal(rows)?,
+            ))
+        })
+        .collect::<OrchestratorResult<Vec<_>>>()?;
+    for (row_index, row) in features.chunks_exact(stride).enumerate() {
+        for (recipe_index, (recipe, centers, output)) in plans.iter_mut().enumerate() {
+            let Some(value) = recipe.evaluate_row(row, centers) else {
+                return Ok(Err(RecipeBatchRejection {
+                    row: row_index,
+                    recipe: recipe_index,
+                }));
+            };
+            output.push(value);
+        }
+    }
+    Ok(Ok(plans
+        .into_iter()
+        .map(|(_, _, values)| into_values(values))
+        .collect()))
+}
+
+/// Consume a fitted signal while its existing column or temporary replay
+/// buffer is live. The consumer cannot return a borrow of that signal.
+pub fn with_resident_fitted_signal<T>(
+    matrix: &CpuPrecisionMatrix,
+    recipe: &Recipe,
+    centers: &[Option<f64>],
+    consume: impl FnOnce(CpuPrecisionSlice<'_>) -> T,
+) -> OrchestratorResult<Result<T, usize>> {
+    recipe.validate_fitted_shape(matrix.cols(), centers)?;
+    let rows = usize::try_from(matrix.rows())
+        .map_err(|_| OrchestratorError::InvalidPlan("recipe row count overflow"))?;
+    if rows > MAX_CANDIDATE_ROWS {
+        return Err(OrchestratorError::InvalidPlan(
+            "resident recipe row budget exceeded",
+        ));
+    }
+    if let Some(column) = recipe.direct_column(matrix).filter(|_| centers == [None]) {
+        return Ok(Ok(consume(matrix.column(column))));
+    }
+    match matrix.profile() {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            Ok(replay_resident::<f32>(matrix, rows, recipe, centers)?
+                .map(|values| consume(CpuPrecisionSlice::F32(&values))))
+        }
+        PrecisionProfile::Fp64 => Ok(replay_resident::<f64>(matrix, rows, recipe, centers)?
+            .map(|values| consume(CpuPrecisionSlice::F64(&values)))),
+    }
+}
+
+fn replay_resident<T: RecipeValue>(
+    matrix: &CpuPrecisionMatrix,
+    rows: usize,
+    recipe: &Recipe,
+    centers: &[Option<f64>],
+) -> OrchestratorResult<Result<Vec<T>, usize>> {
+    let centers = recipe.fitted_centers::<T>(centers)?;
+    let mut columns = [&[][..]; MAX_TERMS];
+    for (column, term) in columns.iter_mut().zip(&recipe.terms) {
+        *column = T::column(matrix, term.column as usize).ok_or(OrchestratorError::InvalidPlan(
+            "recipe column precision mismatch",
+        ))?;
+    }
+    let mut signal = reserve_signal(rows)?;
+    for (row, _) in columns[0].iter().enumerate() {
+        let Some(value) = recipe.evaluate(&centers, |term| columns[term][row]) else {
+            return Ok(Err(row));
+        };
+        signal.push(value);
+    }
+    Ok(Ok(signal))
+}
+
+/// Score a replay against the current Core target using its native result lane.
+pub fn score_resident_fitted_pearson(
+    matrix: &CpuPrecisionMatrix,
+    recipe: &Recipe,
+    centers: &[Option<f64>],
+) -> OrchestratorResult<Result<f64, usize>> {
+    if matrix.target_has_nonfinite() {
+        return Err(OrchestratorError::InvalidPlan(
+            "recipe scoring requires a finite target",
+        ));
+    }
+    let score = match with_resident_fitted_signal(matrix, recipe, centers, |signal| {
+        score_precision_signal(
+            matrix.profile(),
+            signal,
+            matrix.target(),
+            MetricKernel::Pearson,
+            2,
+            false,
+        )
+    })? {
+        Ok(score) => score?,
+        Err(row) => return Ok(Err(row)),
+    };
+    Ok(Ok(match score {
+        CpuPrecisionScalar::F32(score) => f64::from(score),
+        CpuPrecisionScalar::F64(score) => score,
+    }))
+}
+
+#[cfg(test)]
+mod fitted_signal_tests {
+    use super::*;
+
+    #[test]
+    fn finite_identity_reuses_the_typed_column_with_its_zero_signs() {
+        let recipe = Recipe {
+            terms: vec![Term {
+                column: 1,
+                transform: Transform::Identity,
+                center: false,
+            }],
+            combiners: Vec::new(),
+            output: Transform::Identity,
+        };
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                3,
+                2,
+                vec![1.0, -0.0, 2.0, 0.0, 3.0, 4.0],
+                vec![3.0, 5.0, 1.0],
+            )
+            .unwrap();
+            with_resident_fitted_signal(&matrix, &recipe, &[None], |signal| {
+                match (signal, matrix.column(1)) {
+                    (CpuPrecisionSlice::F32(signal), CpuPrecisionSlice::F32(column)) => {
+                        assert!(std::ptr::eq(signal, column));
+                        assert_eq!(signal[0].to_bits(), (-0.0_f32).to_bits());
+                        assert_eq!(signal[1].to_bits(), 0.0_f32.to_bits());
+                    }
+                    (CpuPrecisionSlice::F64(signal), CpuPrecisionSlice::F64(column)) => {
+                        assert!(std::ptr::eq(signal, column));
+                        assert_eq!(signal[0].to_bits(), (-0.0_f64).to_bits());
+                        assert_eq!(signal[1].to_bits(), 0.0_f64.to_bits());
+                    }
+                    _ => panic!("fitted signal had a different storage width"),
+                }
+            })
+            .unwrap()
+            .unwrap();
+            assert!(with_resident_fitted_signal(&matrix, &recipe, &[Some(1.0)], |_| ()).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    fn unary(transform: Transform) -> Recipe {
+        Recipe {
+            terms: vec![Term {
+                column: 0,
+                transform,
+                center: false,
+            }],
+            combiners: vec![],
+            output: Transform::Identity,
+        }
+    }
+
+    fn score_capacity(scratch: &ScoreScratch) -> usize {
+        match scratch {
+            ScoreScratch::F32(value) => value.signal.capacity(),
+            ScoreScratch::F64(value) => value.signal.capacity(),
+        }
+    }
+
+    #[test]
+    fn reserve_signal_only_when_some_recipe_can_need_it() {
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let features = vec![-0.0, 1.0, 2.0, 4.0];
+            let target = vec![1.0, 4.0, -2.0, 8.0];
+            let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                4,
+                1,
+                features.clone(),
+                target.clone(),
+            )
+            .unwrap();
+            let metrics = vec![MetricKernel::Pearson];
+            let mut identities =
+                CompiledRecipes::new(matrix, vec![unary(Transform::Identity)], metrics.clone(), 8)
+                    .unwrap();
+            assert_eq!(score_capacity(&identities.scratch), 0);
+            let matrix =
+                CpuPrecisionMatrix::from_row_major_f64(profile, 4, 1, features, target.clone())
+                    .unwrap();
+            let mut mixed = CompiledRecipes::new(
+                matrix,
+                vec![unary(Transform::Identity), unary(Transform::Square)],
+                metrics,
+                8,
+            )
+            .unwrap();
+            assert!(score_capacity(&mixed.scratch) >= 4);
+            assert_eq!(
+                identities.analyze().unwrap()[0],
+                mixed.analyze().unwrap()[0]
+            );
+            if profile == PrecisionProfile::Fp64 {
+                identities.replace_target_f64(target).unwrap();
+            } else {
+                identities
+                    .replace_target_f32(target.into_iter().map(|v| v as f32).collect())
+                    .unwrap();
+            }
+            assert_eq!(
+                identities.analyze().unwrap()[0],
+                mixed.analyze().unwrap()[0]
+            );
+            assert_eq!(score_capacity(&identities.scratch), 0);
+        }
+    }
+
+    #[test]
+    fn nonfinite_identity_still_reports_first_invalid_row() {
+        let matrix = CpuPrecisionMatrix::from_row_major_f64(
+            PrecisionProfile::Fp64,
+            4,
+            1,
+            vec![1.0, f64::NAN, 2.0, f64::INFINITY],
+            vec![0.0; 4],
+        )
+        .unwrap();
+        let mut compiled = CompiledRecipes::new(
+            matrix,
+            vec![unary(Transform::Identity)],
+            vec![MetricKernel::Pearson],
+            8,
+        )
+        .unwrap();
+        assert_eq!(compiled.analyze().unwrap(), vec![Err(1)]);
+    }
+
+    #[test]
+    fn shared_native_transform_preserves_scores_and_the_first_rejection() {
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            for (transform, center_cache, invalid) in [
+                (Transform::Log, false, false),
+                (Transform::Log, false, true),
+                (Transform::Tanh, true, false),
+            ] {
+                let mut features = vec![1.0, 1.0, 2.0, 4.0, 4.0, 9.0, 8.0, 16.0];
+                if invalid {
+                    features[3] = -1.0;
+                    features[6] = 0.0;
+                }
+                let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                    profile,
+                    4,
+                    2,
+                    features,
+                    vec![1.0, 4.0, 9.0, 2.0],
+                )
+                .unwrap();
+                let shared = || {
+                    let mut recipe = unary(transform);
+                    recipe.terms[0].center = center_cache;
+                    recipe
+                };
+                let mut interaction = shared();
+                interaction.terms.push(Term {
+                    column: 1,
+                    transform: Transform::Sqrt,
+                    center: false,
+                });
+                interaction.combiners.push(Combiner::Add);
+                let mut inverse = shared();
+                inverse.output = Transform::Negate;
+                let mut squared = shared();
+                squared.output = Transform::Square;
+                let mut alternate_center = shared();
+                alternate_center.terms[0].center = !center_cache;
+                let recipes = vec![shared(), interaction, inverse, squared, alternate_center];
+                let metrics = vec![
+                    MetricKernel::Pearson,
+                    MetricKernel::Spearman,
+                    MetricKernel::MutualInfo,
+                    MetricKernel::R2,
+                ];
+                let mut compiled = CompiledRecipes::new(matrix, recipes, metrics, 8).unwrap();
+                let cached_rows = match &compiled.scratch {
+                    ScoreScratch::F32(scratch) => scratch.shared.as_ref().unwrap().values.len(),
+                    ScoreScratch::F64(scratch) => scratch.shared.as_ref().unwrap().values.len(),
+                };
+                assert_eq!(cached_rows, if invalid { 3 } else { 4 });
+                for _ in 0..2 {
+                    let reference =
+                        score(&compiled.matrix, &compiled.recipes, &compiled.metrics, 8).unwrap();
+                    let actual = compiled.analyze().unwrap();
+                    if invalid {
+                        assert_eq!(&actual[..4], &[Err(3), Err(1), Err(3), Err(3)]);
+                    }
+                    assert_eq!(actual, reference);
+                    if !invalid {
+                        assert_eq!(actual[0].as_ref().unwrap().0[0].is_some(), center_cache);
+                    }
+                    for (result, expected) in actual.into_iter().zip(reference) {
+                        if let (Ok((_, result)), Ok((_, expected))) = (result, expected) {
+                            assert_eq!(
+                                result.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                                expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+                            );
+                        }
+                    }
+                    if profile == PrecisionProfile::Fp64 {
+                        compiled
+                            .replace_target_f64(vec![4.0, 3.0, 2.0, 1.0])
+                            .unwrap();
+                    } else {
+                        compiled
+                            .replace_target_f32(vec![4.0, 3.0, 2.0, 1.0])
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+}

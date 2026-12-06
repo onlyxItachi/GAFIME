@@ -85,11 +85,12 @@ jobs:
           python -m venv "$RUNNER_TEMP/gafime-native-platform-venv"
           . "$RUNNER_TEMP/gafime-native-platform-venv/bin/activate"
           python -m pip install --upgrade pip
-          python -m pip install numpy wheelhouse/gafime-*.whl
+          python -m pip install --only-binary=polars,polars-runtime-32 numpy wheelhouse/gafime-*.whl
+          python -m pip check
           (
             cd /tmp
             python "$GITHUB_WORKSPACE/tests/release_measure/installed_wheel_smoke.py" \
-              --source-root "$GITHUB_WORKSPACE"
+              --source-root "$GITHUB_WORKSPACE" --check-polars-profile
             python "$GITHUB_WORKSPACE/tests/release_measure/contract_05_capability_surface.py"
             python "$GITHUB_WORKSPACE/tests/release_measure/installed_payload_smoke.py" \
               --source-root "$GITHUB_WORKSPACE" \
@@ -165,11 +166,12 @@ jobs:
           python -m venv "$RUNNER_TEMP/gafime-native-platform-venv"
           . "$RUNNER_TEMP/gafime-native-platform-venv/bin/activate"
           python -m pip install --upgrade pip
-          python -m pip install wheelhouse/*.whl
+          python -m pip install --only-binary=polars,polars-runtime-32 wheelhouse/*.whl
+          python -m pip check
           (
             cd /tmp
             python "$GITHUB_WORKSPACE/tests/release_measure/installed_wheel_smoke.py" \
-              --source-root "$GITHUB_WORKSPACE"
+              --source-root "$GITHUB_WORKSPACE" --check-polars-profile
             python "$GITHUB_WORKSPACE/tests/release_measure/contract_05_capability_surface.py"
           )
 
@@ -223,10 +225,14 @@ jobs:
           & "$venv\Scripts\Activate.ps1"
           python -m pip install --upgrade pip
           $wheel = Get-ChildItem wheelhouse\*.whl | Select-Object -First 1
-          python -m pip install $wheel.FullName
+          python -m pip install "--only-binary=polars,polars-runtime-32" $wheel.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location $env:TEMP
           python "$env:GITHUB_WORKSPACE\tests\release_measure\installed_wheel_smoke.py" `
-            --source-root "$env:GITHUB_WORKSPACE"
+            --source-root "$env:GITHUB_WORKSPACE" --check-polars-profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python "$env:GITHUB_WORKSPACE\tests\release_measure\contract_05_capability_surface.py"
           Pop-Location
 

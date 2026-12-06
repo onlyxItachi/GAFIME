@@ -317,9 +317,11 @@ their native locking path and must not pay this compatibility mutex.
 Arrow C Data / Arrow C Stream is the current framework integration protocol.
 Polars is the external tabular layer for ingest and manipulation. GAFIME owns
 compute memory after [checked ingest](ingest-validation.md) and exports compact
-result tables over Arrow. The current support range is `polars>=1.3,<2`.
-[Issue #87](https://github.com/onlyxItachi/GAFIME/issues/87) tracks the separate
-Polars 2 migration. Alternative interoperability paths need an explicit
+result tables over Arrow. The v1.1 package metadata selects `polars>=1.3,<2`
+on Python 3.10 and `polars>=2.2,<3` on Python 3.11 and newer. Polars 2.2
+requires Python 3.11 and provides binary runtimes for the GAFIME wheel platforms.
+[Issue #87](https://github.com/onlyxItachi/GAFIME/issues/87) tracks subsequent
+ingestion work. Alternative interoperability paths need an explicit
 ownership and compatibility decision before becoming supported routes.
 
 Prepared continuous plans may set `GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL` only

@@ -711,7 +711,8 @@ jobs:
             exit 1
           fi
           python -m pip install --upgrade pip
-          python -m pip install "${wheels[0]}"
+          python -m pip install --only-binary=polars,polars-runtime-32 "${wheels[0]}"
+          python -m pip check
 
       - name: Probe clean installed wheel
         shell: bash
@@ -719,14 +720,14 @@ jobs:
           set -euo pipefail
           cp tests/release_measure/installed_wheel_smoke.py "$RUNNER_TEMP/installed_wheel_smoke.py"
           cd "$RUNNER_TEMP"
-          python installed_wheel_smoke.py --source-root "$GITHUB_WORKSPACE"
+          python installed_wheel_smoke.py --source-root "$GITHUB_WORKSPACE" --check-polars-profile
 
       - name: Run full Python suite from the fresh Core wheel
         if: matrix.platform.label == 'linux-x86_64'
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install nbformat numpy pyarrow "polars>=1.3,<2" scikit-learn pytest
+          python -m pip install nbformat numpy pyarrow scikit-learn pytest
           cd "$RUNNER_TEMP"
           GAFIME_TEST_INSTALLED_PACKAGE=1 python - <<'PY'
           import os
@@ -808,14 +809,17 @@ jobs:
             throw "Expected exactly one $wheelPattern wheel, found $($wheels.Count)"
           }
           & $env:TARGET_PYTHON -m pip install --upgrade pip
-          & $env:TARGET_PYTHON -m pip install $wheels[0].FullName
+          & $env:TARGET_PYTHON -m pip install "--only-binary=polars,polars-runtime-32" $wheels[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:TARGET_PYTHON -m pip check
 
       - name: Probe clean installed wheel
         shell: pwsh
         run: |
           Copy-Item tests/release_measure/installed_wheel_smoke.py "$env:RUNNER_TEMP\installed_wheel_smoke.py"
           Push-Location $env:RUNNER_TEMP
-          & $env:TARGET_PYTHON installed_wheel_smoke.py --source-root "$env:GITHUB_WORKSPACE"
+          & $env:TARGET_PYTHON installed_wheel_smoke.py --source-root "$env:GITHUB_WORKSPACE" --check-polars-profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
 
   validate_cuda_payload_wheels:
