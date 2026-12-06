@@ -41,8 +41,9 @@ COMPLETION_FILE = "completion.json"
 
 
 def invocation_path(path):
-    """Normalize an executable spelling without following its venv symlink."""
-    return os.path.abspath(os.fspath(path))
+    """Normalize ancestor aliases without following the final venv symlink."""
+    invocation = Path(path)
+    return str(invocation.parent.resolve() / invocation.name)
 
 
 def expected_venv_prefix(executable):
