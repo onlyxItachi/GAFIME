@@ -885,7 +885,8 @@ GafimeLocalRecipeResultV1 score_local_recipe_metal(
             const uint32_t metric = GAFIME_METRIC_PEARSON;
             const MetalChunk chunk{1, 0, 1, 0, 0, 1, 0};
             const MetalLaunchInfo info{matrix.rows, 1, 1, 1, GAFIME_PRECISION_FP32};
-            id<MTLBuffer> result = [matrix.device newBufferWithLength:sizeof(float)
+            const float unwritten = std::numeric_limits<float>::quiet_NaN();
+            id<MTLBuffer> result = [matrix.device newBufferWithBytes:&unwritten length:sizeof(unwritten)
                 options:MTLResourceStorageModeShared];
             if (result == nil) return GafimeLocalRecipeResultV1{GAFIME_STATUS_OUT_OF_MEMORY, no_row};
             id<MTLCommandBuffer> command = [matrix.queue commandBuffer];

@@ -154,8 +154,13 @@ void check_payload(const char* library_path, bool default_payload, bool expect_p
         &score, 1, sizeof(score), sizeof(score), {},
     };
     check_status(scoring->score(raw, &domain, &scalar), GAFIME_STATUS_OK, 19);
-    check_status(scoring->score(raw, &valid, &wrong_dtype), GAFIME_STATUS_INVALID_ARGUMENT, no_row);
-    require(score == -17.0f && signal == accepted, "invalid score changed output");
+    double wide_score = -19.0;
+    const GafimeMutableBufferView wide_scalar{
+        GAFIME_PRECISION_ABI_VERSION, sizeof(wide_scalar), GAFIME_DTYPE_F64, host_contiguous,
+        &wide_score, 1, sizeof(wide_score), sizeof(wide_score), {},
+    };
+    check_status(scoring->score(raw, &valid, &wide_scalar), GAFIME_STATUS_INVALID_ARGUMENT, no_row);
+    require(score == -17.0f && wide_score == -19.0, "invalid score changed output");
     check_status(scoring->score(raw, &valid, &scalar), GAFIME_STATUS_OK, no_row);
     const double mx = std::accumulate(accepted.begin(), accepted.end(), 0.0) / rows;
     const double my = std::accumulate(target.begin(), target.end(), 0.0) / rows;
