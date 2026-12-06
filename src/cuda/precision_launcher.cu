@@ -580,6 +580,17 @@ int refresh_precision_target_stats(PrecisionCudaMatrix* matrix, cudaStream_t str
     return cuda_status(cudaStreamSynchronize(stream));
 }
 
+int finish_permutation_target_restore(PrecisionCudaMatrix* matrix) {
+    matrix->spearman_target_ranks_ready = false;
+    const int status = refresh_precision_target_stats(matrix, nullptr);
+    if (status != GAFIME_STATUS_OK) {
+        destroy_precision_graph(matrix);
+        return status;
+    }
+    matrix->content_valid = true;
+    return GAFIME_STATUS_OK;
+}
+
 bool metric_supported(uint32_t metric) {
     return metric == GAFIME_METRIC_PEARSON || metric == GAFIME_METRIC_R2 ||
         metric == GAFIME_METRIC_MUTUAL_INFO || metric == GAFIME_METRIC_SPEARMAN;
@@ -1833,9 +1844,7 @@ int permutation_precision(
         matrix->target, original_target.data(), static_cast<size_t>(matrix->rows) * sizeof(Storage),
         cudaMemcpyHostToDevice));
     if (restore_status == GAFIME_STATUS_OK) {
-        matrix->content_valid = true;
-        matrix->spearman_target_ranks_ready = false;
-        const int stats_status = refresh_precision_target_stats(matrix, nullptr);
+        const int stats_status = finish_permutation_target_restore(matrix);
         if (stats_status != GAFIME_STATUS_OK) return stats_status;
     } else {
         destroy_precision_graph(matrix);

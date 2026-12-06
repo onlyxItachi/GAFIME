@@ -10,7 +10,12 @@ from gafime.errors import V1UnsupportedError
 from gafime.recipes import FeatureRecipe, FeatureTerm, FittedRecipe, score_recipes
 
 
-def check(backend: str, precision: str, standard_wheel: bool = False) -> None:
+def check(
+    backend: str,
+    precision: str,
+    standard_wheel: bool = False,
+    missing_pipeline: bool = False,
+) -> None:
     recipe = FeatureRecipe(
         (FeatureTerm("a", center=True), FeatureTerm("b", center=True)),
         ("multiply",),
@@ -40,14 +45,17 @@ def check(backend: str, precision: str, standard_wheel: bool = False) -> None:
     )
     compiled = gafime.compile(new_rows, expected, feature_names=names, config=config)
     try:
-        if standard_wheel and backend != "core":
+        if (standard_wheel and backend != "core") or missing_pipeline:
             assert compiled._source_feature_names == tuple(names)
-            try:
-                fitted.apply_to_compiled(compiled)
-            except V1UnsupportedError:
-                compiled.analyze()
-                return
-            raise AssertionError("ordinary wheel exposed local recipe dispatch")
+            for operation in (fitted.apply_to_compiled, fitted.pearson_on_compiled):
+                try:
+                    operation(compiled)
+                except V1UnsupportedError:
+                    pass
+                else:
+                    raise AssertionError("unavailable GPU recipe route accepted")
+            compiled.analyze()
+            return
         # Display metadata is mutable. Resolution must use the original,
         # ordered feature names that accompanied this acquired matrix.
         compiled.feature_names[:] = ["a", "b"]
@@ -57,6 +65,16 @@ def check(backend: str, precision: str, standard_wheel: bool = False) -> None:
         compiled.update_target([-value for value in expected])
         assert math.isclose(fitted.pearson_on_compiled(compiled), -1.0, abs_tol=1e-6)
         assert fitted.apply_to_compiled(compiled) == output
+        compiled.update_target([math.nan, *expected[1:]])
+        try:
+            fitted.pearson_on_compiled(compiled)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("fitted Pearson accepted a nonfinite target")
+        assert fitted.apply_to_compiled(compiled) == output
+        compiled.update_target([-value for value in expected])
+        assert math.isclose(fitted.pearson_on_compiled(compiled), -1.0, abs_tol=1e-6)
         mismatch = "fp32" if precision == "fp64" else "fp64"
         wrong_profile = FittedRecipe(recipe, fitted.means, precision=mismatch)
         try:
@@ -86,11 +104,15 @@ def check(backend: str, precision: str, standard_wheel: bool = False) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("backend", choices=("core", "cuda", "rocm", "metal"))
-    parser.add_argument("--standard-wheel", action="store_true")
+    controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--standard-wheel", action="store_true")
+    controls.add_argument("--missing-pipeline", action="store_true")
     args = parser.parse_args()
+    if args.missing_pipeline and args.backend != "metal":
+        parser.error("--missing-pipeline requires an ordinary Metal shader library")
     profiles = ("fp32",) if args.backend == "metal" else ("fp32", "mixed", "fp64")
     for precision in profiles:
-        check(args.backend, precision, args.standard_wheel)
+        check(args.backend, precision, args.standard_wheel, args.missing_pipeline)
         print(f"{args.backend} fitted resident {precision} PASS")
 
 

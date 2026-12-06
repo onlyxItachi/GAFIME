@@ -5,7 +5,9 @@ use gafime_gpu_sys::{
     resident_recipe::{Combiner, Operation, PearsonOutcome, Recipe, Term, Transform},
     GpuSysError, OwnedGpuMatrix,
 };
-use gafime_types::PrecisionProfile;
+use gafime_types::{
+    PrecisionProfile, GAFIME_STATUS_INVALID_ARGUMENT, GAFIME_STATUS_UNSUPPORTED_BACKEND,
+};
 use pyo3::{
     exceptions::{PyMemoryError, PyNotImplementedError, PyValueError},
     prelude::*,
@@ -173,11 +175,19 @@ fn with_resident_recipe<T>(
     // native execution completes. The returned signal never borrows that matrix.
     match execute(matrix, recipe)? {
         Ok(result) => Ok(result),
-        Err(error @ GpuSysError::MissingFunction(_)) => {
-            Err(PyNotImplementedError::new_err(error.to_string()))
-        }
+        Err(
+            error @ (GpuSysError::MissingFunction(_)
+            | GpuSysError::BackendStatus {
+                status: GAFIME_STATUS_UNSUPPORTED_BACKEND,
+                ..
+            }),
+        ) => Err(PyNotImplementedError::new_err(error.to_string())),
         Err(error) => {
-            if matches!(error, GpuSysError::BackendStatus { .. }) {
+            // Native request validation runs before touching resident data;
+            // a caller can replace a nonfinite target and try again.
+            if matches!(error, GpuSysError::BackendStatus { status, .. }
+                if status != GAFIME_STATUS_INVALID_ARGUMENT)
+            {
                 artifact.state = None;
                 artifact.closed = true;
             }

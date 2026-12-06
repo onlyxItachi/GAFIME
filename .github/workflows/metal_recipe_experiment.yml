@@ -94,3 +94,6 @@ jobs:
           GAFIME_METAL_V1_LIB="$dir/opt-in/libgafime_metal_v1.dylib" \
             GAFIME_METAL_V1_METALLIB="$dir/opt-in/gafime_metal_v1.metallib" \
             "$dir/python/bin/python" tests/gpu/experiments/check_fitted_resident_recipe.py metal
+          GAFIME_METAL_V1_LIB="$dir/opt-in/libgafime_metal_v1.dylib" \
+            GAFIME_METAL_V1_METALLIB="$dir/default/gafime_metal_v1.metallib" \
+            "$dir/python/bin/python" tests/gpu/experiments/check_fitted_resident_recipe.py metal --missing-pipeline
