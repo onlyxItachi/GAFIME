@@ -576,17 +576,18 @@ derived distribution fields excluded. It independently re-derives the repeat
 count, positive loop count, 100 ms raw floor, `raw/loop` normalization, target
 and observed minimum. It never lets the leaf diagnostic satisfy the production
 claim.
-The dedicated workflow is manually dispatched for historical comparisons or
-release qualification. Development PRs use focused measurements when their
-change or performance claim requires them, with an exact baseline selected
-for the affected route. They do not run the PR #70 comparison automatically.
+The dedicated workflow runs by manual dispatch against a live, repository-owned
+PR head targeting `main`. It preserves the historical PR #70 pre-repair
+baseline `d52199f44aa80ab8ef50c18db95dd1630961cdaf` and its worker-topology
+comparison. The `stable` mode retains the full matrix and dedicated runner
+for this comparison. Its results apply to the compared source and scope.
+Candidate-specific release qualification uses the candidate's approved
+measurement procedure.
 
-For PR #70, the before-product is the recorded pre-repair precision head
-`d52199f44aa80ab8ef50c18db95dd1630961cdaf`. The PR base on `main` does not
-contain the precision executor API consumed by this common harness and is not
-substituted as a fictitious A/B baseline. The workflow separately verifies
-that the PR still targets an unchanged `main` base while binding performance
-to the exact before-fix precision commit.
+For a development PR that affects cost, use the applicable route's harness
+and bind a comparable base and candidate under the engineering governance.
+The historical dispatch workflow does not automatically benchmark every PR or
+establish current-base performance evidence.
 
 The runner and helper jointly require clean product and harness trees and bind
 the report to both full commits and Git tree IDs, the tracked Rust harness

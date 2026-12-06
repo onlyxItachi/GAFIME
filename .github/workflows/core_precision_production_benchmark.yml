@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       mode:
-        description: 'informational uses one bounded latency/common-source matrix; stable runs the full release matrix'
+        description: 'informational uses one latency/common-source matrix; stable runs the full historical A/B matrix'
         required: true
         default: 'informational'
         type: choice
@@ -31,17 +31,15 @@ env:
 jobs:
   core-production-ab:
     name: Core production A/B+B/A (${{ inputs.mode }})
-    # This compares with the pre-repair PR #70 product for historical or
-    # release evidence. Current PRs select a comparable baseline for their
-    # affected surface under the engineering governance.
+    # Preserve the benchmark against the pre-repair PR #70 product. For
+    # development changes use a comparable baseline for the affected route.
     runs-on: ${{ inputs.mode == 'stable' && fromJSON('["self-hosted","linux","x64","gafime-core-stable"]') || fromJSON('["ubuntu-24.04"]') }}
     timeout-minutes: 360
     env:
       BENCH_MODE: ${{ inputs.mode }}
       EXPECTED_CANDIDATE_SHA: ${{ inputs.expected_candidate_sha }}
-      # PR #70's live head when the throughput repair began. Main does not
-      # expose the precision executor ABI consumed by the common A/B harness,
-      # so the PR base is neither mechanically nor semantically comparable.
+      # PR #70's head when the throughput repair began. It is the baseline
+      # required by this harness's historical serial-to-parallel comparison.
       EXPECTED_BASELINE_SHA: d52199f44aa80ab8ef50c18db95dd1630961cdaf
       PR_NUMBER: ${{ inputs.pull_request_number }}
 

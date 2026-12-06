@@ -44,18 +44,25 @@ is `adverse` if the RSS reference was exceeded and every blocking check passed.
 Material trade-offs still require a disposition in the PR under [engineering
 governance](governance.md).
 
-For these development runs neither the independent parser nor the public
-workflow may exceed `B + 2*A`. This is the existing model's maximum possible
-public allowance. It provides an explicit limit when the parser is cheap or
-misses its historical reference. A failed parser control still cannot raise the
-public reference or the blocking limit. This is an incremental RSS guard
-relative to the same-run direct control. It does not establish an absolute
-process memory budget.
+The independent parser still must pass the strict RSS and wall caps. For the
+public workflow, use the smaller of the strict public RSS reference plus one
+typed feature matrix and `B + 2*A`. The matrix allowance is `N * 4` bytes for
+FP32 and mixed or `N * 8` bytes for FP64. It bounds the extra acquisition cost
+that development may accept while layouts and ownership change. The second
+term is the existing model's maximum public allowance. A failed parser keeps
+the original blocking verdict and cannot raise the public reference.
+
+The receipt records the mode, `B`, the existing allowance, the strict and
+development ceilings, and every overrun. `B` is the maximum of the file import
+and direct execution high-water marks across repeats in the same precision
+cell. This check measures incremental RSS relative to that same-run control.
+Separate allocation limits and process timeouts still apply.
 
 The reviewed wall ceilings, collection timeouts, producers, three-sample
-coverage, numerical checks and artifact/fixture binding are still mandatory.
-Release branches and default CLI use retain the original strict RSS verdict.
-No CI result substitutes for candidate-specific release policy.
+coverage, numerical checks and artifact/fixture binding are still required.
+Release branches, manual CI dispatch, and default CLI use retain the original
+strict RSS verdict. No CI result substitutes for candidate-specific release
+policy.
 
 ## Independent controls and provenance
 

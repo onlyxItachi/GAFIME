@@ -807,22 +807,26 @@ def validate(report, budget, variant, parser_report=None, *, development=False):
         ]
         development_costs = {}
         if development:
-            # Reuse the reviewed model's absolute envelope. Even an adverse
-            # parser cannot increase it or become the public baseline.
-            hard_limit = number(old_memory_limit + allowance, "development RSS ceiling")
-            blocking = [
-                name
-                for name in failures
-                if name.endswith("latency")
-                or (name == "memory" and load_peak > hard_limit)
-                or (
-                    name == "parser_memory"
-                    and producer_costs["parser_peak_bytes"] > hard_limit
-                )
-            ]
+            # Keep the independent parser cap. Allow a bounded public
+            # transition cost equivalent to one typed feature matrix, without
+            # exceeding the previous parser-aware model's maximum increment.
+            value_bytes = {"fp32": 4, "mixed": 4, "fp64": 8}[case["precision"]]
+            hard_limit = number(
+                min(
+                    memory_limit + value_bytes * case["rows"] * case["cols"],
+                    old_memory_limit + allowance,
+                ),
+                "development RSS ceiling",
+            )
             development_costs = {
+                "matched_rss_baseline_bytes": baseline_peak,
+                "rss_allowance_bytes": allowance,
                 "development_rss_ceiling_bytes": hard_limit,
-                "blocking_failures": blocking,
+                "blocking_failures": [
+                    name
+                    for name in failures
+                    if name != "memory" or load_peak > hard_limit
+                ],
             }
         comparisons.append(
             {
@@ -851,6 +855,7 @@ def validate(report, budget, variant, parser_report=None, *, development=False):
     return {
         "schema": BUDGET_SCHEMA + ".verdict",
         "status": status,
+        "policy": "development" if development else "strict",
         "release_ready": False,
         "variant": selected,
         "source_binding": "attested_commit"
@@ -885,6 +890,7 @@ def main():
     verdict = {
         "schema": BUDGET_SCHEMA + ".verdict",
         "status": "failed",
+        "policy": "development" if args.development else "strict",
         "release_ready": False,
     }
     inputs = {}
@@ -948,10 +954,6 @@ def main():
             allow_nan=False,
         )
     )
-    if verdict["status"] == "adverse":
-        print(
-            "::warning::Ingestion exceeded the historical RSS reference; see cost-verdict.json"
-        )
     return 1 if verdict["status"] == "failed" else 0
 
 
