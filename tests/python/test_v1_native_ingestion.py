@@ -633,7 +633,7 @@ def _paired_acquisition(boundary):
     return acquire
 
 
-@pytest.mark.parametrize("kind", ["csv", "parquet"])
+@pytest.mark.parametrize("kind", ["csv", "parquet", "ipc", "arrow", "feather"])
 def test_paired_dataload_projects_once_and_releases_providers(
     native, monkeypatch, tmp_path, kind
 ):
@@ -647,11 +647,16 @@ def test_paired_dataload_projects_once_and_releases_providers(
 
     frame = _frame(pl, rows=29, cols=3).rename({"x0": "*", "x2": "^x$"})
     path = tmp_path / f"paired.{kind}"
-    getattr(frame, f"write_{kind}")(path)
+    if kind in {"csv", "parquet"}:
+        getattr(frame, f"write_{kind}")(path)
+        eager_options = {"low_memory": False}
+    else:
+        frame.write_ipc(path, compression="zstd")
+        eager_options = {"n_rows": frame.height}
     config = gafime.EngineConfig(backend="core", precision="fp64")
     feature_names = ["^x$", "*", "x1"] if kind == "csv" else ["^x$", "*"]
     expected = gafime.dataload(
-        path, "target", feature_names, config=config, low_memory=False
+        path, "target", feature_names, config=config, **eager_options
     )
     v1_adapter._clear_analyze_cache_for_tests()
 

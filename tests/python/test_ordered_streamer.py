@@ -11,7 +11,7 @@ def polars():
     return pytest.importorskip("polars")
 
 
-@pytest.fixture(params=["csv", "parquet"])
+@pytest.fixture(params=["csv", "parquet", "ipc"])
 def file_rows(tmp_path, request, polars):
     path = tmp_path / f"source.{request.param}"
     frame = polars.DataFrame(
@@ -24,8 +24,10 @@ def file_rows(tmp_path, request, polars):
     )
     if request.param == "csv":
         frame.write_csv(path)
-    else:
+    elif request.param == "parquet":
         frame.write_parquet(path, row_group_size=2)
+    else:
+        frame.write_ipc(path, compression="zstd")
     return path, frame
 
 

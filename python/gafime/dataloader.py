@@ -24,7 +24,7 @@ from .reporting import DiagnosticReport
 
 _PARQUET = {".parquet", ".pq"}
 _CSV = {".csv", ".tsv", ".txt"}
-_ARROW = {".ipc", ".arrow", ".feather"}
+_IPC_SUFFIXES = frozenset({".ipc", ".arrow", ".feather"})
 # Request about 8 MiB of maximum-width primitive values per collected batch.
 _ARROW_BATCH_VALUES = 1 << 20
 
@@ -66,7 +66,7 @@ def _read_frame(path: Path, **read_kwargs: Any):
         return pl.read_parquet(path, **read_kwargs)
     if suffix in _CSV:
         return pl.read_csv(path, **read_kwargs)
-    if suffix in _ARROW:
+    if suffix in _IPC_SUFFIXES:
         return pl.read_ipc(path, **read_kwargs)
     raise ValueError(
         f"unsupported file type {suffix!r}; use parquet, csv, or arrow/ipc"
@@ -171,7 +171,7 @@ def dataload(
     # single-file route can substitute the matching lazy reader.
     if (
         not read_kwargs
-        and path.suffix.lower() in {".csv", ".parquet"}
+        and path.suffix.lower() in {".csv", ".parquet", *_IPC_SUFFIXES}
         and not has_magic(str(path))
         and path.is_file()
     ):
