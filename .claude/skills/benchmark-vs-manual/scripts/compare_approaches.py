@@ -16,7 +16,7 @@ import numpy as np
 
 RELEASE_STATUS = "see_docs_releases_status"
 PRERELEASE_SKLEARN_INSTALL = (
-    'pip install --pre "gafime[sklearn]" "polars>=1.3,<2"'
+    'pip install --pre "gafime[sklearn]"'
 )
 
 
@@ -337,10 +337,7 @@ def main():
         print(
             json.dumps(
                 {
-                    "error": (
-                        "Polars is required. Install with: "
-                        'pip install "polars>=1.3,<2"'
-                    )
+                    "error": "Polars is required. Install the dependency selected by your GAFIME release."
                 }
             )
         )

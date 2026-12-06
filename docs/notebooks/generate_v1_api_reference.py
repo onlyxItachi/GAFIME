@@ -275,7 +275,7 @@ def _top_level_index() -> str:
         "dataload": "Polars-backed file ingest and analysis",
         "GafimeEngine": "one-shot and compiled execution entry point",
         "GafimeSelector": "scikit-learn-style interaction transformer",
-        "GafimeStreamer": "CSV/Parquet batch reader; not an execution engine",
+        "GafimeStreamer": "Polars-backed CSV, Parquet and Arrow IPC batch reader",
         "GafimeV1Error": "base explicit v1 error",
         "InteractionResult": "one surfaced candidate result",
         "NativeCompiledGafime": "thread-affine compiled artifact",
@@ -1144,8 +1144,9 @@ def _cells() -> list:
             Polars batch API uses one streaming query, with the sliced fallback
             on older versions. See [ordered acquisition](../ingest-validation.md#ordered-file-batch-acquisition).
 
-            GAFIME validates `polars>=1.3,<2` for distribution. Experimental
-            compatibility with newer Polars APIs is tracked in issue #87.
+            Distribution metadata selects `polars>=1.3,<2` on Python 3.10
+            and `polars>=2.2,<3` on Python 3.11 and newer.
+            Issue #87 tracks further Arrow-native ingestion work.
             """
         ),
         _code(
@@ -1177,7 +1178,7 @@ def _cells() -> list:
         ),
         _md(
             """
-            `GafimeStreamer` is a Polars-backed CSV/Parquet batch reader. It estimates
+            `GafimeStreamer` is a Polars-backed CSV, Parquet and Arrow IPC batch reader. It estimates
             a conservative batch size, yields feature rows, and optionally yields a
             target. It does **not** execute `GafimeEngine`, and it does not support
             Arrow IPC. `target_cols` is the retained compatibility name for an

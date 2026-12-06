@@ -22,10 +22,32 @@ Numeric Polars frames now use private Arrow acquisition independently of the
 execution configuration. Rust imports the Arrow C Stream incrementally, checks
 schema, nulls, dimensions, counts and numeric range, and writes profile-typed
 owned input. Float32/Float64, primitive integer and Boolean columns can be
-converted there; fp32/mixed finite overflow is checked **before** narrowing.
-Features and targets may have different batch boundaries, but their total row
-counts and ordering must align. No Python row/scalar collection or full-buffer
+converted there. For fp32 and mixed precision, acquisition checks finite
+overflow before narrowing. No Python row/scalar collection or full-buffer
 Python byte serialization is used on this numeric path.
+
+For a single local CSV, Parquet or Arrow IPC file with default reader options
+and an available ordered Polars batch API, the loader can scan one joint projection
+of primitive feature columns followed by the target. The CSV route requires
+the full schema so that errors in other fields remain visible to the eager
+reader when the caller selects a subset. Arrow IPC files support literal column
+projection for `.ipc`, `.arrow` and `.feather`. The loader requests about 2 MiB
+of maximum-width primitive values per CSV batch and 8 MiB for Parquet and IPC,
+scaled by the number of columns. The smaller CSV request reduces live
+parser and Arrow batch overlap. Polars may fragment batches independently.
+Rust checks the ordered Arrow names and dtypes of
+each provider, then appends features and target from each record batch into
+their typed owned buffers. It constructs one acquisition after end of stream.
+The loader closes the provider before planning or executing against that
+snapshot. Polars retains control of its parser and prefetch memory. The
+owned buffers grow as rows arrive, since this route does not run a separate
+row-count query.
+
+The eager loader remains available for explicit reader options, other file
+formats, unsupported schemas, and unavailable ordered or paired APIs. Numeric
+features and targets can still arrive through separate streams from the same
+eager frame. Their batch boundaries may differ, and Rust validates their
+total row counts before execution.
 
 The resulting input feeds the existing full-config continuous, time-series or
 decision-path state construction. Defaults, significance, metric options,
@@ -136,9 +158,11 @@ independent analyses on those batches does not produce global statistics.
 
 Frame handoff avoids Python row materialization. Further precision conversion,
 native resident ownership or layout conversion can still copy data.
-`dataload` retains the full-config checked path described above. The batch API
-is selected by capability and does not change published dependency support.
-Further Polars 2 integration is tracked in [issue #87](https://github.com/onlyxItachi/GAFIME/issues/87).
+`dataload` uses the same ordered batch capability for compatible inputs and
+performs full-config analysis from one owned acquisition. The ordered batch
+API is selected by capability independently of the
+[package's Polars ranges](contract.md#runtime-interoperability-and-execution).
+Further Polars ingestion work is tracked in [issue #87](https://github.com/onlyxItachi/GAFIME/issues/87).
 
 ## Focused evidence and remaining gates
 
@@ -157,7 +181,7 @@ candidate/metric/significance content with independent NumPy acquisition, and
 checks profile-typed digests, chunks, bounded compatibility and cache invalidation.
 The cost/acceptance plan is in [RC3 ingestion hardening](rc3-ingestion-hardening.md).
 `tests/python/test_ordered_streamer.py` exercises ordered acquisition and
-fallback on CSV and Parquet, including literal names, batch bounds, and
+fallback on CSV, Parquet and Arrow IPC, including literal names, batch bounds, and
 releasing the iterator on a short read or parser failure.
 
 Run native cases with `GAFIME_TEST_INSTALLED_PACKAGE=1` from outside the checkout

@@ -15,8 +15,9 @@ mod subfunctions;
 use pyo3::prelude::*;
 
 use acquisition::{
-    acquire_arrow_input, acquire_rows_input, compile_acquired_continuous,
-    compile_acquired_decision_path, compile_acquired_time_series, PyAcquiredNumericInput,
+    acquire_arrow_input, acquire_paired_arrow_batches, acquire_rows_input,
+    compile_acquired_continuous, compile_acquired_decision_path, compile_acquired_time_series,
+    PyAcquiredNumericInput,
 };
 use artifact::PyCompiledContinuousArtifact;
 use common::native_version;
@@ -59,6 +60,7 @@ fn gafime_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analyze_continuous_cpu, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_continuous_arrow, m)?)?;
     m.add_function(wrap_pyfunction!(acquire_arrow_input, m)?)?;
+    m.add_function(wrap_pyfunction!(acquire_paired_arrow_batches, m)?)?;
     m.add_function(wrap_pyfunction!(acquire_rows_input, m)?)?;
     m.add_function(wrap_pyfunction!(compile_acquired_continuous, m)?)?;
     m.add_function(wrap_pyfunction!(compile_acquired_time_series, m)?)?;

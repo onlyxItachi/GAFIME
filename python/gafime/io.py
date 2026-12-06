@@ -11,6 +11,8 @@ from inspect import signature
 from pathlib import Path
 from typing import Generator, List, Optional, Union
 
+from .dataloader import _IPC_SUFFIXES
+
 try:
     import polars as pl
     from polars import selectors as cs
@@ -19,7 +21,7 @@ except ImportError:  # pragma: no cover - package metadata requires Polars
 
 
 class GafimeStreamer:
-    """Stream numeric CSV or Parquet batches through Polars.
+    """Stream numeric CSV, Parquet or Arrow IPC batches through Polars.
 
     ``target_cols`` selects feature columns (the historical name is retained);
     otherwise every column except ``y_col`` is used.  ``precision`` controls
@@ -69,7 +71,17 @@ class GafimeStreamer:
             return pl.scan_parquet(self.file_path)
         if suffix == ".csv":
             return pl.scan_csv(self.file_path)
-        raise ValueError("Unsupported file format. Use .csv or .parquet.")
+        if suffix in _IPC_SUFFIXES:
+            # Match the single file schema. Explicitly disable memory mapping
+            # on Polars versions that still expose the option.
+            parameters = signature(pl.scan_ipc).parameters
+            options = {"hive_partitioning": False}
+            if "memory_map" in parameters:
+                options["memory_map"] = False
+            if "glob" in parameters:
+                options["glob"] = False
+            return pl.scan_ipc(self.file_path, **options)
+        raise ValueError("Unsupported file format. Use CSV, Parquet, or Arrow IPC.")
 
     @property
     def total_rows(self) -> int:
@@ -173,20 +185,7 @@ class GafimeStreamer:
             if self.y_col is None:
                 raise ValueError("y_col must be specified when include_target is true.")
             columns.append(self.y_col)
-        if len(set(columns)) != len(columns):
-            raise pl.exceptions.DuplicateError("stream projection repeats a column")
-        missing = [name for name in columns if name not in self._all_columns]
-        if missing:
-            raise pl.exceptions.ColumnNotFoundError(
-                f"stream columns not found: {missing}"
-            )
-
-        # One selector per column preserves caller order. The optional-name
-        # form matches literal names even before Polars 1.x fixed strict
-        # selectors interpreting '*' and regex-like strings as expressions.
-        reader = self._lazy_df.select(
-            [cs.by_name(name, require_all=False) for name in columns]
-        )
+        reader = self._project_columns(columns)
         if columns:
             ordered = self._ordered_batches(reader, batch_size)
             if ordered is not None:
@@ -201,6 +200,22 @@ class GafimeStreamer:
             if columns and frame.columns != columns:
                 raise ValueError("stream column layout changed")
             yield frame
+
+    def _project_columns(self, columns: list[str]):
+        if len(set(columns)) != len(columns):
+            raise pl.exceptions.DuplicateError("stream projection repeats a column")
+        missing = [name for name in columns if name not in self._all_columns]
+        if missing:
+            raise pl.exceptions.ColumnNotFoundError(
+                f"stream columns not found: {missing}"
+            )
+
+        # One selector per column preserves caller order. The optional-name
+        # form matches literal names even before Polars 1.x fixed strict
+        # selectors interpreting '*' and regex-like strings as expressions.
+        return self._lazy_df.select(
+            [cs.by_name(name, require_all=False) for name in columns]
+        )
 
     @staticmethod
     def _bounded_frames(batches, columns: List[str], batch_size: int):

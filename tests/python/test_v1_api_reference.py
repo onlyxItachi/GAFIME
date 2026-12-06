@@ -72,6 +72,7 @@ def test_v1_reference_is_deterministic_and_substantial() -> None:
     }
     assert len({cell["id"] for cell in notebook["cells"]}) == len(notebook["cells"])
     assert "`polars>=1.3,<2`" in _source_text(notebook)
+    assert "`polars>=2.2,<3`" in _source_text(notebook)
 
 
 def test_v1_reference_code_cells_compile_and_selected_examples_execute() -> None:

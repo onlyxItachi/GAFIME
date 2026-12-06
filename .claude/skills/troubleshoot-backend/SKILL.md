@@ -36,7 +36,7 @@ required):
 
 - CUDA payload missing or damaged: reinstall Core and CUDA at one explicit
   version:
-  `pip install --pre --force-reinstall gafime gafime-cuda "polars>=1.3,<2"`.
+  `pip install --pre --force-reinstall gafime gafime-cuda`.
 - CUDA runtime load failure: verify system `libcudart.so.13` on Linux or
   driver-provided `nvcudart_hybrid64.dll` on Windows; the payload wheel does not
   vendor it.
@@ -45,7 +45,7 @@ required):
   buildable ROCm sdist; the matching GitHub Release is the prebuilt thin
   raw-Linux wheel channel. Both require the compatible system ROCm runtime.
   The source command is
-  `pip install --pre --force-reinstall gafime gafime-rocm "polars>=1.3,<2"`.
+  `pip install --pre --force-reinstall gafime gafime-rocm`.
 - Metal payload missing on macOS arm64: reinstall `gafime`; the dylib
   and metallib are bundled in the Core wheel.
 - Core/native boundary missing: reinstall `gafime` for the active
