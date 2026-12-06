@@ -19,6 +19,7 @@ __all__ = [
     "FittedRecipe",
     "compile_recipes",
     "generate_recipes",
+    "materialize_recipes",
     "score_recipes",
 ]
 
@@ -369,6 +370,55 @@ def generate_recipes(
                         FeatureRecipe(selected_terms, operators, output, parameter)
                     )
     return tuple(candidates)
+
+
+def materialize_recipes(
+    X: Iterable[Iterable[float]],
+    feature_names: Iterable[str],
+    recipes: Iterable[tuple[str, FittedRecipe]],
+):
+    """Apply named fitted recipes to one dataset and export an owned Arrow batch.
+
+    Output columns follow the supplied order. All recipes use the same fitted
+    precision. The Arrow fields hold Float32 for fp32 or mixed, and Float64 for
+    fp64. A domain or overflow error rejects the whole batch at the earliest row.
+    If multiple recipes reject the same row, the first output column identifies
+    the error. Row indices start at zero.
+    """
+    names = _indices(feature_names)
+    entries = _bounded(recipes, _MAX_CANDIDATES, "fitted recipes")
+    if not entries:
+        raise ValueError("expected at least one named FittedRecipe")
+
+    seen: set[str] = set()
+    precision = None
+    descriptors = []
+    for entry in entries:
+        if (
+            type(entry) is not tuple
+            or len(entry) != 2
+            or type(entry[1]) is not FittedRecipe
+        ):
+            raise ValueError("expected (column_name, FittedRecipe) pairs")
+        name, fitted = entry
+        if (
+            type(name) is not str
+            or not name
+            or len(name) > _MAX_NAME_LENGTH
+            or "\0" in name
+        ):
+            raise ValueError("invalid Arrow output column name")
+        if name in seen:
+            raise ValueError("duplicate Arrow output column name")
+        seen.add(name)
+        if precision is not None and precision != fitted.precision:
+            raise ValueError("all fitted recipes must use the same precision")
+        precision = fitted.precision
+        descriptors.append((name, fitted.recipe._descriptor(names), fitted.means))
+
+    from .gafime_py import _materialize_recipes
+
+    return _materialize_recipes(X, len(names), tuple(descriptors), precision)
 
 
 def score_recipes(

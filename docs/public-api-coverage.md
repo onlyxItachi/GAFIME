@@ -56,7 +56,8 @@ long-form generator.
 ## Native tabular recipes
 
 The supported `gafime.recipes` namespace exposes `FeatureTerm`, `FeatureRecipe`,
-`FittedRecipe`, `CandidateScore`, `generate_recipes`, `score_recipes`,
+`FittedRecipe`, `CandidateScore`, `generate_recipes`, `materialize_recipes`,
+`score_recipes`,
 `CompiledRecipes` and `compile_recipes`.
 The [recipe specification](feature-recipes.md) covers ordering, fitted JSON,
 replay and capability boundaries. The installed-package regressions exercise each
@@ -158,9 +159,16 @@ DataQualityAnalyzer retains its current f32 column-oriented methods and
 constructor parameters; construction emits `DeprecationWarning`, while import
 and attribute lookup do not. The future caller-opt-in Polars replacement is
 tracked under #87 for v1.1/v1.2; there is no silent cleaning/deletion/mutation.
-OTSEncoder retains its current constructor and `fit_transform`, `transform`,
-`n_categories`, `get_prior` behavior unchanged. Backend-neutral integration is
-deferred to #119. See [the pruning disposition](legacy-pruning.md).
+`OTSEncoder` is opt-in [ordered target statistics preprocessing](ordered-target-statistics.md).
+It preserves the existing constructor and seeded `fit_transform`, `transform`,
+`n_categories`, and `get_prior` entry points. `fit`, `reset` and `is_fitted`
+expose its training and inference lifecycle. `fit_arrow_batches()` accepts
+paired CPU Arrow category and target columns for inference-only fitting.
+`transform_arrow_batch()` provides a Float32 Arrow column from a caller-sized
+UInt32 category batch.
+`export_fitted_state()` and
+`from_fitted_state()` save and restore versioned inference aggregates. Its
+float32 outputs can be passed to the ordinary numeric input boundary.
 
 The supported CLI entry points are `gafime` and `python -m gafime`, with
 `--version` and `--check --backend ... --device-id ... --precision ...`.
@@ -182,7 +190,8 @@ before reading input.
 Removed scheduler classes are asserted absent from both the helper namespace
 and installed native module; unknown names cannot cause fallback module loads.
 Retained native helper tests cover DQA warning/category/location, missing and
-non-finite values, entropy/feature quality, and unchanged OTS outputs.
+non-finite values, and entropy/feature quality. OTS tests cover ordered
+training, fit isolation, work admission, and numeric Core input.
 
 Resident NumPy input ownership is covered by deterministic external-writer
 regressions across all three profiles, for arrays and memmaps. Fingerprints,

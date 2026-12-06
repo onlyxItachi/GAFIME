@@ -136,3 +136,36 @@ resident storage. Each handle admits one native operation at a time and
 reports a busy error on competing operations. Independent Core handles can
 score concurrently. Input conversion happens before native work is detached
 from the Python interpreter. This route covers Core only.
+
+## Materialize multiple fitted features
+
+Pass ordered pairs of output names and fitted recipes to
+`gafime.recipes.materialize_recipes`. A call acquires the new input once,
+uses the saved parameters and means, and returns one independently owned
+Arrow C Data struct. Supply nonempty, unique UTF-8 output names of at most
+256 characters without NUL characters.
+All fitted recipes in one call must have the same precision. The result
+columns use Arrow Float32 for fp32 and mixed, and Float64 for fp64.
+Input rows and output columns retain the supplied order.
+
+```python
+from gafime.recipes import FeatureRecipe, FeatureTerm, FittedRecipe, materialize_recipes
+import polars as pl
+
+fitted = FittedRecipe(FeatureRecipe((FeatureTerm("value", "sqrt"),)), (None,))
+result = materialize_recipes([[4.0], [9.0]], ["value"], [("sqrt_value", fitted)])
+frame = pl.Series(result).struct.unnest()
+assert frame["sqrt_value"].to_list() == [2.0, 3.0]
+```
+
+PyArrow can import the same result with
+`pyarrow.RecordBatch.from_struct_array(pyarrow.array(result))`.
+The result owns its buffers independently of the source and fitted recipe
+objects. Each Arrow consumer retains the buffers it imports, including after
+the original result goes out of scope.
+
+The standard recipe limits bound a call to 1,024 recipes, 10 million input
+values and 10 million output cells. Empty requests fail validation. A domain
+or overflow error rejects the entire call at the earliest zero-based row.
+When multiple recipes reject that row, the first one in the requested output
+order identifies the error.

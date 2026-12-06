@@ -2,7 +2,8 @@
 
 ``DataQualityAnalyzer`` is deprecated on construction; its existing behavior
 is retained and it never cleans or removes data without the caller requesting
-it. ``OTSEncoder`` remains available. The listed report/artifact types and
+it. ``OTSEncoder`` provides explicit ordered target statistics preprocessing.
+The listed report/artifact types and
 low-level functions preserve the advanced native boundary; their inputs are
 native protocol-shaped, not an alternative Python-owned production data plane.
 Ordinary analysis should use :class:`gafime.GafimeEngine` instead.
