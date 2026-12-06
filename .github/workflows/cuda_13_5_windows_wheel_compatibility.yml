@@ -2,7 +2,7 @@ name: CUDA 13.5 Windows Wheel Compatibility
 
 on:
   pull_request:
-    branches: [main, 'ci/v1.1-cuda-13.5-windows']
+    branches: [main]
     paths:
       - '.github/workflows/cuda_13_5_windows_wheel_compatibility.yml'
       - '.github/scripts/provision_cuda_13_5_windows.py'
@@ -66,8 +66,7 @@ jobs:
           $env:CUDA_HOME = $toolkit
           $env:CUDA_PATH = $toolkit
           $env:PATH = "$toolkit\bin;$toolkit\bin\x64;$toolkit\nvvm\bin\x64;$env:PATH"
-          $compilerDirectory = Split-Path -Parent $compiler
-          $env:NVCC_PREPEND_FLAGS = "--compiler-bindir=`"$compilerDirectory`" --threads=1"
+          $env:NVCC_PREPEND_FLAGS = "--compiler-bindir=`"$compiler`" --threads=1"
           $env:NVCC_APPEND_FLAGS = ''
           $nvccVersion = (& $nvcc --version | Out-String).Trim()
           $cuobjdumpVersion = (& $cuobjdump --version | Out-String).Trim()
