@@ -73,8 +73,9 @@ fn output_bytes<'py, T: Copy, const WIDTH: usize>(
         .checked_mul(WIDTH)
         .ok_or_else(|| PyValueError::new_err("recipe byte size overflow"))?;
     PyBytes::new_with(py, bytes_len, |bytes| {
-        for (&value, destination) in values.iter().zip(bytes.chunks_exact_mut(WIDTH)) {
-            destination.copy_from_slice(&to_bytes(value));
+        let (destinations, _) = bytes.as_chunks_mut::<WIDTH>();
+        for (&value, destination) in values.iter().zip(destinations) {
+            *destination = to_bytes(value);
         }
         Ok(())
     })
