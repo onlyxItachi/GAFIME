@@ -71,7 +71,7 @@ payload package policy.
 To emulate the CI pipeline locally, ensure you have:
 
 1. CPython 3.10 through 3.14, matching the release wheel matrix
-2. Rust 1.89+ (the MSRV; official release builds use exact Rust 1.97.1)
+2. Rust 1.89+ (the MSRV; official release builds use exact Rust 1.100.1)
 3. `maturin`
 4. CUDA Toolkit 13.3 when building the CUDA payload locally
 5. ROCm/HIP toolchain when building the ROCm payload locally
@@ -134,7 +134,7 @@ not tracked binaries. Staging defaults `MACOSX_DEPLOYMENT_TARGET` to `11.0`,
 matching the arm64 wheel tag; set the environment variable explicitly only when
 building a deliberately newer macOS target.
 
-Native macOS CI provisions the exact Rust 1.97.1 toolchain through the executable
+Native macOS CI provisions the exact Rust 1.100.1 toolchain through the executable
 at `$HOME/.cargo/bin/rustup`, which its later build steps use. A separate
 system/Homebrew `rustup` on `PATH` does not prove that this home-owned executable
 exists; a missing home installation must be bootstrapped before validation.

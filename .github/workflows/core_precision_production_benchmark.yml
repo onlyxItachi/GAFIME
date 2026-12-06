@@ -1,17 +1,6 @@
 name: Core Precision Production Benchmark
 
 on:
-  pull_request:
-    # Harness-only and governance changes can request an exact-head run
-    # through workflow_dispatch.
-    paths:
-      - 'crates/gafime-cpu/**'
-      - 'crates/gafime-orchestrator/**'
-      - 'crates/gafime-types/**'
-      - 'crates/gafime-py/**'
-      - 'Cargo.lock'
-      - 'Cargo.toml'
-      - 'pyproject.toml'
   workflow_dispatch:
     inputs:
       expected_candidate_sha:
@@ -21,10 +10,9 @@ on:
       pull_request_number:
         description: 'Open PR number whose live repository-owned head is being measured'
         required: true
-        default: '70'
         type: string
       mode:
-        description: 'informational uses one bounded latency/common-source matrix; stable runs the full release matrix'
+        description: 'informational uses one latency/common-source matrix; stable runs the full historical A/B matrix'
         required: true
         default: 'informational'
         type: choice
@@ -42,24 +30,18 @@ env:
 
 jobs:
   core-production-ab:
-    name: Core production A/B+B/A (${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'informational' }})
-    # The job intentionally measures only repository-owned PR heads. A forked
-    # PR can still receive ordinary correctness CI without using a native build
-    # comparison as release evidence.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # Informational PR diagnostics run on GitHub-hosted capacity. Stable
-    # release evidence is admitted only from the repository's pinned,
-    # quiesced Core benchmark runner label.
-    runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'stable') && fromJSON('["self-hosted","linux","x64","gafime-core-stable"]') || fromJSON('["ubuntu-24.04"]') }}
+    name: Core production A/B+B/A (${{ inputs.mode }})
+    # Preserve the benchmark against the pre-repair PR #70 product. For
+    # development changes use a comparable baseline for the affected route.
+    runs-on: ${{ inputs.mode == 'stable' && fromJSON('["self-hosted","linux","x64","gafime-core-stable"]') || fromJSON('["ubuntu-24.04"]') }}
     timeout-minutes: 360
     env:
-      BENCH_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'informational' }}
-      EXPECTED_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || inputs.expected_candidate_sha }}
-      # PR #70's live head when the throughput repair began. Main does not
-      # expose the precision executor ABI consumed by the common A/B harness,
-      # so the PR base is neither mechanically nor semantically comparable.
+      BENCH_MODE: ${{ inputs.mode }}
+      EXPECTED_CANDIDATE_SHA: ${{ inputs.expected_candidate_sha }}
+      # PR #70's head when the throughput repair began. It is the baseline
+      # required by this harness's historical serial-to-parallel comparison.
       EXPECTED_BASELINE_SHA: d52199f44aa80ab8ef50c18db95dd1630961cdaf
-      PR_NUMBER: ${{ github.event.number || inputs.pull_request_number }}
+      PR_NUMBER: ${{ inputs.pull_request_number }}
 
     steps:
       - name: Set up Python
@@ -68,7 +50,6 @@ jobs:
           python-version: '3.11'
 
       - name: Validate manual dispatch source before checkout
-        if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           GITHUB_READ_TOKEN: ${{ github.token }}
@@ -111,7 +92,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || inputs.expected_candidate_sha }}
+          ref: ${{ inputs.expected_candidate_sha }}
 
       - name: Install exact benchmark build tools
         shell: bash
@@ -278,7 +259,7 @@ jobs:
           if [ "$BENCH_MODE" = stable ]; then
             matrix_args=()
           else
-            # Informational PR coverage retains all profiles/metrics and all
+            # Informational historical mode retains all profiles/metrics and all
             # attainable scaling labels, but one latency/common-source matrix
             # is intentionally not release evidence.
             matrix_args=(--workloads latency --input-policies common-f64)

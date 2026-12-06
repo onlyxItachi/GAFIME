@@ -166,8 +166,10 @@ export follows the measured public call. `perf_14_ingest_budget.py` evaluates
 `ingest_cost_budget.json` separately and never sets release readiness. See the
 [matched baseline and cost rationale](../../docs/evidence/rc3-ingestion-baseline.md)
 for source/artifact limits, negative controls, reproduction commands and the
-historical direct-baseline formulas. A declared source SHA is not frozen-bundle
-provenance.
+historical direct-baseline formulas. Development CI records an adverse RSS
+result separately from a failed development ceiling. See the [ingestion cost
+policy](../../docs/ingestion-rss-policy.md) for the limits and release behavior.
+A declared source SHA does not bind a frozen bundle.
 
 The current parser-aware model additionally requires independent producer
 controls from `perf_14_parser_control.py` across all six shape/format cells.
@@ -602,12 +604,18 @@ derived distribution fields excluded. It independently re-derives the repeat
 count, positive loop count, 100 ms raw floor, `raw/loop` normalization, target
 and observed minimum. It never lets the leaf diagnostic satisfy the production
 claim.
-For PR #70, the before-product is the recorded pre-repair precision head
-`d52199f44aa80ab8ef50c18db95dd1630961cdaf`. The PR base on `main` does not
-contain the precision executor API consumed by this common harness and is not
-substituted as a fictitious A/B baseline. The workflow separately verifies
-that the PR still targets an unchanged `main` base while binding performance
-to the exact before-fix precision commit.
+The dedicated workflow runs by manual dispatch against a live, repository-owned
+PR head targeting `main`. It preserves the historical PR #70 pre-repair
+baseline `d52199f44aa80ab8ef50c18db95dd1630961cdaf` and its worker-topology
+comparison. The `stable` mode retains the full matrix and dedicated runner
+for this comparison. Its results apply to the compared source and scope.
+Candidate-specific release qualification uses the candidate's approved
+measurement procedure.
+
+For a development PR that affects cost, use the applicable route's harness
+and bind a comparable base and candidate under the engineering governance.
+The historical dispatch workflow does not automatically benchmark every PR or
+establish current-base performance evidence.
 
 The runner and helper jointly require clean product and harness trees and bind
 the report to both full commits and Git tree IDs, the tracked Rust harness

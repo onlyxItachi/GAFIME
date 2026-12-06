@@ -577,7 +577,7 @@ def parser_baselines(parser_report, selected, public_harness, cells, minimum):
     return producer_records, parser_harness
 
 
-def validate(report, budget, variant, parser_report=None):
+def validate(report, budget, variant, parser_report=None, *, development=False):
     require(report["schema"] == REPORT_SCHEMA, "unsupported report schema")
     require(
         report["status"] == "collected" and report["collector_status"] == "passed",
@@ -598,6 +598,10 @@ def validate(report, budget, variant, parser_report=None):
     require(
         model in ("direct-v1", "independent-parser-v1"),
         "unsupported memory baseline model",
+    )
+    require(
+        not development or model == "independent-parser-v1",
+        "development policy requires independent parser evidence",
     )
     require(budget["source_dtype"] in ("float32", "float64"), "invalid source dtype")
     if model == "independent-parser-v1":
@@ -801,6 +805,29 @@ def validate(report, budget, variant, parser_report=None):
             )
             if actual > limit
         ]
+        development_costs = {}
+        if development:
+            # Keep the independent parser cap. Allow a bounded public
+            # transition cost equivalent to one typed feature matrix, without
+            # exceeding the previous parser-aware model's maximum increment.
+            value_bytes = {"fp32": 4, "mixed": 4, "fp64": 8}[case["precision"]]
+            hard_limit = number(
+                min(
+                    memory_limit + value_bytes * case["rows"] * case["cols"],
+                    old_memory_limit + allowance,
+                ),
+                "development RSS ceiling",
+            )
+            development_costs = {
+                "matched_rss_baseline_bytes": baseline_peak,
+                "rss_allowance_bytes": allowance,
+                "development_rss_ceiling_bytes": hard_limit,
+                "blocking_failures": [
+                    name
+                    for name in failures
+                    if name != "memory" or load_peak > hard_limit
+                ],
+            }
         comparisons.append(
             {
                 "case": case,
@@ -812,12 +839,23 @@ def validate(report, budget, variant, parser_report=None):
                 "old_rss_limit_bytes": old_memory_limit,
                 "rss_limit_bytes": memory_limit,
                 **producer_costs,
+                **development_costs,
                 "failures": failures,
             }
         )
+    has_adverse_cost = any(c["failures"] for c in comparisons)
+    has_blocking_cost = any(
+        c.get("blocking_failures", c["failures"]) for c in comparisons
+    )
+    status = "passed"
+    if has_blocking_cost:
+        status = "failed"
+    elif has_adverse_cost:
+        status = "adverse"
     return {
         "schema": BUDGET_SCHEMA + ".verdict",
-        "status": "failed" if any(c["failures"] for c in comparisons) else "passed",
+        "status": status,
+        "policy": "development" if development else "strict",
         "release_ready": False,
         "variant": selected,
         "source_binding": "attested_commit"
@@ -840,6 +878,11 @@ def main():
     for field in ("report", "budget", "variant", "output"):
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--parser-report")
+    parser.add_argument(
+        "--development",
+        action="store_true",
+        help="retain adverse RSS results within the reviewed development envelope",
+    )
     args = parser.parse_args()
     output = Path(args.output)
     if output.exists():
@@ -847,6 +890,7 @@ def main():
     verdict = {
         "schema": BUDGET_SCHEMA + ".verdict",
         "status": "failed",
+        "policy": "development" if args.development else "strict",
         "release_ready": False,
     }
     inputs = {}
@@ -878,6 +922,7 @@ def main():
             parsed_budget,
             args.variant,
             parsed_parser,
+            development=args.development,
         )
         if verdict["memory_baseline_model"] == "independent-parser-v1":
             verdict["public_report_binding"] = "verified_cli_bytes_and_size"
@@ -909,7 +954,7 @@ def main():
             allow_nan=False,
         )
     )
-    return 0 if verdict["status"] == "passed" else 1
+    return 1 if verdict["status"] == "failed" else 0
 
 
 if __name__ == "__main__":
