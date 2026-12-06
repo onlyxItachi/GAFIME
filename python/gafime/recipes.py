@@ -7,9 +7,13 @@ import math
 import struct
 from dataclasses import dataclass, field
 from itertools import combinations, islice, product
-from typing import Iterable, TypeVar
+from typing import TYPE_CHECKING, Iterable, TypeVar
 
 from ._precision import SUPPORTED_PRECISIONS, normalize_precision
+from .errors import V1UnsupportedError
+
+if TYPE_CHECKING:
+    from .v1_adapter import NativeCompiledGafime
 
 __all__ = [
     "CandidateScore",
@@ -204,6 +208,38 @@ class FittedRecipe:
         from .gafime_py import _apply_recipe
 
         return _apply_recipe(X, len(indices), descriptor, self.means, self.precision)
+
+    def apply_to_compiled(self, artifact: NativeCompiledGafime) -> bytes:
+        """Return owned little-endian bytes from the existing resident matrix.
+
+        FP32 and mixed materialize binary32 values. FP64 materializes binary64.
+        """
+        return self._execute_compiled(artifact, "_apply_fitted_resident_recipe")
+
+    def pearson_on_compiled(self, artifact: NativeCompiledGafime) -> float:
+        """Score this fitted recipe against the current resident target."""
+        return self._execute_compiled(artifact, "_score_fitted_resident_recipe_pearson")
+
+    def _execute_compiled(self, artifact: NativeCompiledGafime, operation: str):
+        from .v1_adapter import NativeCompiledGafime
+
+        if not isinstance(artifact, NativeCompiledGafime):
+            raise TypeError("expected a compiled GAFIME artifact")
+        artifact._ensure_open()
+        handle = artifact.native_handle
+        execute = getattr(handle, operation, None)
+        if not callable(execute):
+            raise V1UnsupportedError("the native artifact cannot replay fitted recipes")
+        if handle.precision != self.precision:
+            raise ValueError("compiled artifact precision must match the fitted recipe")
+        descriptor = self.recipe._descriptor(_indices(artifact._source_feature_names))
+        try:
+            return execute(descriptor, self.means)
+        except NotImplementedError as error:
+            raise V1UnsupportedError(str(error)) from error
+        except BaseException:
+            artifact._close_after_native_failure()
+            raise
 
     def to_json(self) -> str:
         """Encode an executable versioned recipe, including its fitted state."""

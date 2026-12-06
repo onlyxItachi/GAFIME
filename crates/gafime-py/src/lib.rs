@@ -10,6 +10,7 @@ mod continuous;
 mod generated;
 mod py_api;
 mod recipes;
+mod resident_recipe;
 mod runtime;
 mod subfunctions;
 

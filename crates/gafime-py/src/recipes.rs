@@ -71,6 +71,19 @@ fn decode(value: &Bound<'_, PyTuple>) -> PyResult<Recipe> {
     })
 }
 
+pub(crate) fn decode_fitted(
+    descriptor: &Bound<'_, PyTuple>,
+    centers: &Bound<'_, PyTuple>,
+) -> PyResult<(Recipe, Vec<Option<f64>>)> {
+    let recipe = decode(descriptor)?;
+    if centers.len() != recipe.terms.len() {
+        return Err(PyValueError::new_err(
+            "fitted means do not match recipe arity",
+        ));
+    }
+    Ok((recipe, centers.extract()?))
+}
+
 fn parse_metric(name: &str) -> PyResult<MetricKernel> {
     Ok(match name {
         "pearson" => MetricKernel::Pearson,
@@ -141,11 +154,17 @@ fn acquire_scoring_input(
     profile: PrecisionProfile,
     candidate_count: usize,
 ) -> PyResult<(OwnedNumericInput, u64, u32)> {
-    let (input, rows, cols) = acquire_recipe_rows(py, features, Some(target), cols, profile)?;
-    if rows > (MAX_CANDIDATE_ROWS / candidate_count) as u64 {
-        return Err(PyValueError::new_err("recipe scoring budget exceeded"));
-    }
-    Ok((input, rows, cols))
+    acquire_recipe_rows(
+        py,
+        features,
+        Some(target),
+        cols,
+        profile,
+        Some((
+            MAX_CANDIDATE_ROWS / candidate_count,
+            "recipe scoring budget exceeded",
+        )),
+    )
 }
 
 #[pyclass(name = "_CompiledRecipes", frozen)]
@@ -387,15 +406,9 @@ pub(crate) fn _apply_recipe(
     centers: &Bound<'_, PyTuple>,
     precision: &str,
 ) -> PyResult<Vec<f64>> {
-    let descriptor = decode(descriptor)?;
-    if centers.len() != descriptor.terms.len() {
-        return Err(PyValueError::new_err(
-            "fitted means do not match recipe arity",
-        ));
-    }
-    let centers = centers.extract::<Vec<Option<f64>>>()?;
+    let (descriptor, centers) = decode_fitted(descriptor, centers)?;
     let profile = validate_precision_request(precision)?;
-    let (input, _, cols) = acquire_recipe_rows(py, features, None, cols, profile)?;
+    let (input, _, cols) = acquire_recipe_rows(py, features, None, cols, profile, None)?;
     let signal = py
         .detach(move || {
             let features = match &input {

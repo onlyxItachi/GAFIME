@@ -45,12 +45,14 @@ precision. Orders that might coincide algebraically remain separate.
 | Numerical profiles | Core `fp32`, `mixed`, and `fp64` |
 | Scores | Existing Core Pearson, R², Spearman and adaptive mutual information |
 | Executable export | Version-one JSON with input names, operator parameters, fitted means and precision |
-| Application | Owned Python float list in input row order. Names resolve columns on the new matrix |
+| Application | Owned Python float list for new input and typed bytes for an existing Core continuous artifact |
 
 The historical v0.4.7 operator declarations and v0.4.1 recipe export inform
-the inventory. Version-one JSON has its own format identifier and validation.
-Compatibility with historical operator-number recipes would require a
-separately reviewed migration of their clipping and domain behavior.
+the inventory. The historical exporter saved integer operators and positional
+column indices. Its replay used absolute-value log and square root, clipped
+exponentials and epsilon-adjusted division. Version-one JSON uses named
+columns, explicit parameters and the domains below. Historical JSON requires
+a separately reviewed migration of its clipping and domain behavior.
 
 ## Domains, scoring and bounds
 
@@ -91,7 +93,9 @@ candidate. Files saved with the selected precision replay in that same profile.
   features in declaration order. Explicit recipes can reorder or repeat features.
   Generated leaky ReLU uses slope 0.01.
 - The initial implementation admits up to ten million input values and ten
-  million candidate-row evaluations. The native scorer uses one signal
+  million candidate-row evaluations. Eager and compiled scoring stop after
+  fetching the first excess feature row, before converting it or reading the
+  target. The native scorer uses one signal
   buffer at the selected pointwise width and reuses metric scratch. Input
   data is owned before releasing the
   Python interpreter lock. Scoring uses the existing column-oriented Core
@@ -149,3 +153,20 @@ releases it on return or unwind. The group reports a busy error when
 concurrent use would exceed its limit. The optional policy counts actual
 admitted candidate rows. It does not estimate memory, impose a process-wide
 limit, queue work, or change target replacement.
+
+## Replay on an existing Core artifact
+
+`FittedRecipe.apply_to_compiled(artifact)` applies saved state to the matrix of
+an existing continuous Core artifact from `GafimeEngine.compile`.
+`FittedRecipe.pearson_on_compiled(artifact)` scores against its current target.
+Use the artifact on its creation thread and request the same precision profile
+as the recipe. The original name-to-column mapping stays fixed after compile.
+Generated time-series and decision-path artifacts are outside this route.
+
+Application returns owned, little-endian binary32 bytes for FP32 and mixed or
+binary64 bytes for FP64. These bytes remain valid after target replacement or
+close. Scoring rejects a nonfinite target, uses the profile's native score width
+and detaches the numerical work from Python. Invalid recipe values report the
+first affected row. The route admits up to ten million rows. A finite identity
+recipe borrows the resident typed column for evaluation. Other recipes use one
+typed signal buffer and the same native evaluator as new-input application.
