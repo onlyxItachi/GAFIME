@@ -53,6 +53,15 @@ The table covers every name in `gafime.__all__` plus the public runtime version
 attribute. CI fails if either side changes without updating this record and the
 long-form generator.
 
+## Native tabular recipes
+
+The supported `gafime.recipes` namespace exposes `FeatureTerm`, `FeatureRecipe`,
+`FittedRecipe`, `CandidateScore`, `generate_recipes`, `score_recipes`,
+`CompiledRecipes`, `compile_recipes` and `RecipeAdmission`.
+The [recipe specification](feature-recipes.md) covers ordering, fitted JSON,
+replay and capability boundaries. The installed-package regressions exercise each
+operator, numerical scoring, rejection, generation admission and new-data replay.
+
 ## Public Configuration Fields
 
 The reference and signature tests cover all fields of:
