@@ -212,9 +212,9 @@ not add a separate execution path.
 ## Compatibility Utilities
 
 `GafimeSelector`, `GafimeStreamer`, and `generate_tutorial` are available from
-the top-level package as in v0.4.7. `GafimeStreamer` preserves CSV/Parquet batch
-iteration through Polars, while `generate_tutorial(path)` writes a notebook
-using the current v1 API.
+the top-level package as in v0.4.7. `GafimeStreamer` reads batches from CSV,
+Parquet, and Arrow IPC files through Polars. `generate_tutorial(path)` writes
+a notebook using the current v1 API.
 
 On the v1.1 development line, pip resolves `polars>=1.3,<2` on Python 3.10
 and `polars>=2.2,<3` on Python 3.11 and newer. Install GAFIME normally to let

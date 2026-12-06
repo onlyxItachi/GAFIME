@@ -1183,11 +1183,11 @@ def _cells() -> list:
         ),
         _md(
             """
-            `GafimeStreamer` is a Polars-backed CSV, Parquet and Arrow IPC batch reader. It estimates
-            a conservative batch size, yields feature rows, and optionally yields a
-            target. It does **not** execute `GafimeEngine`, and it does not support
-            Arrow IPC. `target_cols` is the retained compatibility name for an
-            explicit feature-column list. Set `y_col` to read the paired target
+            `GafimeStreamer` reads CSV, Parquet, and Arrow IPC batches through Polars.
+            It estimates a conservative batch size and yields feature rows with an
+            optional target. Use `dataload()` to analyze the file as one dataset.
+            `target_cols` is the retained compatibility name for an explicit
+            feature-column list. Set `y_col` to read the paired target
             with `stream_with_target()` or `stream_frames(include_target=True)`.
             `stream_frames()` yields Polars DataFrames and preserves source column
             dtypes. An explicit `batch_size` must be positive and is validated
@@ -1409,7 +1409,7 @@ def _cells() -> list:
             - Do not interpret bootstrap variability as generalization evidence.
             - Do not let time-series windows cross entities or unsorted time order.
             - Do not build a compiled artifact on one thread and use/close it on another.
-            - Do not expect `GafimeStreamer` to execute analysis or read Arrow IPC.
+            - Use `dataload()` for analysis across the entire file.
             - Do not expect selector `n_jobs`/`verbose` to schedule/log current work.
             - Do not pass negative selector `k`; it fails validation.
             - Do not pass a non-positive streamer `batch_size`; it fails validation.

@@ -826,7 +826,6 @@ def test_workflow_uses_the_compatible_before_fix_precision_head_and_tracks_the_r
     install = workflow.index("- name: Install exact benchmark build tools")
     assert setup < preflight < checkout < install
     preflight_step = workflow[preflight:checkout]
-    assert "if: github.event_name == 'workflow_dispatch'" in preflight_step
     assert "python -I - <<'PY'" in preflight_step
     for predicate in (
         'live.get("state") != "open"',
@@ -835,14 +834,8 @@ def test_workflow_uses_the_compatible_before_fix_precision_head_and_tracks_the_r
         'live.get("base", {}).get("ref") != "main"',
     ):
         assert predicate in preflight_step
-    pr_trigger = workflow.split("  pull_request:", 1)[1].split(
-        "  workflow_dispatch:", 1
-    )[0]
-    assert "crates/gafime-cpu/**" in pr_trigger
-    assert "crates/gafime-orchestrator/**" in pr_trigger
-    assert "tests/release_measure/" not in pr_trigger
-    assert "docs/" not in pr_trigger
-    assert ".github/workflows/" not in pr_trigger
+    assert "  pull_request:" not in workflow
+    assert "  workflow_dispatch:" in workflow
     assert "gafime-core-stable" in workflow
     assert (
         'fromJSON(\'["self-hosted","linux","x64","gafime-core-stable"]\')' in workflow

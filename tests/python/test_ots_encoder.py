@@ -443,14 +443,15 @@ def test_arrow_batch_transform_is_a_native_polars_column(encoder_type):
     encoded = encoder.transform_arrow_batch(
         frame.slice(1, len(ids)), category="category[0]"
     )
-    column = pl.Series("encoded", encoded)
+    column = pl.Series(encoded).rename("encoded")
+    assert column.name == "encoded"
     assert column.dtype == pl.Float32
     assert column.to_list() == expected
 
     encoder.reset()
     # The previous result is independent of the lifetime of the model and the input.
     del frame, encoder
-    assert pl.Series("still encoded", encoded).to_list() == expected
+    assert pl.Series(encoded).to_list() == expected
 
 
 def test_arrow_batch_transform_consumes_each_reader_batch_once(encoder_type):
