@@ -13,6 +13,7 @@ pub mod kernels;
 pub mod matrix;
 pub mod precision;
 pub mod rank;
+pub mod recipes;
 pub mod result;
 pub mod significance;
 pub mod simd;

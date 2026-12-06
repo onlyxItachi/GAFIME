@@ -20,6 +20,7 @@ documents that own each subject.
 - [Backend selection](backend-selection.md)
 - [Capability reporting](capabilities.md)
 - [Precision profiles](precision-contract.md)
+- [Native Core tabular feature recipes](feature-recipes.md)
 - [Eager, resident, and compiled lifecycles](eager-resident-compiled-execution.md)
 - [Checked file ingest](ingest-validation.md)
 - [Adaptive time-series significance and target updates](adaptive-time-series.md)

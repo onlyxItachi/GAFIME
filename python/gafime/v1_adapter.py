@@ -1247,6 +1247,12 @@ class NativeCompiledGafime:
     _owner_thread_id: int = field(
         default_factory=threading.get_ident, init=False, repr=False
     )
+    _source_feature_names: tuple[str, ...] = field(
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        self._source_feature_names = tuple(self.feature_names)
 
     @property
     def flags(self):
