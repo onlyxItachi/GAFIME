@@ -5,11 +5,16 @@ on:
     paths:
       - '.github/workflows/metal_recipe_experiment.yml'
       - 'src/metal/**'
+      - 'crates/gafime-gpu-sys/src/resident_recipe.rs'
+      - 'crates/gafime-py/src/artifact.rs'
+      - 'crates/gafime-py/src/resident_recipe.rs'
+      - 'python/gafime/recipes.py'
       - 'tests/gpu/experiments/cuda_resident_recipe_apply.h'
       - 'tests/gpu/experiments/cuda_resident_recipe_pearson.h'
       - 'tests/gpu/experiments/device_resident_recipe_private.hpp'
       - 'tests/gpu/experiments/metal_recipe_*'
       - 'tests/gpu/experiments/metal_resident_recipe_*'
+      - 'tests/gpu/experiments/check_fitted_resident_recipe.py'
 
 permissions:
   contents: read
@@ -43,11 +48,15 @@ jobs:
   metal_resident:
     name: Execute resident FP32 recipe through public Metal matrix ABI
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+          architecture: arm64
       - name: Build and execute local Metal source option
         shell: bash
         run: |
@@ -66,3 +75,14 @@ jobs:
           cmake --build "$dir/default" --parallel 2
           "$dir/opt-in/gafime_metal_resident_recipe" \
             "$dir/default/libgafime_metal_v1.dylib" --expect-absent
+
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          python -m venv "$dir/python"
+          "$dir/python/bin/python" -m pip install 'maturin==1.9.6'
+          RUSTUP_TOOLCHAIN=1.97.1 CARGO_BUILD_JOBS=2 "$dir/python/bin/maturin" build \
+            --release --locked --features local-resident-recipe-experiment \
+            --interpreter "$dir/python/bin/python" --out "$dir/wheel"
+          "$dir/python/bin/python" -m pip install "$dir/wheel/"*.whl
+          GAFIME_METAL_V1_LIB="$dir/opt-in/libgafime_metal_v1.dylib" \
+            GAFIME_METAL_V1_METALLIB="$dir/opt-in/gafime_metal_v1.metallib" \
+            "$dir/python/bin/python" tests/gpu/experiments/check_fitted_resident_recipe.py metal

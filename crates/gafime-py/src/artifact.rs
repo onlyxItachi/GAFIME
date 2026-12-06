@@ -417,7 +417,10 @@ impl PyCompiledContinuousArtifact {
         backend_name_for_kind(self.backend_kind())
     }
 
-    #[cfg(all(feature = "local-resident-recipe-experiment", target_os = "linux"))]
+    #[cfg(all(
+        feature = "local-resident-recipe-experiment",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     fn _apply_local_resident_recipe<'py>(
         &mut self,
         py: Python<'py>,
@@ -428,7 +431,10 @@ impl PyCompiledContinuousArtifact {
         crate::resident_recipe::apply(self, py, terms, combiners, output)
     }
 
-    #[cfg(all(feature = "local-resident-recipe-experiment", target_os = "linux"))]
+    #[cfg(all(
+        feature = "local-resident-recipe-experiment",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     fn _score_local_resident_recipe_pearson(
         &mut self,
         terms: &Bound<'_, pyo3::types::PyTuple>,

@@ -5,7 +5,10 @@ mod loader;
 mod local_cmake_experiment;
 mod matrix;
 mod profile;
-#[cfg(all(feature = "local-resident-recipe-experiment", target_os = "linux"))]
+#[cfg(all(
+    feature = "local-resident-recipe-experiment",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub mod resident_recipe;
 
 pub use abi::{
