@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -67,9 +68,9 @@ class Stream {
 
 template <Phase phase, typename Storage, typename T>
 __global__ void batch_rows(const Storage* signals, const Storage* target, const uint32_t* invalid,
-    unsigned rows, Partial<T>* scratch) {
+    unsigned rows, Partial<T>* scratch, const Partial<T>* cached_target) {
     const unsigned groups = gridDim.x + 3;
-    const unsigned group = blockIdx.y;
+    const unsigned group = blockIdx.y + (cached_target != nullptr);
     const bool is_target = group == 0;
     if (!is_target && invalid[group - 1] != kNoRow) return;
 
@@ -83,8 +84,9 @@ __global__ void batch_rows(const Storage* signals, const Storage* target, const 
     if constexpr (phase == Phase::covariance) {
         mean = partial[gridDim.x + 1].x;
         if (!is_target) {
-            y_scale = scratch[gridDim.x].x;
-            y_mean = scratch[gridDim.x + 1].x;
+            const auto* target_stats = cached_target == nullptr ? scratch : cached_target;
+            y_scale = target_stats[gridDim.x].x;
+            y_mean = target_stats[gridDim.x + 1].x;
             y_anchor = static_cast<T>(target[0]);
         }
     }
@@ -112,8 +114,9 @@ __global__ void batch_rows(const Storage* signals, const Storage* target, const 
 }
 
 template <Phase phase, typename T>
-__global__ void batch_reduce(const uint32_t* invalid, unsigned blocks, unsigned rows, Partial<T>* scratch) {
-    const unsigned group = blockIdx.x;
+__global__ void batch_reduce(const uint32_t* invalid, unsigned blocks, unsigned rows,
+                              unsigned first_group, Partial<T>* scratch) {
+    const unsigned group = blockIdx.x + first_group;
     if (group != 0 && invalid[group - 1] != kNoRow) return;
     auto* partial = scratch + group * (blocks + 3);
     Partial<T> local{};
@@ -130,23 +133,109 @@ __global__ void batch_reduce(const uint32_t* invalid, unsigned blocks, unsigned 
 
 template <typename T>
 __global__ void batch_finalize(const uint32_t* invalid, unsigned candidates, unsigned blocks,
-                               const Partial<T>* scratch, T* output) {
+                               const Partial<T>* scratch, const Partial<T>* cached_target, T* output) {
     const unsigned candidate = threadIdx.x;
     if (candidate >= candidates || invalid[candidate] != kNoRow) return;
     const auto x = scratch[(candidate + 1) * (blocks + 3) + blocks + 2];
-    const auto y = scratch[blocks + 2].x;
+    const auto* target_stats = cached_target == nullptr ? scratch : cached_target;
+    const auto y = target_stats[blocks + 2].x;
     output[candidate] = pearson(Partial<T>{x.x, y, x.xy});
 }
 
 template <Phase phase, typename Storage, typename T>
 void enqueue_batch_phase(const Storage* signal, const Storage* target, const uint32_t* invalid,
-    unsigned rows, unsigned candidates, unsigned blocks, Partial<T>* scratch, cudaStream_t stream) {
-    const dim3 grid(blocks, candidates + 1);
-    batch_rows<phase><<<grid, kThreads, 0, stream>>>(signal, target, invalid, rows, scratch);
+    unsigned rows, unsigned candidates, unsigned blocks, Partial<T>* scratch, cudaStream_t stream,
+    const Partial<T>* cached_target = nullptr) {
+    const unsigned first_group = cached_target != nullptr;
+    const unsigned groups = candidates + 1 - first_group;
+    const dim3 grid(blocks, groups);
+    batch_rows<phase><<<grid, kThreads, 0, stream>>>(signal, target, invalid, rows, scratch, cached_target);
     check(cudaGetLastError(), "batched row reduction");
-    batch_reduce<phase><<<candidates + 1, kThreads, 0, stream>>>(invalid, blocks, rows, scratch);
+    batch_reduce<phase><<<groups, kThreads, 0, stream>>>(invalid, blocks, rows, first_group, scratch);
     check(cudaGetLastError(), "batched partial reduction");
 }
+
+template <typename Storage, typename Result>
+class ResidentTarget {
+    struct State {
+        State(unsigned rows, uint64_t revision) : values(rows), epoch(revision) {}
+
+        DeviceArray<Storage> values;
+        std::optional<DeviceArray<Partial<Result>>> stats;
+        uint64_t epoch;
+    };
+
+  public:
+    using Token = std::weak_ptr<const State>;
+    struct View {
+        const Storage* values;
+        const Partial<Result>* stats;
+    };
+
+    ResidentTarget(unsigned rows, unsigned blocks) : rows_(rows), blocks_(blocks) {
+        check(cudaGetDevice(&device_), "read resident target device");
+    }
+    ResidentTarget(const ResidentTarget&) = delete;
+    ResidentTarget& operator=(const ResidentTarget&) = delete;
+
+    void replace(const std::vector<Storage>& target, bool prepare, cudaStream_t stream) {
+        verify_context(stream);
+        require(target.size() == rows_ && std::all_of(target.begin(), target.end(),
+                    [](Storage value) { return std::isfinite(value); }), "target must be finite with matching rows");
+        const uint64_t epoch = state_ ? state_->epoch : 0;
+        require(epoch != std::numeric_limits<uint64_t>::max(), "target epoch exhausted");
+
+        auto approved = std::make_shared<State>(rows_, epoch + 1);
+        if (prepare) approved->stats.emplace(blocks_ + 3);
+        try {
+            check(cudaMemcpyAsync(approved->values.get(), target.data(), approved->values.bytes(),
+                                  cudaMemcpyHostToDevice, stream), "stage replacement target");
+            if (prepare) {
+                prepare_phase<Phase::scale>(*approved, stream);
+                prepare_phase<Phase::mean>(*approved, stream);
+                prepare_phase<Phase::covariance>(*approved, stream);
+            }
+            // Complete all work using the old target and the staged copy before publication.
+            check(cudaStreamSynchronize(stream), "prepare replacement target");
+        } catch (...) {
+            static_cast<void>(cudaStreamSynchronize(stream));
+            throw;
+        }
+        state_ = std::move(approved);
+        stream_ = stream;
+    }
+
+    Token token() const { return state_; }
+
+    View view(cudaStream_t stream, const Token* token = nullptr) const {
+        verify_context(stream);
+        require(state_ != nullptr, "target is uninitialized");
+        if (token == nullptr) return {state_->values.get(), nullptr};
+        const auto captured = token->lock();
+        require(captured != nullptr && captured == state_ && captured->stats.has_value(),
+                "stale, foreign or unprepared target statistics");
+        return {captured->values.get(), captured->stats->get()};
+    }
+
+  private:
+    void verify_context(cudaStream_t stream) const {
+        int device = 0;
+        check(cudaGetDevice(&device), "verify resident target device");
+        require(device == device_ && stream != nullptr && (stream_ == nullptr || stream_ == stream),
+                "target owner context differs");
+    }
+
+    template <Phase phase>
+    void prepare_phase(const State& state, cudaStream_t stream) const {
+        enqueue_batch_phase<phase>(static_cast<const Storage*>(nullptr), state.values.get(), nullptr,
+                                   rows_, 0, blocks_, state.stats->get(), stream);
+    }
+
+    unsigned rows_, blocks_;
+    int device_ = 0;
+    cudaStream_t stream_ = nullptr;
+    std::shared_ptr<const State> state_;
+};
 
 GafimeLocalRecipeRequestV1 wire_request(unsigned profile, const Declaration& recipe) {
     GafimeLocalRecipeRequestV1 wire{};
@@ -202,6 +291,12 @@ class NativeControl {
         return status.invalid_row;
     }
 
+    void replace_target(const std::vector<Storage>& target) {
+        const auto y = gafime_precision_smoke::const_view(route_.storage_dtype, target.data(), target.size());
+        require(gafime_gpu_matrix_update_target_v2(handle_, &route_, &y, target.size()) == GAFIME_STATUS_OK,
+                "native target replacement failed");
+    }
+
   private:
     GafimeNumericRoute route_{};
     GafimeGpuMatrix handle_ = nullptr;
@@ -216,7 +311,11 @@ bool same_bits(T left, T right) {
 
 template <typename Storage, typename Result>
 class Fixture {
+    using Target = ResidentTarget<Storage, Result>;
+
   public:
+    using TargetToken = typename Target::Token;
+
     Fixture(unsigned rows, unsigned candidates, unsigned profile)
         : rows_(admitted(rows, candidates)), count_(candidates),
           blocks_(std::min(kMaxBlocks, (rows_ + kRowsPerBlock - 1) / kRowsPerBlock)),
@@ -228,9 +327,16 @@ class Fixture {
                 "fixture requires a finite, coherent resident target");
         native_.initialize(rows_, profile_, features, target);
         copy(features_.get(), features.data(), features_.bytes(), cudaMemcpyHostToDevice);
-        copy(target_.get(), target.data(), target_.bytes(), cudaMemcpyHostToDevice);
-        synchronize();
+        target_.replace(target, true, stream_.get);
     }
+
+    TargetToken replace_target(const std::vector<Storage>& target, bool prepare, bool update_oracle) {
+        target_.replace(target, prepare, stream_.get);
+        if (update_oracle) native_.replace_target(target);
+        return target_.token();
+    }
+
+    TargetToken target_token() const { return target_.token(); }
 
     void recipes(const std::vector<Declaration>& recipes) {
         require(recipes.size() == count_, "recipe batch shape mismatch");
@@ -260,23 +366,25 @@ class Fixture {
         check(cudaGetLastError(), "materialize fitted recipes");
     }
 
-    void enqueue_batch_score() {
-        enqueue_phase<Phase::scale>();
-        enqueue_phase<Phase::mean>();
-        enqueue_phase<Phase::covariance>();
+    void enqueue_batch_score(const TargetToken* token = nullptr) {
+        const auto target = target_.view(stream_.get, token);
+        enqueue_phase<Phase::scale>(target);
+        enqueue_phase<Phase::mean>(target);
+        enqueue_phase<Phase::covariance>(target);
         batch_finalize<<<1, kThreads, 0, stream_.get>>>(status_.get(), count_, blocks_,
-                                                       scratch_batch_.get(), scores_.get());
+                                                       scratch_batch_.get(), target.stats, scores_.get());
         check(cudaGetLastError(), "finalize Pearson batch");
     }
 
     void enqueue_single_signals() {
+        const auto target = target_.view(stream_.get);
         for (unsigned col = 0; col < count_; ++col) {
             const auto* x = signals_.get() + size_t(col) * rows_;
-            check(launch_phase<Phase::scale>(x, target_.get(), rows_, scratch_one_.get(), blocks_,
+            check(launch_phase<Phase::scale>(x, target.values, rows_, scratch_one_.get(), blocks_,
                                              stream_.get), "single-signal scale");
-            check(launch_phase<Phase::mean>(x, target_.get(), rows_, scratch_one_.get(), blocks_,
+            check(launch_phase<Phase::mean>(x, target.values, rows_, scratch_one_.get(), blocks_,
                                             stream_.get), "single-signal mean");
-            check(launch_phase<Phase::covariance>(x, target_.get(), rows_, scratch_one_.get(), blocks_,
+            check(launch_phase<Phase::covariance>(x, target.values, rows_, scratch_one_.get(), blocks_,
                                                   stream_.get), "single-signal covariance");
             copy(scores_.get() + col, &scratch_one_.get()[blocks_ + 2].x, sizeof(Result),
                  cudaMemcpyDeviceToDevice);
@@ -332,9 +440,9 @@ class Fixture {
     }
 
     template <Phase phase>
-    void enqueue_phase() {
-        enqueue_batch_phase<phase>(signals_.get(), target_.get(), status_.get(), rows_, count_,
-                                   blocks_, scratch_batch_.get(), stream_.get);
+    void enqueue_phase(const typename Target::View& target) {
+        enqueue_batch_phase<phase>(signals_.get(), target.values, status_.get(), rows_, count_,
+                                   blocks_, scratch_batch_.get(), stream_.get, target.stats);
     }
 
     static constexpr Result kCanary = Result(-47);
@@ -343,7 +451,8 @@ class Fixture {
     std::vector<uint32_t> invalid_rows_;
     std::vector<GafimeLocalRecipeRequestV1> wires_;
     NativeControl<Storage, Result> native_;
-    DeviceArray<Storage> features_{size_t(rows_) * kColumns}, target_{rows_};
+    DeviceArray<Storage> features_{size_t(rows_) * kColumns};
+    Target target_{rows_, blocks_};
     DeviceArray<Storage> signals_{size_t(rows_) * count_};
     DeviceArray<Descriptor<Storage>> descriptors_{count_};
     DeviceArray<uint32_t> status_{count_};
@@ -380,6 +489,16 @@ std::vector<Declaration> recipes(unsigned count, bool invalid) {
     return out;
 }
 
+template <typename Run>
+void expect_target_error(const Run& run, std::string_view message) {
+    try { run(); }
+    catch (const std::runtime_error& error) {
+        require(error.what() == message, "unexpected target admission error");
+        return;
+    }
+    throw std::runtime_error("invalid target operation was accepted");
+}
+
 template <typename Storage, typename Result>
 void correctness(unsigned profile) {
     constexpr unsigned rows = 8'195;
@@ -391,6 +510,10 @@ void correctness(unsigned profile) {
     fixture.recipes(recipes(candidates, true));
     fixture.enqueue_materialized();
     fixture.enqueue_batch_score();
+    fixture.read_completed();
+    fixture.check_native(3);
+    const auto initial = fixture.target_token();
+    fixture.enqueue_batch_score(&initial);
     fixture.read_completed();
     fixture.check_native(3);
     const auto values = fixture.actual();
@@ -411,7 +534,42 @@ void correctness(unsigned profile) {
     for (unsigned i = 0; i < candidates; ++i) {
         require(same_bits(batched[i], single[i]), "valid resident paths differ in bits");
     }
-    std::printf("profile=%u,rows=%u,candidates=%u,invalid_then_valid_and_native_bitwise,pass\n",
+    auto wrong = y;
+    wrong[7] = std::numeric_limits<Storage>::quiet_NaN();
+    expect_target_error([&] { fixture.replace_target(wrong, true, true); }, "target must be finite with matching rows");
+    wrong.pop_back();
+    expect_target_error([&] { fixture.replace_target(wrong, true, true); }, "target must be finite with matching rows");
+    fixture.enqueue_batch_score(&initial);
+    fixture.read_completed();
+    fixture.check_native(kNoRow);
+
+    // A successful replacement waits even for an already-queued old-target score.
+    fixture.enqueue_batch_score(&initial);
+    const auto constant = fixture.replace_target(std::vector<Storage>(rows, Storage(3)), true, true);
+    fixture.read_completed();
+    const auto pending_old = fixture.actual();
+    for (unsigned i = 0; i < candidates; ++i) {
+        require(same_bits(pending_old[i], batched[i]), "queued score lost its prior target");
+    }
+
+    constexpr auto invalid_token = "stale, foreign or unprepared target statistics";
+    expect_target_error([&] { fixture.enqueue_batch_score(&initial); }, invalid_token);
+    fixture.enqueue_batch_score(&constant);
+    fixture.read_completed();
+    fixture.check_native(kNoRow);
+    for (const auto value : fixture.actual()) {
+        require(same_bits(value, Result(0)), "constant target must return positive zero");
+    }
+
+    Fixture<Storage, Result> foreign(rows, candidates, profile);
+    foreign.upload(x, y);
+    expect_target_error([&] { foreign.enqueue_batch_score(&constant); }, invalid_token);
+    const auto raw = fixture.replace_target(y, false, true);
+    expect_target_error([&] { fixture.enqueue_batch_score(&raw); }, invalid_token);
+    fixture.enqueue_batch_score();
+    fixture.read_completed();
+    fixture.check_native(kNoRow);
+    std::printf("profile=%u,rows=%u,candidates=%u,invalid_then_valid_and_target_epoch_native_bitwise,pass\n",
                 profile, rows, candidates);
 }
 
@@ -491,11 +649,79 @@ void benchmark(unsigned candidates, bool batch_first) {
     }
 }
 
+void benchmark_target_cache(unsigned candidates, bool cache_first) {
+    constexpr unsigned rows = 262'147;
+    constexpr unsigned samples = 6;
+    constexpr unsigned loops = 4;
+    std::vector<float> x, y;
+    make_input(x, y, rows, false);
+    auto next = y;
+    for (auto& value : next) value = -value;
+
+    Fixture<float, double> fixture(rows, candidates, GAFIME_PRECISION_MIXED);
+    fixture.upload(x, y);
+    fixture.recipes(recipes(candidates, false));
+    fixture.enqueue_materialized();
+    auto token = fixture.target_token();
+    fixture.enqueue_batch_score(&token);
+    fixture.read_completed();
+    fixture.check_native(kNoRow);
+
+    token = fixture.replace_target(next, true, true);
+    fixture.enqueue_batch_score(&token);
+    fixture.read_completed();
+    fixture.check_native(kNoRow);
+    const auto cached_scores = fixture.actual();
+    fixture.enqueue_batch_score();
+    fixture.read_completed();
+    const auto uncached_scores = fixture.actual();
+    for (unsigned i = 0; i < candidates; ++i) {
+        require(same_bits(cached_scores[i], uncached_scores[i]), "timing replacement scores differ");
+    }
+
+    Event start, stop;
+    for (const bool include_preparation : {false, true}) {
+        for (unsigned sample = 0; sample < samples; ++sample) {
+            const bool first = cache_first != (sample % 2 != 0);
+            for (unsigned position = 0; position < 2; ++position) {
+                const bool cached = first != (position != 0);
+                const auto wall = std::chrono::steady_clock::now();
+                if (!include_preparation) check(cudaEventRecord(start.get, fixture.stream()), "start score timing");
+                for (unsigned iteration = 0; iteration < loops; ++iteration) {
+                    if (include_preparation) {
+                        token = fixture.replace_target(iteration % 2 == 0 ? y : next, cached, false);
+                    }
+                    fixture.enqueue_batch_score(cached ? &token : nullptr);
+                }
+                if (!include_preparation) check(cudaEventRecord(stop.get, fixture.stream()), "stop score timing");
+                fixture.synchronize();
+                const auto elapsed = std::chrono::steady_clock::now() - wall;
+                const double wall_ms = std::chrono::duration<double, std::milli>(elapsed).count() / loops;
+                std::printf("%u,%u,%u,%s,%s,%u,", rows, candidates, sample,
+                    include_preparation ? "replace_and_score" : "resident_score",
+                    cached ? "cached" : "uncached", position);
+                if (!include_preparation) {
+                    float ms = 0;
+                    check(cudaEventElapsedTime(&ms, start.get, stop.get), "score event duration");
+                    std::printf("%.9f", ms / loops);
+                }
+                std::printf(",%.9f\n", wall_ms);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 2 && (std::string_view(argv[1]) == "bench-batch-first" ||
+        if (argc == 2 && (std::string_view(argv[1]) == "bench-cache-first" ||
+                         std::string_view(argv[1]) == "bench-uncached-first")) {
+            const bool cache_first = std::string_view(argv[1]) == "bench-cache-first";
+            std::puts("rows,candidates,sample,boundary,route,position,event_ms,wall_ms");
+            benchmark_target_cache(1, cache_first);
+            benchmark_target_cache(8, !cache_first);
+        } else if (argc == 2 && (std::string_view(argv[1]) == "bench-batch-first" ||
                          std::string_view(argv[1]) == "bench-single-first")) {
             const bool batch_first = std::string_view(argv[1]) == "bench-batch-first";
             std::puts("rows,candidates,sample,boundary,route,position,score_scratch_bytes,event_ms,wall_ms");
