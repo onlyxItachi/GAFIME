@@ -10,7 +10,10 @@ mod continuous;
 mod generated;
 mod py_api;
 mod recipes;
-#[cfg(all(feature = "local-resident-recipe-experiment", target_os = "linux"))]
+#[cfg(all(
+    feature = "local-resident-recipe-experiment",
+    any(target_os = "linux", target_os = "macos")
+))]
 mod resident_recipe;
 mod runtime;
 mod subfunctions;

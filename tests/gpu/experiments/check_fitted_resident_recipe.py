@@ -41,6 +41,7 @@ def check(backend: str, precision: str, standard_wheel: bool = False) -> None:
     compiled = gafime.compile(new_rows, expected, feature_names=names, config=config)
     try:
         if standard_wheel:
+            assert compiled._source_feature_names is None
             try:
                 fitted.apply_to_compiled(compiled)
             except V1UnsupportedError:
@@ -84,12 +85,13 @@ def check(backend: str, precision: str, standard_wheel: bool = False) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("backend", choices=("core", "cuda", "rocm"))
+    parser.add_argument("backend", choices=("core", "cuda", "rocm", "metal"))
     parser.add_argument("--standard-wheel", action="store_true")
     args = parser.parse_args()
     if args.backend == "core" and not args.standard_wheel:
         parser.error("Core uses the standalone native recipes API")
-    for precision in ("fp32", "mixed", "fp64"):
+    profiles = ("fp32",) if args.backend == "metal" else ("fp32", "mixed", "fp64")
+    for precision in profiles:
         check(args.backend, precision, args.standard_wheel)
         print(f"{args.backend} fitted resident {precision} PASS")
 

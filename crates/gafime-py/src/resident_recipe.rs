@@ -154,7 +154,8 @@ fn with_resident_recipe<T>(
     let matrix = match artifact.state.as_mut().map(|state| &mut state.backend) {
         Some(
             CompiledContinuousBackend::Cuda { matrix, .. }
-            | CompiledContinuousBackend::Rocm { matrix, .. },
+            | CompiledContinuousBackend::Rocm { matrix, .. }
+            | CompiledContinuousBackend::Metal { matrix, .. },
         ) => matrix,
         _ => {
             return Err(PyValueError::new_err(

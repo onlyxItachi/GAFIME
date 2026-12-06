@@ -3,7 +3,8 @@
 
 use gafime_types::{
     GafimeGpuMatrix, GafimeMutableBufferView, GafimeStatus, PrecisionProfile, GAFIME_BACKEND_CUDA,
-    GAFIME_BACKEND_ROCM, GAFIME_DTYPE_F32, GAFIME_DTYPE_F64, GAFIME_PRECISION_ABI_VERSION,
+    GAFIME_BACKEND_METAL, GAFIME_BACKEND_ROCM, GAFIME_DTYPE_F32, GAFIME_DTYPE_F64,
+    GAFIME_PRECISION_ABI_VERSION,
 };
 
 use crate::{
@@ -208,7 +209,7 @@ impl OwnedGpuMatrix {
     fn local_recipe_fn(&self, symbol: &'static str) -> Option<Invoke> {
         if !matches!(
             self.handle().backend_kind(),
-            GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM
+            GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM | GAFIME_BACKEND_METAL
         ) || self.handle().native_abi_version() != Some(GAFIME_PRECISION_ABI_VERSION)
         {
             return None;

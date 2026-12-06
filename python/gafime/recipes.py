@@ -224,13 +224,14 @@ class FittedRecipe:
         artifact._ensure_open()
         handle = artifact.native_handle
         execute = getattr(handle, operation, None)
-        if not callable(execute):
+        source_feature_names = artifact._source_feature_names
+        if not callable(execute) or source_feature_names is None:
             raise V1UnsupportedError(
                 "compiled GPU recipes require a local source build"
             )
         if handle.precision != self.precision:
             raise ValueError("compiled artifact precision must match the fitted recipe")
-        indices = _indices(artifact._source_feature_names)
+        indices = _indices(source_feature_names)
         terms, combiners, output = self.recipe._descriptor(indices)
         fitted_terms = tuple(
             (column, name, parameter, mean)
