@@ -1,5 +1,7 @@
 //! Bounded, ordered tabular feature recipes for native Core precision routes.
 
+use std::{collections::HashMap, mem};
+
 use gafime_orchestrator::{OrchestratorError, OrchestratorResult};
 use gafime_types::PrecisionProfile;
 
@@ -205,6 +207,70 @@ pub struct Term {
     pub center: bool,
 }
 
+impl Term {
+    fn evaluate<T: RecipeValue>(self, value: T, center: Option<T>) -> Option<T> {
+        let centered = match center {
+            Some(mean) => value - mean,
+            None => value,
+        };
+        centered.transform(self.transform)
+    }
+
+    fn reusable_key(self) -> Option<SharedTermKey> {
+        match self.transform {
+            Transform::Log
+            | Transform::Exp
+            | Transform::Tanh
+            | Transform::Sigmoid
+            | Transform::GeluTanh
+            | Transform::Silu
+            | Transform::Softplus => Some(SharedTermKey {
+                column: self.column,
+                center: self.center,
+                transform: mem::discriminant(&self.transform),
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SharedTermKey {
+    column: u32,
+    center: bool,
+    transform: mem::Discriminant<Transform>,
+}
+
+fn select_shared_term(recipes: &[Recipe]) -> Option<Term> {
+    const MIN_REUSE: usize = 4;
+    if recipes.len() < MIN_REUSE {
+        return None;
+    }
+    let mut counts = HashMap::new();
+    let mut best = None;
+    let mut best_count = MIN_REUSE - 1;
+    for recipe in recipes {
+        for (i, &term) in recipe.terms.iter().enumerate() {
+            let Some(key) = term.reusable_key() else {
+                continue;
+            };
+            if recipe.terms[..i]
+                .iter()
+                .any(|previous| previous.reusable_key() == Some(key))
+            {
+                continue;
+            }
+            let count = counts.entry(key).or_insert(0);
+            *count += 1;
+            if *count > best_count {
+                best_count = *count;
+                best = Some(term);
+            }
+        }
+    }
+    best
+}
+
 #[derive(Debug)]
 pub struct Recipe {
     pub terms: Vec<Term>,
@@ -248,15 +314,13 @@ impl Recipe {
         centers: &[Option<T>],
         input: impl Fn(usize) -> T,
     ) -> Option<T> {
-        let transformed = |index| {
-            let value = input(index);
-            let term: &Term = &self.terms[index];
-            let centered = match centers[index] {
-                Some(mean) => value - mean,
-                None => value,
-            };
-            centered.transform(term.transform)
-        };
+        self.evaluate_operands(|index| self.terms[index].evaluate(input(index), centers[index]))
+    }
+
+    fn evaluate_operands<T: RecipeValue>(
+        &self,
+        transformed: impl Fn(usize) -> Option<T>,
+    ) -> Option<T> {
         let mut value = transformed(0)?;
         for (offset, &operator) in self.combiners.iter().enumerate() {
             value = value.combine(operator, transformed(offset + 1)?)?;
@@ -285,7 +349,7 @@ impl CompiledRecipes {
         mi_bins: u32,
     ) -> OrchestratorResult<Self> {
         let rows = validate_scoring(&matrix, &recipes, &metrics, mi_bins)?;
-        let scratch = ScoreScratch::new(&matrix, &recipes, rows)?;
+        let scratch = ScoreScratch::new(&matrix, &recipes, rows, select_shared_term(&recipes))?;
         Ok(Self {
             matrix,
             recipes,
@@ -316,7 +380,7 @@ pub fn score(
     mi_bins: u32,
 ) -> OrchestratorResult<Vec<CandidateResult>> {
     let rows = validate_scoring(matrix, recipes, metrics, mi_bins)?;
-    ScoreScratch::new(matrix, recipes, rows)?.score(matrix, recipes, metrics, mi_bins)
+    ScoreScratch::new(matrix, recipes, rows, None)?.score(matrix, recipes, metrics, mi_bins)
 }
 
 fn validate_scoring(
@@ -361,6 +425,7 @@ impl ScoreScratch {
         matrix: &CpuPrecisionMatrix,
         recipes: &[Recipe],
         rows: usize,
+        shared: Option<Term>,
     ) -> OrchestratorResult<Self> {
         let signal_rows = if recipes
             .iter()
@@ -372,10 +437,14 @@ impl ScoreScratch {
         };
         let profile = matrix.profile();
         match profile {
-            PrecisionProfile::Fp64 => Ok(Self::F64(TypedScoreScratch::new(profile, signal_rows)?)),
-            PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
-                Ok(Self::F32(TypedScoreScratch::new(profile, signal_rows)?))
-            }
+            PrecisionProfile::Fp64 => Ok(Self::F64(TypedScoreScratch::new(
+                matrix,
+                signal_rows,
+                shared,
+            )?)),
+            PrecisionProfile::Fp32 | PrecisionProfile::Mixed => Ok(Self::F32(
+                TypedScoreScratch::new(matrix, signal_rows, shared)?,
+            )),
         }
     }
 
@@ -393,20 +462,65 @@ impl ScoreScratch {
     }
 }
 
+struct CachedTerm<T> {
+    key: SharedTermKey,
+    values: Vec<T>,
+}
+
+impl<T: RecipeValue> CachedTerm<T> {
+    fn new(matrix: &CpuPrecisionMatrix, term: Term) -> Option<Self> {
+        let key = term.reusable_key()?;
+        let column = T::column(matrix, term.column as usize)?;
+        let center = if term.center {
+            Some(T::mean(matrix, term.column as usize)?)
+        } else {
+            None
+        };
+        let mut values = Vec::new();
+        values.try_reserve_exact(column.len()).ok()?;
+        for &value in column {
+            // No consumer can proceed beyond this term's first invalid row.
+            let Some(transformed) = term.evaluate(value, center) else {
+                break;
+            };
+            values.push(transformed);
+        }
+        Some(Self { key, values })
+    }
+}
+
+fn materialize<T>(
+    signal: &mut Vec<T>,
+    rows: usize,
+    value_at: impl Fn(usize) -> Option<T>,
+) -> Result<(), usize> {
+    signal.clear();
+    for row in 0..rows {
+        signal.push(value_at(row).ok_or(row)?);
+    }
+    Ok(())
+}
+
 struct TypedScoreScratch<T> {
     signal: Vec<T>,
     metrics: PrecisionScoreScratch,
+    shared: Option<CachedTerm<T>>,
 }
 
 impl<T: RecipeValue> TypedScoreScratch<T> {
-    fn new(profile: PrecisionProfile, rows: usize) -> OrchestratorResult<Self> {
+    fn new(
+        matrix: &CpuPrecisionMatrix,
+        rows: usize,
+        shared: Option<Term>,
+    ) -> OrchestratorResult<Self> {
         let mut signal = Vec::new();
         signal
             .try_reserve_exact(rows)
             .map_err(|_| OrchestratorError::InvalidPlan("cannot reserve recipe signal"))?;
         Ok(Self {
             signal,
-            metrics: PrecisionScoreScratch::new(profile),
+            metrics: PrecisionScoreScratch::new(matrix.profile()),
+            shared: shared.and_then(|term| CachedTerm::new(matrix, term)),
         })
     }
 
@@ -438,16 +552,29 @@ impl<T: RecipeValue> TypedScoreScratch<T> {
                 // pointwise contract, including rejection of nonfinite values.
                 columns[0]
             } else {
-                signal.clear();
-                let mut invalid_row = None;
-                for (row, _) in columns[0].iter().enumerate() {
-                    let Some(value) = recipe.evaluate(&centers, |index| columns[index][row]) else {
-                        invalid_row = Some(row);
-                        break;
-                    };
-                    signal.push(value);
-                }
-                if let Some(row) = invalid_row {
+                let mut reuse = [false; MAX_TERMS];
+                let cached = self.shared.as_ref().filter(|cached| {
+                    for (slot, &term) in reuse.iter_mut().zip(&recipe.terms) {
+                        *slot = term.reusable_key() == Some(cached.key);
+                    }
+                    reuse.contains(&true)
+                });
+                let result = if let Some(cached) = cached {
+                    materialize(signal, columns[0].len(), |row| {
+                        recipe.evaluate_operands(|index| {
+                            if reuse[index] {
+                                cached.values.get(row).copied()
+                            } else {
+                                recipe.terms[index].evaluate(columns[index][row], centers[index])
+                            }
+                        })
+                    })
+                } else {
+                    materialize(signal, columns[0].len(), |row| {
+                        recipe.evaluate(&centers, |index| columns[index][row])
+                    })
+                };
+                if let Err(row) = result {
                     results.push(Err(row));
                     continue;
                 }
@@ -630,5 +757,88 @@ mod allocation_tests {
         )
         .unwrap();
         assert_eq!(compiled.analyze().unwrap(), vec![Err(1)]);
+    }
+
+    #[test]
+    fn shared_native_transform_preserves_scores_and_the_first_rejection() {
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            for invalid in [false, true] {
+                let mut features = vec![1.0, 1.0, 2.0, 4.0, 4.0, 9.0, 8.0, 16.0];
+                if invalid {
+                    features[3] = -1.0;
+                    features[6] = 0.0;
+                }
+                let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                    profile,
+                    4,
+                    2,
+                    features,
+                    vec![1.0, 4.0, 9.0, 2.0],
+                )
+                .unwrap();
+                let mut interaction = unary(Transform::Log);
+                interaction.terms.push(Term {
+                    column: 1,
+                    transform: Transform::Sqrt,
+                    center: false,
+                });
+                interaction.combiners.push(Combiner::Add);
+                let mut inverse = unary(Transform::Log);
+                inverse.output = Transform::Negate;
+                let mut squared = unary(Transform::Log);
+                squared.output = Transform::Square;
+                let mut centered = unary(Transform::Log);
+                centered.terms[0].center = true;
+                let recipes = vec![
+                    unary(Transform::Log),
+                    interaction,
+                    inverse,
+                    squared,
+                    centered,
+                ];
+                let metrics = vec![
+                    MetricKernel::Pearson,
+                    MetricKernel::Spearman,
+                    MetricKernel::MutualInfo,
+                    MetricKernel::R2,
+                ];
+                let mut compiled = CompiledRecipes::new(matrix, recipes, metrics, 8).unwrap();
+                let cached_rows = match &compiled.scratch {
+                    ScoreScratch::F32(scratch) => scratch.shared.as_ref().unwrap().values.len(),
+                    ScoreScratch::F64(scratch) => scratch.shared.as_ref().unwrap().values.len(),
+                };
+                assert_eq!(cached_rows, if invalid { 3 } else { 4 });
+                for _ in 0..2 {
+                    let reference =
+                        score(&compiled.matrix, &compiled.recipes, &compiled.metrics, 8).unwrap();
+                    let actual = compiled.analyze().unwrap();
+                    if invalid {
+                        assert_eq!(&actual[..4], &[Err(3), Err(1), Err(3), Err(3)]);
+                    }
+                    assert_eq!(actual, reference);
+                    for (result, expected) in actual.into_iter().zip(reference) {
+                        if let (Ok((_, result)), Ok((_, expected))) = (result, expected) {
+                            assert_eq!(
+                                result.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                                expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+                            );
+                        }
+                    }
+                    if profile == PrecisionProfile::Fp64 {
+                        compiled
+                            .replace_target_f64(vec![4.0, 3.0, 2.0, 1.0])
+                            .unwrap();
+                    } else {
+                        compiled
+                            .replace_target_f32(vec![4.0, 3.0, 2.0, 1.0])
+                            .unwrap();
+                    }
+                }
+            }
+        }
     }
 }
