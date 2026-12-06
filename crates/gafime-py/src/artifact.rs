@@ -265,11 +265,9 @@ impl PyCompiledContinuousArtifact {
             if let Err(error) = replacement {
                 // The primary resident matrix has already accepted this target.
                 // If the significance matrix cannot advance to the same target
-                // revision, retire GPU state rather than expose a split identity.
-                if backend_is_gpu(backend_kind) {
-                    self.state = None;
-                    self.closed = true;
-                }
+                // revision, retire the artifact before returning the error.
+                self.state = None;
+                self.closed = true;
                 return Err(PyErr::from(PyBoundaryError::from(error)));
             }
         }
@@ -929,6 +927,34 @@ mod tests {
         assert!(error
             .to_string()
             .contains("unranked continuous candidate storage exceeds the host-memory budget"));
+    }
+
+    #[test]
+    fn mirrored_target_replacement_failure_retires_the_primary_artifact() {
+        use gafime_cpu::precision::CpuPrecisionMatrix;
+
+        let config = continuous_config_for_cpu(1, 10, vec![GAFIME_METRIC_PEARSON]).unwrap();
+        let mirror = CpuPrecisionMatrix::from_row_major_f64(
+            config.precision,
+            2,
+            1,
+            vec![1.0, 2.0],
+            vec![4.0, 8.0],
+        )
+        .unwrap();
+        let mut artifact = compile_continuous_cpu_rows(
+            config,
+            4,
+            1,
+            vec![1.0, 2.0, 4.0, 8.0],
+            vec![2.0, 3.0, 5.0, 9.0],
+        )
+        .unwrap();
+        artifact.state.as_mut().unwrap().significance_matrix = Some(mirror);
+        let result = artifact.replace_target(PrecisionTarget::F32(vec![5.0, 2.0, 1.0, 4.0]));
+        assert!(result.is_err());
+        assert!(artifact.closed);
+        assert!(artifact.state.is_none());
     }
 
     #[test]
