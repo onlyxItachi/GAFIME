@@ -497,7 +497,35 @@ or a ranked typed result. It may intentionally use one CPU to inspect SIMD and
 code generation; it cannot satisfy a Core product-throughput or release
 comparison claim.
 
-Core product-throughput evidence instead comes from the tracked
+### Report-score export diagnostic
+
+`report_score_export.py` compares two consumers of the same completed host
+report. It times the typed NumPy array returned through `metric_snapshot()`
+and the same matrix built by reading interaction rows. Both paths use the
+same candidate order, metric order, dtype and output bytes. Report
+construction, compilation, input preparation and device transfer take place
+outside the timed boundary. The diagnostic uses the existing `small-latency`
+or `medium-mixed` workload and the existing distribution summaries.
+
+From outside the source checkout, use the interpreter containing the wheel
+being evaluated, its clean source checkout, and its exact build revision.
+
+```bash
+python -B /path/to/harness/tests/release_measure/report_score_export.py \
+  --source-root /path/to/built/source --source-sha "$BUILT_SOURCE_SHA" \
+  --wheel /path/to/core-wheel.whl --workload medium-mixed --precision mixed \
+  > report-score-export.json
+```
+
+The command checks the installed package against the supplied wheel and
+records both repository identities, input and score hashes, and the actual
+order and duration of each warm A/B pair. Use the wheel's build receipt
+to establish its source association. Each invocation measures one warmed
+process with a shared report. Use the release workflows for separate
+process or production execution comparisons. This diagnostic adds no timed
+CI step or admission threshold.
+
+Core product-throughput evidence comes from the tracked
 `core_precision_production_benchmark.rs` child and
 `run_core_precision_production_benchmark.py` runner. The child links exact
 Core, orchestrator, types, and Rayon rlibs and measures the real
