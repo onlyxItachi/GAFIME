@@ -579,8 +579,11 @@ def test_recipe_batch_rejects_row_budget_before_converting_over_limit_row():
 
 @pytest.mark.parametrize("evaluate", [score_recipes, compile_recipes])
 def test_recipe_scoring_checks_row_budget_before_overage_or_target(evaluate):
-    recipe = FeatureRecipe((FeatureTerm("x"),))
-    max_rows = 10_000_000 // 1024
+    recipes = [
+        FeatureRecipe((FeatureTerm("x", "leaky_relu", parameter=i / 1024),))
+        for i in range(1024)
+    ]
+    max_rows = 10_000_000 // len(recipes)
 
     def rows():
         for _ in range(max_rows):
@@ -594,7 +597,7 @@ def test_recipe_scoring_checks_row_budget_before_overage_or_target(evaluate):
             pytest.fail("target read before input row budget was satisfied")
 
     with pytest.raises(ValueError, match="recipe scoring budget exceeded"):
-        evaluate(rows(), UnreadableTarget(), ["x"], [recipe] * 1024)
+        evaluate(rows(), UnreadableTarget(), ["x"], recipes)
 
 
 def test_recipe_row_budget_preserves_iterator_failure_at_exact_boundary():
