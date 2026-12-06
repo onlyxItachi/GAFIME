@@ -31,8 +31,11 @@ and an available ordered Polars batch API, the loader can scan one joint project
 of primitive feature columns followed by the target. The CSV route requires
 the full schema so that errors in other fields remain visible to the eager
 reader when the caller selects a subset. Arrow IPC files support literal column
-projection for `.ipc`, `.arrow` and `.feather`. The loader requests a batch size based
-on the column count. Rust checks the ordered Arrow names and dtypes of
+projection for `.ipc`, `.arrow` and `.feather`. The loader requests about 2 MiB
+of maximum-width primitive values per CSV batch and 8 MiB for Parquet and IPC,
+scaled by the number of columns. The smaller CSV request reduces live
+parser and Arrow batch overlap. Polars may fragment batches independently.
+Rust checks the ordered Arrow names and dtypes of
 each provider, then appends features and target from each record batch into
 their typed owned buffers. It constructs one acquisition after end of stream.
 The loader closes the provider before planning or executing against that

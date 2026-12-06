@@ -27,6 +27,9 @@ _CSV = {".csv", ".tsv", ".txt"}
 _IPC_SUFFIXES = frozenset({".ipc", ".arrow", ".feather"})
 # Request about 8 MiB of maximum-width primitive values per collected batch.
 _ARROW_BATCH_VALUES = 1 << 20
+# CSV decoding can overlap the yielded batch with the parser's next batch.
+# Request about 2 MiB of maximum-width payload to reduce that overlap.
+_CSV_ARROW_BATCH_VALUES = 1 << 18
 
 
 def _resolve_feature_columns(
@@ -102,15 +105,15 @@ def _load_paired_file(
     columns = [*_resolve_feature_columns(schema.names(), target, features), target]
     # A CSV projection can hide a parse error in an omitted column. Keep the
     # eager validator when the requested columns do not cover its full schema.
-    if path.suffix.lower() == ".csv" and len(set(columns)) != len(schema):
+    is_csv = path.suffix.lower() == ".csv"
+    if is_csv and len(set(columns)) != len(schema):
         return None
     dtypes = [schema[name] for name in columns]
     if not _native_arrow_columns_supported(dtypes):
         return None
     query = streamer._project_columns(columns)
-    batches = streamer._ordered_batches(
-        query, max(1, _ARROW_BATCH_VALUES // len(columns))
-    )
+    batch_values = _CSV_ARROW_BATCH_VALUES if is_csv else _ARROW_BATCH_VALUES
+    batches = streamer._ordered_batches(query, max(1, batch_values // len(columns)))
     if batches is None:
         return None
     with closing(batches):
