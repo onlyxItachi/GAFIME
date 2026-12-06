@@ -429,6 +429,15 @@ impl PyCompiledContinuousArtifact {
         backend_name_for_kind(self.backend_kind())
     }
 
+    #[cfg(all(feature = "local-cuda-recipe-dlpack", target_os = "linux"))]
+    fn _apply_local_cuda_recipe_dlpack(
+        &mut self,
+        descriptor: &Bound<'_, PyTuple>,
+        centers: &Bound<'_, PyTuple>,
+    ) -> PyResult<crate::cuda_recipe_dlpack::PyCudaRecipeDLPack> {
+        crate::resident_recipe::cuda_dlpack(self, descriptor, centers)
+    }
+
     #[getter]
     fn device(&self) -> &'static str {
         backend_device_for_kind(self.backend_kind())

@@ -15,48 +15,95 @@ use crate::{
     continuous::CompiledContinuousBackend, recipes::decode_fitted,
 };
 
+#[cfg(all(
+    feature = "local-resident-recipe-experiment",
+    any(target_os = "linux", target_os = "macos")
+))]
+mod gpu;
+
+#[cfg(all(feature = "local-cuda-recipe-dlpack", target_os = "linux"))]
+pub(crate) use gpu::cuda_dlpack;
+
 pub(crate) fn apply<'py>(
-    artifact: &PyCompiledContinuousArtifact,
+    artifact: &mut PyCompiledContinuousArtifact,
     py: Python<'py>,
     descriptor: &Bound<'_, PyTuple>,
     centers: &Bound<'_, PyTuple>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let matrix = core_matrix(artifact)?;
-    let (recipe, centers) = decode_fitted(descriptor, centers)?;
-    core_recipes::with_resident_fitted_signal(matrix, &recipe, &centers, |signal| match signal {
-        CpuPrecisionSlice::F32(values) => output_bytes(py, values, f32::to_le_bytes),
-        CpuPrecisionSlice::F64(values) => output_bytes(py, values, f64::to_le_bytes),
-    })
-    .map_err(PyBoundaryError::from)?
-    .map_err(rejected_row)?
+    if let Some(matrix) = core_matrix(artifact)? {
+        let (recipe, centers) = decode_fitted(descriptor, centers)?;
+        return core_recipes::with_resident_fitted_signal(matrix, &recipe, &centers, |signal| {
+            match signal {
+                CpuPrecisionSlice::F32(values) => output_bytes(py, values, f32::to_le_bytes),
+                CpuPrecisionSlice::F64(values) => output_bytes(py, values, f64::to_le_bytes),
+            }
+        })
+        .map_err(PyBoundaryError::from)?
+        .map_err(rejected_row)?;
+    }
+    #[cfg(all(
+        feature = "local-resident-recipe-experiment",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    {
+        gpu::apply(artifact, py, descriptor, centers)
+    }
+    #[cfg(not(all(
+        feature = "local-resident-recipe-experiment",
+        any(target_os = "linux", target_os = "macos")
+    )))]
+    {
+        Err(unsupported_backend())
+    }
 }
 
 pub(crate) fn pearson(
-    artifact: &PyCompiledContinuousArtifact,
+    artifact: &mut PyCompiledContinuousArtifact,
     py: Python<'_>,
     descriptor: &Bound<'_, PyTuple>,
     centers: &Bound<'_, PyTuple>,
 ) -> PyResult<f64> {
-    let matrix = core_matrix(artifact)?;
-    let (recipe, centers) = decode_fitted(descriptor, centers)?;
-    py.detach(|| core_recipes::score_resident_fitted_pearson(matrix, &recipe, &centers))
-        .map_err(PyBoundaryError::from)?
-        .map_err(rejected_row)
+    if let Some(matrix) = core_matrix(artifact)? {
+        let (recipe, centers) = decode_fitted(descriptor, centers)?;
+        return py
+            .detach(|| core_recipes::score_resident_fitted_pearson(matrix, &recipe, &centers))
+            .map_err(PyBoundaryError::from)?
+            .map_err(rejected_row);
+    }
+    #[cfg(all(
+        feature = "local-resident-recipe-experiment",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    {
+        gpu::pearson(artifact, descriptor, centers)
+    }
+    #[cfg(not(all(
+        feature = "local-resident-recipe-experiment",
+        any(target_os = "linux", target_os = "macos")
+    )))]
+    {
+        Err(unsupported_backend())
+    }
 }
 
-fn core_matrix(artifact: &PyCompiledContinuousArtifact) -> PyResult<&CpuPrecisionMatrix> {
+fn core_matrix(artifact: &PyCompiledContinuousArtifact) -> PyResult<Option<&CpuPrecisionMatrix>> {
+    if artifact.closed {
+        return Err(PyValueError::new_err("compiled artifact is closed"));
+    }
     if artifact.generated_family {
         return Err(PyValueError::new_err(
             "fitted resident recipes require a continuous artifact",
         ));
     }
     match artifact.state.as_ref().map(|state| &state.backend) {
-        Some(CompiledContinuousBackend::Cpu { matrix }) => Ok(matrix),
-        Some(_) => Err(PyNotImplementedError::new_err(
-            "fitted resident recipes require a supported backend",
-        )),
+        Some(CompiledContinuousBackend::Cpu { matrix }) => Ok(Some(matrix)),
+        Some(_) => Ok(None),
         None => Err(PyValueError::new_err("compiled artifact is closed")),
     }
+}
+
+fn unsupported_backend() -> PyErr {
+    PyNotImplementedError::new_err("fitted resident recipes require a supported backend")
 }
 
 fn rejected_row(row: usize) -> PyErr {

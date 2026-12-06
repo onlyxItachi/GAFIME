@@ -227,3 +227,18 @@ values and 10 million output cells. Empty requests fail validation. A domain
 or overflow error rejects the entire call at the earliest zero-based row.
 When multiple recipes reject that row, the first one in the requested output
 order identifies the error.
+
+## Opt-in resident GPU replay
+
+A source build with `local-resident-recipe-experiment` and the matching
+opt-in native payload allows the two fitted replay methods on CUDA and
+ROCm in FP32, mixed and FP64, and on Metal in FP32. Each operation queries
+the library that owns the artifact's resident matrix. A missing query or
+unsupported profile fails explicitly and leaves ordinary analysis available.
+The experiment implements typed signal application and Pearson scoring.
+Standard distributions keep the supported Core replay route.
+
+[Native GPU replay evidence](evidence/v1.1-fitted-resident-gpu-recipes.md)
+describes the earlier source-specific device tests. A separate
+[CUDA DLPack experiment](evidence/v1.1-cuda-recipe-dlpack.md) transfers one
+independently owned FP32 signal with an additional source-build opt-in.
