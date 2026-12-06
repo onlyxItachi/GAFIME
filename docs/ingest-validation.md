@@ -30,8 +30,11 @@ For a single local CSV or Parquet file with default reader options and an
 available ordered Polars batch API, the loader can scan one joint projection
 of primitive feature columns followed by the target. The CSV route requires
 the full schema so that errors in other fields remain visible to the eager
-reader when the caller selects a subset. The loader requests a batch size based
-on the column count. Rust checks the ordered Arrow names and dtypes of
+reader when the caller selects a subset. The loader requests about 2 MiB of
+maximum-width primitive values per CSV batch and 8 MiB per Parquet batch,
+scaled by the number of columns. The smaller CSV request reduces live
+parser and Arrow batch overlap. Polars owns its own parser buffers and may
+fragment batches independently. Rust checks the ordered Arrow names and dtypes of
 each provider, then appends features and target from each record batch into
 their typed owned buffers. A target that already has the selected floating
 width is appended from its logical Arrow slice in one copy, preserving
