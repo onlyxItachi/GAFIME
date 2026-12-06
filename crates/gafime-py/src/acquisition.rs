@@ -1003,18 +1003,20 @@ pub(crate) fn acquire_recipe_target(
 ) -> PyResult<NumericStorage> {
     let mut values = NumericStorage::empty(profile);
     if let Some(target) = target {
-        values.reserve_exact_count(count)?;
         if target.is_instance_of::<PyString>() || target.is_instance_of::<PyBytes>() {
             return Err(PyValueError::new_err("y must be a numeric sequence"));
         }
+        let iter = target.try_iter()?;
+        values.reserve_exact_count(count)?;
         let float = py.import("builtins")?.getattr("float")?;
-        for value in target.try_iter()? {
+        for value in iter {
+            let value = value?;
             if values.len() == count {
                 return Err(PyValueError::new_err(
                     "recipe target length must match input rows",
                 ));
             }
-            values.push(compatibility_float(&float, &value?, "y", profile)?, "y")?;
+            values.push(compatibility_float(&float, &value, "y", profile)?, "y")?;
         }
         if values.len() != count {
             return Err(PyValueError::new_err(

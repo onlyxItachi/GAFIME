@@ -13,6 +13,8 @@ use gafime_orchestrator::{MatrixHandle, OrchestratorError, OrchestratorResult};
 pub use gafime_types::PrecisionProfile;
 use gafime_types::GAFIME_PRECISION_ABI_VERSION;
 
+mod wide_layout;
+
 /// Floating representation used by an individual numeric execution domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CpuDtype {
@@ -347,7 +349,8 @@ impl CpuPrecisionMatrix {
             centered_abs_max: column_centered_abs_max,
             has_nonfinite: column_has_nonfinite,
             finite_ranges: column_finite_ranges,
-        } = transpose_f64(rows_usize, cols_usize, &features);
+        } = wide_layout::transpose_wide(rows_usize, cols_usize, &features)
+            .unwrap_or_else(|| transpose_f64(rows_usize, cols_usize, &features));
         let target_has_nonfinite = target.iter().any(|value| !value.is_finite());
         Ok(Self {
             profile,
@@ -825,6 +828,9 @@ fn transpose_f64(rows: usize, cols: usize, features: &[f64]) -> TransposedColumn
         finite_ranges,
     }
 }
+
+#[cfg(test)]
+mod compile_layout_probe;
 
 #[cfg(test)]
 mod tests {
