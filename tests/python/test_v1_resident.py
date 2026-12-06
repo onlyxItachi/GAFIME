@@ -30,11 +30,17 @@ def _metrics_by_combo(report):
     return {tuple(it.combo): it.metrics["pearson"] for it in report.interactions}
 
 
-def test_update_target_reuses_resident_matrix_and_matches_fresh():
+@pytest.mark.parametrize(
+    ("backend", "precision"),
+    (("auto", "mixed"), ("core", "fp32"), ("core", "mixed"), ("core", "fp64")),
+)
+def test_update_target_reuses_resident_matrix_and_matches_fresh(backend, precision):
     X = [[float(i), float((i * i) % 5)] for i in range(30)]
     y1 = [float(i) for i in range(30)]           # tracks feature 0
     y2 = [float((i * i) % 5) for i in range(30)]  # tracks feature 1
     cfg = EngineConfig(
+        backend=backend,
+        precision=precision,
         metric_names=("pearson",),
         permutation_tests=0,
         num_repeats=1,
