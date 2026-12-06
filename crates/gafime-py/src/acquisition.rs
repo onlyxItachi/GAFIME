@@ -622,6 +622,7 @@ fn read_numeric_rows<const MAX_VALUES: usize>(
     py: Python<'_>,
     features: &Bound<'_, PyAny>,
     profile: PrecisionProfile,
+    max_rows: usize,
 ) -> PyResult<(NumericStorage, u64, u32)> {
     let float = py.import("builtins")?.getattr("float")?;
     let mut feature_storage = NumericStorage::empty(profile);
@@ -635,6 +636,11 @@ fn read_numeric_rows<const MAX_VALUES: usize>(
         .try_iter()
         .map_err(|_| PyValueError::new_err("X must be an iterable numeric sequence."))?
     {
+        if rows == max_rows {
+            return Err(PyValueError::new_err(
+                "recipe materialization budget exceeded",
+            ));
+        }
         let row = row?;
         if row.is_instance_of::<PyString>() || row.is_instance_of::<PyBytes>() {
             return Err(PyValueError::new_err(format!(
@@ -694,7 +700,7 @@ pub(crate) fn acquire_rows_input(
 ) -> PyResult<PyAcquiredNumericInput> {
     let config = parse_engine_config(config)?;
     let (feature_storage, rows, cols) =
-        read_numeric_rows::<{ usize::MAX }>(py, features, config.precision)?;
+        read_numeric_rows::<{ usize::MAX }>(py, features, config.precision, usize::MAX)?;
     let float = py.import("builtins")?.getattr("float")?;
     let mut target_storage = NumericStorage::empty(config.precision);
     if target.is_instance_of::<PyString>() || target.is_instance_of::<PyBytes>() {
@@ -720,9 +726,11 @@ pub(crate) fn acquire_recipe_rows(
     target: Option<&Bound<'_, PyAny>>,
     expected_cols: u32,
     profile: PrecisionProfile,
+    max_rows: usize,
 ) -> PyResult<(OwnedNumericInput, u64, u32)> {
-    let (features, rows, cols) =
-        read_numeric_rows::<{ gafime_cpu::recipes::MAX_INPUT_VALUES }>(py, features, profile)?;
+    let (features, rows, cols) = read_numeric_rows::<{ gafime_cpu::recipes::MAX_INPUT_VALUES }>(
+        py, features, profile, max_rows,
+    )?;
     if cols != expected_cols {
         return Err(PyValueError::new_err(
             "recipe feature names must match the input width",

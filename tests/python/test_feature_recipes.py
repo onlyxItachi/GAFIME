@@ -24,6 +24,7 @@ from gafime.recipes import (  # noqa: E402
     FittedRecipe,
     compile_recipes,
     generate_recipes,
+    materialize_recipes,
     score_recipes,
 )
 
@@ -433,3 +434,144 @@ def test_resident_identity_column_preserves_native_scores_and_rejection(precisio
         assert direct.fitted.apply(X, names) == transformed.fitted.apply(X, names)
         assert invalid.invalid_row == 2
         assert invalid.fitted is None
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_recipe_batch_polars_retains_width_order_and_owned_values(precision):
+    import polars as pl
+
+    recipe = FeatureRecipe(
+        (FeatureTerm("a", "log", center=True), FeatureTerm("b", "sqrt")),
+        ("divide",),
+        output="leaky_relu",
+        output_parameter=0.25,
+    )
+    first = FittedRecipe.from_json(
+        FittedRecipe(recipe, (1.0, None), precision=precision).to_json()
+    )
+    second = FittedRecipe(
+        FeatureRecipe((FeatureTerm("b", "square"),)), (None,), precision=precision
+    )
+    source = np.array([[1.5, 4.0], [2.0, 9.0], [5.0, 16.0]])[:, ::-1]
+    names = ["b", "a"]
+    expected = [first.apply(source, names), second.apply(source, names)]
+    result = materialize_recipes(
+        source, names, [("composed", first), ("cuadrado²", second)]
+    )
+    source[:] = -1
+    del source, first, second
+    frame = pl.Series(result).struct.unnest()
+    del result
+    dtype = pl.Float64 if precision == "fp64" else pl.Float32
+    assert frame.columns == ["composed", "cuadrado²"]
+    assert frame.dtypes == [dtype, dtype]
+    assert frame["composed"].to_list() == expected[0]
+    assert frame["cuadrado²"].to_list() == expected[1]
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_recipe_batch_exports_shared_owned_buffers_to_pyarrow(precision):
+    pa = pytest.importorskip("pyarrow")
+
+    class SinglePass:
+        consumed = False
+
+        def __iter__(self):
+            assert not self.consumed
+            self.consumed = True
+            return iter([[1.0, -0.0], [1.0 + 2**-40, 0.0]])
+
+    first = FittedRecipe(
+        FeatureRecipe((FeatureTerm("x"),)), (None,), precision=precision
+    )
+    second = FittedRecipe(
+        FeatureRecipe((FeatureTerm("y"),)), (None,), precision=precision
+    )
+    result = materialize_recipes(
+        SinglePass(), ["x", "y"], [("visible", first), ("signed", second)]
+    )
+    array = pa.array(result)
+    repeated = pa.array(result)
+    batch = pa.RecordBatch.from_struct_array(array)
+    del array, result
+    dtype = pa.float64() if precision == "fp64" else pa.float32()
+    assert batch.schema == pa.schema(
+        [
+            pa.field("visible", dtype, nullable=False),
+            pa.field("signed", dtype, nullable=False),
+        ]
+    )
+    for index in range(2):
+        assert (
+            batch.column(index).buffers()[1].address
+            == repeated.field(index).buffers()[1].address
+        )
+    assert batch.column(0).to_pylist() == [
+        1.0,
+        1.0 + (2**-40 if precision == "fp64" else 0),
+    ]
+    assert [math.copysign(1.0, value) for value in batch.column(1).to_pylist()] == [
+        -1.0,
+        1.0,
+    ]
+
+
+def test_recipe_batch_reports_earliest_invalid_row_and_output_ties():
+    late = FittedRecipe(FeatureRecipe((FeatureTerm("a", "log"),)), (None,))
+    early = FittedRecipe(FeatureRecipe((FeatureTerm("b", "inverse"),)), (None,))
+    tied = FittedRecipe(FeatureRecipe((FeatureTerm("b", "log"),)), (None,))
+    names = ["a", "b"]
+    source = [[4.0, 4.0], [4.0, 0.0], [0.0, 1.0]]
+    with pytest.raises(ValueError, match='"early" domain or overflow error at row 1'):
+        materialize_recipes(
+            source, names, [("late", late), ("early", early), ("tied", tied)]
+        )
+    with pytest.raises(ValueError, match='"tied" domain or overflow error at row 1'):
+        materialize_recipes(source, names, [("tied", tied), ("early", early)])
+
+    square = FittedRecipe(FeatureRecipe((FeatureTerm("a", "square"),)), (None,))
+    with pytest.raises(ValueError, match='"square" domain or overflow error at row 1'):
+        materialize_recipes([[1.0], [1e200]], ["a"], [("square", square)])
+
+
+def test_recipe_batch_rejects_invalid_definitions_before_reading_input():
+    class Unreadable:
+        def __iter__(self):
+            pytest.fail("invalid request reached input acquisition")
+
+    recipe = FeatureRecipe((FeatureTerm("x"),))
+    a = FittedRecipe(recipe, (None,), precision="fp32")
+    b = FittedRecipe(recipe, (None,), precision="mixed")
+    for entries, message in [
+        ([], "at least one"),
+        ([("a", a), ("b", b)], "same precision"),
+        ([("a", a), ("a", a)], "duplicate Arrow"),
+        ([("", a)], "invalid Arrow"),
+        ([("a\0b", a)], "invalid Arrow"),
+        ([("a" * 257, a)], "invalid Arrow"),
+        ([("a", recipe)], "FittedRecipe"),
+        ([(str(i), a) for i in range(1025)], "exceeds its limit of 1024"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            materialize_recipes(Unreadable(), ["x"], entries)
+    with pytest.raises(ValueError, match="recipe feature 'x' is missing"):
+        materialize_recipes(Unreadable(), ["wrong"], [("a", a)])
+
+
+def test_recipe_batch_rejects_row_budget_before_converting_over_limit_row():
+    rows_read = 0
+    fitted = FittedRecipe(FeatureRecipe((FeatureTerm("x"),)), (None,))
+
+    def input_rows():
+        nonlocal rows_read
+        for _ in range(10_000_000 // 1024):
+            rows_read += 1
+            yield [1.0]
+        yield object()
+        pytest.fail("input continued after row budget")
+
+    with pytest.raises(ValueError, match="recipe materialization budget exceeded"):
+        materialize_recipes(
+            input_rows(), ["x"], ((str(i), fitted) for i in range(1024))
+        )
+    assert rows_read == 10_000_000 // 1024

@@ -7,7 +7,7 @@ use crate::kernels::{
     precision::{score_precision_signal_metrics_into, PrecisionScoreScratch},
     MetricKernel,
 };
-use crate::precision::{CpuPrecisionMatrix, CpuPrecisionSlice};
+use crate::precision::{CpuPrecisionMatrix, CpuPrecisionSlice, CpuPrecisionValues};
 
 pub const MAX_TERMS: usize = 5;
 pub const MAX_CANDIDATES: usize = 1024;
@@ -457,63 +457,165 @@ impl<T: RecipeValue> TypedScoreScratch<T> {
     }
 }
 
+/// The earliest invalid row, with ties resolved in output recipe order.
+pub struct RecipeBatchRejection {
+    pub row: usize,
+    pub recipe: usize,
+}
+
+/// Materialize an ordered batch of fitted recipes on one typed row-major input.
+pub fn apply_batch(
+    features: CpuPrecisionSlice<'_>,
+    cols: u32,
+    recipes: &[(Recipe, Vec<Option<f64>>)],
+) -> OrchestratorResult<Result<Vec<CpuPrecisionValues>, RecipeBatchRejection>> {
+    let stride = cols as usize;
+    let rows = validate_apply_input(features.len(), stride)?;
+    if recipes.is_empty()
+        || recipes.len() > MAX_CANDIDATES
+        || rows > MAX_CANDIDATE_ROWS / recipes.len()
+    {
+        return Err(OrchestratorError::InvalidPlan(
+            "recipe materialization budget exceeded",
+        ));
+    }
+    for (recipe, centers) in recipes {
+        recipe.validate_fitted_shape(cols, centers)?;
+    }
+    match features {
+        CpuPrecisionSlice::F32(features) => {
+            apply_batch_typed(features, stride, rows, recipes, CpuPrecisionValues::F32)
+        }
+        CpuPrecisionSlice::F64(features) => {
+            apply_batch_typed(features, stride, rows, recipes, CpuPrecisionValues::F64)
+        }
+    }
+}
+
 pub fn apply(
     features: CpuPrecisionSlice<'_>,
     cols: u32,
     recipe: &Recipe,
     centers: &[Option<f64>],
 ) -> OrchestratorResult<Result<Vec<f64>, usize>> {
-    recipe.validate(cols)?;
-    if centers.len() != recipe.terms.len() {
-        return Err(OrchestratorError::InvalidPlan(
-            "invalid fitted recipe means",
-        ));
-    }
+    recipe.validate_fitted_shape(cols, centers)?;
     match features {
-        CpuPrecisionSlice::F32(features) => apply_typed(features, cols as usize, recipe, centers),
-        CpuPrecisionSlice::F64(features) => apply_typed(features, cols as usize, recipe, centers),
+        CpuPrecisionSlice::F32(features) => {
+            apply_typed(features, cols as usize, recipe, centers, f64::from)
+        }
+        CpuPrecisionSlice::F64(features) => apply_typed(
+            features,
+            cols as usize,
+            recipe,
+            centers,
+            std::convert::identity,
+        ),
     }
 }
 
-fn apply_typed<T: RecipeValue>(
-    features: &[T],
-    stride: usize,
-    recipe: &Recipe,
-    centers: &[Option<f64>],
-) -> OrchestratorResult<Result<Vec<f64>, usize>> {
-    if features.is_empty()
-        || !features.len().is_multiple_of(stride)
-        || features.len() > MAX_INPUT_VALUES
-    {
+impl Recipe {
+    fn validate_fitted_shape(&self, cols: u32, centers: &[Option<f64>]) -> OrchestratorResult<()> {
+        self.validate(cols)?;
+        if centers.len() != self.terms.len() {
+            return Err(OrchestratorError::InvalidPlan(
+                "invalid fitted recipe means",
+            ));
+        }
+        Ok(())
+    }
+
+    fn fitted_centers<T: RecipeValue>(
+        &self,
+        centers: &[Option<f64>],
+    ) -> OrchestratorResult<[Option<T>; MAX_TERMS]> {
+        let mut native = [None; MAX_TERMS];
+        for (slot, (&mean, term)) in native.iter_mut().zip(centers.iter().zip(&self.terms)) {
+            *slot = match (term.center, mean) {
+                (false, None) => None,
+                (true, Some(value)) => Some(T::saved_mean(value).ok_or(
+                    OrchestratorError::InvalidPlan("invalid fitted recipe means"),
+                )?),
+                _ => {
+                    return Err(OrchestratorError::InvalidPlan(
+                        "invalid fitted recipe means",
+                    ))
+                }
+            };
+        }
+        Ok(native)
+    }
+
+    fn evaluate_row<T: RecipeValue>(&self, row: &[T], centers: &[Option<T>]) -> Option<T> {
+        self.evaluate(centers, |term| row[self.terms[term].column as usize])
+    }
+}
+
+fn validate_apply_input(len: usize, stride: usize) -> OrchestratorResult<usize> {
+    if len == 0 || stride == 0 || !len.is_multiple_of(stride) || len > MAX_INPUT_VALUES {
         return Err(OrchestratorError::InvalidPlan(
             "invalid recipe matrix shape",
         ));
     }
-    let mut native_centers = [None; MAX_TERMS];
-    for (index, (&mean, term)) in centers.iter().zip(&recipe.terms).enumerate() {
-        native_centers[index] = match (term.center, mean) {
-            (false, None) => None,
-            (true, Some(value)) => Some(T::saved_mean(value).ok_or(
-                OrchestratorError::InvalidPlan("invalid fitted recipe means"),
-            )?),
-            _ => {
-                return Err(OrchestratorError::InvalidPlan(
-                    "invalid fitted recipe means",
-                ))
-            }
-        };
-    }
+    Ok(len / stride)
+}
+
+fn reserve_signal<T>(rows: usize) -> OrchestratorResult<Vec<T>> {
     let mut signal = Vec::new();
     signal
-        .try_reserve_exact(features.len() / stride)
+        .try_reserve_exact(rows)
         .map_err(|_| OrchestratorError::InvalidPlan("cannot reserve recipe signal"))?;
+    Ok(signal)
+}
+
+fn apply_typed<T: RecipeValue, Output>(
+    features: &[T],
+    stride: usize,
+    recipe: &Recipe,
+    centers: &[Option<f64>],
+    convert: impl Fn(T) -> Output,
+) -> OrchestratorResult<Result<Vec<Output>, usize>> {
+    let rows = validate_apply_input(features.len(), stride)?;
+    let centers = recipe.fitted_centers(centers)?;
+    let mut signal = reserve_signal(rows)?;
     for (index, row) in features.chunks_exact(stride).enumerate() {
-        let Some(value) = recipe.evaluate(&native_centers, |term| {
-            row[recipe.terms[term].column as usize]
-        }) else {
+        let Some(value) = recipe.evaluate_row(row, &centers) else {
             return Ok(Err(index));
         };
-        signal.push(value.into());
+        signal.push(convert(value));
     }
     Ok(Ok(signal))
+}
+
+fn apply_batch_typed<T: RecipeValue>(
+    features: &[T],
+    stride: usize,
+    rows: usize,
+    recipes: &[(Recipe, Vec<Option<f64>>)],
+    into_values: impl Fn(Vec<T>) -> CpuPrecisionValues,
+) -> OrchestratorResult<Result<Vec<CpuPrecisionValues>, RecipeBatchRejection>> {
+    let mut plans = recipes
+        .iter()
+        .map(|(recipe, centers)| {
+            Ok((
+                recipe,
+                recipe.fitted_centers(centers)?,
+                reserve_signal(rows)?,
+            ))
+        })
+        .collect::<OrchestratorResult<Vec<_>>>()?;
+    for (row_index, row) in features.chunks_exact(stride).enumerate() {
+        for (recipe_index, (recipe, centers, output)) in plans.iter_mut().enumerate() {
+            let Some(value) = recipe.evaluate_row(row, centers) else {
+                return Ok(Err(RecipeBatchRejection {
+                    row: row_index,
+                    recipe: recipe_index,
+                }));
+            };
+            output.push(value);
+        }
+    }
+    Ok(Ok(plans
+        .into_iter()
+        .map(|(_, _, values)| into_values(values))
+        .collect()))
 }
