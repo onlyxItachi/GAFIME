@@ -86,8 +86,8 @@ def test_macos_bootstrap_requires_the_executable_it_will_invoke(
     assert result.returncode == 0, result.stderr
     assert ("installer" in calls) is not home_rustup
     assert "global" not in calls
-    assert "home:toolchain install 1.97.1 --profile minimal" in calls
-    assert "home:default 1.97.1" in calls
+    assert "home:toolchain install 1.100.1 --profile minimal" in calls
+    assert "home:default 1.100.1" in calls
     assert github_path.read_text() == f"{home}/.cargo/bin\n"
 
 
