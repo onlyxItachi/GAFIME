@@ -209,11 +209,14 @@ class FittedRecipe:
         return _apply_recipe(X, len(indices), descriptor, self.means, self.precision)
 
     def apply_to_compiled(self, artifact: NativeCompiledGafime) -> bytes:
-        """Return a typed, little-endian signal from an opt-in compiled GPU artifact."""
+        """Return an owned little-endian signal from an opt-in resident artifact.
+
+        FP32 and mixed materialize binary32 values. FP64 materializes binary64.
+        """
         return self._execute_compiled(artifact, "_apply_local_resident_recipe")
 
     def pearson_on_compiled(self, artifact: NativeCompiledGafime) -> float:
-        """Score against the current resident target on an opt-in compiled GPU artifact."""
+        """Score against the current target using the resident precision profile."""
         return self._execute_compiled(artifact, "_score_local_resident_recipe_pearson")
 
     def _execute_compiled(self, artifact: NativeCompiledGafime, operation: str):
@@ -226,7 +229,7 @@ class FittedRecipe:
         execute = getattr(handle, operation, None)
         if not callable(execute):
             raise V1UnsupportedError(
-                "compiled GPU recipes require a local source build"
+                "compiled resident recipes require a local source build"
             )
         if handle.precision != self.precision:
             raise ValueError("compiled artifact precision must match the fitted recipe")
