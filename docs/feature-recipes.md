@@ -91,7 +91,9 @@ candidate. Files saved with the selected precision replay in that same profile.
   features in declaration order. Explicit recipes can reorder or repeat features.
   Generated leaky ReLU uses slope 0.01.
 - The initial implementation admits up to ten million input values and ten
-  million candidate-row evaluations. The native scorer uses one signal
+  million candidate-row evaluations. Eager and compiled scoring stop after
+  fetching the first excess feature row, before converting it or reading the
+  target. The native scorer uses one signal
   buffer at the selected pointwise width and reuses metric scratch. Input
   data is owned before releasing the
   Python interpreter lock. Scoring uses the existing column-oriented Core
