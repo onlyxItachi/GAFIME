@@ -18,6 +18,15 @@ Each process uses one untimed reference, then seven timed repetitions.
 All returned values matched the reference in Python, and reference score
 hex strings matched across all processes. See [raw records](samples.jsonl).
 
+All 96 timed cases returned positive zero after correction. They measure
+execution cost but cannot establish parity for positive scores. Run
+[the untimed control](../../../tests/release_measure/check_identity_replacement.py)
+on both installed wheels and compare stdout byte for byte. The
+[matching outputs](replacement.jsonl) record profile, input cardinality,
+and scores in hexadecimal for a matching target, a constant replacement
+and the restored matching target. All six comparisons recovered the
+original positive score across generations.
+
 Process medians in microseconds, summarized by their median over four
 pairs. Ratios divide the baseline by the changed implementation. The
 range spans all four per-pair ratios.
