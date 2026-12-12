@@ -34,7 +34,10 @@ for phase in 0 1 2; do
         awk -F, -v expected="$arch" -v mode="$mask" '
             NR > 1 {
                 split($1, arch, ":")
-                if (NF != 15 || arch[1] != expected || $4 != mode || $14 <= 0 || $15 <= 0) exit 1
+                if (NF != 15 || arch[1] != expected || $4 != mode) exit 1
+                for (i = 14; i <= 15; ++i) {
+                    if ($i !~ /^[0-9]+[.][0-9]+$/ || $i + 0 <= 0) exit 1
+                }
             }
             END {if (NR != 49) exit 1}' "$file"
         if [[ $phase$position == 00 ]]; then
