@@ -833,7 +833,7 @@ pub struct DiscoveryProjection {
     pub fits: Vec<RecipeFit>,
 }
 
-/// Admission for the complete row-major discovery projection, before any
+/// Admission for the complete typed discovery projection, before any
 /// domain failures are known. Other recipe APIs retain their original limits.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DiscoveryBudget {
@@ -951,12 +951,83 @@ pub fn project_discovery_with_budget(
     })
 }
 
+/// Fitted declarations and their resident scoring columns. Only Core consumes
+/// this layout. Device upload still takes the row-major projection.
+pub struct ResidentDiscovery {
+    pub matrix: CpuPrecisionMatrix,
+    pub fits: Vec<RecipeFit>,
+}
+
+/// A fully rejected family has no scoring matrix. Admission still charges
+/// every declaration before evaluation, including the ones later rejected.
+pub fn project_resident_discovery(
+    matrix: CpuPrecisionMatrix,
+    recipes: &[Recipe],
+    budget: DiscoveryBudget,
+) -> OrchestratorResult<Option<ResidentDiscovery>> {
+    let rows = budget.validate(&matrix, recipes)?;
+    let profile = matrix.profile();
+    let (features, fits) = match profile {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            let (x, fits) = resident_columns::<f32>(&matrix, recipes, rows)?;
+            (CpuPrecisionValues::F32(x), fits)
+        }
+        PrecisionProfile::Fp64 => {
+            let (x, fits) = resident_columns::<f64>(&matrix, recipes, rows)?;
+            (CpuPrecisionValues::F64(x), fits)
+        }
+    };
+    let cols = fits.iter().filter(|f| f.is_ok()).count();
+    if cols == 0 {
+        return Ok(None);
+    }
+    let matrix = CpuPrecisionMatrix::from_projected_columns(
+        profile,
+        matrix.rows(),
+        cols as u32,
+        features,
+        matrix.into_target(),
+    )?;
+    Ok(Some(ResidentDiscovery { matrix, fits }))
+}
+
+fn resident_columns<T: RecipeValue>(
+    matrix: &CpuPrecisionMatrix,
+    recipes: &[Recipe],
+    rows: usize,
+) -> OrchestratorResult<(Vec<T>, Vec<RecipeFit>)> {
+    let capacity = rows
+        .checked_mul(recipes.len())
+        .ok_or(OrchestratorError::InvalidPlan(
+            "recipe projection length overflow",
+        ))?;
+    let mut values = reserve_signal(capacity)?;
+    let mut fits = reserve_signal(recipes.len())?;
+    visit_fits::<T>(matrix, recipes, rows, |result| {
+        fits.push(result.map(|signal| {
+            values.extend_from_slice(signal.values);
+            signal.means
+        }));
+    })?;
+    Ok((values, fits))
+}
+
 fn project_typed<T: RecipeValue + Default>(
     matrix: &CpuPrecisionMatrix,
     recipes: &[Recipe],
     rows: usize,
 ) -> OrchestratorResult<(Vec<T>, Vec<RecipeFit>)> {
     let mut projection = ProjectionBuffer::new(rows, recipes.len())?;
+    visit_fits(matrix, recipes, rows, |result| projection.push(result))?;
+    Ok(projection.finish())
+}
+
+fn visit_fits<T: RecipeValue>(
+    matrix: &CpuPrecisionMatrix,
+    recipes: &[Recipe],
+    rows: usize,
+    mut accept: impl FnMut(Result<TrainingSignal<'_, T>, usize>),
+) -> OrchestratorResult<()> {
     let mut signal = if recipes.iter().all(|r| r.direct_column(matrix).is_some()) {
         Vec::new()
     } else {
@@ -964,9 +1035,9 @@ fn project_typed<T: RecipeValue + Default>(
     };
     let shared = select_shared_term(recipes).and_then(|term| CachedTerm::new(matrix, term));
     for recipe in recipes {
-        projection.push(fit_signal(matrix, recipe, &mut signal, shared.as_ref())?);
+        accept(fit_signal(matrix, recipe, &mut signal, shared.as_ref())?);
     }
-    Ok(projection.finish())
+    Ok(())
 }
 
 // Both routes consume declarations in order. Compact only once, in place,
@@ -1584,14 +1655,17 @@ mod fitted_signal_tests {
             PrecisionProfile::Mixed,
             PrecisionProfile::Fp64,
         ] {
-            let matrix = CpuPrecisionMatrix::from_row_major_f64(
-                profile,
-                3,
-                2,
-                vec![tiny, 1.0, -0.0, -1.0, -2.0, 0.0],
-                vec![0.0, tiny, -1.0],
-            )
-            .unwrap();
+            let input = || {
+                CpuPrecisionMatrix::from_row_major_f64(
+                    profile,
+                    3,
+                    2,
+                    vec![tiny, 1.0, -0.0, -1.0, -2.0, 0.0],
+                    vec![0.0, tiny, -1.0],
+                )
+                .unwrap()
+            };
+            let matrix = input();
             let original_target = match matrix.target() {
                 CpuPrecisionSlice::F32(values) => values.as_ptr() as usize,
                 CpuPrecisionSlice::F64(values) => values.as_ptr() as usize,
@@ -1601,22 +1675,47 @@ mod fitted_signal_tests {
                 projection.fits,
                 [Err(1), Ok(vec![None]), Err(2), Ok(vec![None]), Err(2)]
             );
+            let direct =
+                project_resident_discovery(input(), &declarations, DiscoveryBudget::default())
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(direct.fits, projection.fits);
+            assert_eq!(direct.matrix.cols(), 2);
+            assert!(project_resident_discovery(
+                input(),
+                &declarations[..1],
+                DiscoveryBudget::default()
+            )
+            .unwrap()
+            .is_none());
             let expected = [tiny, -1.0, -0.0, 1.0, -2.0, -0.0];
             match (projection.features, projection.target) {
                 (CpuPrecisionValues::F32(x), CpuPrecisionValues::F32(y)) => {
                     assert_ne!(profile, PrecisionProfile::Fp64);
                     assert_eq!(
-                        x.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+                        x.iter().copied().map(f32::to_bits).collect::<Vec<_>>(),
                         expected.map(|v| (v as f32).to_bits())
                     );
+                    for col in 0..2 {
+                        let actual = direct.matrix.column_f32(col).unwrap();
+                        for (row, value) in actual.iter().enumerate() {
+                            assert_eq!(value.to_bits(), x[2 * row + col].to_bits());
+                        }
+                    }
                     assert_eq!(original_target, y.as_ptr() as usize);
                 }
                 (CpuPrecisionValues::F64(x), CpuPrecisionValues::F64(y)) => {
                     assert_eq!(profile, PrecisionProfile::Fp64);
                     assert_eq!(
-                        x.into_iter().map(f64::to_bits).collect::<Vec<_>>(),
+                        x.iter().copied().map(f64::to_bits).collect::<Vec<_>>(),
                         expected.map(f64::to_bits)
                     );
+                    for col in 0..2 {
+                        let actual = direct.matrix.column_f64(col).unwrap();
+                        for (row, value) in actual.iter().enumerate() {
+                            assert_eq!(value.to_bits(), x[2 * row + col].to_bits());
+                        }
+                    }
                     assert_eq!(original_target, y.as_ptr() as usize);
                 }
                 _ => panic!("projection changed the target lane"),
