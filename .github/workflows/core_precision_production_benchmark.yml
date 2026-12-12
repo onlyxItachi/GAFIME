@@ -3,6 +3,10 @@ name: Core Precision Production Benchmark
 on:
   workflow_dispatch:
     inputs:
+      historical_rust:
+        description: 'Replay the Rust 1.97.1 compiler control instead of the development wheel compiler'
+        type: boolean
+        default: false
       expected_candidate_sha:
         description: 'Full candidate head SHA to bind exactly'
         required: true
@@ -25,7 +29,7 @@ permissions:
   pull-requests: read
 
 env:
-  RUST_VERSION: '1.97.1'
+  RUST_VERSION: ${{ inputs.historical_rust && '1.97.1' || '1.100.1' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 jobs:

@@ -31,8 +31,15 @@ jobs:
             bash -lc '
               set -euo pipefail
               apt-get update -qq
-              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake g++
-              cmake -S src/cuda -B build/ci-cuda-native \
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                ca-certificates g++ python3-venv
+              python3 -m venv /tmp/sdk-tools
+              export PATH="/tmp/sdk-tools/bin:$PATH"
+              python -m pip install --only-binary=:all: --require-hashes \
+                -r .github/scripts/linux-sdk-build-tools.txt
+              cmake --version
+              ninja --version
+              cmake -S src/cuda -B build/ci-cuda-native -G Ninja \
                 -DGAFIME_CUDA_RT_BUILD_MODE=off \
                 -DGAFIME_CUDA_BUILD_TESTS=ON \
                 -DGAFIME_CUDA_ARCHITECTURES=89-real
@@ -107,6 +114,8 @@ jobs:
         run: |
           set -euo pipefail
           python -m pytest -q \
+            tests/gpu/experiments/test_toolchain_prefix.py \
+            tests/release_measure/test_run_core_precision_native_benchmark.py \
             tests/release_measure/test_run_core_precision_production_benchmark.py \
             tests/release_measure/test_validate_core_precision_production_evidence.py
           python -m pytest -q tests/release_measure/test_perf_13_precision_profiles.py \

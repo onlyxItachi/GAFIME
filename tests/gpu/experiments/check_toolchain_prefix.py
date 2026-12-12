@@ -37,6 +37,38 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
+def build_tools(cache: Path, env: dict[str, str], nvcc_host: str | None) -> dict:
+    """Use the tools actually selected at configure time, including CTest."""
+    names = {
+        "CMAKE_COMMAND": "cmake",
+        "CMAKE_CTEST_COMMAND": "ctest",
+        "CMAKE_MAKE_PROGRAM": "ninja",
+        "CMAKE_CXX_COMPILER": "cxx",
+    }
+    paths = {}
+    for line in cache.read_text().splitlines():
+        key, _, value = line.partition("=")
+        name = names.get(key.partition(":")[0])
+        if name:
+            paths[name] = value
+    if nvcc_host:
+        paths["nvcc_host"] = nvcc_host
+    if not set(names.values()).issubset(paths) or not all(
+        Path(path).is_absolute() for path in paths.values()
+    ):
+        raise ValueError("expected absolute build tool paths in CMake cache")
+    return {
+        name: {
+            "path": path,
+            "version": subprocess.check_output(
+                [path, "--version"], env=env, text=True
+            ).splitlines()[0],
+            "sha256": digest(Path(path)),
+        }
+        for name, path in paths.items()
+    }
+
+
 def runtime_identity(prefix: Path, cuda: bool, version: int, paths: list[str]) -> dict:
     expected = ("libcudart",) if cuda else ("libamdhip64", "libhsa-runtime64")
     if cuda and version != 13050:
@@ -125,6 +157,7 @@ def main() -> None:
         "LOCAL_RECIPE_PEARSON",
         "LOCAL_RECIPE_PEARSON_PARALLEL",
     ]
+    host = None
     if cuda:
         compiler = prefix / "bin/nvcc"
         host = shutil.which("g++")
@@ -183,7 +216,8 @@ def main() -> None:
         env=env,
         check=True,
     )
-    subprocess.run(["cmake", "--build", out, "-j2"], env=env, check=True)
+    tools = build_tools(out / "CMakeCache.txt", env, host)
+    subprocess.run([tools["cmake"]["path"], "--build", out, "-j2"], env=env, check=True)
     payload = out / f"libgafime_{backend}_v1.so"
     query = "cudaRuntimeGetVersion" if cuda else "hipRuntimeGetVersion"
     version, paths = json.loads(
@@ -195,7 +229,7 @@ def main() -> None:
     report = out / "results.xml"
     subprocess.run(
         [
-            "ctest",
+            tools["ctest"]["path"],
             "--test-dir",
             out,
             "--no-tests=error",
@@ -214,6 +248,7 @@ def main() -> None:
         "backend": backend,
         "target": args.arch,
         "compiler": compiler_version,
+        "build_tools": tools,
         "flags": flags,
         "payload_sha256": digest(payload),
         "tests": verify_results(report, backend),
