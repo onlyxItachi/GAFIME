@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <exception>
@@ -258,9 +259,13 @@ void run_case(const Shape& s, Route route, bool bench) {
     std::printf("\n");
 }
 
+#include "cuda_mma_pearson.cuh"
+
 int run(int argc, char** argv) {
-    if (argc != 3 || (std::string_view(argv[1]) != "check" && std::string_view(argv[1]) != "bench")) {
-        throw std::invalid_argument("usage: fp64_mma_centered_dot {check|bench} "
+    const bool pearson = argc == 3 && (std::string_view(argv[1]) == "pearson" ||
+                                     std::string_view(argv[1]) == "bench-pearson");
+    if (!pearson && (argc != 3 || (std::string_view(argv[1]) != "check" && std::string_view(argv[1]) != "bench"))) {
+        throw std::invalid_argument("usage: fp64_mma_centered_dot {check|bench|pearson|bench-pearson} "
                                     "{auto|scalar-fma|fp64-mma}");
     }
     const bool bench = std::string_view(argv[1]) == "bench";
@@ -294,6 +299,16 @@ int run(int argc, char** argv) {
     CUDA_CHECK(cudaRuntimeGetVersion(&runtime));
     std::printf("device=%s,sm=%d%d,image_dmma_arch=%u,driver_api=%d,runtime=%d,requested=%s\n",
                 prop.name, prop.major, prop.minor, image, driver, runtime, argv[2]);
+    if (pearson) {
+        const bool timing = std::string_view(argv[1]) == "bench-pearson";
+        std::puts("input_bits,rows,candidates,targets,route,trial,position,scratch_bytes,max_abs_error,device_ms,wall_ms");
+        for (const unsigned targets : {1U, 8U, 16U}) {
+            Shape shape = timing ? Shape{65539, 32, targets, false} : Shape{517, 11, targets, false};
+            pearson_case<float>(shape, route == Route::dmma, timing);
+            pearson_case<double>(shape, route == Route::dmma, timing);
+        }
+        return 0;
+    }
     std::printf("actual_route,rows,candidates,targets,fixture,partial_bytes,max_scaled_error,oracle");
     if (bench) std::printf(",sample_1_ms,sample_2_ms,sample_3_ms,sample_4_ms,sample_5_ms");
     std::printf("\n");
