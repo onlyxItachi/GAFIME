@@ -1,6 +1,6 @@
 """Validate a newly built Linux SDK pilot wheel in a fresh installed environment.
 
-This checks trusted, locally built artifacts. It does not authorize publication.
+CUDA requires the repaired manylinux wheel. This checks trusted, locally built artifacts. It does not authorize publication.
 The production ROCm policy requires its own independent qualification.
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 import zipfile
 
-from build_sdk_payload import LOCAL, ROOT
+from build_sdk_payload import LOCAL, ROOT, sdk_file
 from check_toolchain_prefix import digest, runtime_identity
 
 sys.path.insert(0, str(ROOT / "tests/release_measure"))
@@ -55,7 +55,34 @@ def check_policy(backend, policy):
         )
 
 
+def expected_runtime(prefix, cuda):
+    if prefix == Path("/") or prefix != prefix.resolve(strict=True):
+        raise ValueError("use a canonical isolated SDK prefix")
+    if cuda:
+        names = ("libcudart.so.13",)
+    else:
+        marker = sdk_file(prefix, ".info/version").read_text(encoding="utf-8").strip()
+        if not marker.startswith("10.2."):
+            raise ValueError("expected ROCm 10.2")
+        names = ("libamdhip64.so.7", "libhsa-runtime64.so.1")
+    return {
+        path: digest(path)
+        for name in names
+        for path in (sdk_file(prefix, "lib/" + name).resolve(strict=True),)
+    }
+
+
+def check_loaded_runtime(prefix, cuda, expected, version, paths):
+    runtime = runtime_identity(prefix, cuda, version, sorted(paths))
+    if not set(map(str, expected)).issubset(paths) or runtime[
+        "loaded_libraries_sha256"
+    ] != {path.name: sha for path, sha in expected.items()}:
+        raise ValueError("loaded runtime differs from the selected SDK libraries")
+    return runtime
+
+
 def run(backend, prefix, wheel):
+    expected = expected_runtime(prefix, backend == "cuda")
     payload = smoke.PAYLOADS[backend]
     if any(os.environ.get(p["env"]) for p in smoke.PAYLOADS.values()):
         raise ValueError("unset vendor library overrides before import")
@@ -110,7 +137,7 @@ def run(backend, prefix, wheel):
         raise RuntimeError("runtime version query failed")
     maps = Path("/proc/self/maps").read_text().splitlines()
     paths = {line.split(maxsplit=5)[5] for line in maps if "/" in line}
-    runtime = runtime_identity(prefix, cuda, result.value, sorted(paths))
+    runtime = check_loaded_runtime(prefix, cuda, expected, result.value, paths)
     return dict(
         qualification=LOCAL,
         backend=backend,
