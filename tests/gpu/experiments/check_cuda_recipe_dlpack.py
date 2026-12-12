@@ -14,6 +14,7 @@ import numpy as np
 
 import gafime
 
+PROFILES = ("fp32", "mixed", "fp64")
 ROWS = 517
 DEVICE = (2, 0)
 VERSION = (1, 0)
@@ -90,11 +91,14 @@ class ObservedProducer:
 
 
 def fixture(backend: str, profile: str):
+    dtype = np.float64 if profile == "fp64" else np.float32
     indices = np.arange(ROWS)
     features = np.column_stack(
         [np.where(indices == 17, -1, indices % 7 + 1), (indices % 5 + 1) / 2]
-    ).astype(np.float32)
-    target = ((indices % 13) - 6).astype(np.float32)
+    ).astype(dtype)
+    if profile == "fp64":
+        features[0, 0] += 2.0**-35
+    target = ((indices % 13) - 6).astype(dtype)
     config = gafime.EngineConfig(
         backend=backend,
         precision=profile,
@@ -104,21 +108,24 @@ def fixture(backend: str, profile: str):
         random_seed=201,
     )
     artifact = gafime.GafimeEngine(config).compile(features, target, ("x", "control"))
-    return artifact, (features[:, 0] - np.float32(1.5)) * features[:, 1]
+    return artifact, (features[:, 0] - dtype(1.5)) * features[:, 1]
 
 
-def check_controls(mode: str) -> None:
+def check_controls(mode: str, profile: str) -> None:
     selected = "cpu" if mode == "default-wheel" else "cuda"
-    artifact, _ = fixture(selected, "fp32")
+    artifact, _ = fixture(selected, profile)
     try:
         export = getattr(artifact.native_handle, METHOD, None)
         if mode == "default-wheel":
             assert export is None
+        elif mode == "legacy-payload" and profile == "fp32":
+            assert export(DESCRIPTOR, MEANS).__dlpack_device__() == DEVICE
         else:
             assert callable(export)
+            version = 1 if profile == "fp32" else 2
             expect_error(
                 NotImplementedError,
-                "gafime_gpu_query_recipe_device_export_v1 is missing",
+                f"gafime_gpu_query_recipe_device_export_v{version} is missing",
                 lambda: export(DESCRIPTOR, MEANS),
             )
             assert artifact.analyze().backend.selected_backend == "cuda"
@@ -126,8 +133,8 @@ def check_controls(mode: str) -> None:
         artifact.close()
 
 
-def check_device() -> None:
-    artifact, expected = fixture("cuda", "fp32")
+def check_device(profile: str) -> None:
+    artifact, expected = fixture("cuda", profile)
     export = getattr(artifact.native_handle, METHOD)
     try:
         assert artifact.analyze().backend.selected_backend == "cuda"
@@ -142,6 +149,12 @@ def check_device() -> None:
                 ValueError,
                 "fitted mean does not match recipe centering",
                 lambda: export(DESCRIPTOR, mismatched),
+            )
+        if profile != "fp64":
+            expect_error(
+                ValueError,
+                "mean does not match",
+                lambda: export(DESCRIPTOR, (1.5 + 2.0**-35, None)),
             )
         signal = export(DESCRIPTOR, MEANS)
         assert signal.__dlpack_device__() == DEVICE
@@ -176,12 +189,12 @@ def check_device() -> None:
     stream = cp.cuda.Stream(non_blocking=True)
     with stream:
         result = cp.from_dlpack(observed, copy=False)
-        assert result.shape == (ROWS,) and result.dtype == cp.float32
+        assert result.shape == (ROWS,) and result.dtype == expected.dtype
         assert result.device.id == DEVICE[1]
         assert result.data.ptr == observed.address and observed.stream == stream.ptr
-        result += cp.float32(0.25)
+        result += expected.dtype.type(0.25)
     stream.synchronize()
-    np.testing.assert_array_equal(result.get(), expected + np.float32(0.25))
+    np.testing.assert_array_equal(result.get(), expected + expected.dtype.type(0.25))
     expect_error(BufferError, "already consumed", lambda: cp.from_dlpack(signal))
     address = result.data.ptr
     used = [result]
@@ -194,22 +207,14 @@ def check_device() -> None:
     gc.collect()
     require_allocator_released(address)
 
-    mixed, _ = fixture("cuda", "mixed")
-    try:
-        expect_error(
-            ValueError,
-            "requires a CUDA ABI 1.1 FP32 matrix",
-            lambda: getattr(mixed.native_handle, METHOD)(DESCRIPTOR, MEANS),
-        )
-    finally:
-        mixed.close()
     print(
         json.dumps(
             {
                 "status": "passed",
                 "cupy": cp.__version__,
                 "rows": ROWS,
-                "dtype": "float32",
+                "profile": profile,
+                "dtype": expected.dtype.name,
                 "device": DEVICE,
                 "producer_closed_before_export": True,
                 "nondefault_stream": True,
@@ -224,14 +229,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--mode",
-        choices=("device", "default-wheel", "default-payload"),
+        choices=("device", "default-wheel", "default-payload", "legacy-payload"),
         default="device",
     )
     mode = parser.parse_args().mode
     if mode == "device":
-        check_device()
+        for profile in PROFILES:
+            check_device(profile)
     else:
-        check_controls(mode)
+        for profile in PROFILES:
+            check_controls(mode, profile)
         print(f"{mode}: PASS")
 
 
