@@ -12,7 +12,7 @@ compiler="$ROCM_PATH/lib/llvm/bin/clang++"
 source_file=tests/gpu/experiments/hip_mi_geometry.hip
 flags=(--rocm-path="$ROCM_PATH" --hip-path="$ROCM_PATH" --offload-arch="$arch"
     -std=c++23 -O3 -DNDEBUG -I src/rocm -I src/common -fPIC -fvisibility=hidden
-    -ffp-contract=off -fno-fast-math -fdenormal-fp-math=ieee,ieee)
+    -ffp-contract=off -fno-fast-math "-fdenormal-fp-math=ieee,ieee")
 "$compiler" --version > "$out/compiler.txt"
 for mask in 0 1 3; do
     exe="$out/probe-$mask"
