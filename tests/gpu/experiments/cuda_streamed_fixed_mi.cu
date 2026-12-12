@@ -712,6 +712,7 @@ void benchmark_compact(bool reverse) {
     }
 }
 
+#include "cuda_compact_mi_ablation.cuh"
 #endif
 #endif
 
@@ -727,6 +728,11 @@ int main(int argc, char** argv) {
 #endif
 #ifdef GAFIME_STREAMED_MI_TIMING
 #ifdef GAFIME_COMPACT_BMMA_EXPERIMENT
+        if (argc == 2 && (std::string_view(argv[1]) == "bench-compact-ablation-forward" ||
+                         std::string_view(argv[1]) == "bench-compact-ablation-reverse")) {
+            benchmark_compact_ablation(std::string_view(argv[1]) == "bench-compact-ablation-reverse");
+            return 0;
+        }
         if (argc == 2 && (std::string_view(argv[1]) == "bench-compact-native-first" ||
                          std::string_view(argv[1]) == "bench-compact-binary-first")) {
             benchmark_compact(std::string_view(argv[1]) == "bench-compact-binary-first");
