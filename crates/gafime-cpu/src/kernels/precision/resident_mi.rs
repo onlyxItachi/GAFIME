@@ -80,6 +80,52 @@ fn compare(matrix: &CpuPrecisionMatrix) {
 }
 
 #[test]
+fn adaptive_mi_borrows_only_complete_finite_pairs() {
+    for profile in PROFILES {
+        let mut matrix = fixture(profile, 257);
+        for invalid_target in [false, true] {
+            if invalid_target {
+                let mut target: Vec<_> = (0..257).map(|i| (i % 5) as f64).collect();
+                target[11] = f64::NAN;
+                matrix.replace_target_f64(target).unwrap();
+            }
+            for column in 0..4 {
+                let mut scratch = PrecisionScoreScratch::new(profile);
+                for bins in [2, 96] {
+                    let got = score_precision_continuous_combo_into(
+                        &matrix,
+                        &[column as u32],
+                        &[MetricKernel::MutualInfo],
+                        bins,
+                        false,
+                        &mut scratch,
+                    )
+                    .unwrap();
+                    let expected = score_precision_signal(
+                        profile,
+                        matrix.column(column),
+                        matrix.target(),
+                        MetricKernel::MutualInfo,
+                        bins,
+                        false,
+                    )
+                    .unwrap();
+                    match (got, expected) {
+                        (CpuPrecisionSlice::F32(x), CpuPrecisionScalar::F32(y)) => {
+                            assert_eq!(x[0].to_bits(), y.to_bits())
+                        }
+                        (CpuPrecisionSlice::F64(x), CpuPrecisionScalar::F64(y)) => {
+                            assert_eq!(x[0].to_bits(), y.to_bits())
+                        }
+                        _ => panic!("adaptive MI changed result precision"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn resident_mi_preserves_counts_through_invalid_and_replaced_targets() {
     for profile in PROFILES {
         for rows in [16_384, 16_385, 65_539] {
