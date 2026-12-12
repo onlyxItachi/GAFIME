@@ -634,26 +634,17 @@ fn mutual_info_fixed_f32_with_scratch(
     unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f32 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
-    if !fill_scoring_histogram_f32(x, y, bins, scratch, unary) {
+    if !fill_fixed_histogram_f32(
+        x,
+        y,
+        bins,
+        scratch,
+        fixed_mi_stripes::for_rows(x.len()),
+        unary,
+    ) {
         return 0.0;
     }
     corrected_mi_f32_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
-}
-
-fn fill_scoring_histogram_f32(
-    x: &[f32],
-    y: &[f32],
-    bins: usize,
-    scratch: &mut FixedMiScratch,
-    unary: Option<(&CpuPrecisionMatrix, usize)>,
-) -> bool {
-    let stripe = fixed_mi_stripes::for_rows(x.len());
-    if let (Some(rows), Some((matrix, column))) = (stripe, unary) {
-        if let Some(ranges) = matrix.finite_unary_ranges_f32(column) {
-            return fixed_mi_stripes::fill_f32(x, y, bins, scratch, rows, Some(ranges));
-        }
-    }
-    fill_fixed_histogram_f32(x, y, bins, scratch, stripe)
 }
 
 fn fill_fixed_histogram_f32(
@@ -662,9 +653,11 @@ fn fill_fixed_histogram_f32(
     bins: usize,
     scratch: &mut FixedMiScratch,
     stripe_rows: Option<usize>,
+    unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> bool {
     if let Some(stripe_rows) = stripe_rows {
-        return fixed_mi_stripes::fill_f32(x, y, bins, scratch, stripe_rows, None);
+        let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col));
+        return fixed_mi_stripes::fill_f32(x, y, bins, scratch, stripe_rows, ranges);
     }
     let FixedMiScratch {
         finite_f32_x,
@@ -710,7 +703,14 @@ fn mutual_info_fixed_mixed_with_scratch(
     unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
-    if !fill_scoring_histogram_f32(x, y, bins, scratch, unary) {
+    if !fill_fixed_histogram_f32(
+        x,
+        y,
+        bins,
+        scratch,
+        fixed_mi_stripes::for_rows(x.len()),
+        unary,
+    ) {
         return 0.0;
     }
     corrected_mi_f64_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
@@ -729,26 +729,17 @@ fn mutual_info_fixed_f64_with_scratch(
     unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
-    if !fill_scoring_histogram_f64(x, y, bins, scratch, unary) {
+    if !fill_fixed_histogram_f64(
+        x,
+        y,
+        bins,
+        scratch,
+        fixed_mi_stripes::for_rows(x.len()),
+        unary,
+    ) {
         return 0.0;
     }
     corrected_mi_f64_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
-}
-
-fn fill_scoring_histogram_f64(
-    x: &[f64],
-    y: &[f64],
-    bins: usize,
-    scratch: &mut FixedMiScratch,
-    unary: Option<(&CpuPrecisionMatrix, usize)>,
-) -> bool {
-    let stripe = fixed_mi_stripes::for_rows(x.len());
-    if let (Some(rows), Some((matrix, column))) = (stripe, unary) {
-        if let Some(ranges) = matrix.finite_unary_ranges_f64(column) {
-            return fixed_mi_stripes::fill_f64(x, y, bins, scratch, rows, Some(ranges));
-        }
-    }
-    fill_fixed_histogram_f64(x, y, bins, scratch, stripe)
 }
 
 fn fill_fixed_histogram_f64(
@@ -757,9 +748,11 @@ fn fill_fixed_histogram_f64(
     bins: usize,
     scratch: &mut FixedMiScratch,
     stripe_rows: Option<usize>,
+    unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> bool {
     if let Some(stripe_rows) = stripe_rows {
-        return fixed_mi_stripes::fill_f64(x, y, bins, scratch, stripe_rows, None);
+        let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f64(col));
+        return fixed_mi_stripes::fill_f64(x, y, bins, scratch, stripe_rows, ranges);
     }
     let FixedMiScratch {
         finite_f64_x,
