@@ -8,7 +8,8 @@ use rayon::prelude::*;
 
 use crate::kernels::{
     precision::{
-        score_precision_signal, score_precision_signal_metrics_into, PrecisionScoreScratch,
+        score_precision_continuous_combo_into, score_precision_signal,
+        score_precision_signal_metrics_into, PrecisionScoreScratch,
     },
     MetricKernel,
 };
@@ -703,28 +704,43 @@ impl<T: RecipeValue> RecipeScoreGroup<T> {
     ) -> OrchestratorResult<Vec<CandidateResult>> {
         let mut results = Vec::with_capacity(recipes.len());
         for recipe in recipes {
-            let signal = fit_signal(matrix, recipe, &mut self.signal, shared)?;
-            let signal = match signal {
-                Ok(signal) => signal,
-                Err(row) => {
-                    results.push(Err(row));
-                    continue;
-                }
+            // An uncentered, finite identity has no fitted parameters and
+            // exactly the resident unary signal. Use the joint metric route
+            // so adaptive MI can reuse its facts without splitting the batch.
+            let (means, scores) = if let Some(column) = recipe.direct_column(matrix) {
+                let scores = score_precision_continuous_combo_into(
+                    matrix,
+                    &[column as u32],
+                    metrics,
+                    mi_bins,
+                    false,
+                    &mut self.metrics,
+                )?;
+                (vec![None], scores)
+            } else {
+                let signal = match fit_signal(matrix, recipe, &mut self.signal, shared)? {
+                    Ok(signal) => signal,
+                    Err(row) => {
+                        results.push(Err(row));
+                        continue;
+                    }
+                };
+                let scores = score_precision_signal_metrics_into(
+                    matrix.profile(),
+                    T::slice(signal.values),
+                    matrix.target(),
+                    metrics,
+                    mi_bins,
+                    false,
+                    &mut self.metrics,
+                )?;
+                (signal.means, scores)
             };
-            let scores = score_precision_signal_metrics_into(
-                matrix.profile(),
-                T::slice(signal.values),
-                matrix.target(),
-                metrics,
-                mi_bins,
-                false,
-                &mut self.metrics,
-            )?;
             let scores = match scores {
                 CpuPrecisionSlice::F32(scores) => scores.iter().copied().map(f64::from).collect(),
                 CpuPrecisionSlice::F64(scores) => scores.to_vec(),
             };
-            results.push(Ok((signal.means, scores)));
+            results.push(Ok((means, scores)));
         }
         Ok(results)
     }
@@ -1431,6 +1447,121 @@ mod fitted_signal_tests {
                     assert_eq!(original_target, y.as_ptr() as usize);
                 }
                 _ => panic!("projection changed the target lane"),
+            }
+        }
+    }
+
+    #[test]
+    fn identity_adaptive_mi_tracks_current_target_in_joint_scoring() {
+        let term = |column| Term {
+            column,
+            transform: Transform::Identity,
+            center: false,
+        };
+        let unary = |term| Recipe {
+            terms: vec![term],
+            combiners: vec![],
+            output: Transform::Identity,
+        };
+        let metrics = [
+            MetricKernel::Pearson,
+            MetricKernel::MutualInfo,
+            MetricKernel::R2,
+            MetricKernel::Spearman,
+        ];
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let x = (0..257).map(|i| (i % 11) as f64 - 4.).collect::<Vec<_>>();
+            let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                x.len() as u64,
+                3,
+                x.iter()
+                    .enumerate()
+                    .flat_map(|(i, &v)| [2., v, if i == 4 { f64::NAN } else { v }])
+                    .collect(),
+                x.clone(),
+            )
+            .unwrap();
+            let recipes = vec![
+                unary(term(1)),
+                unary(Term {
+                    center: true,
+                    ..term(1)
+                }),
+                unary(Term {
+                    transform: Transform::Square,
+                    ..term(1)
+                }),
+                Recipe {
+                    terms: vec![term(1), term(0)],
+                    combiners: vec![Combiner::Subtract],
+                    output: Transform::Identity,
+                },
+                Recipe {
+                    output: Transform::Square,
+                    ..unary(term(1))
+                },
+                unary(term(2)),
+            ];
+            let eager = score(&matrix, &recipes, &metrics, 96).unwrap();
+            let mut compiled =
+                CompiledRecipes::new_with_parallel_groups(matrix, recipes, metrics.to_vec(), 96, 2)
+                    .unwrap();
+            let verify = |compiled: &CompiledRecipes, results: &[CandidateResult]| {
+                assert_eq!(results[5], Err(4));
+                for (recipe, result) in compiled.recipes.iter().zip(&results[..5]) {
+                    let (centers, scores) = result.as_ref().unwrap();
+                    let expected =
+                        with_resident_fitted_signal(&compiled.matrix, recipe, centers, |signal| {
+                            metrics.map(|metric| {
+                                match score_precision_signal(
+                                    profile,
+                                    signal,
+                                    compiled.matrix.target(),
+                                    metric,
+                                    96,
+                                    false,
+                                )
+                                .unwrap()
+                                {
+                                    CpuPrecisionScalar::F32(v) => f64::from(v).to_bits(),
+                                    CpuPrecisionScalar::F64(v) => v.to_bits(),
+                                }
+                            })
+                        })
+                        .unwrap()
+                        .unwrap();
+                    assert!(scores.iter().map(|v| v.to_bits()).eq(expected));
+                }
+            };
+            assert!(eager[0].as_ref().unwrap().1[1] > 0.);
+            verify(&compiled, &eager);
+            let current = compiled.analyze().unwrap();
+            verify(&compiled, &current);
+            let rows = x.len();
+            for (target, expected_identity_mi) in [
+                (vec![0.; rows], 0.0),
+                (x, eager[0].as_ref().unwrap().1[1]),
+                (vec![f64::NAN; rows], eager[0].as_ref().unwrap().1[1]),
+            ] {
+                let invalid = !target[0].is_finite();
+                let update = match profile {
+                    PrecisionProfile::Fp64 => compiled.replace_target_f64(target),
+                    _ => {
+                        compiled.replace_target_f32(target.into_iter().map(|x| x as f32).collect())
+                    }
+                };
+                assert_eq!(update.is_err(), invalid);
+                let current = compiled.analyze().unwrap();
+                verify(&compiled, &current);
+                assert_eq!(
+                    current[0].as_ref().unwrap().1[1].to_bits(),
+                    expected_identity_mi.to_bits()
+                );
             }
         }
     }
