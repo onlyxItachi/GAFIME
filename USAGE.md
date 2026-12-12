@@ -216,10 +216,10 @@ the top-level package as in v0.4.7. `GafimeStreamer` reads batches from CSV,
 Parquet, and Arrow IPC files through Polars. `generate_tutorial(path)` writes
 a notebook using the current v1 API.
 
-On the v1.1 development line, pip resolves `polars>=1.3,<2` on Python 3.10
-and `polars>=2.2,<3` on Python 3.11 and newer. Install GAFIME normally to let
-its package metadata select the matching dependency. The published v1.0 line
-retains its Polars 1 requirement. See [issue #87](https://github.com/onlyxItachi/GAFIME/issues/87)
+The v1.1 development line supports CPython 3.11–3.14 and requires
+`polars>=2.2,<3` on all supported interpreters. Use a separate environment
+when migrating from v1.0.0, which retains its Polars 1 requirement.
+See [issue #87](https://github.com/onlyxItachi/GAFIME/issues/87)
 for the staged migration and [the ingest contract](docs/ingest-validation.md)
 for ordering and ownership guarantees.
 

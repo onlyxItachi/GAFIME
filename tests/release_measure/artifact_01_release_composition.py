@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from typing import BinaryIO, Iterable, Iterator
 import unicodedata
 import zipfile
@@ -34,11 +35,6 @@ from release_manifest import (  # noqa: E402
     render_release_matrix,
 )
 from release_version import ReleaseVersion, validate_project_versions  # noqa: E402
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
 
 
 RELEASE_MANIFEST = load_release_manifest(ROOT)
@@ -128,10 +124,6 @@ _TAR_ALLOWED_PAX_KEYS = frozenset(
     }
 )
 CANONICAL_PRECISION_PROFILES = ("fp32", "mixed", "fp64")
-POLARS_PROFILE_SPECIFIERS = {
-    "<": frozenset({">=1.3", "<2"}),
-    ">=": frozenset({">=2.2", "<3"}),
-}
 REQUIRED_PRECISION_ABI_IDENTITIES = (
     b"gafime_gpu_numeric_routes_v2",
     b"gafime_gpu_matrix_alloc_v2",
@@ -366,38 +358,20 @@ def _require(condition: bool, message: str) -> None:
 
 
 def _assert_polars_package_profiles(requirements: Iterable[str], context: str) -> None:
-    """Require exactly one disjoint Polars profile on either side of Python 3.11."""
-    profiles: dict[str, frozenset[str]] = {}
+    """Core requires one unconditional Polars dependency for every supported Python."""
+    profiles = []
     for requirement in requirements:
-        core, _, marker = requirement.partition(";")
-        core = core.strip()
-        if not re.match(r"(?i)^polars(?=\s|[<>=!~@\[(]|$)", core):
+        core = requirement.strip()
+        if not re.match(r"(?i)^polars(?=\s|[<>=!~@\[(;]|$)", core):
             continue
-        match = re.fullmatch(
-            r"(?i)polars(?:\s*\(([^)]*)\)|\s*((?:[<>=!~].*)?))",
-            core,
-        )
-        marker_match = re.fullmatch(
-            r"""python_full_version\s*(<|>=)\s*(['"])3\.11\2""", marker.strip()
-        )
-        _require(
-            match is not None and marker_match is not None,
-            f"{context} has an invalid Polars package profile: {requirement!r}",
-        )
-        operator = marker_match.group(1)
-        _require(
-            operator not in profiles,
-            f"{context} repeats a Polars package profile: {requirement!r}",
-        )
-        profiles[operator] = frozenset(
-            re.sub(r"\s+", "", specifier)
-            for specifier in (match.group(1) or match.group(2) or "").split(",")
-            if specifier.strip()
-        )
+        specifiers = core[len("polars") :].strip()
+        if specifiers.startswith("(") and specifiers.endswith(")"):
+            specifiers = specifiers[1:-1]
+        profiles.append(sorted(part.strip() for part in specifiers.split(",", 2)))
     _require(
-        profiles == POLARS_PROFILE_SPECIFIERS,
-        f"{context} Polars package profiles must be >=1.3,<2 before Python 3.11 "
-        f"and >=2.2,<3 on newer Python; found {profiles}",
+        profiles == [["<3", ">=2.2"]],
+        f"{context} Polars package profile must be exactly one unmarked "
+        f"polars>=2.2,<3 dependency, found {profiles}",
     )
 
 
@@ -511,7 +485,7 @@ def _assert_wheel_metadata_admission(path: Path, stream: BinaryIO) -> None:
     # reads at most the standard EOCD tail plus fixed ZIP64 control records, but
     # does not construct central-directory entries. This verifier supports the
     # classic end record used by every retained wheel; rejecting archive-level
-    # ZIP64 keeps the location calculation identical on CPython 3.10 through
+    # ZIP64 keeps the location calculation identical on CPython 3.11 through
     # 3.14, whose private ZIP64 location handling differs.
     end_record = zipfile._EndRecData(stream)
     _require(end_record is not None, f"{path.name} has no ZIP end record")
@@ -2078,6 +2052,11 @@ def _assert_common_metadata(artifact: Artifact, version: str) -> None:
         f"{artifact.path.name} metadata version {artifact.version!r} != {version!r}",
     )
     _assert_license(artifact)
+    minimum = f">={RELEASE_MANIFEST.supported_python[0]}"
+    _require(
+        artifact.metadata.get_all("Requires-Python", []) == [minimum],
+        f"{artifact.path.name} must declare Requires-Python: {minimum} exactly once",
+    )
     raw_requirements = artifact.metadata.get_all("Requires-Dist", [])
     requirements = {
         requirement.split(";", 1)[0].strip() for requirement in raw_requirements
@@ -3448,7 +3427,7 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
         "python-version: '3.11'" in windows_arm_builder
         and "cibuildwheel==3.4.1" in windows_arm_builder
         and "provision_windows_arm64_python.py" in windows_arm_builder
-        and "--identifier cp310-win_arm64" in windows_arm_builder
+        and "--identifier cp311-win_arm64" in windows_arm_builder
         and "CIBW_BUILD: ${{ env.CIBW_BUILD }}" in windows_arm_builder
         and "CIBW_TEST_COMMAND:" in windows_arm_builder,
         "Windows ARM64 must build and test the full CPython matrix through "

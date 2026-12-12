@@ -10,12 +10,8 @@ import re
 import stat
 import subprocess
 import sys
+import tomllib
 import types
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
 
 
 ROOT = Path(__file__).resolve().parents[2]

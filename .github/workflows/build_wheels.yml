@@ -24,7 +24,7 @@ env:
   ROCM_VERSION: '7.2.3'
   ROCM_WHEEL_BUILDER_IMAGE: 'quay.io/pypa/manylinux_2_28_x86_64@sha256:a61875a2f84cab7df8de222ff12cabc08ff86eb4ad402ac90ba7bdaed9600cca'
   RUST_VERSION: '1.100.1'
-  CIBW_BUILD: "cp310-* cp311-* cp312-* cp313-* cp314-*"
+  CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-*"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 permissions:
@@ -278,10 +278,10 @@ jobs:
       - name: Install pinned cibuildwheel NuGet provisioner
         run: python -m pip install "cibuildwheel==3.4.1"
 
-      - name: Verify CPython 3.10 Windows ARM64 NuGet selection
+      - name: Verify CPython 3.11 Windows ARM64 NuGet selection
         run: >-
           python .github/scripts/provision_windows_arm64_python.py
-          --identifier cp310-win_arm64
+          --identifier cp311-win_arm64
           --resolve-only
 
       - name: Cache Rust
@@ -678,7 +678,7 @@ jobs:
             python_arch: x64
             artifact: cibw-wheels-windows-x86_64
             wheel_suffix: "win_amd64.whl"
-        python_version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python_version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -761,8 +761,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - python_version: "3.10"
-            identifier: cp310-win_arm64
           - python_version: "3.11"
             identifier: cp311-win_arm64
           - python_version: "3.12"
@@ -845,7 +843,7 @@ jobs:
             payload_artifact: cibw-cuda-windows-wheels
             payload_suffix: "win_amd64.whl"
             backend: cuda
-        python_version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python_version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -949,7 +947,7 @@ jobs:
           name: cibw-rocm-linux-wheels
           path: payload-wheelhouse
 
-      - name: Validate installed pair on Python 3.10-3.14 in pinned ROCm 7.2.3 userspace
+      - name: Validate installed pair on Python 3.11-3.14 in pinned ROCm 7.2.3 userspace
         shell: bash
         run: |
           set -euo pipefail
@@ -975,7 +973,6 @@ jobs:
               cp /project/tests/release_measure/installed_payload_smoke.py \
                 /tmp/installed_payload_smoke.py
               for python_tag in \
-                cp310 \
                 cp311 \
                 cp312 \
                 cp313 \
@@ -1038,7 +1035,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install build
-        run: python -m pip install build tomli
+        run: python -m pip install build
 
       - name: Stage CUDA payload source
         run: python .github/scripts/stage_gpu_payload.py cuda payload-src/gafime-cuda
@@ -1069,7 +1066,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install build
-        run: python -m pip install build tomli
+        run: python -m pip install build
 
       - name: Stage ROCm payload source
         run: >-

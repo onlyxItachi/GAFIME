@@ -766,14 +766,16 @@ def test_payload_workflows_use_per_cpython_frozen_core_first_publication():
         1
     ].split("\n  validate_cuda_payload_wheels:\n", 1)[0]
     for job in (windows_arm_validator, public_windows_arm):
-        assert "cp310-win_arm64" in job
+        assert re.findall(r"identifier: (cp\d+-win_arm64)", job) == [
+            f"cp{version.replace('.', '')}-win_arm64" for version in versions
+        ]
         assert 'python-version: "3.11"' in job
         assert "cibuildwheel==3.4.1" in job
         assert "provision_windows_arm64_python.py" in job
         assert "--venv " in job
         assert "$env:TARGET_PYTHON" in job
     assert "CIBW_BUILD: ${{ env.CIBW_BUILD }}" in windows_arm_builder
-    assert "--identifier cp310-win_arm64" in windows_arm_builder
+    assert "--identifier cp311-win_arm64" in windows_arm_builder
     assert "CIBW_TEST_COMMAND:" in windows_arm_builder
     assert (
         "pip download --no-cache-dir --only-binary=:all: --no-deps"

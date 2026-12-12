@@ -50,17 +50,18 @@ def _validate_distribution_versions(
 def _validate_python_version(
     version_info: tuple[int, ...], *, implementation: str = "CPython"
 ) -> str:
-    """Require a CPython minor covered by the current v1 release matrix."""
+    """Require a CPython minor covered by the v1.1 development matrix."""
 
     if implementation != "CPython":
-        raise RuntimeError(f"GAFIME v1 supports CPython only; found {implementation}")
+        raise RuntimeError(f"GAFIME v1.1 supports CPython only; found {implementation}")
     major_minor = tuple(version_info[:2])
-    if major_minor not in {(3, minor) for minor in range(10, 15)}:
+    if major_minor not in {(3, minor) for minor in range(11, 15)}:
         raise RuntimeError(
-            "GAFIME v1 supports CPython 3.10 through 3.14; "
+            "GAFIME v1.1 supports CPython 3.11 through 3.14; "
             f"found {major_minor[0]}.{major_minor[1]}"
         )
-    return f"{major_minor[0]}.{major_minor[1]} (release-tested 3.10-3.14)"
+    version = ".".join(map(str, version_info[:3]))
+    return f"{version} (v1.1 wheel matrix 3.11-3.14)"
 
 
 def main() -> int:
@@ -75,10 +76,9 @@ def main() -> int:
             checks.append((name, status, f"{type(exc).__name__}: {exc}"))
 
     def python_version() -> str:
-        _validate_python_version(
+        return _validate_python_version(
             sys.version_info, implementation=platform.python_implementation()
         )
-        return f"{platform.python_version()} (release-tested 3.10-3.14)"
 
     check("Python", python_version)
     check(

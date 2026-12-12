@@ -1,19 +1,16 @@
 from __future__ import annotations
 
 import copy
+from email.message import Message
 from fnmatch import fnmatchcase
 from importlib.metadata import requires
 import json
 import os
 from pathlib import Path
 import sys
+import tomllib
 
 import pytest
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +34,8 @@ def test_manifest_derives_bundle_count_and_generated_document() -> None:
         for wheel in distribution.wheels
     )
     sdist_count = len(manifest.standard_distributions)
+    assert manifest.supported_python == ("3.11", "3.12", "3.13", "3.14")
+    assert (wheel_count, sdist_count) == (32, 3)
     assert manifest.standard_artifact_count == sum(
         distribution.artifact_count for distribution in manifest.standard_distributions
     )
@@ -68,7 +67,7 @@ def test_windows_arm64_uses_full_cpython_nuget_matrix() -> None:
     assert windows_arm.python_versions == manifest.supported_python
     assert "CIBW_BUILD: ${{ env.CIBW_BUILD }}" in builder
     assert "CIBW_TEST_COMMAND:" in builder
-    assert "--identifier cp310-win_arm64" in builder
+    assert "--identifier cp311-win_arm64" in builder
     for version in manifest.supported_python:
         identifier = f"cp{version.replace('.', '')}-win_arm64"
         assert identifier in validator
@@ -104,11 +103,11 @@ def test_cuda_linux_validation_accepts_auditwheel_multi_platform_tag() -> None:
     manifest = load_release_manifest(ROOT)
     cuda_linux = manifest.distribution("gafime-cuda").wheels[0]
     repaired_wheel = (
-        "gafime_cuda-1.0.0b2-cp310-cp310-"
+        "gafime_cuda-1.0.0b2-cp311-cp311-"
         "manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl"
     )
 
-    assert fnmatchcase(repaired_wheel, cuda_linux.filename_pattern("3.10"))
+    assert fnmatchcase(repaired_wheel, cuda_linux.filename_pattern("3.11"))
 
 
 def test_optional_dependency_drift_names_distribution_and_extra() -> None:
@@ -124,26 +123,52 @@ def test_optional_dependency_drift_names_distribution_and_extra() -> None:
         )
 
 
-POLARS_310 = "polars>=1.3,<2; python_full_version < '3.11'"
-POLARS_MODERN = "polars>=2.2,<3; python_full_version >= '3.11'"
+@pytest.mark.parametrize("kind", ["wheel", "sdist"])
+@pytest.mark.parametrize(
+    "headers", [(), (">=3.10",), (">=3.12",), (">=3.11", ">=3.11")]
+)
+def test_artifact_requires_manifest_python_floor(
+    kind: str, headers: tuple[str, ...]
+) -> None:
+    metadata = Message()
+    metadata["License-Expression"] = artifact_gate.LICENSE_EXPRESSION
+    metadata["License-File"] = "LICENSE"
+    metadata["Requires-Dist"] = "gafime==1.0.0"
+    artifact = artifact_gate.Artifact(
+        path=Path("payload"),
+        kind=kind,
+        distribution="gafime-cuda",
+        version="1.0.0",
+        metadata=metadata,
+        members=frozenset({"LICENSE"}),
+    )
+    for header in headers:
+        metadata["Requires-Python"] = header
+    with pytest.raises(AssertionError, match="Requires-Python"):
+        artifact_gate._assert_common_metadata(artifact, "1.0.0")
+    del metadata["Requires-Python"]
+    metadata["Requires-Python"] = ">=3.11"
+    artifact_gate._assert_common_metadata(artifact, "1.0.0")
+
+
+POLARS_MODERN = "polars>=2.2,<3"
 
 
 @pytest.mark.parametrize(
     "bad_requirements",
     (
+        [],
         ["polars>=1.3,<2"],
-        [POLARS_310],
-        [POLARS_MODERN],
-        [POLARS_310, POLARS_MODERN, POLARS_MODERN],
-        [POLARS_310, POLARS_MODERN, "polars[rt64]>=2.2,<3"],
-        [POLARS_310, "polars>=2.0,<3; python_full_version >= '3.11'"],
-        [POLARS_310, "polars>=2.2; python_full_version >= '3.11'"],
-        [POLARS_310, "polars>=2.2,<3; python_full_version > '3.11'"],
+        ["polars>=2.0,<3"],
+        ["polars>=2.2"],
+        ["polars>=2.2,<3; python_full_version >= '3.11'"],
         [
-            POLARS_310,
-            "polars>=2.2,<3; python_full_version >= '3.11' and sys_platform != 'win32'",
+            "polars>=1.3,<2; python_full_version < '3.11'",
+            "polars>=2.2,<3; python_full_version >= '3.11'",
         ],
-        ["polars>=1.2,<2; python_full_version < '3.11'", POLARS_MODERN],
+        [POLARS_MODERN, POLARS_MODERN],
+        [POLARS_MODERN, "polars[rt64]>=2.2,<3"],
+        [POLARS_MODERN, "polars>=2.2,<3; sys_platform != 'win32'"],
     ),
 )
 def test_polars_dependency_profile_drift_is_rejected(
@@ -161,8 +186,8 @@ def test_polars_dependency_profile_drift_is_rejected(
 @pytest.mark.parametrize(
     "requirements",
     (
-        [POLARS_310, POLARS_MODERN],
-        ['Polars (<3, >=2.2); python_full_version >= "3.11"', POLARS_310],
+        [POLARS_MODERN],
+        ["Polars (<3, >=2.2)"],
     ),
 )
 def test_polars_dependency_accepts_metadata_specifier_order(
@@ -258,7 +283,7 @@ def test_release_tag_mapping_preserves_prerelease_and_stable_rules(
 def test_rocm_policy_report_aggregates_every_cpython_wheel_deterministically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    python_tags = ("cp310", "cp311", "cp312", "cp313", "cp314")
+    python_tags = ("cp311", "cp312", "cp313", "cp314")
     artifacts = [
         artifact_gate.Artifact(
             path=tmp_path / f"gafime_rocm-1.0.0b2-{tag}-{tag}-linux_x86_64.whl",
