@@ -1,0 +1,99 @@
+{
+  "raw_csv_sha256": "44d942c6365b0671c82bd6c193e142a721a99561cc039f0be64993006a43d2b2",
+  "summary_sha256": "f4f4e316d1e8669310796b602e4001375f1af33824c312630c2b433ed8f3a051",
+  "assumed_rows": 65536,
+  "histogram_budget_bytes": 33554432,
+  "bins": 64,
+  "resources": {
+    "cc": "8.0",
+    "sms": 108,
+    "threads": 256,
+    "l2_bytes": 41943040,
+    "allocated_shared_bytes": 18304,
+    "block_limits": {
+      "blocks": 32,
+      "registers": 5,
+      "shared_mem": 5,
+      "warps": 8
+    },
+    "registers_per_thread": 44,
+    "shared_mem_static_bytes": 17204,
+    "shared_mem_dynamic_bytes": 0
+  },
+  "measured": [
+    {
+      "blocks": 32,
+      "ns": 271904,
+      "achieved_occupancy_pct": 12.45,
+      "sm_throughput_pct": 4.34,
+      "l2_hit_rate_pct": 65.75
+    },
+    {
+      "blocks": 276,
+      "ns": 593056,
+      "achieved_occupancy_pct": 31.71,
+      "sm_throughput_pct": 30.57,
+      "l2_hit_rate_pct": 95.97
+    },
+    {
+      "blocks": 276,
+      "ns": 590848,
+      "achieved_occupancy_pct": 31.71,
+      "sm_throughput_pct": 30.51,
+      "l2_hit_rate_pct": 95.99
+    },
+    {
+      "blocks": 276,
+      "ns": 593760,
+      "achieved_occupancy_pct": 31.71,
+      "sm_throughput_pct": 30.57,
+      "l2_hit_rate_pct": 95.98
+    },
+    {
+      "blocks": 32,
+      "ns": 272896,
+      "achieved_occupancy_pct": 12.45,
+      "sm_throughput_pct": 4.36,
+      "l2_hit_rate_pct": 65.74
+    },
+    {
+      "blocks": 276,
+      "ns": 590720,
+      "achieved_occupancy_pct": 31.71,
+      "sm_throughput_pct": 30.51,
+      "l2_hit_rate_pct": 95.98
+    },
+    {
+      "blocks": 32,
+      "ns": 272224,
+      "achieved_occupancy_pct": 12.45,
+      "sm_throughput_pct": 4.31,
+      "l2_hit_rate_pct": 66.06
+    },
+    {
+      "blocks": 276,
+      "ns": 591008,
+      "achieved_occupancy_pct": 31.71,
+      "sm_throughput_pct": 30.56,
+      "l2_hit_rate_pct": 96.0
+    }
+  ],
+  "derived_by_blocks": {
+    "32": {
+      "resident_block_slots": 540,
+      "waves": 0.05926,
+      "trial_shards": 16,
+      "min_rows_per_shard": 4096,
+      "joint_workspace_bytes": 9437184,
+      "partial_write_read_bytes": 16777216
+    },
+    "276": {
+      "resident_block_slots": 540,
+      "waves": 0.51111,
+      "trial_shards": 2,
+      "min_rows_per_shard": 32768,
+      "joint_workspace_bytes": 18087936,
+      "partial_write_read_bytes": 18087936
+    }
+  }
+}
