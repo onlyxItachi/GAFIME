@@ -402,7 +402,15 @@ fn score_f32(
                 if mi.approximate {
                     mutual_info_fixed_f32_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary)
                 } else {
-                    mutual_info_f32(signal, target, mi.bins)
+                    adaptive_mi(
+                        signal,
+                        target,
+                        mi.bins,
+                        mi.unary
+                            .and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col)),
+                        finite_pairs_f32,
+                        corrected_mi_f32,
+                    )
                 }
             }
             MetricKernel::R2 => {
@@ -437,7 +445,15 @@ fn score_mixed(
                         signal, target, mi.bins, fixed_mi, mi.unary,
                     )
                 } else {
-                    mutual_info_mixed(signal, target, mi.bins)
+                    adaptive_mi(
+                        signal,
+                        target,
+                        mi.bins,
+                        mi.unary
+                            .and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col)),
+                        finite_pairs_f32,
+                        corrected_mi_f64,
+                    )
                 }
             }
             MetricKernel::R2 => {
@@ -470,7 +486,15 @@ fn score_f64(
                 if mi.approximate {
                     mutual_info_fixed_f64_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary)
                 } else {
-                    mutual_info_f64(signal, target, mi.bins)
+                    adaptive_mi(
+                        signal,
+                        target,
+                        mi.bins,
+                        mi.unary
+                            .and_then(|(matrix, col)| matrix.finite_unary_ranges_f64(col)),
+                        finite_pairs_f64,
+                        corrected_mi_f64,
+                    )
                 }
             }
             MetricKernel::R2 => {
@@ -568,57 +592,54 @@ pub fn spearman_f64(x: &[f64], y: &[f64]) -> f64 {
 }
 
 pub fn mutual_info_f32(x: &[f32], y: &[f32], max_bins: u32) -> f32 {
-    let (x_values, y_values) = finite_pairs_f32(x, y);
-    if x_values.len() <= 1 || constant_f32(&x_values) || constant_f32(&y_values) {
-        return 0.0;
-    }
-    let bins = select_adaptive_mi_bins(x_values.len(), max_bins);
-    let (x_bins, x_count) = adaptive_bin_indices(&x_values, bins, true);
-    let (y_bins, y_count) = adaptive_bin_indices(&y_values, bins, true);
-    if x_count < 2 || y_count < 2 {
-        return 0.0;
-    }
-    let mut joint = vec![0u32; x_count * y_count];
-    for (&x_bin, &y_bin) in x_bins.iter().zip(&y_bins) {
-        joint[x_bin * y_count + y_bin] += 1;
-    }
-    corrected_mi_f32(&joint, x_count, y_count, false)
+    adaptive_mi(x, y, max_bins, None, finite_pairs_f32, corrected_mi_f32)
 }
 
 pub fn mutual_info_mixed(x: &[f32], y: &[f32], max_bins: u32) -> f64 {
-    let (x_values, y_values) = finite_pairs_f32(x, y);
-    if x_values.len() <= 1 || constant_f32(&x_values) || constant_f32(&y_values) {
-        return 0.0;
-    }
-    let bins = select_adaptive_mi_bins(x_values.len(), max_bins);
-    let (x_bins, x_count) = adaptive_bin_indices(&x_values, bins, true);
-    let (y_bins, y_count) = adaptive_bin_indices(&y_values, bins, true);
-    if x_count < 2 || y_count < 2 {
-        return 0.0;
-    }
-    let mut joint = vec![0u32; x_count * y_count];
-    for (&x_bin, &y_bin) in x_bins.iter().zip(&y_bins) {
-        joint[x_bin * y_count + y_bin] += 1;
-    }
-    corrected_mi_f64(&joint, x_count, y_count, false)
+    adaptive_mi(x, y, max_bins, None, finite_pairs_f32, corrected_mi_f64)
 }
 
 pub fn mutual_info_f64(x: &[f64], y: &[f64], max_bins: u32) -> f64 {
-    let (x_values, y_values) = finite_pairs_f64(x, y);
-    if x_values.len() <= 1 || constant_f64(&x_values) || constant_f64(&y_values) {
-        return 0.0;
-    }
-    let bins = select_adaptive_mi_bins(x_values.len(), max_bins);
-    let (x_bins, x_count) = adaptive_bin_indices(&x_values, bins, true);
-    let (y_bins, y_count) = adaptive_bin_indices(&y_values, bins, true);
+    adaptive_mi(x, y, max_bins, None, finite_pairs_f64, corrected_mi_f64)
+}
+
+/// Resident ranges certify that the finite-pair population is the whole
+/// column and target. They can prove constancy but never define adaptive
+/// bin edges. Preserve the existing tie handling and precision-specific
+/// correction for both borrowed and filtered data.
+fn adaptive_mi<T: PartialOrd + Copy, R: Default>(
+    x: &[T],
+    y: &[T],
+    max_bins: u32,
+    ranges: Option<[(T, T); 2]>,
+    finite_pairs: impl FnOnce(&[T], &[T]) -> (Vec<T>, Vec<T>),
+    correct: impl FnOnce(&[u32], usize, usize, bool) -> R,
+) -> R {
+    let filtered;
+    let (x, y) = if let Some([(lo_x, hi_x), (lo_y, hi_y)]) = ranges {
+        if x.len() <= 1 || lo_x == hi_x || lo_y == hi_y {
+            return R::default();
+        }
+        (x, y)
+    } else {
+        filtered = finite_pairs(x, y);
+        let (x, y) = (filtered.0.as_slice(), filtered.1.as_slice());
+        if x.len() <= 1 || x.iter().all(|&v| v == x[0]) || y.iter().all(|&v| v == y[0]) {
+            return R::default();
+        }
+        (x, y)
+    };
+    let bins = select_adaptive_mi_bins(x.len(), max_bins);
+    let (x_bins, x_count) = adaptive_bin_indices(x, bins, true);
+    let (y_bins, y_count) = adaptive_bin_indices(y, bins, true);
     if x_count < 2 || y_count < 2 {
-        return 0.0;
+        return R::default();
     }
     let mut joint = vec![0u32; x_count * y_count];
     for (&x_bin, &y_bin) in x_bins.iter().zip(&y_bins) {
         joint[x_bin * y_count + y_bin] += 1;
     }
-    corrected_mi_f64(&joint, x_count, y_count, false)
+    correct(&joint, x_count, y_count, false)
 }
 
 pub fn mutual_info_fixed_f32(x: &[f32], y: &[f32], bins: u32) -> f32 {
@@ -1233,18 +1254,6 @@ fn fixed_bin_f64(scaled: f64, bins: usize) -> u32 {
     } else {
         scaled as u32
     }
-}
-
-fn constant_f32(values: &[f32]) -> bool {
-    values
-        .first()
-        .is_none_or(|&first| values.iter().all(|&value| value == first))
-}
-
-fn constant_f64(values: &[f64]) -> bool {
-    values
-        .first()
-        .is_none_or(|&first| values.iter().all(|&value| value == first))
 }
 
 #[cfg(test)]
