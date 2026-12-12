@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import sys
 
 import pytest
 
-from check_toolchain_prefix import runtime_identity, verify_results
+from check_toolchain_prefix import build_tools, runtime_identity, verify_results
 
 
 def test_runtime_must_match_prefix_and_reported_version(tmp_path: Path) -> None:
@@ -57,3 +59,24 @@ def test_no_partial_device_results(tmp_path: Path, failure: str) -> None:
         verify_results(report, "cuda")
     report.write_text(f"<testsuite>{base}{export}</testcase></testsuite>")
     assert len(verify_results(report, "cuda")) == 3
+
+
+def test_build_tool_receipt_uses_configured_commands(tmp_path: Path) -> None:
+    cache = tmp_path / "CMakeCache.txt"
+    cache.write_text(
+        "".join(
+            f"CMAKE_{key}:FILEPATH={sys.executable}\n"
+            for key in ("COMMAND", "CTEST_COMMAND", "MAKE_PROGRAM", "CXX_COMPILER")
+        )
+    )
+    tools = build_tools(cache, dict(os.environ), sys.executable)
+    assert set(tools) == {"cmake", "ctest", "ninja", "cxx", "nvcc_host"}
+    for tool in tools.values():
+        assert tool["path"] == sys.executable
+        assert tool["version"].startswith("Python ")
+        assert len(tool["sha256"]) == 64
+    other = cache.read_text().split("\n", 1)[1]
+    for bad in ("", "CMAKE_COMMAND:FILEPATH=relative/cmake\n"):
+        cache.write_text(bad + other)
+        with pytest.raises(ValueError, match="absolute build tool"):
+            build_tools(cache, dict(os.environ), None)
