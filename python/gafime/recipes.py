@@ -7,7 +7,7 @@ import math
 import struct
 from dataclasses import dataclass, field
 from itertools import combinations, islice, product
-from typing import TYPE_CHECKING, Iterable, Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Generator, Iterable, Literal, Protocol, TypeVar
 
 from ._precision import SUPPORTED_PRECISIONS, normalize_precision
 from .errors import V1UnsupportedError
@@ -575,6 +575,31 @@ class CompiledRecipes:
         """Score the ordered recipes on the currently held dataset."""
         rows = self._native.analyze()
         return _collect_scores(rows, self._recipes, self._metrics, self._precision)
+
+    def batches(
+        self, limit: int = 16
+    ) -> Generator[tuple[CandidateScore, ...], None, None]:
+        """Pull ordered Core scores for the target current at this call.
+
+        A successful target replacement or close invalidates future pulls.
+        Close the generator to cancel the unrequested suffix. Already returned
+        scores remain owned. Each pull releases its work budget before yielding.
+        """
+        if type(limit) is not int or not 1 <= limit <= _MAX_CANDIDATES:
+            raise ValueError(f"limit must be an integer from 1 to {_MAX_CANDIDATES}")
+        native, recipes = self._native, self._recipes
+        metrics, precision = self._metrics, self._precision
+        generation = native.generation()
+
+        def pull():
+            first = 0
+            while first < len(recipes):
+                rows = native.batch(generation, first, limit)
+                end = first + len(rows)
+                yield _collect_scores(rows, recipes[first:end], metrics, precision)
+                first = end
+
+        return pull()
 
     def replace_target(self, y: Iterable[float]) -> None:
         """Own a new equal-length target without rebuilding feature storage."""

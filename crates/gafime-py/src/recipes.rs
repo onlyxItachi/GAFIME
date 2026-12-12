@@ -188,11 +188,16 @@ fn acquire_scoring_input(
     )
 }
 
+struct RecipeSession {
+    compiled: CompiledRecipes,
+    generation: usize,
+}
+
 #[pyclass(name = "_CompiledRecipes", frozen)]
 pub(crate) struct PyCompiledRecipes {
     // The guarded state owns only Send Core buffers. Python callbacks and
     // conversion run outside the lock. Each operation has one native owner.
-    state: Mutex<Option<CompiledRecipes>>,
+    state: Mutex<Option<RecipeSession>>,
     profile: PrecisionProfile,
     rows: usize,
     candidate_rows: usize,
@@ -272,7 +277,7 @@ impl PyRecipeAdmission {
 }
 
 impl PyCompiledRecipes {
-    fn try_state(&self) -> PyResult<MutexGuard<'_, Option<CompiledRecipes>>> {
+    fn try_state(&self) -> PyResult<MutexGuard<'_, Option<RecipeSession>>> {
         self.state.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => {
                 PyRuntimeError::new_err("compiled recipe operation is busy")
@@ -282,9 +287,20 @@ impl PyCompiledRecipes {
             }
         })
     }
+
+    fn reserve(&self, work: usize) -> PyResult<Option<RecipeWorkPermit<'_>>> {
+        self.admission
+            .as_ref()
+            .map(|budget| {
+                budget.try_reserve(work).ok_or_else(|| {
+                    PyRuntimeError::new_err("shared recipe admission budget is busy")
+                })
+            })
+            .transpose()
+    }
 }
 
-fn require_open(state: &mut Option<CompiledRecipes>) -> PyResult<&mut CompiledRecipes> {
+fn require_open(state: &mut Option<RecipeSession>) -> PyResult<&mut RecipeSession> {
     state
         .as_mut()
         .ok_or_else(|| PyRuntimeError::new_err("compiled recipes are closed"))
@@ -300,19 +316,45 @@ impl PyCompiledRecipes {
     fn analyze(&self, py: Python<'_>) -> PyResult<Vec<RecipeResult>> {
         let scores = py.detach(|| -> PyResult<_> {
             let mut state = self.try_state()?;
-            let compiled = require_open(&mut state)?;
-            let _permit = self
-                .admission
-                .as_ref()
-                .map(|budget| {
-                    budget.try_reserve(self.candidate_rows).ok_or_else(|| {
-                        PyRuntimeError::new_err("shared recipe admission budget is busy")
-                    })
-                })
-                .transpose()?;
-            compiled
+            let session = require_open(&mut state)?;
+            let _permit = self.reserve(self.candidate_rows)?;
+            session
+                .compiled
                 .analyze()
                 .map_err(|error| PyBoundaryError::from(error).into())
+        })?;
+        Ok(into_python_scores(scores))
+    }
+
+    fn generation(&self) -> PyResult<usize> {
+        let mut state = self.try_state()?;
+        Ok(require_open(&mut state)?.generation)
+    }
+
+    fn batch(
+        &self,
+        py: Python<'_>,
+        generation: usize,
+        first: usize,
+        limit: usize,
+    ) -> PyResult<Vec<RecipeResult>> {
+        let scores = py.detach(|| -> PyResult<_> {
+            let mut state = self.try_state()?;
+            let session = require_open(&mut state)?;
+            if session.generation != generation {
+                return Err(PyRuntimeError::new_err(
+                    "compiled recipe target changed during iteration",
+                ));
+            }
+            // Reserve the requested prefix only. The product cannot exceed
+            // the already validated candidate_rows of this compilation.
+            let remaining = (self.candidate_rows / self.rows).saturating_sub(first);
+            let _permit = self.reserve(limit.min(remaining) * self.rows)?;
+            Ok(session
+                .compiled
+                .batch_at(first, limit)
+                .map_err(PyBoundaryError::from)?
+                .results)
         })?;
         Ok(into_python_scores(scores))
     }
@@ -325,12 +367,17 @@ impl PyCompiledRecipes {
         let input = acquire_recipe_target(py, Some(target), self.rows, self.profile)?;
         py.detach(|| -> PyResult<()> {
             let mut state = self.try_state()?;
-            let compiled = require_open(&mut state)?;
+            let session = require_open(&mut state)?;
+            let next = session.generation.checked_add(1).ok_or_else(|| {
+                PyRuntimeError::new_err("compiled recipe target generation exhausted")
+            })?;
             match input {
-                NumericStorage::F32(target) => compiled.replace_target_f32(target),
-                NumericStorage::F64(target) => compiled.replace_target_f64(target),
+                NumericStorage::F32(target) => session.compiled.replace_target_f32(target),
+                NumericStorage::F64(target) => session.compiled.replace_target_f64(target),
             }
-            .map_err(|error| PyBoundaryError::from(error).into())
+            .map_err(PyBoundaryError::from)?;
+            session.generation = next;
+            Ok(())
         })
     }
 
@@ -380,7 +427,10 @@ pub(crate) fn _compile_recipes(
         CompiledRecipes::new(matrix, descriptors, metrics, mi_bins).map_err(PyBoundaryError::from)
     })?;
     Ok(PyCompiledRecipes {
-        state: Mutex::new(Some(state)),
+        state: Mutex::new(Some(RecipeSession {
+            compiled: state,
+            generation: 0,
+        })),
         profile,
         rows: declared_rows,
         candidate_rows,
