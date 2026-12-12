@@ -45,14 +45,16 @@ def build_tools(cache: Path, env: dict[str, str], nvcc_host: str | None) -> dict
         "CMAKE_MAKE_PROGRAM": "ninja",
         "CMAKE_CXX_COMPILER": "cxx",
     }
+    if nvcc_host is not None:
+        names["CMAKE_CUDA_HOST_COMPILER"] = "nvcc_host"
     paths = {}
     for line in cache.read_text().splitlines():
         key, _, value = line.partition("=")
         name = names.get(key.partition(":")[0])
         if name:
             paths[name] = value
-    if nvcc_host:
-        paths["nvcc_host"] = nvcc_host
+    if nvcc_host is not None and paths.get("nvcc_host") != nvcc_host:
+        raise ValueError("missing or mismatched CUDA host compiler in CMake cache")
     if not set(names.values()).issubset(paths) or not all(
         Path(path).is_absolute() for path in paths.values()
     ):
@@ -104,6 +106,37 @@ def verify_results(report: Path, backend: str) -> list[str]:
     return passed
 
 
+def build_environment() -> dict[str, str]:
+    """Keep CC and CXX for host fixtures, but avoid overriding SDK selections."""
+    env = os.environ.copy()
+    for key in (
+        "LD_PRELOAD",
+        "CFLAGS",
+        "CXXFLAGS",
+        "CPATH",
+        "CPLUS_INCLUDE_PATH",
+        "LIBRARY_PATH",
+        "CMAKE_PREFIX_PATH",
+        "CMAKE_PROJECT_INCLUDE",
+        "HIP_PATH",
+        "CUDA_PATH",
+        "CUDACXX",
+        "CUDAHOSTCXX",
+        "CUDAARCHS",
+        "NVCC_CCBIN",
+        "NVCC_PREPEND_FLAGS",
+        "NVCC_APPEND_FLAGS",
+        "CMAKE_TOOLCHAIN_FILE",
+        "CUDAFLAGS",
+        "HIPFLAGS",
+    ):
+        env.pop(key, None)
+    for lang in ("CXX", "CUDA", "HIP"):
+        for tool in ("COMPILER", "LINKER"):
+            env.pop(f"CMAKE_{lang}_{tool}_LAUNCHER", None)
+    return env
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("backend", choices=("cuda", "rocm"))
@@ -131,24 +164,7 @@ def main() -> None:
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
     ).strip()
     changes = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)
-    env = os.environ.copy()
-    for key in (
-        "LD_PRELOAD",
-        "CFLAGS",
-        "CXXFLAGS",
-        "CPATH",
-        "CPLUS_INCLUDE_PATH",
-        "LIBRARY_PATH",
-        "CMAKE_PREFIX_PATH",
-        "CMAKE_PROJECT_INCLUDE",
-        "HIP_PATH",
-        "CUDA_PATH",
-        "NVCC_APPEND_FLAGS",
-        "CMAKE_TOOLCHAIN_FILE",
-        "CUDAFLAGS",
-        "HIPFLAGS",
-    ):
-        env.pop(key, None)
+    env = build_environment()
     lib = prefix / "lib"
     env.update(PATH=f"{prefix}/bin:{env['PATH']}", LD_LIBRARY_PATH=str(lib), LC_ALL="C")
     options = [
@@ -163,12 +179,11 @@ def main() -> None:
         host = shutil.which("g++")
         if not host:
             parser.error("g++ not found")
-        env.update(
-            CUDA_HOME=str(prefix),
-            NVCC_PREPEND_FLAGS=f"--compiler-bindir={host} --threads=1",
-        )
+        host = os.path.abspath(host)
+        env.update(CUDA_HOME=str(prefix), NVCC_PREPEND_FLAGS="--threads=1")
         flags = [
             f"-DCMAKE_CUDA_COMPILER={compiler}",
+            f"-DCMAKE_CUDA_HOST_COMPILER:FILEPATH={host}",
             f"-DCUDAToolkit_ROOT={prefix}",
             f"-DGAFIME_CUDA_ARCHITECTURES={args.arch}-real",
         ]
