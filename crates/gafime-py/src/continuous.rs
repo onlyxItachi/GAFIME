@@ -265,6 +265,16 @@ pub(crate) fn build_continuous_state(
                     .to_string(),
             )),
         };
+    prepare_continuous_state(config, rows, cols, backend, significance_matrix)
+}
+
+pub(crate) fn prepare_continuous_state(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    backend: CompiledContinuousBackend,
+    significance_matrix: Option<CpuPrecisionMatrix>,
+) -> Result<ContinuousRunState, PyBoundaryError> {
     let run = prepare_screened_continuous_execution(config, rows, cols, &backend)?;
     Ok(ContinuousRunState {
         significance_matrix,

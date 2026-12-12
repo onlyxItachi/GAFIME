@@ -196,12 +196,14 @@ assert fitted.apply([[4, 3]], ["b", "a"]) == [36.0]
 - By default discovery allows at most 1,024 recipes, ten million source values and
   ten million declared candidate rows, counting rejected recipes too.
   A paired batch over either cumulative limit is rejected before conversion.
-  In addition to the source matrix, projection reserves one row-major output
-  matrix at declared width (up to 40 MB in FP32 or mixed, 80 MB in FP64),
-  one reusable signal when needed and at most one shared transform column.
-  Rejected columns compact in place. Compilation consumes the projected
-  matrix and the original target after releasing the source columns. The
-  ordinary resident layout, metric scratch and device admission still apply.
+  In addition to the source matrix, projection reserves one output matrix at
+  declared width (up to 40 MB in FP32 or mixed, 80 MB in FP64), one reusable
+  signal when needed and at most one shared transform column. For Core scoring,
+  accepted signals append directly in resident column order. The allocation
+  and original target transfer to the scoring matrix. Rejected declarations
+  leave reserved capacity unused. Device scoring retains row-major projection
+  and in-place compaction before upload. Ordinary metric scratch, significance
+  storage and device admission still apply.
   Use `compile_recipes` for Core-only point scoring without retaining all
   projected signals.
 
@@ -223,20 +225,20 @@ With eight mixed-precision rows the full projection needs 34,592 bytes.
 from gafime import ComputeBudget, EngineConfig
 from gafime.recipes import compile_discovery, generate_recipes
 
-names = [f"x{i}" for i in range(46)]
-family = generate_recipes(names, max_candidates=1081)
-config = EngineConfig(
+wide_names = [f"x{i}" for i in range(46)]
+wide_family = generate_recipes(wide_names, max_candidates=1081)
+wide_config = EngineConfig(
     backend="core",
     precision="mixed",
     metric_names=("pearson",),
-    budget=ComputeBudget(max_comb_size=1, max_combinations_per_k=len(family)),
+    budget=ComputeBudget(max_comb_size=1, max_combinations_per_k=len(wide_family)),
     permutation_tests=0,
     num_repeats=1,
 )
-X = [[(i * len(names) + j) % 17 for j in range(len(names))] for i in range(8)]
-y = [row[-2] * row[-1] for row in X]
+wide_X = [[(i * len(wide_names) + j) % 17 for j in range(len(wide_names))] for i in range(8)]
+wide_y = [row[-2] * row[-1] for row in wide_X]
 with compile_discovery(
-    X, y, names, family, config=config, projection_bytes=34_592
+    wide_X, wide_y, wide_names, wide_family, config=wide_config, projection_bytes=34_592
 ) as search:
     assert len(search.artifact.analyze().interactions) == 1081
 ```
@@ -265,8 +267,8 @@ on Linux (FP32, mixed, FP64), or Metal on macOS (FP32). The backend must
 be explicit. A missing query, unavailable device or unsupported profile
 fails the request without switching to Core.
 
-The following call reuses the data and declarations above on an opt-in CUDA
-installation.
+On an opt-in CUDA installation, reuse the two-column input, declarations
+and config from [ordinary discovery](#discover-mathematical-features-with-the-ordinary-engine).
 
 ```python
 from dataclasses import replace

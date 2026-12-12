@@ -297,19 +297,30 @@ impl CpuPrecisionMatrix {
             ));
         }
         let (rows_usize, cols_usize) = validate_shape(rows, cols, features.len(), target.len())?;
+        let layout = match profile {
+            PrecisionProfile::Fp32 => transpose_f32_fp32(rows_usize, cols_usize, &features),
+            PrecisionProfile::Mixed => transpose_f32_mixed(rows_usize, cols_usize, &features),
+            PrecisionProfile::Fp64 => unreachable!("fp64 was rejected before storage construction"),
+        };
+        Ok(Self::from_f32_layout(profile, rows, cols, layout, target))
+    }
+
+    fn from_f32_layout(
+        profile: PrecisionProfile,
+        rows: u64,
+        cols: u32,
+        layout: TransposedColumns<f32>,
+        target: Vec<f32>,
+    ) -> Self {
         let TransposedColumns {
             columns,
             means: column_means,
             centered_abs_max: column_centered_abs_max,
             has_nonfinite: column_has_nonfinite,
             finite_ranges: column_finite_ranges,
-        } = match profile {
-            PrecisionProfile::Fp32 => transpose_f32_fp32(rows_usize, cols_usize, &features),
-            PrecisionProfile::Mixed => transpose_f32_mixed(rows_usize, cols_usize, &features),
-            PrecisionProfile::Fp64 => unreachable!("fp64 was rejected before storage construction"),
-        };
+        } = layout;
         let target_has_nonfinite = target.iter().any(|value| !value.is_finite());
-        Ok(Self {
+        Self {
             profile,
             rows,
             cols,
@@ -322,7 +333,7 @@ impl CpuPrecisionMatrix {
                 column_has_nonfinite,
                 target_has_nonfinite,
             },
-        })
+        }
     }
 
     /// Construct a precision matrix from native `f64` input.
@@ -343,17 +354,27 @@ impl CpuPrecisionMatrix {
             let target = target.into_iter().map(|value| value as f32).collect();
             return Self::from_row_major_f32(profile, rows, cols, features, target);
         }
+        let layout = wide_layout::transpose_wide(rows_usize, cols_usize, &features)
+            .unwrap_or_else(|| transpose_f64(rows_usize, cols_usize, &features));
+        Ok(Self::from_f64_layout(rows, cols, layout, target))
+    }
+
+    fn from_f64_layout(
+        rows: u64,
+        cols: u32,
+        layout: TransposedColumns<f64>,
+        target: Vec<f64>,
+    ) -> Self {
         let TransposedColumns {
             columns,
             means: column_means,
             centered_abs_max: column_centered_abs_max,
             has_nonfinite: column_has_nonfinite,
             finite_ranges: column_finite_ranges,
-        } = wide_layout::transpose_wide(rows_usize, cols_usize, &features)
-            .unwrap_or_else(|| transpose_f64(rows_usize, cols_usize, &features));
+        } = layout;
         let target_has_nonfinite = target.iter().any(|value| !value.is_finite());
-        Ok(Self {
-            profile,
+        Self {
+            profile: PrecisionProfile::Fp64,
             rows,
             cols,
             storage: CpuMatrixStorage::F64 {
@@ -365,7 +386,36 @@ impl CpuPrecisionMatrix {
                 column_has_nonfinite,
                 target_has_nonfinite,
             },
-        })
+        }
+    }
+
+    /// Adopt a compact, column-major projection and its target without
+    /// converting either buffer. The projection has already been quantized.
+    pub(crate) fn from_projected_columns(
+        profile: PrecisionProfile,
+        rows: u64,
+        cols: u32,
+        features: CpuPrecisionValues,
+        target: CpuPrecisionValues,
+    ) -> OrchestratorResult<Self> {
+        let (height, _) = validate_shape(rows, cols, features.len(), target.len())?;
+        match (profile, features, target) {
+            (PrecisionProfile::Fp32, CpuPrecisionValues::F32(x), CpuPrecisionValues::F32(y)) => {
+                let layout = projected_fp32(height, x);
+                Ok(Self::from_f32_layout(profile, rows, cols, layout, y))
+            }
+            (PrecisionProfile::Mixed, CpuPrecisionValues::F32(x), CpuPrecisionValues::F32(y)) => {
+                let layout = projected_mixed(height, x);
+                Ok(Self::from_f32_layout(profile, rows, cols, layout, y))
+            }
+            (PrecisionProfile::Fp64, CpuPrecisionValues::F64(x), CpuPrecisionValues::F64(y)) => {
+                let layout = projected_fp64(height, x);
+                Ok(Self::from_f64_layout(rows, cols, layout, y))
+            }
+            _ => Err(OrchestratorError::InvalidPlan(
+                "projected features and target must match the CPU storage precision",
+            )),
+        }
     }
 
     pub fn profile(&self) -> PrecisionProfile {
@@ -713,6 +763,56 @@ struct TransposedColumns<T> {
     finite_ranges: Vec<[T; 2]>,
 }
 
+// Scan each resident column in row order, matching the reduction and
+// storage widths of the transposing constructors. Only the summaries
+// allocate. A nonfinite input participates in the sum but not the range.
+macro_rules! projected_layout {
+    ($name:ident, $value:ty, $reduce:ty) => {
+        fn $name(rows: usize, columns: Vec<$value>) -> TransposedColumns<$value> {
+            let cols = columns.len() / rows;
+            let mut means = Vec::with_capacity(cols);
+            let mut centered_abs_max = Vec::with_capacity(cols);
+            let mut has_nonfinite = Vec::with_capacity(cols);
+            let mut finite_ranges = Vec::with_capacity(cols);
+            for column in columns.chunks_exact(rows) {
+                let mut sum: $reduce = 0.0;
+                let mut lower = <$value>::INFINITY;
+                let mut upper = <$value>::NEG_INFINITY;
+                let mut nonfinite = false;
+                for &value in column {
+                    sum += value as $reduce;
+                    if value.is_finite() {
+                        lower = lower.min(value);
+                        upper = upper.max(value);
+                    } else {
+                        nonfinite = true;
+                    }
+                }
+                let mean = (sum / rows as $reduce) as $value;
+                means.push(mean);
+                has_nonfinite.push(nonfinite);
+                finite_ranges.push([lower, upper]);
+                centered_abs_max.push(if nonfinite {
+                    <$value>::INFINITY
+                } else {
+                    (lower - mean).abs().max((upper - mean).abs())
+                });
+            }
+            TransposedColumns {
+                columns,
+                means,
+                centered_abs_max,
+                has_nonfinite,
+                finite_ranges,
+            }
+        }
+    };
+}
+
+projected_layout!(projected_fp32, f32, f32);
+projected_layout!(projected_mixed, f32, f64);
+projected_layout!(projected_fp64, f64, f64);
+
 fn transpose_f32_fp32(rows: usize, cols: usize, features: &[f32]) -> TransposedColumns<f32> {
     let mut columns = vec![0.0f32; rows * cols];
     let mut means = vec![0.0f32; cols];
@@ -916,6 +1016,133 @@ mod tests {
                 "fp64 CPU matrix requires f64 input; f32 input would lose precision"
             )
         );
+    }
+
+    #[test]
+    fn projected_columns_adopt_both_allocations_and_preserve_profile_statistics() {
+        let next = f64::from_bits(1.0f64.to_bits() + 1);
+        // Cancellation separates fp32 and mixed reductions. The second column
+        // retains adjacent fp64 values. The final two exercise finite ranges
+        // with one or no finite endpoint pairs.
+        let data = [
+            [16_777_216.0, next, -4.0, f64::INFINITY],
+            [1.0, 1.0, f64::INFINITY, f64::INFINITY],
+            [-16_777_216.0, next, 6.0, f64::INFINITY],
+        ];
+        let target = [next, 2.0, f64::NEG_INFINITY];
+        let columns: Vec<_> = (0..4)
+            .flat_map(|col| data.iter().map(move |row| row[col]))
+            .collect();
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let expected = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                3,
+                4,
+                data.into_iter().flatten().collect(),
+                target.to_vec(),
+            )
+            .unwrap();
+            let typed = |values: &[f64]| {
+                if profile.uses_f32_storage() {
+                    CpuPrecisionValues::F32(values.iter().map(|&v| v as f32).collect())
+                } else {
+                    CpuPrecisionValues::F64(values.to_vec())
+                }
+            };
+            let features = typed(&columns);
+            let target = typed(&target);
+            let ptr = |values: &CpuPrecisionValues| match values {
+                CpuPrecisionValues::F32(x) => x.as_ptr().cast::<u8>(),
+                CpuPrecisionValues::F64(x) => x.as_ptr().cast::<u8>(),
+            };
+            let (x, y) = (ptr(&features), ptr(&target));
+            let actual =
+                CpuPrecisionMatrix::from_projected_columns(profile, 3, 4, features, target)
+                    .unwrap();
+            assert_eq!(actual, expected);
+            let resident_ptr = |slice: CpuPrecisionSlice<'_>| match slice {
+                CpuPrecisionSlice::F32(x) => x.as_ptr().cast::<u8>(),
+                CpuPrecisionSlice::F64(x) => x.as_ptr().cast::<u8>(),
+            };
+            assert_eq!(resident_ptr(actual.column(0)), x);
+            assert_eq!(resident_ptr(actual.target()), y);
+        }
+    }
+
+    #[test]
+    fn projected_fp64_matches_wide_column_groups_including_tail() {
+        // Invoke the same wide grouping kernel on a small fixture. Nine
+        // columns leave one column in the last group.
+        let mut columns: Vec<_> = (0..27).map(|n| n as f64 - 15.0).collect();
+        columns[24..].copy_from_slice(&[1.0e20, -1.0e20, 1.0]);
+        let rows = (0..3)
+            .flat_map(|row| columns.iter().skip(row).step_by(3).copied())
+            .collect::<Vec<_>>();
+        let expected = CpuPrecisionMatrix::from_f64_layout(
+            3,
+            9,
+            wide_layout::column_groups(3, 9, &rows, 8),
+            vec![0.0; 3],
+        );
+        let actual = CpuPrecisionMatrix::from_projected_columns(
+            PrecisionProfile::Fp64,
+            3,
+            9,
+            CpuPrecisionValues::F64(columns),
+            CpuPrecisionValues::F64(vec![0.0; 3]),
+        )
+        .unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.column_mean_f64(8), Some(1.0 / 3.0));
+    }
+
+    #[test]
+    fn projected_columns_reject_malformed_shape_and_mismatched_storage() {
+        let single = |n| CpuPrecisionValues::F32(vec![0.0; n]);
+        for (rows, cols, x, y) in [
+            (0, 1, 0, 0),
+            (1, 0, 0, 1),
+            (u64::MAX, 2, 1, 1),
+            (2, 3, 5, 2),
+            (2, 3, 7, 2),
+            (2, 3, 6, 1),
+        ] {
+            assert!(CpuPrecisionMatrix::from_projected_columns(
+                PrecisionProfile::Fp32,
+                rows,
+                cols,
+                single(x),
+                single(y),
+            )
+            .is_err());
+        }
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let buffers = [single(1), CpuPrecisionValues::F64(vec![0.0])];
+            for x in &buffers {
+                for y in &buffers {
+                    let expected = profile.cpu_contract().ingest_and_storage;
+                    assert_eq!(
+                        CpuPrecisionMatrix::from_projected_columns(
+                            profile,
+                            1,
+                            1,
+                            x.clone(),
+                            y.clone(),
+                        )
+                        .is_ok(),
+                        x.dtype() == expected && y.dtype() == expected
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -57,7 +57,10 @@ long-form generator.
 
 The supported `gafime.recipes` namespace exposes `FeatureTerm`, `FeatureRecipe`,
 `FittedRecipe`, `CandidateScore`, `generate_recipes`, `score_recipes`,
-`CompiledRecipes`, `compile_recipes`, `RecipeAdmission` and `materialize_recipes`.
+`CompiledRecipes`, `compile_recipes`, `RecipeAdmission`, `materialize_recipes`,
+`CompiledDiscovery` and `compile_discovery`. Core projection feeds ordinary
+continuous scoring, including significance, stability and target updates.
+Projection on the selected accelerator requires an experimental source build.
 The [recipe specification](feature-recipes.md) covers ordering, fitted JSON,
 replay and capability boundaries. The installed-package regressions exercise each
 operator, numerical scoring, rejection, generation admission and new-data replay.
