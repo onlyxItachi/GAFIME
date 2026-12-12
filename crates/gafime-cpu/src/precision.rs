@@ -468,6 +468,14 @@ impl CpuPrecisionMatrix {
         }
     }
 
+    /// Transfer the target when replacing all feature columns during projection.
+    pub(crate) fn into_target(self) -> CpuPrecisionValues {
+        match self.storage {
+            CpuMatrixStorage::F32 { target, .. } => CpuPrecisionValues::F32(target),
+            CpuMatrixStorage::F64 { target, .. } => CpuPrecisionValues::F64(target),
+        }
+    }
+
     pub fn target(&self) -> CpuPrecisionSlice<'_> {
         match &self.storage {
             CpuMatrixStorage::F32 { target, .. } => CpuPrecisionSlice::F32(target),

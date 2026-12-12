@@ -24,6 +24,7 @@ from gafime.recipes import (  # noqa: E402
     FeatureTerm,
     FittedRecipe,
     RecipeAdmission,
+    compile_discovery,
     compile_recipes,
     generate_recipes,
     materialize_recipes,
@@ -678,7 +679,9 @@ def test_fitted_replay_requires_names_for_the_full_resident_width():
         artifact.close()
 
 
-@pytest.mark.parametrize("evaluate", [score_recipes, compile_recipes])
+@pytest.mark.parametrize(
+    "evaluate", [score_recipes, compile_recipes, compile_discovery]
+)
 def test_scoring_preserves_target_iterator_failure_at_exact_length(evaluate):
     recipe = FeatureRecipe((FeatureTerm("x"),))
 
@@ -690,7 +693,9 @@ def test_scoring_preserves_target_iterator_failure_at_exact_length(evaluate):
         evaluate([[1], [3], [5]], target(), ["x"], [recipe])
 
 
-@pytest.mark.parametrize("evaluate", [score_recipes, compile_recipes])
+@pytest.mark.parametrize(
+    "evaluate", [score_recipes, compile_recipes, compile_discovery]
+)
 def test_recipe_scoring_checks_row_budget_before_overage_or_target(evaluate):
     recipes = [
         FeatureRecipe((FeatureTerm("x", "leaky_relu", parameter=i / 1024),))
