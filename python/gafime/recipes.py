@@ -7,7 +7,7 @@ import math
 import struct
 from dataclasses import dataclass, field
 from itertools import combinations, islice, product
-from typing import TYPE_CHECKING, Iterable, Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Generator, Iterable, Literal, Protocol, TypeVar
 
 from ._precision import SUPPORTED_PRECISIONS, normalize_precision
 from .config import ComputeBudget, EngineConfig
@@ -66,6 +66,19 @@ _T = TypeVar("_T")
 
 class _ArrowStreamProvider(Protocol):
     def __arrow_c_stream__(self, requested_schema: object = None, /) -> object: ...
+
+
+class _CudaSignal(Protocol):
+    def __dlpack_device__(self) -> tuple[int, int]: ...
+
+    def __dlpack__(
+        self,
+        *,
+        stream: int | None = None,
+        max_version: tuple[int, int] | None = None,
+        dl_device: tuple[int, int] | None = None,
+        copy: bool | None = None,
+    ) -> object: ...
 
 
 def _bounded(values: Iterable[_T], limit: int, label: str) -> tuple[_T, ...]:
@@ -250,13 +263,7 @@ class FittedRecipe:
                 "recipe feature names must match the resident matrix width"
             )
         descriptor = self.recipe._descriptor(indices)
-        try:
-            return execute(descriptor, self.means)
-        except NotImplementedError as error:
-            raise V1UnsupportedError(str(error)) from error
-        except BaseException:
-            artifact._close_after_native_failure()
-            raise
+        return _execute_resident(artifact, execute, descriptor, self.means)
 
     def to_json(self) -> str:
         """Encode an executable versioned recipe, including its fitted state."""
@@ -332,6 +339,16 @@ class FittedRecipe:
             return cls(recipe, data["means"], precision=data["precision"])
         except (TypeError, RecursionError) as error:
             raise ValueError("invalid recipe JSON shape") from error
+
+
+def _execute_resident(artifact, execute, descriptor, means):
+    try:
+        return execute(descriptor, means)
+    except NotImplementedError as error:
+        raise V1UnsupportedError(str(error)) from error
+    except BaseException:
+        artifact._close_after_native_failure()
+        raise
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -501,6 +518,56 @@ class CompiledDiscovery:
     declaration_indices: tuple[int, ...]
     rejected: tuple[tuple[int, int], ...]
     projection_backend: str = "core"
+
+    def iter_cuda_features(
+        self, indices: Iterable[int]
+    ) -> Generator[tuple[int, _CudaSignal], None, None]:
+        """Pull selected resident columns as experimental CUDA DLPack producers.
+
+        Supply nonempty, distinct compact indices such as row.combo[0].
+        Each pull yields (original declaration index, one-shot producer).
+        The CUDA scoring artifact must remain open on its owner thread for
+        each pull. Returned signals are independent of it and of one another.
+        Requires the opt-in Linux CUDA extension and matching export payload.
+        """
+        artifact = self.artifact
+        artifact._ensure_open()
+        handle = artifact.native_handle
+        if handle.selected_backend != "cuda":
+            raise V1UnsupportedError("feature delivery requires CUDA scoring")
+        export = getattr(handle, "_apply_local_cuda_recipe_dlpack", None)
+        if not callable(export):
+            raise V1UnsupportedError(
+                "CUDA feature delivery requires local-cuda-recipe-dlpack"
+            )
+        width = len(self.declaration_indices)
+        if width != handle.cols or width != len(self.fitted):
+            raise ValueError("discovery bindings do not match the projected width")
+        selected = _bounded(indices, width, "compact feature indices")
+        if not selected or any(
+            type(i) is not int or not 0 <= i < width for i in selected
+        ):
+            raise ValueError("expected nonempty, in-range compact feature indices")
+        if len(set(selected)) != len(selected):
+            raise ValueError("duplicate compact feature index")
+        # A caller-supplied iterator can close the artifact during validation.
+        artifact._ensure_open()
+        # Address the frozen projection directly. Resolving all names on
+        # every pull would cost O(selected columns * projected width).
+        identity = FeatureRecipe((FeatureTerm("signal"),))
+
+        def pull():
+            for index in selected:
+                artifact._ensure_open()
+                if artifact.native_handle is not handle:
+                    raise RuntimeError("discovery artifact changed during delivery")
+                descriptor = identity._descriptor({"signal": index})
+                yield (
+                    self.declaration_indices[index],
+                    _execute_resident(artifact, export, descriptor, (None,)),
+                )
+
+        return pull()
 
     def __enter__(self) -> CompiledDiscovery:
         self.artifact._ensure_open()
