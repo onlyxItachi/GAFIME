@@ -145,7 +145,7 @@ impl PyCudaRecipeDLPack {
                     ndim: 1,
                     dtype: Dtype {
                         code: DL_FLOAT,
-                        bits: 32,
+                        bits: signal.element_bits(),
                         lanes: 1,
                     },
                     shape: ptr::null_mut(),
