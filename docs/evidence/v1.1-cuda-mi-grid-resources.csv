@@ -1,0 +1,13 @@
+kernel,launch__sm_count,launch__grid_size,launch__block_size,launch__registers_per_thread,launch__shared_mem_per_block_allocated,launch__occupancy_limit_blocks,launch__occupancy_limit_warps,launch__occupancy_limit_registers,launch__occupancy_limit_shared_mem,launch__waves_per_multiprocessor
+,SM,,,register/thread,byte/block,block,block,block,block,
+mutual_info_kernel,24,32,256,47,18304,24,6,5,5,0.27
+shard_ranges,24,32,128,24,3584,24,12,21,18,0.11
+global_ranges,24,32,128,16,3584,24,12,32,18,0.11
+shard_histograms,24,32,128,30,17408,24,12,16,5,0.27
+merge_histograms,24,1024,128,25,1024,24,12,16,32,3.56
+finalize,24,32,256,40,2176,24,6,6,15,0.22
+shard_ranges,24,64,128,24,3584,24,12,21,18,0.22
+global_ranges,24,32,128,16,3584,24,12,32,18,0.11
+shard_histograms,24,64,128,30,17408,24,12,16,5,0.53
+merge_histograms,24,1024,128,25,1024,24,12,16,32,3.56
+finalize,24,32,256,40,2176,24,6,6,15,0.22
