@@ -90,11 +90,13 @@ candidate. Files saved with the selected precision replay in that same profile.
   `interaction_arities=(2, 3, 4, 5)` to select higher arities. Term transforms,
   each combiner in the left fold and optional `output_transforms` are selected
   independently. The complete count is checked against `max_candidates` before
-  creating recipes, with a ceiling of 1,024. Generated interactions use distinct
+  creating recipes. The default is 1,024. An explicit value up to 100,000
+  permits larger discovery families. Generation never samples or truncates
+  the requested family. Generated interactions use distinct
   features in declaration order. Explicit recipes can reorder or repeat features.
   Generated leaky ReLU uses slope 0.01.
-- The initial implementation admits up to ten million input values and ten
-  million candidate-row evaluations. Eager and compiled scoring stop after
+- Eager and compiled recipe scoring admit up to 1,024 recipes, ten million
+  input values and ten million candidate-row evaluations. Both stop after
   fetching the first excess feature row, before converting it or reading the
   target. The native scorer uses one signal
   buffer at the selected pointwise width and reuses metric scratch. Input
@@ -191,7 +193,7 @@ assert fitted.apply([[4, 3]], ["b", "a"]) == [36.0]
   followed by the named target. Keep inputs stable during acquisition.
   Rust owns the copied values and releases each provider before requesting
   the next. All rows are admitted before fitting begins.
-- Each call allows at most 1,024 recipes, ten million source values and
+- By default discovery allows at most 1,024 recipes, ten million source values and
   ten million declared candidate rows, counting rejected recipes too.
   A paired batch over either cumulative limit is rejected before conversion.
   In addition to the source matrix, projection reserves one row-major output
@@ -202,6 +204,57 @@ assert fitted.apply([[4, 3]], ["b", "a"]) == [36.0]
   ordinary resident layout, metric scratch and device admission still apply.
   Use `compile_recipes` for Core-only point scoring without retaining all
   projected signals.
+
+### Larger discovery families
+
+Pass `projection_bytes` to `compile_discovery` to replace the default
+candidate-row limit with an explicit limit on the typed projection.
+The complete declaration must fit before any rejected recipes are removed.
+Allow `rows * declarations * 4` bytes for FP32 or mixed, and
+`rows * declarations * 8` for FP64. The limit must be a positive integer
+at most 512 MiB, matching the ordinary planner's host storage ceiling.
+A smaller explicit budget also applies to small families. The ten-million
+source-value limit remains in force.
+
+For example, 46 features generate 46 unary and 1,035 pairwise declarations.
+With eight mixed-precision rows the full projection needs 34,592 bytes.
+
+```python
+from gafime import ComputeBudget, EngineConfig
+from gafime.recipes import compile_discovery, generate_recipes
+
+names = [f"x{i}" for i in range(46)]
+family = generate_recipes(names, max_candidates=1081)
+config = EngineConfig(
+    backend="core",
+    precision="mixed",
+    metric_names=("pearson",),
+    budget=ComputeBudget(max_comb_size=1, max_combinations_per_k=len(family)),
+    permutation_tests=0,
+    num_repeats=1,
+)
+X = [[(i * len(names) + j) % 17 for j in range(len(names))] for i in range(8)]
+y = [row[-2] * row[-1] for row in X]
+with compile_discovery(
+    X, y, names, family, config=config, projection_bytes=34_592
+) as search:
+    assert len(search.artifact.analyze().interactions) == 1081
+```
+
+The full declared width must fit `budget.max_combinations_per_k`, the
+configured feature cap and 100,000 columns, the CUDA/HIP pointwise
+descriptor width limit. Input iterators stop at the first excess row before
+converting it or consuming the target. Paired Arrow acquisition checks
+cumulative row counts before converting each batch. Native projection
+rechecks the admitted shape and storage width before evaluation.
+
+The byte limit covers the declared matrix only. Allow additional memory
+for source data, declarations, fitting scratch, resident layouts, statistical
+work and report storage. Device admission remains independent. The opt-in
+GPU fitted replay helper still accepts only resident matrices with at most
+ten million values, even if a larger projection can be scored. The separate
+`score_recipes`, `compile_recipes` and `materialize_recipes` limits are
+unchanged.
 
 ### Experimental GPU projection
 

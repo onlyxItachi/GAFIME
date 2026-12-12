@@ -221,8 +221,8 @@ def test_backend_projection_never_falls_back_when_unavailable(
         backend=backend, precision="fp32", budget=ComputeBudget(max_comb_size=1)
     )
 
-    def missing_feature(*args):
-        assert args[-1] is True
+    def missing_feature(*args, projection_bytes):
+        assert args[-1] is True and projection_bytes is None
         raise NotImplementedError(
             "backend projection requires a local-resident-recipe-experiment build"
         )
@@ -261,7 +261,7 @@ def test_backend_projection_distinguishes_payload_from_provider_errors(
     from types import SimpleNamespace
     from gafime import v1_adapter
 
-    def compile_native(*args):
+    def compile_native(*args, **kwargs):
         raise NotImplementedError(message)
 
     boundary = SimpleNamespace(_compile_recipe_discovery=compile_native)
@@ -296,7 +296,9 @@ def test_unexpected_scoring_backend_closes_the_returned_handle(monkeypatch):
 
     closed = []
     handle = SimpleNamespace(selected_backend="core", close=lambda: closed.append(True))
-    boundary = SimpleNamespace(_compile_recipe_discovery=lambda *args: (handle, []))
+    boundary = SimpleNamespace(
+        _compile_recipe_discovery=lambda *args, **kwargs: (handle, [])
+    )
     monkeypatch.setattr(v1_adapter, "_load_boundary_for_backend", lambda _: boundary)
     config = EngineConfig(backend="cuda", budget=ComputeBudget(max_comb_size=1))
     with pytest.raises(V1UnsupportedError, match="backends do not match"):
@@ -496,3 +498,174 @@ def test_input_rounding_can_reject_one_recipe_without_renumbering_bindings(preci
         assert session.declaration_indices == ((0, 1) if precision == "fp64" else (1,))
         assert session.artifact.feature_names[-1] == "recipe[1]"
         assert session.fitted[-1].recipe == recipes[-1]
+
+
+@pytest.mark.parametrize(
+    "projection_bytes", [True, 1.5, 0, -1, 512 * 1024**2 + 1, 1 << 128]
+)
+def test_invalid_projection_budget_precedes_declarations_and_input(projection_bytes):
+    with pytest.raises(ValueError, match="projection_bytes"):
+        compile_discovery(None, None, None, None, projection_bytes=projection_bytes)
+
+
+def test_generation_widens_only_by_explicit_request_without_truncating():
+    names = [f"x{i}" for i in range(1025)]
+    options = {"interaction_arities": ()}
+    with pytest.raises(ValueError, match="max_candidates"):
+        generate_recipes(names, **options)
+    with pytest.raises(ValueError, match="max_candidates"):
+        generate_recipes(names, max_candidates=100_001, **options)
+    declarations = generate_recipes(names, max_candidates=1025, **options)
+    assert [recipe.terms[0].feature for recipe in declarations] == names
+    # One declaration can still use all five features.
+    assert (
+        len(
+            generate_recipes(
+                names[:5],
+                include_unary=False,
+                interaction_arities=(5,),
+                max_candidates=1,
+            )
+        )
+        == 1
+    )
+
+
+def test_wide_discovery_keeps_declaration_identity_and_ordinary_scoring():
+    from gafime.recipes import compile_recipes
+
+    names = [f"x{i}" for i in range(46)]
+    count = 1081
+    family = generate_recipes(names, max_candidates=count)
+    assert len(family) == count
+    for evaluate in (compile_discovery, score_recipes, compile_recipes):
+        with pytest.raises(ValueError, match="limit of 1024"):
+            evaluate(None, None, names, family)
+
+    def scoring_config(limit):
+        return EngineConfig(
+            backend="core",
+            precision="mixed",
+            metric_names=("pearson",),
+            budget=ComputeBudget(max_comb_size=1, max_combinations_per_k=limit),
+            num_repeats=1,
+            permutation_tests=0,
+            random_seed=201,
+        )
+
+    source = np.arange(8 * len(names)).reshape(8, -1) % 17
+    target = source[:, -2] * source[:, -1]
+    required = len(source) * count * 4
+    with pytest.raises(ValueError, match="limit of 1080"):
+        compile_discovery(
+            None,
+            None,
+            names,
+            family,
+            config=scoring_config(count - 1),
+            projection_bytes=required,
+        )
+    config = scoring_config(count)
+    with compile_discovery(
+        source, target, names, family, config=config, projection_bytes=required
+    ) as discovery:
+        assert discovery.declaration_indices == tuple(range(count))
+        assert not discovery.rejected
+        projected = np.column_stack(
+            [*source.T]
+            + [
+                source[:, left] * source[:, right]
+                for left in range(len(names))
+                for right in range(left + 1, len(names))
+            ]
+        )
+        expected = GafimeEngine(config).analyze(
+            projected, target, [f"recipe[{i}]" for i in range(count)]
+        )
+        actual = discovery.artifact.analyze()
+        assert len(actual.interactions) == count
+        _compare_reports(actual, expected)
+
+
+@pytest.mark.parametrize("precision", _PROFILES)
+@pytest.mark.parametrize("transport", ["rows", "paired_arrow"])
+def test_budget_counts_rejections_and_admits_full_rows_before_conversion(
+    precision, transport
+):
+    import polars as pl
+
+    config = EngineConfig(
+        backend=_BACKEND if _MODE == "backend" else "core",
+        precision=precision,
+        budget=ComputeBudget(max_comb_size=1),
+        metric_names=("pearson",),
+        num_repeats=1,
+        permutation_tests=0,
+    )
+    declarations = generate_recipes(["a"], transforms=("log", "identity"))
+    required = 3 * len(declarations) * (8 if precision == "fp64" else 4)
+    options = dict(
+        feature_names=["a"],
+        recipes=declarations,
+        input_format=transport,
+        config=config,
+        projection="backend" if _MODE == "backend" else "core",
+    )
+
+    def rows():
+        yield [-1.0]
+        yield [0.0]
+        yield object()  # Reading any value of the first excess row would fail.
+        pytest.fail("read beyond the excess row")
+
+    def target():
+        pytest.fail("target read before projection admission")
+        yield
+
+    def batches():
+        yield pl.DataFrame({"a": [-1.0, 0.0], "y": [2.0, 3.0]})
+        yield pl.DataFrame(
+            {"a": [None], "y": [4.0]}, schema={"a": pl.Float64, "y": pl.Float64}
+        )
+        pytest.fail("read beyond the excess batch")
+
+    over = (rows(), target()) if transport == "rows" else (batches(), "y")
+    with pytest.raises(ValueError, match="projection_bytes budget exceeded"):
+        compile_discovery(*over, projection_bytes=required - 1, **options)
+
+    frame = pl.DataFrame({"a": [-1.0, 0.0, 1.0], "y": [2.0, 3.0, 4.0]})
+    exact = (
+        ([[-1.0], [0.0], [1.0]], [2.0, 3.0, 4.0])
+        if transport == "rows"
+        else (frame.iter_slices(2), "y")
+    )
+    with compile_discovery(*exact, projection_bytes=required, **options) as discovery:
+        assert discovery.rejected == ((0, 0),)
+        assert discovery.declaration_indices == (1,)
+        report = discovery.artifact.analyze()
+        assert report.interactions[0].metrics["pearson"] == pytest.approx(1.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("precision", _PROFILES)
+def test_admission_keeps_late_nan_and_invalid_mean_rejections_distinct(precision):
+    x = np.arange(16.0).reshape(8, 2)
+    x[6, 0] = np.nan
+    recipes = [
+        FeatureRecipe((FeatureTerm("a", center=True),)),
+        FeatureRecipe((FeatureTerm("a"),)),
+        FeatureRecipe((FeatureTerm("b"),)),
+    ]
+    config = EngineConfig(
+        backend=_BACKEND, precision=precision, budget=ComputeBudget(max_comb_size=1)
+    )
+    with compile_discovery(
+        x,
+        np.arange(8.0),
+        ["a", "b"],
+        recipes,
+        config=config,
+        projection="backend" if _MODE == "backend" else "core",
+        projection_bytes=8 * 3 * (8 if precision == "fp64" else 4),
+    ) as selected:
+        assert selected.rejected == ((0, 0), (1, 6))
+        assert selected.declaration_indices == (2,)
