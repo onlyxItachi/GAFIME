@@ -240,5 +240,8 @@ Standard distributions keep the supported Core replay route.
 
 [Native GPU replay evidence](evidence/v1.1-fitted-resident-gpu-recipes.md)
 describes the earlier source-specific device tests. A separate
-[CUDA DLPack experiment](evidence/v1.1-cuda-recipe-dlpack.md) transfers one
-independently owned FP32 signal with an additional source-build opt-in.
+[typed CUDA DLPack experiment](evidence/v1.1-cuda-recipe-dlpack-typed.md)
+transfers one independent CUDA allocation to CuPy or PyTorch through a
+private source-build opt-in. FP32 and mixed produce float32 signals. FP64
+produces float64 signals. The capsule is single-use and can outlive the
+compiled artifact.
