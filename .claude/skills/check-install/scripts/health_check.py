@@ -6,6 +6,7 @@ import importlib.metadata as metadata
 import json
 import platform
 import sys
+import sysconfig
 import tempfile
 from pathlib import Path
 
@@ -48,7 +49,11 @@ def _validate_distribution_versions(
 
 
 def _validate_python_version(
-    version_info: tuple[int, ...], *, implementation: str = "CPython"
+    version_info: tuple[int, ...],
+    *,
+    implementation: str = "CPython",
+    releaselevel: str = "final",
+    gil_disabled: bool = False,
 ) -> str:
     """Require a CPython minor covered by the v1.1 development matrix."""
 
@@ -59,6 +64,10 @@ def _validate_python_version(
         raise RuntimeError(
             "GAFIME v1.1 supports CPython 3.11 through 3.15; "
             f"found {major_minor[0]}.{major_minor[1]}"
+        )
+    if releaselevel != "final" or gil_disabled:
+        raise RuntimeError(
+            "The wheel matrix requires final, standard GIL-enabled CPython builds"
         )
     version = ".".join(map(str, version_info[:3]))
     return f"{version} (v1.1 wheel matrix 3.11-3.15)"
@@ -77,7 +86,10 @@ def main() -> int:
 
     def python_version() -> str:
         return _validate_python_version(
-            sys.version_info, implementation=platform.python_implementation()
+            sys.version_info[:3],
+            implementation=platform.python_implementation(),
+            releaselevel=sys.version_info.releaselevel,
+            gil_disabled=bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
         )
 
     check("Python", python_version)

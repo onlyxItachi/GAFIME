@@ -191,6 +191,9 @@ class CurrentTruthHelperTests(unittest.TestCase):
         for unsupported in ((3, 9, 20), (3, 10, 19), (3, 16, 0), (4, 0, 0)):
             with self.assertRaisesRegex(RuntimeError, r"3\.11 through 3\.15"):
                 self.health._validate_python_version(unsupported)
+        for options in ({"releaselevel": "candidate"}, {"gil_disabled": True}):
+            with self.assertRaisesRegex(RuntimeError, "standard GIL-enabled"):
+                self.health._validate_python_version((3, 15, 0), **options)
         with self.assertRaisesRegex(RuntimeError, "supports CPython only"):
             self.health._validate_python_version((3, 11, 0), implementation="PyPy")
 
