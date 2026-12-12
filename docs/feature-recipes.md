@@ -44,6 +44,7 @@ precision. Orders that might coincide algebraically remain separate.
 | Candidate generation | Explicit recipes or bounded deterministic generation through arity five |
 | Numerical profiles | Core `fp32`, `mixed`, and `fp64` |
 | Scores | Existing Core Pearson, R², Spearman and adaptive mutual information |
+| Ordinary discovery | Host-fitted recipes with ordinary continuous scoring, ranking, significance and target updates on the selected backend |
 | Executable export | Version-one JSON with input names, operator parameters, fitted means and precision |
 | Application | Owned Python float list or named Arrow batch for new input, plus typed bytes for an existing Core continuous artifact |
 
@@ -113,6 +114,93 @@ candidate. Files saved with the selected precision replay in that same profile.
 
 Further stages can extend candidate generation, device coverage and
 interoperable array output through these ownership and numerical boundaries.
+
+## Discover mathematical features with the ordinary engine
+
+`compile_discovery` projects explicit or generated recipes on native Core
+once and sends the surviving signals to the ordinary continuous compiler.
+This route restores operator-aware search for a bounded, target-independent
+family. The existing `GafimeEngine.analyze` defaults stay unchanged.
+
+```python
+from gafime import ComputeBudget, EngineConfig
+from gafime.recipes import compile_discovery, generate_recipes
+
+names = ["a", "b"]
+family = generate_recipes(
+    names,
+    transforms=("identity", "square", "sqrt"),
+    combiners=("multiply", "subtract"),
+)
+config = EngineConfig(
+    budget=ComputeBudget(max_comb_size=1),
+    backend="core",
+    precision="mixed",
+    permutation_tests=0,
+    num_repeats=1,
+)
+X = [[i, i % 7 + 1] for i in range(1, 65)]
+y = [a**2 * b for a, b in X]
+with compile_discovery(X, y, names, family, config=config) as search:
+    report = search.artifact.analyze()
+    best = report.interactions.top_k(1, "pearson")[0]
+    column, = best.combo
+    fitted = search.fitted[column]
+    original_index = search.declaration_indices[column]
+    assert fitted.recipe == family[original_index]
+
+assert fitted.apply([[4, 3]], ["b", "a"]) == [36.0]
+```
+
+- Each recipe may contain up to five terms. The **scoring** plan uses one
+  projected column per candidate. An omitted config uses the ordinary
+  `EngineConfig` defaults with `max_comb_size=1`. A custom config must
+  explicitly set that arity and allow the full declared candidate count in
+  both the feature and per-arity budgets. Time-series and decision-path
+  generation are excluded. Include identity recipes when the original
+  features should compete with transformed features.
+- Selected-width training and domain checks match `score_recipes`.
+  `search.rejected` holds the original declaration index and first invalid
+  row for each rejected recipe. An entirely invalid family fails compilation.
+  Successful columns remain in declaration order, with compact indices and
+  names such as `recipe[3]` for original declaration 3. For interactions,
+  stability and permutations, use `combo[0]` to index the fitted tuple.
+  Preserve the binding tuple when persisting results. Native candidate IDs,
+  Arrow tables and projected names alone do not encode a reusable expression.
+  Save each selected `FittedRecipe.to_json()` for application to original inputs.
+- Core fits and evaluates the operators even when the requested score
+  backend is a GPU. The ordinary backend accepts the projected matrix in
+  its own supported precision and uses its usual estimator, ranking,
+  significance and execution policy. Reports disclose the projection
+  in their warnings. Backend facts identify scoring placement. A supplied
+  `CompileFlags` applies to that ordinary artifact, including graph and
+  export validation. This path requires no optional GPU recipe ABI.
+- MaxT uses the complete surviving family. Domain rejection depends only
+  on the features. Stability resamples the already-fitted signals and
+  target together. It measures conditional stability with training means
+  fixed. Neither procedure corrects target-dependent recipe selection
+  performed by the caller. Fit separately inside each training split.
+  `search.artifact.update_target(y2)` reuses the same projection under
+  ordinary target replacement rules. Keep the artifact on its creation
+  thread. Use a context manager or call `search.artifact.close()`.
+- The default accepts numeric rows and a finite training target. For
+  paired acquisition use `compile_discovery(batches, "label", names, family,
+  config=config, input_format="paired_arrow")`. Each batch provider exports
+  a CPU Arrow C Stream with the same feature columns in the declared order
+  followed by the named target. Keep inputs stable during acquisition.
+  Rust owns the copied values and releases each provider before requesting
+  the next. All rows are admitted before fitting begins.
+- Each call allows at most 1,024 recipes, ten million source values and
+  ten million declared candidate rows, counting rejected recipes too.
+  A paired batch over either cumulative limit is rejected before conversion.
+  In addition to the source matrix, projection reserves one row-major output
+  matrix at declared width (up to 40 MB in FP32 or mixed, 80 MB in FP64),
+  one reusable signal when needed and at most one shared transform column.
+  Rejected columns compact in place. Compilation consumes the projected
+  matrix and the original target after releasing the source columns. The
+  ordinary resident layout, metric scratch and device admission still apply.
+  Use `compile_recipes` for Core-only point scoring without retaining all
+  projected signals.
 
 ## Compile and reuse
 

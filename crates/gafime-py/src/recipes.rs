@@ -23,17 +23,19 @@ use gafime_types::PrecisionProfile;
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyCapsule, PyFloat, PyFloatMethods, PyString, PyTuple},
+    types::{PyAny, PyCapsule, PyDict, PyFloat, PyFloatMethods, PyString, PyTuple},
 };
 
 use crate::{
     acquisition::{
-        acquire_recipe_arrow, acquire_recipe_rows, acquire_recipe_target, NumericStorage,
+        acquire_recipe_arrow, acquire_recipe_rows, acquire_recipe_target,
+        read_paired_arrow_batches, NumericStorage,
     },
+    artifact::{compile_continuous_input, PyCompiledContinuousArtifact},
     common::{OwnedNumericInput, PyBoundaryError},
     continuous::cpu_matrix_from_input,
     py_api::export_arrow_array,
-    runtime::validate_precision_request,
+    runtime::{parse_engine_config, validate_precision_request},
 };
 
 type RecipeResult = (Vec<Option<f64>>, Vec<f64>, Option<usize>);
@@ -141,30 +143,119 @@ pub(crate) fn _score_recipes(
     Ok(into_python_scores(scores))
 }
 
+fn decode_recipes(descriptors: &Bound<'_, PyTuple>) -> PyResult<Vec<Recipe>> {
+    if descriptors.is_empty() || descriptors.len() > MAX_CANDIDATES {
+        return Err(PyValueError::new_err(
+            "invalid recipe scoring shape or bounds",
+        ));
+    }
+    descriptors
+        .iter()
+        .map(|value| decode(value.cast::<PyTuple>()?))
+        .collect()
+}
+
 fn decode_scoring(
     descriptors: &Bound<'_, PyTuple>,
     metrics: &Bound<'_, PyTuple>,
     mi_bins: u32,
 ) -> PyResult<(Vec<Recipe>, Vec<MetricKernel>)> {
-    if descriptors.is_empty()
-        || descriptors.len() > MAX_CANDIDATES
-        || metrics.is_empty()
-        || metrics.len() > 4
-        || !(2..=96).contains(&mi_bins)
-    {
+    if metrics.is_empty() || metrics.len() > 4 || !(2..=96).contains(&mi_bins) {
         return Err(PyValueError::new_err(
             "invalid recipe scoring shape or bounds",
         ));
     }
-    let descriptors = descriptors
-        .iter()
-        .map(|value| decode(value.cast::<PyTuple>()?))
-        .collect::<PyResult<Vec<_>>>()?;
+    let descriptors = decode_recipes(descriptors)?;
     let metrics = metrics
         .iter()
         .map(|name| parse_metric(name.extract()?))
         .collect::<PyResult<Vec<_>>>()?;
     Ok((descriptors, metrics))
+}
+
+type FitMetadata = (Vec<Option<f64>>, Option<usize>);
+
+#[pyfunction]
+pub(crate) fn _compile_recipe_discovery(
+    py: Python<'_>,
+    config: &Bound<'_, PyDict>,
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+    cols: u32,
+    descriptors: &Bound<'_, PyTuple>,
+    arrow_names: Option<&Bound<'_, PyTuple>>,
+) -> PyResult<(PyCompiledContinuousArtifact, Vec<FitMetadata>)> {
+    let config = parse_engine_config(config)?;
+    let profile = config.precision;
+    let recipes = decode_recipes(descriptors)?;
+    let count = recipes.len() as u32; // bounded by MAX_CANDIDATES
+    if config.budget.max_comb_size != 1
+        || config.effective_feature_candidate_count(count) != count
+        || config.budget.max_combinations_per_k < u64::from(count)
+    {
+        return Err(PyValueError::new_err(
+            "recipe discovery requires max_comb_size=1 and a budget covering every recipe",
+        ));
+    }
+    let (input, rows, cols) = if let Some(names) = arrow_names {
+        if cols == 0 || names.len() != cols as usize {
+            return Err(PyValueError::new_err(
+                "recipe feature names must match the input width",
+            ));
+        }
+        let mut columns: Vec<String> = names.extract()?;
+        columns.push(target.extract()?);
+        let input_rows = recipes::MAX_INPUT_VALUES / cols as usize;
+        let work_rows = MAX_CANDIDATE_ROWS / recipes.len();
+        read_paired_arrow_batches(profile, features, &columns, |rows, batch| {
+            let total = rows
+                .checked_add(batch)
+                .ok_or_else(|| PyValueError::new_err("recipe row count overflow"))?;
+            if total > work_rows {
+                return Err(PyValueError::new_err("recipe scoring budget exceeded"));
+            }
+            if total > input_rows {
+                return Err(PyValueError::new_err("recipe input value budget exceeded"));
+            }
+            Ok(())
+        })?
+    } else {
+        acquire_scoring_input(py, features, target, cols, profile, recipes.len())?
+    };
+    let projection = py.detach(move || {
+        let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
+        recipes::project_discovery(matrix, &recipes).map_err(PyBoundaryError::from)
+    })?;
+    let width = projection.fits.iter().filter(|fit| fit.is_ok()).count() as u32;
+    if width == 0 {
+        return Err(PyValueError::new_err(
+            "no valid recipes for discovery (domain or overflow error in every candidate)",
+        ));
+    }
+    let input = match (projection.features, projection.target) {
+        (CpuPrecisionValues::F32(x), CpuPrecisionValues::F32(y)) => {
+            OwnedNumericInput::from_f32(profile, x, y)?
+        }
+        (CpuPrecisionValues::F64(x), CpuPrecisionValues::F64(y)) => {
+            OwnedNumericInput::from_f64(profile, x, y)?
+        }
+        _ => {
+            return Err(PyRuntimeError::new_err(
+                "recipe projection precision mismatch",
+            ))
+        }
+    };
+    let metadata = projection
+        .fits
+        .into_iter()
+        .map(|fit| match fit {
+            Ok(means) => (means, None),
+            Err(row) => (Vec::new(), Some(row)),
+        })
+        .collect();
+    // Keep backend compilation and device resources on the artifact's owner thread.
+    let handle = compile_continuous_input(config, rows, width, input)?;
+    Ok((handle, metadata))
 }
 
 fn acquire_scoring_input(

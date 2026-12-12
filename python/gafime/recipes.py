@@ -1,4 +1,4 @@
-"""Explicit tabular discovery and fitted feature recipes for native Core."""
+"""Native tabular feature recipes, fitted replay and ordinary discovery."""
 
 from __future__ import annotations
 
@@ -10,18 +10,22 @@ from itertools import combinations, islice, product
 from typing import TYPE_CHECKING, Iterable, Literal, Protocol, TypeVar
 
 from ._precision import SUPPORTED_PRECISIONS, normalize_precision
+from .config import ComputeBudget, EngineConfig
 from .errors import V1UnsupportedError
 
 if TYPE_CHECKING:
+    from .compile.flags import CompileFlags
     from .v1_adapter import NativeCompiledGafime
 
 __all__ = [
     "CandidateScore",
+    "CompiledDiscovery",
     "CompiledRecipes",
     "FeatureRecipe",
     "FeatureTerm",
     "FittedRecipe",
     "RecipeAdmission",
+    "compile_discovery",
     "compile_recipes",
     "generate_recipes",
     "materialize_recipes",
@@ -480,6 +484,114 @@ def materialize_recipes(
     )
 
 
+@dataclass(frozen=True)
+class CompiledDiscovery:
+    """Ordinary compiled artifact and immutable recipe bindings for its columns.
+
+    For a row in an analysis or its significance tables, use `row.combo[0]`
+    to index `fitted` and `declaration_indices`. Rejections are pairs of
+    original declaration index and first invalid row. All indices start at zero.
+    Closing the artifact leaves its returned reports and fitted recipes usable.
+    """
+
+    artifact: NativeCompiledGafime
+    fitted: tuple[FittedRecipe, ...]
+    declaration_indices: tuple[int, ...]
+    rejected: tuple[tuple[int, int], ...]
+
+    def __enter__(self) -> CompiledDiscovery:
+        self.artifact._ensure_open()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.artifact.close()
+
+
+def compile_discovery(
+    X: Iterable[Iterable[float]] | Iterable[_ArrowStreamProvider],
+    y: Iterable[float] | str,
+    feature_names: Iterable[str],
+    recipes: Iterable[FeatureRecipe],
+    *,
+    config: EngineConfig | None = None,
+    flags: CompileFlags | None = None,
+    input_format: Literal["rows", "paired_arrow"] = "rows",
+) -> CompiledDiscovery:
+    """Fit mathematical features once on Core and run ordinary unary discovery.
+
+    Supply explicit recipes or the output of `generate_recipes`. A custom
+    config must allow every declaration and set budget.max_comb_size=1.
+    Recipe arities from one to five are independent of this unary scoring
+    plan. The selected backend scores the projected matrix, including its
+    ordinary ranking, optional significance and target replacement lifecycle.
+    Use a context manager or explicitly close the returned artifact.
+
+    With input_format="paired_arrow", X supplies ordered Arrow C Stream
+    providers with the declared features followed by the named target y.
+    """
+    from . import v1_adapter as adapter
+
+    if type(input_format) is not str or input_format not in ("rows", "paired_arrow"):
+        raise ValueError("input_format must be 'rows' or 'paired_arrow'")
+    if config is None:
+        config = EngineConfig(budget=ComputeBudget(max_comb_size=1))
+    if not isinstance(config, EngineConfig):
+        raise TypeError("config must be an EngineConfig")
+    if config.enable_decision_path_functions or config.enable_time_series_functions:
+        raise V1UnsupportedError("recipe discovery requires the continuous family")
+    payload = adapter._config_payload(config)
+    graph, export = adapter._compile_flag_values(flags)
+    adapter._validate_graph_request(config, graph)
+    payload["compile_flags"] = {"graph": graph, "export": export}
+    names, declarations = _recipe_request(feature_names, recipes)
+    descriptors = tuple(recipe._descriptor(names) for recipe in declarations)
+    arrow_names = None
+    if input_format == "paired_arrow":
+        _feature_name(y)
+        arrow_names = tuple(names)
+    boundary = adapter._load_boundary_for_backend(config.backend)
+    compile_native = getattr(boundary, "_compile_recipe_discovery", None)
+    if not callable(compile_native):
+        raise V1UnsupportedError("native boundary lacks recipe discovery")
+    handle, metadata = compile_native(
+        payload, X, y, len(names), descriptors, arrow_names
+    )
+    if graph:
+        adapter._require_native_graph_activation(handle)
+    try:
+        fitted = []
+        indices = []
+        rejected = []
+        for index, (recipe, (means, row)) in enumerate(
+            zip(declarations, metadata, strict=True)
+        ):
+            if row is not None:
+                rejected.append((index, row))
+            else:
+                fitted.append(FittedRecipe(recipe, means, precision=config.precision))
+                indices.append(index)
+        if handle.cols != len(fitted):
+            raise RuntimeError("recipe bindings do not match projected width")
+        artifact = adapter.NativeCompiledGafime(
+            config=config,
+            feature_names=[f"recipe[{index}]" for index in indices],
+            native_handle=handle,
+            boundary_name=str(getattr(boundary, "BOUNDARY_NAME", "gafime-py")),
+            graph_requested=graph,
+            export=export,
+            warnings=[
+                f"Core projected {len(fitted)} recipes for continuous scoring. "
+                f"Rejected {len(rejected)} before ranking and significance."
+            ],
+        )
+        return CompiledDiscovery(
+            artifact, tuple(fitted), tuple(indices), tuple(rejected)
+        )
+    except BaseException:
+        handle.close()
+        raise
+
+
 def score_recipes(
     X: Iterable[Iterable[float]],
     y: Iterable[float],
@@ -593,13 +705,18 @@ class CompiledRecipes:
         self.close()
 
 
-def _score_request(feature_names, recipes, metrics, mi_bins):
+def _recipe_request(feature_names, recipes):
     indices = _indices(feature_names)
     recipes = _bounded(recipes, _MAX_CANDIDATES, "recipes")
     if not recipes or any(type(r) is not FeatureRecipe for r in recipes):
         raise ValueError("expected at least one FeatureRecipe")
     if len(set(recipes)) != len(recipes):
         raise ValueError("duplicate recipe")
+    return indices, recipes
+
+
+def _score_request(feature_names, recipes, metrics, mi_bins):
+    indices, recipes = _recipe_request(feature_names, recipes)
     metrics = _names(metrics, _METRICS, "metrics")
     if type(mi_bins) is not int or not 2 <= mi_bins <= 96:
         raise ValueError("mi_bins must be an integer from 2 to 96")
