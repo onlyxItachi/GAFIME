@@ -28,7 +28,7 @@ def check_policy(backend, policy):
         return
     # Anchor to the existing payload surfaces and full set of targets.
     # Driver support, platform floors and image provenance require qualification.
-    source = ROOT / ".github/scripts/rocm_7_2_3_system_policy.json"
+    source = ROOT / ".github/scripts/rocm_10_2_0_system_policy.json"
     expected = json.loads(source.read_text(encoding="utf-8"))
     if (
         policy.get("qualification") != LOCAL

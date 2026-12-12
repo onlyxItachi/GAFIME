@@ -357,7 +357,7 @@ def _cells() -> list:
             |---|---|---|
             | Core | `gafime` | Rust CPU execution is always present |
             | CUDA | `gafime-cuda` on Linux/Windows x86_64 | exact matching Core; system CUDA 13 runtime |
-            | ROCm/HIP | `gafime-rocm`; PyPI sdist plus raw Linux wheel on the GitHub Release | exact matching Core; thin system ROCm 7.2.x runtime |
+            | ROCm/HIP | `gafime-rocm`; PyPI sdist plus raw Linux wheel on the GitHub Release | exact matching Core; thin system ROCm 10.2.0 runtime |
             | Metal | embedded only in the macOS arm64 Core wheel | no standalone Metal package; fp32 only |
 
             Core never depends on a GPU payload. Payload packages require the exact
@@ -1351,7 +1351,7 @@ def _cells() -> list:
             ### ROCm/HIP
 
             Install exact matching Core plus the thin ROCm payload appropriate to
-            its distribution channel, provide the system ROCm 7.2.x runtime, and
+            its distribution channel, provide the system ROCm 10.2.0 runtime, and
             probe `rocm` or its public `hip` alias. Mixed-runtime coexistence and
             caller-device ownership are reported/fail-closed by the native boundary.
             """

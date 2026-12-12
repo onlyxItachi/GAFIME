@@ -1,10 +1,12 @@
 # ROCm Distribution Policy
 
-GAFIME has one ROCm distribution identity and one runtime policy:
+This page describes v1.1 development. The published
+[v1.0.0 policy](https://github.com/onlyxItachi/GAFIME/blob/v1.0.0/docs/rocm-wheel-policy.md)
+continues to describe its ROCm 7.2.3 artifacts.
 
 | Distribution | Platform | Runtime ownership | PyPI |
 |---|---|---|---|
-| `gafime-rocm` | Linux x86_64 | compatible system ROCm 7.2.x | sdist only |
+| `gafime-rocm` | Linux x86_64 | compatible system ROCm 10.2.0 | sdist only |
 
 There is no bundled-runtime ROCm distribution. GAFIME wheels and sdists carry
 only GAFIME source or binaries; they do not vendor HIP, HSA, COMGR, or other
@@ -13,8 +15,8 @@ ROCm userspace components.
 ## System Policy
 
 The machine-readable policy is
-`.github/scripts/rocm_7_2_3_system_policy.json`. The release build uses pinned
-ROCm 7.2.3 inputs for the contracted 13-target GFX set. Every generated wheel
+`.github/scripts/rocm_10_2_0_system_policy.json`. The release build uses pinned
+ROCm 10.2.0 inputs for the contracted 13-target GFX set. Every generated wheel
 must:
 
 - contain only the GAFIME ROCm native payload and package metadata;
@@ -36,17 +38,12 @@ This dependency is optional because newer glibc can provide threading through
 threading libraries or additional ROCm userspace. Undeclared SONAMEs remain
 rejected, and the no-vendoring and RPATH/RUNPATH checks are unchanged.
 
-The optimized thirteen-target payload measures 27,957,568 bytes through the
-current CMake release path and 29,675,360 bytes through the staged-wheel
-release path on the local ROCm 7.1 validation toolchain. The corresponding
-staged wheel is 4,585,710 bytes compressed and 29,714,779 bytes uncompressed.
-The pinned ROCm 7.2.3 hosted build remains the authoritative release
-measurement. The policy therefore caps the native payload at 33 MB, the
-complete uncompressed wheel at 34 MB, and the compressed wheel at 6 MB. Those
-limits leave bounded compiler-version headroom while still rejecting a return
-to the earlier 35,434,520-byte legacy-plus-three-route expansion. The
-independent no-vendoring, SONAME, RPATH/RUNPATH, and dependency-closure checks
-remain authoritative.
+The CI builder uses AMD's versioned ROCm 10.2.0-2 RPMs under
+`/opt/rocm/core-10.2`. Its own userspace resolves through `lib`. The
+[SDK validation record](evidence/v1.1-gpu-sdk-transition.md) distinguishes
+build targets from device execution and reports measured wheel sizes.
+Retain the 33 MB native, 34 MB uncompressed wheel and 6 MB compressed wheel
+limits alongside the independent ELF and dependency checks.
 
 The host owns the kernel driver and one coherent ROCm userspace. GAFIME does
 not install, update, or select between host ROCm generations.
@@ -80,9 +77,19 @@ python .github/scripts/stage_gpu_payload.py rocm payload-src/gafime-rocm \
 Build it with an installed ROCm development toolchain:
 
 ```bash
-GAFIME_ROCM_ARCHS=<rocm-offload-target> \
+GAFIME_ROCM_ARCHS=linux-release \
   python -m build --wheel payload-src/gafime-rocm
 ```
+
+The packaged `build_policy.json` describes release requirements. For a
+source install, `hipcc` comes from PATH and automatic detection or
+`GAFIME_ROCM_ARCHS` selects targets. The policy cannot attest to that
+compiler, builder image or target set. Keep the build log and verify the
+native `GAFIME_ROCM_BUILD_INFO:arch=` marker for actual targets. CI
+compares it against the complete policy and checks all code objects. The
+installed verification step additionally queries HIP runtime version
+71726434 through the loaded payload because `libamdhip64.so.7` also
+appears on the previous SDK.
 
 Inspect an installed payload:
 
@@ -100,7 +107,7 @@ The release archive gate checks:
 - artifact size ceilings;
 - clean installed discovery and ABI exports;
 - exact three-profile capability masks and physical execution evidence;
-- public source installation against pinned ROCm 7.2.3.
+- public source installation against pinned ROCm 10.2.0.
 
 `rocm-wheel-policy-report.json` is uploaded as build evidence outside the
 frozen release bundle. Its schema-v2 `wheels` list covers every
@@ -111,9 +118,9 @@ It is not a performance claim or a legal opinion.
 
 Supported hardware, operating system, kernel driver, and permissions remain
 AMD prerequisites. AMD's
-[ROCm compatibility matrix](https://rocm.docs.amd.com/en/docs-7.2.3/compatibility/compatibility-matrix.html)
+[ROCm compatibility matrix](https://rocm.docs.amd.com/en/docs-10.2.0/compatibility/compatibility-matrix.html)
 and
-[user/kernel-space compatibility matrix](https://rocm.docs.amd.com/projects/install-on-linux/en/docs-7.2.0/reference/user-kernel-space-compat-matrix.html)
+[installation guide](https://rocm.docs.amd.com/en/docs-10.2.0/install/rocm.html)
 remain authoritative.
 
 This policy does not claim that arbitrary ROCm generations are

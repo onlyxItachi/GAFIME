@@ -539,7 +539,7 @@ def test_staged_rocm_policy_is_immutable_and_matches_system_manifest(
     )
 
     expected = json.loads(
-        (ROOT / ".github" / "scripts" / "rocm_7_2_3_system_policy.json").read_text(
+        (ROOT / ".github" / "scripts" / "rocm_10_2_0_system_policy.json").read_text(
             encoding="utf-8"
         )
     )

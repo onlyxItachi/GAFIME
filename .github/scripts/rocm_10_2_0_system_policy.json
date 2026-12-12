@@ -1,0 +1,65 @@
+{
+  "artifact_limits": {
+    "native_payload_uncompressed_bytes": 33000000,
+    "wheel_bytes": 6000000,
+    "wheel_uncompressed_bytes": 34000000
+  },
+  "backend": "rocm",
+  "build_inputs": {
+    "image": "quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e",
+    "packages": [
+      "amdrocm-base10.2-10.2.0-2.x86_64",
+      "amdrocm-llvm-devel10.2-10.2.0-2.x86_64",
+      "amdrocm-llvm10.2-10.2.0-2.x86_64",
+      "amdrocm-runtime-devel10.2-10.2.0-2.x86_64",
+      "amdrocm-runtime10.2-10.2.0-2.x86_64",
+      "amdrocm-sysdeps10.2-10.2.0-2.x86_64",
+      "libstdc++-devel-8.5.0-31.el8_10.alma.1.x86_64"
+    ],
+    "rocm_gpg_key_sha256": "090a4bf906822c5eb450ae8024b728b9281f2fccb0304641eb75018e4ec6a6dd",
+    "rocm_gpg_key_url": "https://stable.repo.amd.com/rocm/gpg/packages.gpg",
+    "rocm_repository": "https://stable.repo.amd.com/rocm/core/packages/rhel8/x86_64",
+    "rocm_rpm_manifest_sha256": "f76ab96fcd2fed615f6652e4b6b9aebde622ecbbfdbbdbc9a0f0484da9b8b3c5"
+  },
+  "distribution_identity": "gafime-rocm",
+  "driver_compatibility": {
+    "scope": "ROCm 10.2.0 requires the AMD driver, firmware, GPU and OS combination listed for the device family. Supported Ryzen APUs use the Ubuntu inbox driver.",
+    "source": "https://rocm.docs.amd.com/en/docs-10.2.0/compatibility/compatibility-matrix.html"
+  },
+  "external_runtime": {
+    "required_sonames": [
+      "libamdhip64.so.7"
+    ],
+    "requirement": "A coherent ROCm 10.2.0 userspace installed through AMD system packages and visible to the system dynamic loader",
+    "search_policy": "system dynamic loader only; the wheel must contain no ROCm RPATH or RUNPATH"
+  },
+  "gfx_targets": [
+    "gfx90a",
+    "gfx942",
+    "gfx950",
+    "gfx1030",
+    "gfx1031",
+    "gfx1032",
+    "gfx1100",
+    "gfx1101",
+    "gfx1102",
+    "gfx1150",
+    "gfx1151",
+    "gfx1200",
+    "gfx1201"
+  ],
+  "glibc_minimum": "2.28",
+  "mixed_runtime_coexistence": "host-managed-single-runtime",
+  "platform_tag": "linux_x86_64",
+  "precision_abi_version": "1.1",
+  "precision_profiles": [
+    "fp32",
+    "mixed",
+    "fp64"
+  ],
+  "rocm_version": "10.2.0",
+  "sbom_required": false,
+  "schema_version": 1,
+  "userspace_bundled": false,
+  "wheel_policy": "system"
+}

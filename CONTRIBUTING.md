@@ -81,7 +81,7 @@ docker compose run --build gafime-core-smoke
 
 The CUDA developer image includes:
 
-- CUDA Toolkit 13.3 base image,
+- CUDA Toolkit 13.5 base image,
 - compiler toolchain,
 - Rust,
 - CMake/Ninja,

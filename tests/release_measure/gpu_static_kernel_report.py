@@ -764,7 +764,7 @@ def _wheel_native_member(wheel: Path, backend: str) -> tuple[str, bytes]:
 def _expected_wheel_targets(wheel: Path, backend: str) -> set[str]:
     if backend == "rocm":
         policy = json.loads(
-            (ROOT / ".github" / "scripts" / "rocm_7_2_3_system_policy.json").read_text(
+            (ROOT / ".github" / "scripts" / "rocm_10_2_0_system_policy.json").read_text(
                 encoding="utf-8"
             )
         )

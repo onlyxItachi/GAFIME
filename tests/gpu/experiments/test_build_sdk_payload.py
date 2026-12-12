@@ -115,7 +115,7 @@ def test_stage_and_build_boundary(tmp_path, monkeypatch, backend):
         assert "qualification" not in policy
     else:
         release = json.loads(
-            (pilot.STAGER.parent / "rocm_7_2_3_system_policy.json").read_bytes()
+            (pilot.STAGER.parent / "rocm_10_2_0_system_policy.json").read_bytes()
         )
         assert policy["gfx_targets"] == release["gfx_targets"]
         assert policy["qualification"] == "local-sdk-diagnostic-only"
