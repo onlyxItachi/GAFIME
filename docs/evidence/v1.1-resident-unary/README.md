@@ -13,9 +13,10 @@ operator specialization.
 Each cell reports the median of four process medians in microseconds.
 Ratios divide the unrounded base by the changed time. Each process does
 two untimed calls and nine measured calls per route, on 131,072 rows.
-Identical SHA-256 digests were required for every replay buffer and for
-the Python representation of every returned scoring tuple, including
-the fitted metadata. See [all samples](samples.jsonl).
+Each process compared each timed return to its untimed reference using
+Python equality. Across builds and processes, the reference replay bytes
+and the reference scoring tuple's Python representation (including fitted
+metadata) had matching SHA-256 digests. See [all samples](samples.jsonl).
 
 | Precision | Transform | Replay base | Replay changed | Ratio | Score base | Score changed | Ratio |
 |---|---|---:|---:|---:|---:|---:|---:|
