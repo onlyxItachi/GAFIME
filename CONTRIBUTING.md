@@ -12,7 +12,7 @@ Use a project-local environment:
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip maturin
+python -m pip install --upgrade pip "maturin==1.16.0"
 python -m pip install -e ".[dev,sklearn]"
 ```
 
@@ -20,6 +20,7 @@ With `uv`:
 
 ```bash
 uv venv .venv
+uv pip install --python .venv/bin/python "maturin==1.16.0"
 uv pip install --python .venv/bin/python -e ".[dev,sklearn]" --no-build-isolation
 ```
 

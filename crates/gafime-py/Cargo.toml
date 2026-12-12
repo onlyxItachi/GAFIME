@@ -31,7 +31,7 @@ gafime-cpu = { path = "../gafime-cpu" }
 gafime-gpu-sys = { path = "../gafime-gpu-sys", default-features = false }
 gafime-orchestrator = { path = "../gafime-orchestrator" }
 gafime-types = { path = "../gafime-types", default-features = false }
-pyo3 = "0.27.2"
+pyo3 = "0.30.1"
 rand = "0.8"
 rand_xoshiro = "0.6"
 rayon = "1.10"
