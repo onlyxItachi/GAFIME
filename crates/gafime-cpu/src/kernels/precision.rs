@@ -24,6 +24,8 @@ use crate::precision::{
 mod fixed_mi_preparation_probe;
 mod fixed_mi_stripes;
 #[cfg(test)]
+mod resident_mi;
+#[cfg(test)]
 mod streamed_mi_oracle;
 
 /// Reusable profile-typed materialization and result buffers for a worker.
@@ -168,6 +170,11 @@ pub fn score_precision_continuous_combo_into<'a>(
     }
     scratch.ensure_profile(matrix.profile())?;
 
+    let mi = MiInput {
+        bins: mi_bins,
+        approximate: mi_approximate,
+        unary: (combo.len() == 1).then_some((matrix, combo[0] as usize)),
+    };
     // Profile selection occurs once per candidate.  The individual calls only
     // contain the one permitted numeric type in their arithmetic loops.
     match matrix.profile() {
@@ -191,15 +198,7 @@ pub fn score_precision_continuous_combo_into<'a>(
                 build_interaction_f32(matrix, combo, interaction_f32)?;
                 interaction_f32
             };
-            score_f32(
-                signal,
-                target,
-                metrics,
-                mi_bins,
-                mi_approximate,
-                scores_f32,
-                fixed_mi,
-            );
+            score_f32(signal, target, metrics, mi, scores_f32, fixed_mi);
             Ok(CpuPrecisionSlice::F32(scores_f32))
         }
         PrecisionProfile::Mixed => {
@@ -222,15 +221,7 @@ pub fn score_precision_continuous_combo_into<'a>(
                 build_interaction_f32(matrix, combo, interaction_f32)?;
                 interaction_f32
             };
-            score_mixed(
-                signal,
-                target,
-                metrics,
-                mi_bins,
-                mi_approximate,
-                scores_f64,
-                fixed_mi,
-            );
+            score_mixed(signal, target, metrics, mi, scores_f64, fixed_mi);
             Ok(CpuPrecisionSlice::F64(scores_f64))
         }
         PrecisionProfile::Fp64 => {
@@ -253,15 +244,7 @@ pub fn score_precision_continuous_combo_into<'a>(
                 build_interaction_f64(matrix, combo, interaction_f64)?;
                 interaction_f64
             };
-            score_f64(
-                signal,
-                target,
-                metrics,
-                mi_bins,
-                mi_approximate,
-                scores_f64,
-                fixed_mi,
-            );
+            score_f64(signal, target, metrics, mi, scores_f64, fixed_mi);
             Ok(CpuPrecisionSlice::F64(scores_f64))
         }
     }
@@ -313,17 +296,22 @@ pub(crate) fn score_precision_signal_metrics_into<'a>(
         fixed_mi,
         ..
     } = scratch;
+    let mi = MiInput {
+        bins: mi_bins,
+        approximate: mi_approximate,
+        unary: None,
+    };
     match (profile, signal, target) {
         (PrecisionProfile::Fp32, CpuPrecisionSlice::F32(x), CpuPrecisionSlice::F32(y)) => {
-            score_f32(x, y, metrics, mi_bins, mi_approximate, scores_f32, fixed_mi);
+            score_f32(x, y, metrics, mi, scores_f32, fixed_mi);
             Ok(CpuPrecisionSlice::F32(scores_f32))
         }
         (PrecisionProfile::Mixed, CpuPrecisionSlice::F32(x), CpuPrecisionSlice::F32(y)) => {
-            score_mixed(x, y, metrics, mi_bins, mi_approximate, scores_f64, fixed_mi);
+            score_mixed(x, y, metrics, mi, scores_f64, fixed_mi);
             Ok(CpuPrecisionSlice::F64(scores_f64))
         }
         (PrecisionProfile::Fp64, CpuPrecisionSlice::F64(x), CpuPrecisionSlice::F64(y)) => {
-            score_f64(x, y, metrics, mi_bins, mi_approximate, scores_f64, fixed_mi);
+            score_f64(x, y, metrics, mi, scores_f64, fixed_mi);
             Ok(CpuPrecisionSlice::F64(scores_f64))
         }
         _ => Err(OrchestratorError::InvalidPlan(
@@ -384,12 +372,20 @@ fn build_interaction_f64(
     Ok(())
 }
 
+// Only a direct, unmodified resident column can reuse both ranges.
+// Permutations, resamples and interactions must establish their own bounds.
+#[derive(Clone, Copy)]
+struct MiInput<'a> {
+    bins: u32,
+    approximate: bool,
+    unary: Option<(&'a CpuPrecisionMatrix, usize)>,
+}
+
 fn score_f32(
     signal: &[f32],
     target: &[f32],
     metrics: &[MetricKernel],
-    mi_bins: u32,
-    mi_approximate: bool,
+    mi: MiInput<'_>,
     out: &mut Vec<f32>,
     fixed_mi: &mut FixedMiScratch,
 ) {
@@ -403,10 +399,10 @@ fn score_f32(
             }
             MetricKernel::Spearman => spearman_f32(signal, target),
             MetricKernel::MutualInfo => {
-                if mi_approximate {
-                    mutual_info_fixed_f32_with_scratch(signal, target, mi_bins, fixed_mi)
+                if mi.approximate {
+                    mutual_info_fixed_f32_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary)
                 } else {
-                    mutual_info_f32(signal, target, mi_bins)
+                    mutual_info_f32(signal, target, mi.bins)
                 }
             }
             MetricKernel::R2 => {
@@ -422,8 +418,7 @@ fn score_mixed(
     signal: &[f32],
     target: &[f32],
     metrics: &[MetricKernel],
-    mi_bins: u32,
-    mi_approximate: bool,
+    mi: MiInput<'_>,
     out: &mut Vec<f64>,
     fixed_mi: &mut FixedMiScratch,
 ) {
@@ -437,10 +432,12 @@ fn score_mixed(
             }
             MetricKernel::Spearman => spearman_mixed(signal, target),
             MetricKernel::MutualInfo => {
-                if mi_approximate {
-                    mutual_info_fixed_mixed_with_scratch(signal, target, mi_bins, fixed_mi)
+                if mi.approximate {
+                    mutual_info_fixed_mixed_with_scratch(
+                        signal, target, mi.bins, fixed_mi, mi.unary,
+                    )
                 } else {
-                    mutual_info_mixed(signal, target, mi_bins)
+                    mutual_info_mixed(signal, target, mi.bins)
                 }
             }
             MetricKernel::R2 => {
@@ -456,8 +453,7 @@ fn score_f64(
     signal: &[f64],
     target: &[f64],
     metrics: &[MetricKernel],
-    mi_bins: u32,
-    mi_approximate: bool,
+    mi: MiInput<'_>,
     out: &mut Vec<f64>,
     fixed_mi: &mut FixedMiScratch,
 ) {
@@ -471,10 +467,10 @@ fn score_f64(
             }
             MetricKernel::Spearman => spearman_f64(signal, target),
             MetricKernel::MutualInfo => {
-                if mi_approximate {
-                    mutual_info_fixed_f64_with_scratch(signal, target, mi_bins, fixed_mi)
+                if mi.approximate {
+                    mutual_info_fixed_f64_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary)
                 } else {
-                    mutual_info_f64(signal, target, mi_bins)
+                    mutual_info_f64(signal, target, mi.bins)
                 }
             }
             MetricKernel::R2 => {
@@ -627,7 +623,7 @@ pub fn mutual_info_f64(x: &[f64], y: &[f64], max_bins: u32) -> f64 {
 
 pub fn mutual_info_fixed_f32(x: &[f32], y: &[f32], bins: u32) -> f32 {
     let mut scratch = FixedMiScratch::default();
-    mutual_info_fixed_f32_with_scratch(x, y, bins, &mut scratch)
+    mutual_info_fixed_f32_with_scratch(x, y, bins, &mut scratch, None)
 }
 
 fn mutual_info_fixed_f32_with_scratch(
@@ -635,12 +631,29 @@ fn mutual_info_fixed_f32_with_scratch(
     y: &[f32],
     bins: u32,
     scratch: &mut FixedMiScratch,
+    unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f32 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
-    if !fill_fixed_histogram_f32(x, y, bins, scratch, fixed_mi_stripes::for_rows(x.len())) {
+    if !fill_scoring_histogram_f32(x, y, bins, scratch, unary) {
         return 0.0;
     }
     corrected_mi_f32_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
+}
+
+fn fill_scoring_histogram_f32(
+    x: &[f32],
+    y: &[f32],
+    bins: usize,
+    scratch: &mut FixedMiScratch,
+    unary: Option<(&CpuPrecisionMatrix, usize)>,
+) -> bool {
+    let stripe = fixed_mi_stripes::for_rows(x.len());
+    if let (Some(rows), Some((matrix, column))) = (stripe, unary) {
+        if let Some(ranges) = matrix.finite_unary_ranges_f32(column) {
+            return fixed_mi_stripes::fill_f32(x, y, bins, scratch, rows, Some(ranges));
+        }
+    }
+    fill_fixed_histogram_f32(x, y, bins, scratch, stripe)
 }
 
 fn fill_fixed_histogram_f32(
@@ -651,7 +664,7 @@ fn fill_fixed_histogram_f32(
     stripe_rows: Option<usize>,
 ) -> bool {
     if let Some(stripe_rows) = stripe_rows {
-        return fixed_mi_stripes::fill_f32(x, y, bins, scratch, stripe_rows);
+        return fixed_mi_stripes::fill_f32(x, y, bins, scratch, stripe_rows, None);
     }
     let FixedMiScratch {
         finite_f32_x,
@@ -686,7 +699,7 @@ fn fill_fixed_histogram_f32(
 
 pub fn mutual_info_fixed_mixed(x: &[f32], y: &[f32], bins: u32) -> f64 {
     let mut scratch = FixedMiScratch::default();
-    mutual_info_fixed_mixed_with_scratch(x, y, bins, &mut scratch)
+    mutual_info_fixed_mixed_with_scratch(x, y, bins, &mut scratch, None)
 }
 
 fn mutual_info_fixed_mixed_with_scratch(
@@ -694,9 +707,10 @@ fn mutual_info_fixed_mixed_with_scratch(
     y: &[f32],
     bins: u32,
     scratch: &mut FixedMiScratch,
+    unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
-    if !fill_fixed_histogram_f32(x, y, bins, scratch, fixed_mi_stripes::for_rows(x.len())) {
+    if !fill_scoring_histogram_f32(x, y, bins, scratch, unary) {
         return 0.0;
     }
     corrected_mi_f64_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
@@ -704,7 +718,7 @@ fn mutual_info_fixed_mixed_with_scratch(
 
 pub fn mutual_info_fixed_f64(x: &[f64], y: &[f64], bins: u32) -> f64 {
     let mut scratch = FixedMiScratch::default();
-    mutual_info_fixed_f64_with_scratch(x, y, bins, &mut scratch)
+    mutual_info_fixed_f64_with_scratch(x, y, bins, &mut scratch, None)
 }
 
 fn mutual_info_fixed_f64_with_scratch(
@@ -712,12 +726,29 @@ fn mutual_info_fixed_f64_with_scratch(
     y: &[f64],
     bins: u32,
     scratch: &mut FixedMiScratch,
+    unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
-    if !fill_fixed_histogram_f64(x, y, bins, scratch, fixed_mi_stripes::for_rows(x.len())) {
+    if !fill_scoring_histogram_f64(x, y, bins, scratch, unary) {
         return 0.0;
     }
     corrected_mi_f64_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
+}
+
+fn fill_scoring_histogram_f64(
+    x: &[f64],
+    y: &[f64],
+    bins: usize,
+    scratch: &mut FixedMiScratch,
+    unary: Option<(&CpuPrecisionMatrix, usize)>,
+) -> bool {
+    let stripe = fixed_mi_stripes::for_rows(x.len());
+    if let (Some(rows), Some((matrix, column))) = (stripe, unary) {
+        if let Some(ranges) = matrix.finite_unary_ranges_f64(column) {
+            return fixed_mi_stripes::fill_f64(x, y, bins, scratch, rows, Some(ranges));
+        }
+    }
+    fill_fixed_histogram_f64(x, y, bins, scratch, stripe)
 }
 
 fn fill_fixed_histogram_f64(
@@ -728,7 +759,7 @@ fn fill_fixed_histogram_f64(
     stripe_rows: Option<usize>,
 ) -> bool {
     if let Some(stripe_rows) = stripe_rows {
-        return fixed_mi_stripes::fill_f64(x, y, bins, scratch, stripe_rows);
+        return fixed_mi_stripes::fill_f64(x, y, bins, scratch, stripe_rows, None);
     }
     let FixedMiScratch {
         finite_f64_x,
@@ -1696,7 +1727,7 @@ mod tests {
             .collect::<Vec<_>>();
         let mut scratch = FixedMiScratch::default();
 
-        let first_fp32 = mutual_info_fixed_f32_with_scratch(&x, &y, 32, &mut scratch);
+        let first_fp32 = mutual_info_fixed_f32_with_scratch(&x, &y, 32, &mut scratch, None);
         let f32_pointers = (
             scratch.finite_f32_x.as_ptr(),
             scratch.finite_f32_y.as_ptr(),
@@ -1711,7 +1742,7 @@ mod tests {
             scratch.hist_y.capacity(),
             scratch.joint.capacity(),
         );
-        let second_fp32 = mutual_info_fixed_f32_with_scratch(&y, &x, 32, &mut scratch);
+        let second_fp32 = mutual_info_fixed_f32_with_scratch(&y, &x, 32, &mut scratch, None);
         assert_eq!(
             f32_pointers,
             (
@@ -1743,7 +1774,7 @@ mod tests {
 
         let x64 = x.iter().map(|&value| f64::from(value)).collect::<Vec<_>>();
         let y64 = y.iter().map(|&value| f64::from(value)).collect::<Vec<_>>();
-        let first_fp64 = mutual_info_fixed_f64_with_scratch(&x64, &y64, 32, &mut scratch);
+        let first_fp64 = mutual_info_fixed_f64_with_scratch(&x64, &y64, 32, &mut scratch, None);
         let f64_pointers = (
             scratch.finite_f64_x.as_ptr(),
             scratch.finite_f64_y.as_ptr(),
@@ -1751,7 +1782,7 @@ mod tests {
             scratch.hist_y.as_ptr(),
             scratch.joint.as_ptr(),
         );
-        let second_fp64 = mutual_info_fixed_f64_with_scratch(&y64, &x64, 32, &mut scratch);
+        let second_fp64 = mutual_info_fixed_f64_with_scratch(&y64, &x64, 32, &mut scratch, None);
         assert_eq!(
             f64_pointers,
             (
