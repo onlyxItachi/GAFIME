@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -153,6 +154,64 @@ void test_profile(const Library& library, const GafimeLocalRecipeApiV1* api,
         }
     };
     check_valid();
+
+    // For every storage profile, move the same transform to the output
+    // to force generic dispatch without changing the mathematical signal.
+    for (const uint32_t op : {6u, 15u}) {  // Square, softplus.
+        auto unary = recipe;
+        unary.term_count = 1;
+        unary.terms[0] = {1, op, GAFIME_LOCAL_RECIPE_CENTERED, 0, 0.0, 1.25};
+        check_result(api->apply(matrix.handle, &unary, &result_view), GAFIME_STATUS_OK, no_row);
+        const auto signal = output;
+        for (uint32_t row = 0; row < kRows; ++row) {
+            const long double x = features[2 * row + 1] - 1.25L;
+            const long double expected = op == 6 ? x * x :
+                std::max(x, 0.L) + std::log1p(std::exp(-std::abs(x)));
+            const long double tolerance = op == 6 ? 0.L : 8 * std::numeric_limits<T>::epsilon() * expected;
+            require(std::abs(output[row] - expected) <= tolerance, "unary host oracle mismatch");
+        }
+        auto generic = unary;
+        generic.terms[0].transform = 0;
+        generic.output_transform = op;
+        std::fill(output.begin(), output.end(), T(-123456));
+        check_result(api->apply(matrix.handle, &generic, &result_view), GAFIME_STATUS_OK, no_row);
+        require(std::memcmp(signal.data(), output.data(), kRows * sizeof(T)) == 0,
+                "unary signal differs from equivalent generic output transform");
+
+        // A second term or nonidentity post-transform must retain the full evaluator.
+        auto composed = unary;
+        composed.output_transform = 7;  // Negate.
+        check_result(api->apply(matrix.handle, &composed, &result_view), GAFIME_STATUS_OK, no_row);
+        for (uint32_t row = 0; row < kRows; ++row) {
+            require(output[row] == -signal[row], "unary dispatch skipped output transform");
+        }
+        composed = unary;
+        composed.term_count = 2;
+        composed.terms[1] = {0, 0, 0, 0, 0.0, 0.0};
+        check_result(api->apply(matrix.handle, &composed, &result_view), GAFIME_STATUS_OK, no_row);
+        for (uint32_t row = 0; row < kRows; ++row) {
+            require(output[row] == signal[row] * features[2 * row], "unary dispatch skipped fold");
+        }
+
+        std::fill(output.begin(), output.end(), T(-123456));
+        auto invalid_parameter = unary;
+        invalid_parameter.terms[0].parameter = 0.5;
+        check_result(api->apply(matrix.handle, &invalid_parameter, &result_view),
+                     GAFIME_STATUS_INVALID_ARGUMENT, no_row);
+        const auto saved = features;
+        features[2 * 17 + 1] = op == 6 ? std::numeric_limits<T>::max() :
+                                         std::numeric_limits<T>::infinity();
+        features[2 * 257 + 1] = std::numeric_limits<T>::quiet_NaN();
+        require(upload(matrix.handle, &route, &input_view, &target_view, kRows, kColumns)
+                    == GAFIME_STATUS_OK, "invalid unary fixture upload failed");
+        check_result(api->apply(matrix.handle, &unary, &result_view), GAFIME_STATUS_OK, 17);
+        require(std::all_of(output.begin(), output.end(), [](T value) { return value == T(-123456); }),
+                "a rejected unary recipe changed output");
+        std::copy(saved.begin(), saved.end(), features.begin());
+        require(upload(matrix.handle, &route, &input_view, &target_view, kRows, kColumns)
+                    == GAFIME_STATUS_OK, "valid unary fixture restoration failed");
+        check_valid();
+    }
     std::fill(output.begin(), output.end(), T(-123456));
 
     auto invalid = recipe;
