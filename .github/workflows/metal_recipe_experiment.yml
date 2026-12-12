@@ -23,6 +23,11 @@ on:
       - 'tests/gpu/experiments/metal_recipe_*'
       - 'tests/gpu/experiments/metal_resident_recipe_*'
       - 'tests/gpu/experiments/check_fitted_resident_recipe.py'
+      - 'tests/python/test_recipe_discovery.py'
+      - 'crates/gafime-py/src/acquisition.rs'
+      - 'crates/gafime-py/src/continuous.rs'
+      - 'crates/gafime-orchestrator/src/continuous.rs'
+      - 'crates/gafime-cpu/src/precision.rs'
 
 permissions:
   contents: read
@@ -99,3 +104,13 @@ jobs:
           GAFIME_METAL_V1_LIB="$dir/opt-in/libgafime_metal_v1.dylib" \
             GAFIME_METAL_V1_METALLIB="$dir/default/gafime_metal_v1.metallib" \
             "$dir/python/bin/python" tests/gpu/experiments/check_fitted_resident_recipe.py metal --missing-pipeline
+
+          # Exercise projection and scoring with the same installed opt-in build.
+          "$dir/python/bin/python" -m pip install 'pytest>=7' numpy pyarrow
+          GAFIME_TEST_INSTALLED_PACKAGE=1 \
+            GAFIME_TEST_RECIPE_DISCOVERY_BACKEND=metal \
+            GAFIME_TEST_RECIPE_DISCOVERY_PROJECTION=backend \
+            GAFIME_METAL_V1_LIB="$dir/opt-in/libgafime_metal_v1.dylib" \
+            GAFIME_METAL_V1_METALLIB="$dir/opt-in/gafime_metal_v1.metallib" \
+            "$dir/python/bin/python" -I -m pytest -v --tb=short --rootdir="$dir" \
+              tests/python/test_recipe_discovery.py
