@@ -15,14 +15,10 @@ on:
         default: ""
 
 env:
-  CUDA_VERSION: '13.3.0'
-  CUDA_CUDART_VERSION: '13.3.29'
-  CUDA_CUDART_LINUX_URL: 'https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-13.3.29-archive.tar.xz'
-  CUDA_CUDART_LINUX_SHA256: '1e59c4888267d27ba1a9bd0f3669a6439db1334a96e754cd9013c7c73e18dc9d'
-  CUDA_CUDART_WINDOWS_URL: 'https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-13.3.29-archive.zip'
-  CUDA_CUDART_WINDOWS_SHA256: '1feb7dd266813ffe8dbc24e115183a5ac35a4795c8d34aca0df85ab616b64d9c'
-  ROCM_VERSION: '7.2.3'
-  ROCM_WHEEL_BUILDER_IMAGE: 'quay.io/pypa/manylinux_2_28_x86_64@sha256:a61875a2f84cab7df8de222ff12cabc08ff86eb4ad402ac90ba7bdaed9600cca'
+  CUDA_CUDART_VERSION: '13.5.37'
+  CUDA_CUDART_LINUX_URL: 'https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-13.5.37-archive.tar.xz'
+  CUDA_CUDART_LINUX_SHA256: '26ca1b8963ce1b73e0e77113c711730545cacaaee7233c0526477d96d4c621fe'
+  GPU_WHEEL_BUILDER_IMAGE: 'quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e'
   RUST_VERSION: '1.100.1'
   CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-*"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
@@ -361,118 +357,48 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
-          # CUDA 13.3 cudafe++ faults (0xC0000005) under VS 2026 18.12 / MSVC
-          # 14.52 headers; use the bundled side-by-side MSVC 14.44 toolset.
-          toolset: '14.44'
+          arch: amd64
+          toolset: '14.52'
 
-      - name: Verify Visual Studio 2026 environment
+      - name: Verify Visual Studio 2026 and pinned CUDA 13.5 components
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          if ($env:VisualStudioVersion -notlike "18.*") {
-            throw "Expected Visual Studio 2026 (18.x), found $env:VisualStudioVersion"
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:VisualStudioVersion -notmatch '^18\.' -or $env:VCToolsVersion -notmatch '^14\.52\.') {
+            throw "Expected VS 2026 / MSVC 14.52, found VS $env:VisualStudioVersion / MSVC $env:VCToolsVersion"
           }
-          cl 2>&1 | Select-Object -First 3
-
-      - name: Cache CUDA Toolkit (Windows)
-        if: runner.os == 'Windows'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        id: cuda-cache
-        with:
-          path: |
-            C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA
-          key: cuda-windows-${{ env.CUDA_VERSION }}-components-nvcc-crt-nvvm-cuobjdump-nvdisasm-v1-cudart-${{ env.CUDA_CUDART_WINDOWS_SHA256 }}
-
-      - name: Setup CUDA Toolkit (Windows)
-        if: runner.os == 'Windows' && steps.cuda-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $installer = Join-Path $env:RUNNER_TEMP "cuda-$env:CUDA_VERSION-network.exe"
-          $url = "https://developer.download.nvidia.com/compute/cuda/$env:CUDA_VERSION/network_installers/cuda_$($env:CUDA_VERSION)_windows_network.exe"
-          Invoke-WebRequest -Uri $url -OutFile $installer
-          $componentVersion = (($env:CUDA_VERSION -split '\.')[0..1] -join '.')
-          $process = Start-Process -FilePath $installer -ArgumentList @(
-            "-s",
-            "nvcc_$componentVersion",
-            "crt_$componentVersion",
-            "nvvm_$componentVersion",
-            "cuobjdump_$componentVersion",
-            "nvdisasm_$componentVersion"
-          ) -Wait -PassThru -NoNewWindow
-          if ($process.ExitCode -ne 0) {
-            throw "CUDA Toolkit installer exited with code $($process.ExitCode)"
+          $root = Join-Path $env:RUNNER_TEMP 'gafime-cuda-135'
+          $toolkit = Join-Path $root 'toolkit'
+          python .github/scripts/provision_cuda_13_5_windows.py `
+            $toolkit (Join-Path $root 'archives') (Join-Path $root 'toolkit.json') --with-inspection-tools
+          $compiler = (Get-Command cl.exe -CommandType Application).Source
+          $env:CUDA_HOME = $toolkit
+          $env:CUDA_PATH = $toolkit
+          $env:PATH = "$toolkit\bin;$toolkit\bin\x64;$toolkit\nvvm\bin\x64;$env:PATH"
+          if ((Get-Command cl.exe -CommandType Application).Source -ne $compiler) {
+            throw 'CUDA toolkit staging changed the selected MSVC compiler'
           }
-
-      - name: Install pinned CUDA runtime build dependency (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $cudaRoot = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3"
-          $archive = Join-Path $env:RUNNER_TEMP "cuda-cudart-$env:CUDA_CUDART_VERSION.zip"
-          $extractRoot = Join-Path $env:RUNNER_TEMP "cuda-cudart-$env:CUDA_CUDART_VERSION"
-
-          Invoke-WebRequest -Uri $env:CUDA_CUDART_WINDOWS_URL -OutFile $archive
-          $actualSha256 = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
-          $expectedSha256 = $env:CUDA_CUDART_WINDOWS_SHA256.ToLowerInvariant()
-          if ($actualSha256 -ne $expectedSha256) {
-            throw "CUDA runtime archive SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
-          }
-
-          if (Test-Path $extractRoot) {
-            Remove-Item -Path $extractRoot -Recurse -Force
-          }
-          Expand-Archive -Path $archive -DestinationPath $extractRoot -Force
-          $runtimeRoots = @(Get-ChildItem -Path $extractRoot -Directory)
-          if ($runtimeRoots.Count -ne 1) {
-            throw "Expected one CUDA runtime archive root, found $($runtimeRoots.Count)"
-          }
-          $runtimeRoot = $runtimeRoots[0].FullName
-          $runtimeDll = Join-Path $runtimeRoot "bin\x64\cudart64_13.dll"
-          $runtimeImportLibrary = Join-Path $runtimeRoot "lib\x64\cudart.lib"
-          $runtimeHeader = Join-Path $runtimeRoot "include\cuda_runtime.h"
-          foreach ($requiredFile in @($runtimeDll, $runtimeImportLibrary, $runtimeHeader)) {
-            if (!(Test-Path $requiredFile -PathType Leaf)) {
-              throw "Pinned CUDA runtime archive component missing: $requiredFile"
+          $env:NVCC_CCBIN = 'cl.exe'
+          $env:NVCC_PREPEND_FLAGS = '--threads=1'
+          foreach ($tool in 'nvcc', 'cuobjdump', 'nvdisasm') {
+            $version = & "$toolkit\bin\$tool.exe" --version | Out-String
+            if ($version -notmatch '\bV13\.5\.37\b') {
+              throw "Unexpected CUDA executable version: $version"
             }
           }
-
-          New-Item -ItemType Directory -Path "$cudaRoot\bin" -Force | Out-Null
-          New-Item -ItemType Directory -Path "$cudaRoot\include" -Force | Out-Null
-          New-Item -ItemType Directory -Path "$cudaRoot\lib\x64" -Force | Out-Null
-          Copy-Item -Path (Join-Path $runtimeRoot "include\*") -Destination "$cudaRoot\include" -Recurse -Force
-          Copy-Item -Path (Join-Path $runtimeRoot "lib\x64\*") -Destination "$cudaRoot\lib\x64" -Recurse -Force
-          Copy-Item -Path $runtimeDll -Destination "$cudaRoot\bin\cudart64_13.dll" -Force
-
-      - name: Add CUDA to PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $cudaRoot = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3"
-          $cudaLink = "C:\cuda-13.3"
-          if (!(Test-Path $cudaRoot)) {
-            throw "CUDA Toolkit not found at $cudaRoot"
-          }
-          $requiredFiles = @(
-            "$cudaRoot\bin\nvcc.exe",
-            "$cudaRoot\bin\cuobjdump.exe",
-            "$cudaRoot\bin\nvdisasm.exe",
-            "$cudaRoot\bin\cudart64_13.dll",
-            "$cudaRoot\include\crt\host_config.h",
-            "$cudaRoot\nvvm\bin\cicc.exe",
-            "$cudaRoot\lib\x64\cudart.lib"
-          )
-          foreach ($requiredFile in $requiredFiles) {
-            if (!(Test-Path $requiredFile)) {
-              throw "CUDA Toolkit component missing: $requiredFile"
-            }
-          }
-          if (!(Test-Path $cudaLink)) {
-            New-Item -ItemType Junction -Path $cudaLink -Target $cudaRoot | Out-Null
-          }
-          "$cudaLink\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "CUDA_PATH=$cudaLink" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $probe = Join-Path $root 'compiler-probe.cu'
+          @'
+          #if !defined(_MSC_VER) || _MSC_VER != 1952
+          #error Expected the pinned MSVC 14.52 compiler
+          #endif
+          int host_compiler_probe;
+          '@ | Set-Content -Encoding Ascii $probe
+          & "$toolkit\bin\nvcc.exe" --preprocess $probe --output-file (Join-Path $root 'compiler-probe.i')
+          "$toolkit\nvvm\bin\x64", "$toolkit\bin\x64", "$toolkit\bin" | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          "CUDA_HOME=$toolkit", "CUDA_PATH=$toolkit", "NVCC_CCBIN=cl.exe", "NVCC_PREPEND_FLAGS=--threads=1" |
+            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install cibuildwheel
         run: python -m pip install "cibuildwheel>=2.22.0"
@@ -493,14 +419,13 @@ jobs:
           CIBW_SKIP: "*-musllinux_*"
           CIBW_ARCHS_LINUX: "x86_64"
           CIBW_ARCHS_WINDOWS: "AMD64"
-          CIBW_MANYLINUX_X86_64_IMAGE: "manylinux_2_28"
-          CIBW_BEFORE_ALL_LINUX: 'bash "{project}/.github/scripts/provision_cuda_13_3_rpms.sh"'
+          CIBW_MANYLINUX_X86_64_IMAGE: ${{ env.GPU_WHEEL_BUILDER_IMAGE }}
+          CIBW_BEFORE_ALL_LINUX: 'bash "{project}/.github/scripts/provision_gpu_rpms.sh" cuda'
           CIBW_BEFORE_BUILD_WINDOWS: "pip install delvewheel"
           CIBW_REPAIR_WHEEL_COMMAND_LINUX: "auditwheel repair --plat manylinux_2_28_x86_64 --exclude libcudart.so.13 -w {dest_dir} {wheel}"
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: 'delvewheel repair --exclude "cudart64_13.dll;nvcudart_hybrid64.dll" -w {dest_dir} {wheel}'
           CIBW_BUILD_VERBOSITY: "1"
           CIBW_ENVIRONMENT_LINUX: "CUDA_HOME=/usr/local/cuda CUDA_PATH=/usr/local/cuda PATH=/usr/local/cuda/bin:$PATH LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH"
-          CIBW_ENVIRONMENT_WINDOWS: 'CUDA_PATH=C:\cuda-13.3'
           CIBW_BEFORE_TEST_LINUX: 'command -v cuobjdump && command -v nvdisasm && python "{project}/.github/scripts/install_local_core_wheel.py" "{project}/base-wheelhouse"'
           CIBW_BEFORE_TEST_WINDOWS: 'where.exe cuobjdump.exe && where.exe nvdisasm.exe && python "{project}/.github/scripts/install_local_core_wheel.py" "{project}/base-wheelhouse"'
           CIBW_TEST_COMMAND_LINUX: 'python "{project}/tests/release_measure/installed_payload_smoke.py" --source-root "{project}" --backend cuda --machine-code-evidence-dir /output --machine-code-wheel "{wheel}"'
@@ -549,7 +474,7 @@ jobs:
 
 
   build_rocm_linux_payload_wheels:
-    name: Build thin system-ROCm Linux payload with ROCm 7.2.3
+    name: Build thin system-ROCm Linux payload with ROCm 10.2.0
     needs: build_wheels
     runs-on: ubuntu-24.04
     steps:
@@ -580,21 +505,11 @@ jobs:
           CIBW_BUILD: ${{ env.CIBW_BUILD }}
           CIBW_SKIP: "*-musllinux_*"
           CIBW_ARCHS_LINUX: "x86_64"
-          CIBW_MANYLINUX_X86_64_IMAGE: ${{ env.ROCM_WHEEL_BUILDER_IMAGE }}
-          CIBW_BEFORE_ALL_LINUX: >-
-            curl --fail --location --silent --show-error --output /tmp/rocm.gpg.key https://repo.radeon.com/rocm/rocm.gpg.key &&
-            printf '2de99e2354646a90d9903e2a669fc4e36b02c1bbff7075c481e12d7edab2c88b  /tmp/rocm.gpg.key\n' | sha256sum --check --strict &&
-            rpm --import /tmp/rocm.gpg.key &&
-            printf '[rocm]\nname=ROCm 7.2.3\nbaseurl=https://repo.radeon.com/rocm/el8/7.2.3/main\nenabled=1\ngpgcheck=1\ngpgkey=file:///tmp/rocm.gpg.key\n'
-            > /etc/yum.repos.d/rocm.repo &&
-            dnf install -y --setopt=install_weak_deps=False
-            hip-devel7.2.3-7.2.53211.70203-90.el8.x86_64
-            rocm-device-libs7.2.3-1.0.0.70203-90.el8.x86_64
-            libstdc++-devel-8.5.0-28.el8_10.alma.1.x86_64 &&
-            dnf clean all
+          CIBW_MANYLINUX_X86_64_IMAGE: ${{ env.GPU_WHEEL_BUILDER_IMAGE }}
+          CIBW_BEFORE_ALL_LINUX: 'bash "{project}/.github/scripts/provision_gpu_rpms.sh" rocm'
           CIBW_REPAIR_WHEEL_COMMAND_LINUX: "cp {wheel} {dest_dir}/"
           CIBW_BUILD_VERBOSITY: "1"
-          CIBW_ENVIRONMENT_LINUX: "ROCM_PATH=/opt/rocm-7.2.3 HIP_PATH=/opt/rocm-7.2.3 PATH=/opt/rocm-7.2.3/lib/llvm/bin:/opt/rocm-7.2.3/bin:$PATH LD_LIBRARY_PATH=/opt/rocm-7.2.3/lib:$LD_LIBRARY_PATH GAFIME_ROCM_ARCHS=linux-release GAFIME_ROCM_WHEEL_POLICY=system"
+          CIBW_ENVIRONMENT_LINUX: "ROCM_PATH=/opt/rocm/core-10.2 HIP_PATH=/opt/rocm/core-10.2 HIP_PLATFORM=amd PATH=/opt/rocm/core-10.2/lib/llvm/bin:/opt/rocm/core-10.2/bin:$PATH LD_LIBRARY_PATH=/opt/rocm/core-10.2/lib:$LD_LIBRARY_PATH GAFIME_ROCM_ARCHS=linux-release GAFIME_ROCM_WHEEL_POLICY=system"
           CIBW_BEFORE_TEST: 'command -v llvm-objcopy && command -v clang-offload-bundler && command -v llvm-readelf && python "{project}/.github/scripts/install_local_core_wheel.py" "{project}/base-wheelhouse"'
           CIBW_TEST_COMMAND: 'python "{project}/tests/release_measure/installed_payload_smoke.py" --source-root "{project}" --backend rocm --machine-code-evidence-dir /output --machine-code-wheel "{wheel}"'
 
@@ -947,29 +862,18 @@ jobs:
           name: cibw-rocm-linux-wheels
           path: payload-wheelhouse
 
-      - name: Validate installed pair on Python 3.11-3.14 in pinned ROCm 7.2.3 userspace
+      - name: Validate installed pair on Python 3.11-3.14 in pinned ROCm 10.2.0 userspace
         shell: bash
         run: |
           set -euo pipefail
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/project" \
             -w /project \
-            "$ROCM_WHEEL_BUILDER_IMAGE" \
+            "$GPU_WHEEL_BUILDER_IMAGE" \
             bash -lc '
               set -euo pipefail
-              curl --fail --location --silent --show-error \
-                --output /tmp/rocm.gpg.key \
-                https://repo.radeon.com/rocm/rocm.gpg.key
-              printf "2de99e2354646a90d9903e2a669fc4e36b02c1bbff7075c481e12d7edab2c88b  /tmp/rocm.gpg.key\n" \
-                | sha256sum --check --strict
-              rpm --import /tmp/rocm.gpg.key
-              printf "[rocm]\nname=ROCm 7.2.3\nbaseurl=https://repo.radeon.com/rocm/el8/7.2.3/main\nenabled=1\ngpgcheck=1\ngpgkey=file:///tmp/rocm.gpg.key\n" \
-                > /etc/yum.repos.d/rocm.repo
-              dnf install -y --setopt=install_weak_deps=False \
-                hip-devel7.2.3-7.2.53211.70203-90.el8.x86_64 \
-                rocm-device-libs7.2.3-1.0.0.70203-90.el8.x86_64 \
-                libstdc++-devel-8.5.0-28.el8_10.alma.1.x86_64
-              export LD_LIBRARY_PATH=/opt/rocm-7.2.3/lib
+              bash /project/.github/scripts/provision_gpu_rpms.sh rocm
+              export LD_LIBRARY_PATH=/opt/rocm/core-10.2/lib
               cp /project/tests/release_measure/installed_payload_smoke.py \
                 /tmp/installed_payload_smoke.py
               for python_tag in \

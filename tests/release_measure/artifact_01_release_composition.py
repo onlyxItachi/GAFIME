@@ -39,18 +39,28 @@ from release_version import ReleaseVersion, validate_project_versions  # noqa: E
 
 RELEASE_MANIFEST = load_release_manifest(ROOT)
 LICENSE_EXPRESSION = "Apache-2.0"
-ROCM_SYSTEM_POLICY = ROOT / ".github" / "scripts" / "rocm_7_2_3_system_policy.json"
-ROCM_MANYLINUX_IMAGE = (
+ROCM_SYSTEM_POLICY = ROOT / ".github" / "scripts" / "rocm_10_2_0_system_policy.json"
+GPU_MANYLINUX_IMAGE = (
     "quay.io/pypa/manylinux_2_28_x86_64@sha256:"
-    "a61875a2f84cab7df8de222ff12cabc08ff86eb4ad402ac90ba7bdaed9600cca"
+    "a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e"
 )
-ROCM_REPOSITORY = "https://repo.radeon.com/rocm/el8/7.2.3/main"
-ROCM_GPG_KEY_URL = "https://repo.radeon.com/rocm/rocm.gpg.key"
-ROCM_GPG_KEY_SHA256 = "2de99e2354646a90d9903e2a669fc4e36b02c1bbff7075c481e12d7edab2c88b"
+CUDA_RPM_MANIFEST_SHA256 = (
+    "bb984f514af72a2d6aaae42ebcd72a448726e8f89f03b1976bfdff670e2d7bb7"
+)
+ROCM_RPM_MANIFEST_SHA256 = (
+    "f76ab96fcd2fed615f6652e4b6b9aebde622ecbbfdbbdbc9a0f0484da9b8b3c5"
+)
+ROCM_REPOSITORY = "https://stable.repo.amd.com/rocm/core/packages/rhel8/x86_64"
+ROCM_GPG_KEY_URL = "https://stable.repo.amd.com/rocm/gpg/packages.gpg"
+ROCM_GPG_KEY_SHA256 = "090a4bf906822c5eb450ae8024b728b9281f2fccb0304641eb75018e4ec6a6dd"
 ROCM_BUILD_PACKAGES = (
-    "hip-devel7.2.3-7.2.53211.70203-90.el8.x86_64",
-    "rocm-device-libs7.2.3-1.0.0.70203-90.el8.x86_64",
-    "libstdc++-devel-8.5.0-28.el8_10.alma.1.x86_64",
+    "amdrocm-base10.2-10.2.0-2.x86_64",
+    "amdrocm-llvm-devel10.2-10.2.0-2.x86_64",
+    "amdrocm-llvm10.2-10.2.0-2.x86_64",
+    "amdrocm-runtime-devel10.2-10.2.0-2.x86_64",
+    "amdrocm-runtime10.2-10.2.0-2.x86_64",
+    "amdrocm-sysdeps10.2-10.2.0-2.x86_64",
+    "libstdc++-devel-8.5.0-31.el8_10.alma.1.x86_64",
 )
 # These verifier-local ceilings bound archive inspection before a distribution
 # specific policy or archive member is trusted. The original frozen candidate's
@@ -2395,7 +2405,7 @@ def _assert_cuda_system_wheel(artifact: Artifact) -> None:
                 loader_identities = (b"nvcuda.dll", b"nvcudart_hybrid64.dll")
                 _require(
                     all(identity in binary for identity in loader_identities),
-                    f"{artifact.path.name} must retain the CUDA 13.3 system "
+                    f"{artifact.path.name} must retain the CUDA 13.5 system "
                     "hybrid-loader identities nvcuda.dll and "
                     "nvcudart_hybrid64.dll; direct PE dependencies were: "
                     f"{result.stdout.strip()}",
@@ -2410,7 +2420,7 @@ def _load_rocm_system_policy(root: Path) -> dict[str, object]:
         and policy.get("backend") == "rocm"
         and policy.get("distribution_identity") == "gafime-rocm"
         and policy.get("wheel_policy") == "system"
-        and policy.get("rocm_version") == "7.2.3"
+        and policy.get("rocm_version") == "10.2.0"
         and policy.get("platform_tag") == "linux_x86_64"
         and policy.get("glibc_minimum") == "2.28"
         and policy.get("userspace_bundled") is False
@@ -2424,11 +2434,12 @@ def _load_rocm_system_policy(root: Path) -> dict[str, object]:
         "checked-in ROCm system-wheel precision profile contract is invalid",
     )
     expected_build_inputs = {
-        "image": ROCM_MANYLINUX_IMAGE,
+        "image": GPU_MANYLINUX_IMAGE,
         "packages": list(ROCM_BUILD_PACKAGES),
         "rocm_gpg_key_sha256": ROCM_GPG_KEY_SHA256,
         "rocm_gpg_key_url": ROCM_GPG_KEY_URL,
         "rocm_repository": ROCM_REPOSITORY,
+        "rocm_rpm_manifest_sha256": ROCM_RPM_MANIFEST_SHA256,
     }
     _require(
         policy.get("build_inputs") == expected_build_inputs,
@@ -2439,7 +2450,7 @@ def _load_rocm_system_policy(root: Path) -> dict[str, object]:
         isinstance(external_runtime, dict)
         and external_runtime.get("required_sonames") == ["libamdhip64.so.7"]
         and isinstance(external_runtime.get("requirement"), str)
-        and bool(external_runtime["requirement"])
+        and "ROCm 10.2.0" in external_runtime["requirement"]
         and "system dynamic loader only"
         in str(external_runtime.get("search_policy", "")),
         "checked-in ROCm system runtime prerequisite is invalid",
@@ -3242,63 +3253,80 @@ def _assert_release_manifest_documentation(root: Path) -> None:
     )
 
 
-def _assert_cuda_ci_bootstrap(root: Path) -> None:
+def _assert_gpu_ci_bootstrap(root: Path) -> None:
     scripts = root / ".github" / "scripts"
-    helper = (scripts / "provision_cuda_13_3_rpms.sh").read_text(encoding="utf-8")
-    entries = [
-        line.split()
-        for line in (scripts / "cuda_13_3_rpms.sha256").read_text(
-            encoding="utf-8"
-        ).splitlines()
-    ]
-    expected = {
-        "cccl-13-3-13.3.3.4.1-1.x86_64.rpm",
-        "cuda-crt-13-3-13.3.73-1.x86_64.rpm",
-        "cuda-cudart-13-3-13.3.29-1.x86_64.rpm",
-        "cuda-cudart-devel-13-3-13.3.29-1.x86_64.rpm",
-        "cuda-culibos-devel-13-3-13.3.33-1.x86_64.rpm",
-        "cuda-cuobjdump-13-3-13.3.73-1.x86_64.rpm",
-        "cuda-nvcc-13-3-13.3.73-1.x86_64.rpm",
-        "cuda-nvdisasm-13-3-13.3.73-1.x86_64.rpm",
-        "cuda-toolkit-13-3-config-common-13.3.29-1.noarch.rpm",
-        "cuda-toolkit-13-config-common-13.3.29-1.noarch.rpm",
-        "cuda-toolkit-config-common-13.3.29-1.noarch.rpm",
-        "libnvptxcompiler-13-3-13.3.73-1.x86_64.rpm",
-        "libnvvm-13-3-13.3.73-1.x86_64.rpm",
-    }
-    _require(
-        len(entries) == len(expected)
-        and all(
-            len(entry) == 2 and re.fullmatch(r"[0-9a-f]{64}", entry[0])
-            for entry in entries
+    helper = (scripts / "provision_gpu_rpms.sh").read_text(encoding="utf-8")
+    for manifest, digest, count in (
+        ("cuda_13_5_rpms.sha256", CUDA_RPM_MANIFEST_SHA256, 13),
+        ("rocm_10_2_0_rpms.sha256", ROCM_RPM_MANIFEST_SHA256, 6),
+    ):
+        raw = (scripts / manifest).read_bytes()
+        entries = [line.split() for line in raw.decode("ascii").splitlines()]
+        _require(
+            hashlib.sha256(raw).hexdigest() == digest
+            and len(entries) == count
+            and all(
+                len(entry) == 2 and re.fullmatch(r"[0-9a-f]{64}", entry[0])
+                and entry[1] in helper for entry in entries
+            )
+            and manifest in helper,
+            f"GPU bootstrap must pin the complete {count}-RPM closure for {manifest}",
         )
-        and {entry[1] for entry in entries} == expected
-        and all(name in helper for name in expected),
-        "CUDA bootstrap must pin the complete 13-RPM compiler and inspection-tool closure",
-    )
     for required in (
         "https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64",
         "27e46a2d43e125859fb8a62c3b75bf798aeb95fa6f7d9bf790c1167ed9a0b39c",
-        "cuda_13_3_rpms.sha256",
+        "signer=d42d0685",
+        ROCM_REPOSITORY,
+        ROCM_GPG_KEY_URL,
+        ROCM_GPG_KEY_SHA256,
+        "signer=6c5bb456",
+        *ROCM_BUILD_PACKAGES,
         "sha256sum --check --strict",
         "rpm --checksig --verbose",
-        "Signature, key ID d42d0685: OK$",
-        "--disablerepo='cuda*' --setopt=localpkg_gpgcheck=1",
-        'install -y "${cuda_rpm_paths[@]}"',
+        "Signature, key ID $signer: OK$",
+        "--disablerepo='cuda*' --disablerepo='rocm*' --setopt=localpkg_gpgcheck=1",
+        'install -y "${rpm_paths[@]}" "${os_packages[@]}"',
         "bin/cuobjdump bin/nvdisasm",
         "nvvm/bin/cicc",
+        "lib/llvm/bin/{clang++,llvm-objcopy,clang-offload-bundler,llvm-readelf}",
+        "lib/libamdhip64.so.7 lib/libhsa-runtime64.so.1",
     ):
         _require(
             required in helper,
-            f"CUDA bootstrap lost verified provisioning: {required}",
+            f"GPU bootstrap lost verified provisioning: {required}",
         )
     for forbidden in (
         "cuda-rhel8.repo", "--nogpgcheck", "--nodeps", "--disablerepo='*'"
     ):
         _require(
             forbidden not in helper,
-            f"CUDA bootstrap contains forbidden bypass: {forbidden}",
+            f"GPU bootstrap contains forbidden bypass: {forbidden}",
         )
+
+
+def _assert_linux_gpu_runtime_inputs(workflow: str, rocm_job: str) -> None:
+    _require(
+        "CUDA_CUDART_VERSION: '13.5.37'" in workflow
+        and (
+            "CUDA_CUDART_LINUX_URL: "
+            "'https://developer.download.nvidia.com/compute/cuda/redist/"
+            "cuda_cudart/linux-x86_64/"
+            "cuda_cudart-linux-x86_64-13.5.37-archive.tar.xz'"
+        ) in workflow
+        and (
+            "CUDA_CUDART_LINUX_SHA256: "
+            "'26ca1b8963ce1b73e0e77113c711730545cacaaee7233c0526477d96d4c621fe'"
+        ) in workflow,
+        "Linux CUDA verification must pin the CUDA 13.5.37 runtime archive",
+    )
+    validator = _workflow_job_block(workflow, rocm_job)
+    _require(
+        f"GPU_WHEEL_BUILDER_IMAGE: '{GPU_MANYLINUX_IMAGE}'" in workflow
+        and '"$GPU_WHEEL_BUILDER_IMAGE"' in validator
+        and "bash /project/.github/scripts/provision_gpu_rpms.sh rocm" in validator
+        and "export LD_LIBRARY_PATH=/opt/rocm/core-10.2/lib" in validator,
+        "Linux ROCm verification must use the pinned builder and ROCm 10.2 runtime",
+    )
 
 
 def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
@@ -3339,36 +3367,40 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
         and "cudart_static.lib" not in workflow,
         "CUDA wheel repair must preserve the system-runtime boundary",
     )
+    _assert_linux_gpu_runtime_inputs(workflow, "validate_rocm_payload_wheels")
+    cuda_build = _workflow_job_block(workflow, "build_cuda_payload_wheels")
+    rocm_build = _workflow_job_block(workflow, "build_rocm_linux_payload_wheels")
+    for backend, builder in (("cuda", cuda_build), ("rocm", rocm_build)):
+        _require(
+            "CIBW_MANYLINUX_X86_64_IMAGE: ${{ env.GPU_WHEEL_BUILDER_IMAGE }}" in builder
+            and f'bash "{{project}}/.github/scripts/provision_gpu_rpms.sh" {backend}'
+            in builder,
+            f"{backend} build must use the pinned Linux SDK image and bootstrap",
+        )
+    provision = (
+        root / ".github" / "scripts" / "provision_cuda_13_5_windows.py"
+    ).read_text(encoding="utf-8")
     _require(
-        "CUDA_CUDART_VERSION: '13.3.29'" in workflow
+        'MANIFEST = "redistrib_13.5.0.json"' in provision
         and (
-            "CUDA_CUDART_LINUX_URL: "
-            "'https://developer.download.nvidia.com/compute/cuda/redist/"
-            "cuda_cudart/linux-x86_64/"
-            "cuda_cudart-linux-x86_64-13.3.29-archive.tar.xz'"
-        )
-        in workflow
-        and (
-            "CUDA_CUDART_LINUX_SHA256: "
-            "'1e59c4888267d27ba1a9bd0f3669a6439db1334a96e754cd9013c7c73e18dc9d'"
-        )
-        in workflow
-        and (
-            "CUDA_CUDART_WINDOWS_URL: "
-            "'https://developer.download.nvidia.com/compute/cuda/redist/"
-            "cuda_cudart/windows-x86_64/"
-            "cuda_cudart-windows-x86_64-13.3.29-archive.zip'"
-        )
-        in workflow
-        and (
-            "CUDA_CUDART_WINDOWS_SHA256: "
-            "'1feb7dd266813ffe8dbc24e115183a5ac35a4795c8d34aca0df85ab616b64d9c'"
-        )
-        in workflow
-        and "Get-FileHash -Algorithm SHA256" in workflow
-        and 'Copy-Item -Path $runtimeDll -Destination "$cudaRoot\\bin\\cudart64_13.dll"'  # noqa: E501
-        in workflow,
-        "Windows CUDA builds must use the pinned, verified NVIDIA runtime archive",
+            'MANIFEST_SHA256 = '
+            '"401529e951b845788177f999c0756c520c4d0db1cd4cd05c0a295e331884b596"'
+        ) in provision
+        and "hashlib.sha256(raw).hexdigest() != MANIFEST_SHA256" in provision
+        and 'hashlib.file_digest(source, "sha256").hexdigest()' in provision
+        and "if actual != sha256:" in provision
+        and '"cuda_cudart"' in provision
+        and '"bin/x64/cudart64_13.dll"' in provision
+        and '"lib/x64/cudart.lib"' in provision
+        and '"bin/cuobjdump.exe", "bin/nvdisasm.exe"' in provision
+        and "python .github/scripts/provision_cuda_13_5_windows.py" in cuda_build
+        and "--with-inspection-tools" in cuda_build
+        and "toolset: '14.52'" in cuda_build
+        and "_MSC_VER != 1952" in cuda_build
+        and "--preprocess $probe" in cuda_build
+        and r"\bV13\.5\.37\b" in cuda_build
+        and "network_installers" not in cuda_build,
+        "Windows CUDA builds must verify the pinned archive set and host compiler",
     )
     cuda_validator = _workflow_job_block(workflow, "validate_cuda_payload_wheels")
     _require(
@@ -3382,23 +3414,14 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
         "without modifying wheel artifacts",
     )
     _require(
-        '"cudart_$componentVersion"' not in workflow,
-        "the Windows network installer must not provide an unpinned CUDA runtime",
+        "command -v nvdisasm" in cuda_build
+        and "where.exe nvdisasm.exe" in cuda_build
+        and "GAFIME_ROCM_ARCHS=linux-release" in rocm_build
+        and "ROCM_PATH=/opt/rocm/core-10.2" in rocm_build
+        and "GAFIME_ROCM_WHEEL_POLICY=system" in rocm_build,
+        "GPU builds must retain cross-platform machine-code and system-runtime checks",
     )
-    _require(
-        "components-nvcc-crt-nvvm-cuobjdump-nvdisasm-v1" in workflow
-        and '"cuobjdump_$componentVersion"' in workflow
-        and '"nvdisasm_$componentVersion"' in workflow
-        and '"$cudaRoot\\bin\\cuobjdump.exe"' in workflow
-        and '"$cudaRoot\\bin\\nvdisasm.exe"' in workflow
-        and 'bash "{project}/.github/scripts/provision_cuda_13_3_rpms.sh"' in workflow
-        and "command -v nvdisasm" in workflow
-        and "where.exe nvdisasm.exe" in workflow,
-        "the CUDA toolkit component manifest, immutable Windows cache key, and "
-        "strict cross-platform preflights must cover the complete toolchain used "
-        "for machine-code evidence",
-    )
-    _assert_cuda_ci_bootstrap(root)
+    _assert_gpu_ci_bootstrap(root)
     validator_conditions = {
         "validate_wheels": (
             "needs.build_wheels.result == 'success' && "
@@ -3749,6 +3772,7 @@ def _assert_publish_workflow(workflow: str) -> None:
         ),
         "public Windows ARM64 receipt validation must precede its local install",
     )
+    _assert_linux_gpu_runtime_inputs(workflow, "verify_public_rocm_install")
     public_rocm = _workflow_job_block(workflow, "verify_public_rocm_install")
     _require(
         "installed_wheel_smoke.py" in public_rocm

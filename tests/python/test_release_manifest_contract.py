@@ -307,7 +307,7 @@ def test_rocm_policy_report_aggregates_every_cpython_wheel_deterministically(
             "native_payload_uncompressed_bytes": 150,
             "policy_sha256": "0" * 64,
             "wheel_policy": "system",
-            "rocm_version": "7.2.3",
+            "rocm_version": "10.2.0",
             "platform_tag": "linux_x86_64",
             "userspace_bundled": False,
             "required_sonames": ["libamdhip64.so.7"],
@@ -340,7 +340,7 @@ def test_rocm_policy_report_aggregates_every_cpython_wheel_deterministically(
 
 def test_rocm_build_marker_requires_the_exact_thirteen_target_policy() -> None:
     policy = json.loads(
-        (ROOT / ".github" / "scripts" / "rocm_7_2_3_system_policy.json").read_text(
+        (ROOT / ".github" / "scripts" / "rocm_10_2_0_system_policy.json").read_text(
             encoding="utf-8"
         )
     )

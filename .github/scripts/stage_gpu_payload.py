@@ -10,7 +10,7 @@ import tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROCM_SYSTEM_POLICY_PATH = (
-    REPO_ROOT / ".github" / "scripts" / "rocm_7_2_3_system_policy.json"
+    REPO_ROOT / ".github" / "scripts" / "rocm_10_2_0_system_policy.json"
 )
 ROCM_RELEASE_ARCHITECTURES = (
     "gfx90a",
@@ -330,7 +330,7 @@ class RocmPayloadBuildExt(build_ext):
     def _linux_release_rocm_archs() -> list[str]:
         # ROCm does not provide a single NVIDIA-PTX-like forward-compatible
         # code object for every AMD GPU. Release wheels therefore carry a
-        # package-policy target set covering current ROCm 7.x client, APU, and
+        # package-policy target set covering the existing client, APU, and
         # datacenter families instead of baking in one developer machine target.
         return [
             "gfx90a",
@@ -557,7 +557,7 @@ def stage_payload(
         "OptiX/RT sources and requires a system CUDA runtime."
         if kind == "cuda"
         else "This distribution contains only GAFIME's ROCm binaries and "
-        "requires a system ROCm runtime."
+        "requires a system ROCm 10.2.0 runtime."
     )
     write_text(
         output / "README.md",

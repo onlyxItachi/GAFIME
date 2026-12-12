@@ -13,7 +13,16 @@ permissions:
 
 jobs:
   cuda_native_source_contract:
-    name: CUDA 13.3 native source and lifecycle fixtures
+    # Keep the existing required compatibility check while exercising the wheel SDK.
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: CUDA 13.3 native source and lifecycle fixtures
+            image: nvidia/cuda:13.3.0-devel-ubuntu24.04
+          - check: CUDA 13.5 native source and lifecycle fixtures
+            image: nvidia/cuda:13.5.0-devel-ubuntu24.04@sha256:d3fa71793540a2b76ab227ee00016e754da2758b7a51b49bc8a72543af5a8bc2
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -27,7 +36,7 @@ jobs:
           docker run --rm \
             --volume "$GITHUB_WORKSPACE:/workspace" \
             --workdir /workspace \
-            nvidia/cuda:13.3.0-devel-ubuntu24.04 \
+            "${{ matrix.image }}" \
             bash -lc '
               set -euo pipefail
               apt-get update -qq

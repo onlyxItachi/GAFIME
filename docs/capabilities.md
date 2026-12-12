@@ -117,8 +117,11 @@ The capability result includes the following facts:
   fp32 because MSL has no native shader FP64; `mixed` and `fp64` fail closed.
 - installed CUDA and ROCm payload build policy plus the static Metal packaging
   contract. This can be reported with `probe=False`. The standard ROCm payload
-  reports `system`, `userspace_bundled=false`, its ROCm 7.2.3 build inputs,
-  13 GFX targets, and host-managed single-runtime requirement. Metal reports
+  reports `system`, `userspace_bundled=false`, and the release policy's ROCm
+  10.2.0 build inputs, 13 GFX targets and host-managed runtime requirement.
+  An sdist rebuild retains this policy even when the local compiler or
+  offload targets differ. Inspect the actual native library and build logs
+  to establish the inputs of a local build. Metal reports
   its `gafime` macOS arm64 core-wheel identity and paired dylib/metallib
   contract. An
   explicit external library is never attributed to an unrelated installed
