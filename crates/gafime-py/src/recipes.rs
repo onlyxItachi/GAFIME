@@ -265,6 +265,25 @@ pub(crate) fn _compile_recipe_discovery(
             Some((max_rows, reason)),
         )?
     };
+    let no_valid_recipes = || {
+        PyValueError::new_err(
+            "no valid recipes for discovery (domain or overflow error in every candidate)",
+        )
+    };
+    // Core already evaluates a whole column at a time. Keep that layout
+    // through ordinary compilation, with no scatter or second full matrix.
+    if !use_backend_projection && config.backend_kind == gafime_types::GAFIME_BACKEND_CPU {
+        let resident = py
+            .detach(|| -> Result<_, PyBoundaryError> {
+                let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
+                Ok(recipes::project_resident_discovery(
+                    matrix, &recipes, budget,
+                )?)
+            })?
+            .ok_or_else(no_valid_recipes)?;
+        let handle = crate::artifact::compile_resident_discovery(config, resident.matrix)?;
+        return Ok((handle, fit_metadata(resident.fits)));
+    }
     // detach releases the interpreter on this same OS thread. The temporary
     // source matrix is gone before compiling the compact scoring matrix.
     let projection = py.detach(|| -> PyResult<_> {
@@ -285,9 +304,7 @@ pub(crate) fn _compile_recipe_discovery(
     })?;
     let width = projection.fits.iter().filter(|fit| fit.is_ok()).count() as u32;
     if width == 0 {
-        return Err(PyValueError::new_err(
-            "no valid recipes for discovery (domain or overflow error in every candidate)",
-        ));
+        return Err(no_valid_recipes());
     }
     let input = match (projection.features, projection.target) {
         (CpuPrecisionValues::F32(x), CpuPrecisionValues::F32(y)) => {
@@ -302,17 +319,18 @@ pub(crate) fn _compile_recipe_discovery(
             ))
         }
     };
-    let metadata = projection
-        .fits
-        .into_iter()
+    // Keep backend compilation and device resources on the artifact's owner thread.
+    let handle = compile_continuous_input(config, rows, width, input)?;
+    Ok((handle, fit_metadata(projection.fits)))
+}
+
+fn fit_metadata(fits: Vec<recipes::RecipeFit>) -> Vec<FitMetadata> {
+    fits.into_iter()
         .map(|fit| match fit {
             Ok(means) => (means, None),
             Err(row) => (Vec::new(), Some(row)),
         })
-        .collect();
-    // Keep backend compilation and device resources on the artifact's owner thread.
-    let handle = compile_continuous_input(config, rows, width, input)?;
-    Ok((handle, metadata))
+        .collect()
 }
 
 fn acquire_scoring_input(
