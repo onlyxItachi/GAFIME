@@ -18,7 +18,11 @@ using namespace int8_dot_experiment;
 
 constexpr Shape kShape{517, 3, 2};
 constexpr unsigned kFraction = 34;
-static_assert(kPlanes<kFraction> == 5);
+constexpr unsigned kExtended = 41;
+static_assert(kPlanes<kFraction> == 5 && kPlanes<kExtended> == 6);
+// For Q41 the vector sum has magnitude at most 2^58. The largest centered
+// numerator is bounded by 2 n^2 2^82 <= 2^117, even before cancellation.
+static_assert(kMaxRows <= (1U << 17) && kExtended <= 41);
 
 struct VectorMoments {
     long long sum;
@@ -47,7 +51,6 @@ __device__ VectorMoments reduce_vector_block(VectorMoments value) {
     return local[0];
 }
 
-constexpr unsigned kPlanesQ34 = kPlanes<kFraction>;
 constexpr unsigned kWordRows = 4;
 constexpr unsigned kWordsPerChunk = kChunk / kWordRows;
 
@@ -77,13 +80,14 @@ __device__ int envelope(unsigned bits) {
 
 // Each block owns one vector chunk. The threads write the same packed words
 // as split_inputs and retain the already decoded integers for row statistics.
+template <unsigned Fraction>
 __global__ void pack_and_reduce_rows(const float* input, Shape shape, unsigned stride,
     unsigned* invalid, std::uint32_t* packed, VectorMoments* partials, const unsigned* peaks) {
     const unsigned vectors = shape.candidates + shape.targets;
     const unsigned vector = blockIdx.x % vectors;
     const unsigned word = (blockIdx.x / vectors) * kWordsPerChunk + threadIdx.x;
     const unsigned first = word * kWordRows;
-    std::uint32_t digits[kPlanesQ34]{};
+    std::uint32_t digits[kPlanes<Fraction>]{};
     VectorMoments value{};
     const int shift = peaks ? envelope(peaks[vector]) : 0;
     bool rejected = false;
@@ -91,7 +95,7 @@ __global__ void pack_and_reduce_rows(const float* input, Shape shape, unsigned s
         long long fixed = 0;
         const double raw = input[vector * shape.rows + first + byte];
         const double scaled = peaks ? ldexp(raw, -shift) : raw;
-        if (!fixed_input<kFraction>(scaled, false, fixed)) {
+        if (!fixed_input<Fraction>(scaled, false, fixed)) {
             rejected = true;
             continue;
         }
@@ -101,7 +105,7 @@ __global__ void pack_and_reduce_rows(const float* input, Shape shape, unsigned s
     }
     if (rejected) atomicOr(invalid, 1U);
 #pragma unroll
-    for (unsigned plane = 0; plane < kPlanesQ34; ++plane) {
+    for (unsigned plane = 0; plane < kPlanes<Fraction>; ++plane) {
         packed[(plane * vectors + vector) * stride + word] = digits[plane];
     }
     const auto reduced = reduce_vector_block<kWordsPerChunk>(value);
@@ -134,6 +138,7 @@ __global__ void merge_row_moments(const VectorMoments* partials, unsigned chunks
     moments[vector] = result;
 }
 
+template <unsigned Fraction>
 __global__ void finalize_moments(const Wide* dots, const VectorMoments* vector_moments,
                                  Shape shape, unsigned chunks, const unsigned* invalid,
                                  Moments* output, const unsigned* peaks) {
@@ -158,7 +163,8 @@ __global__ void finalize_moments(const Wide* dots, const VectorMoments* vector_m
     const double covariance = static_cast<double>(cov);
     const double xx = static_cast<double>(var_x);
     const double yy = static_cast<double>(var_y);
-    const double scale = 0x1p-68 / shape.rows;
+    constexpr double unit = 1.0 / (1ULL << Fraction);
+    const double scale = (unit * unit) / shape.rows;
     const double pearson = var_x == 0 || var_y == 0 ? 0.0
         : fmax(-1.0, fmin(1.0, covariance / sqrt(xx * yy)));
     const int ex = peaks ? envelope(peaks[cell / shape.targets]) : 0;
@@ -205,8 +211,9 @@ struct GraphTiming {
     double wall_ms;
 };
 
-template <unsigned Rows, unsigned Candidates, unsigned Targets>
+template <unsigned Rows, unsigned Candidates, unsigned Targets, unsigned Fraction = kFraction>
 class MomentRunner {
+    static_assert(Fraction == kFraction || Fraction == kExtended);
     static constexpr Shape kWorkShape{Rows, Candidates, Targets};
     static constexpr unsigned kChunks = div_ceil(Rows, kChunk);
     static constexpr unsigned kVectors = Candidates + Targets;
@@ -217,6 +224,7 @@ class MomentRunner {
 
   public:
     explicit MomentRunner(bool fused, bool scaled = false) : fused_(fused), peaks_(scaled ? kVectors : 0) {
+        if (Fraction == kExtended && !scaled) throw std::invalid_argument("Q41 requires scaling");
         if (scaled && !fused) throw std::invalid_argument("scaling requires fused packing");
     }
 
@@ -272,7 +280,7 @@ class MomentRunner {
             CUDA_CHECK(cudaGetLastError());
         }
         if (fused_) {
-            pack_and_reduce_rows<<<kChunks * kVectors, kWordsPerChunk, 0, stream>>>(
+            pack_and_reduce_rows<Fraction><<<kChunks * kVectors, kWordsPerChunk, 0, stream>>>(
                 input_.get(), kWorkShape, kStride, invalid_.get(), packed_.get(), row_partials_.get(), peaks_.get());
         } else {
             split_inputs<kFraction><<<div_ceil(kVectors * kStride, kThreads), kThreads, 0, stream>>>(
@@ -281,7 +289,7 @@ class MomentRunner {
         CUDA_CHECK(cudaGetLastError());
 
         constexpr unsigned tasks = kChunks * div_ceil(Candidates, 16) * div_ceil(Targets, 8);
-        mma_partials<kPlanesQ34, true><<<
+        mma_partials<kPlanes<Fraction>, true><<<
             div_ceil(tasks, kThreads / kWarp), kThreads, 0, stream>>>(
             packed_.get(), kWorkShape, kStride, tasks, invalid_.get(), dot_partials_.get());
         CUDA_CHECK(cudaGetLastError());
@@ -294,7 +302,7 @@ class MomentRunner {
         merge_row_moments<<<div_ceil(kVectors, kThreads), kThreads, 0, stream>>>(
             row_partials_.get(), kChunks, kVectors, invalid_.get(), row_totals_.get());
         CUDA_CHECK(cudaGetLastError());
-        finalize_moments<<<div_ceil(kCells, kThreads), kThreads, 0, stream>>>(
+        finalize_moments<Fraction><<<div_ceil(kCells, kThreads), kThreads, 0, stream>>>(
             dot_partials_.get(), row_totals_.get(), kWorkShape, kChunks, invalid_.get(), output_.get(), peaks_.get());
         CUDA_CHECK(cudaGetLastError());
     }
@@ -314,7 +322,7 @@ class MomentRunner {
     bool fused_;
     DeviceBuffer<unsigned> peaks_;
     DeviceBuffer<float> input_{Rows * kVectors};
-    DeviceBuffer<std::uint32_t> packed_{kPlanesQ34 * kVectors * kStride};
+    DeviceBuffer<std::uint32_t> packed_{kPlanes<Fraction> * kVectors * kStride};
     DeviceBuffer<Wide> dot_partials_{kChunks * kCells};
     DeviceBuffer<VectorMoments> row_partials_{kChunks * kVectors};
     DeviceBuffer<VectorMoments> row_totals_{kVectors};
@@ -554,7 +562,10 @@ void check_rejected_replay(FixtureRunner& separate, FixtureRunner& fused) {
     std::puts("rejected-capture-and-separate-native-fallback,pass");
 }
 
+using ExtendedRunner = MomentRunner<kShape.rows, kShape.candidates, kShape.targets, kExtended>;
+
 void check_scales() {
+    ExtendedRunner extended(true, true);
     FixtureRunner scaled(true, true);
     FixtureRunner fixed(true);
     // Reuse a single captured graph across all changes of magnitude and sign.
@@ -569,7 +580,8 @@ void check_scales() {
         }
         const auto graph = scaled.execute(input, true);
         const auto direct = scaled.execute(input, false);
-        require(graph.valid && direct.valid, "scaled fixture rejected");
+        const auto wide = extended.execute(input, true);
+        require(graph.valid && direct.valid && wide.valid, "scaled fixture rejected");
         if (exponents[0] != 0) require(!fixed.execute(input, true).valid, "fixed control admitted");
         for (unsigned col = 0; col < kShape.candidates; ++col) {
             for (unsigned j = 0; j < kShape.targets; ++j) {
@@ -578,6 +590,7 @@ void check_scales() {
                 const auto expected = reference(input.data() + col * kShape.rows,
                     input.data() + (kShape.candidates + j) * kShape.rows);
                 require_same(x, direct.cells[cell]);
+                require_same(x, wide.cells[cell]);
                 check_sum(x.covariance_sum, expected.covariance_sum);
                 check_sum(x.variance_x_sum, expected.variance_x_sum);
                 check_sum(x.variance_y_sum, expected.variance_y_sum);
@@ -607,6 +620,102 @@ void check_scales() {
     std::puts("scaled-exact-grid-replay,pass");
 }
 
+// Place the two tiny products before opposing unit products. A left-to-right
+// floating dot loses the residual. Both input sums vanish, so covariance and
+// variances have independent closed forms. The target reaches binary32's
+// minimum subnormal at the Q41 boundary.
+void check_extended() {
+    FixtureRunner scaled(true, true);
+    ExtendedRunner extended(true, true);
+    constexpr unsigned n = kShape.rows;
+    // Decimal-derived values above 1/4 have at most 25 fractional bits.
+    // Attenuate alternating rows to require up to 41, retaining both signs.
+    auto dense = raw_inputs(false);
+    for (unsigned i = 0; i < dense.size(); ++i) {
+        if ((i % n) % 2 == 0) dense[i] *= 0x1p-16F;
+    }
+    require(!scaled.execute(dense, true).valid, "Q34 admitted dense Q41 fixture");
+    const auto replay = extended.execute(dense, true);
+    const auto plain = extended.execute(dense, false);
+    require(replay.valid && plain.valid, "Q41 rejected dense fixture");
+    for (unsigned i = 0; i < replay.cells.size(); ++i) {
+        const auto& cell = replay.cells[i];
+        require_same(cell, plain.cells[i]);
+        const auto expected = reference(dense.data() + (i / kShape.targets) * n,
+            dense.data() + (kShape.candidates + i % kShape.targets) * n);
+        check_sum(cell.covariance_sum, expected.covariance_sum);
+        check_sum(cell.variance_x_sum, expected.variance_x_sum);
+        check_sum(cell.variance_y_sum, expected.variance_y_sum);
+        check_sum(cell.pearson, expected.pearson);
+    }
+    for (int bits : {35, 38, 41}) {
+        const float a = std::ldexp(1.0F, 125);
+        const float b = std::ldexp(1.0F, -108);
+        const float u = std::ldexp(a, -bits);
+        const float v = std::ldexp(b, -bits);
+        std::vector<float> input(n * kShape.vectors(), 0.0F);
+        const std::array x{u, -u, a, -a, 0.0F, 0.0F};
+        const std::array y{v, -v, b, b, -b, -b};
+        for (unsigned row = 0; row < x.size(); ++row) {
+            input[row] = x[row];
+            input[n + row] = -x[row];
+            input[3 * n + row] = y[row];
+            input[4 * n + row] = -y[row];
+        }
+        require(!scaled.execute(input, true).valid, "Q34 admitted finer grid");
+        const auto graph = extended.execute(input, true);
+        const auto direct = extended.execute(input, false);
+        require(graph.valid && direct.valid, "Q41 rejected exact input");
+        const double xy = 2.0 * u * v;
+        const double xx = 2.0 * a * a + 2.0 * u * u;
+        const double yy = 4.0 * b * b + 2.0 * v * v;
+        for (unsigned i = 0; i < graph.cells.size(); ++i) {
+            const int sign = i >= 4 ? 0 : (i == 1 || i == 2 ? -1 : 1);
+            const auto& cell = graph.cells[i];
+            require_same(cell, direct.cells[i]);
+            check_sum(cell.covariance_sum, sign * xy);
+            check_sum(cell.variance_x_sum, sign ? xx : 0.0);
+            check_sum(cell.variance_y_sum, yy);
+            check_sum(cell.pearson, sign * xy / std::sqrt(xx * yy));
+        }
+        // Change the last target's peak and step just beyond its grid.
+        // A single off-grid row must invalidate the entire result.
+        std::fill_n(input.begin() + 4 * n, n, a);
+        input.back() = 0x1p84F;
+        require(extended.execute(input, true).valid, "Q41 target boundary rejected");
+        for (float bad : {0x1p83F, 0x1p-149F, NAN, INFINITY, -INFINITY}) {
+            input.back() = bad;
+            const auto rejected = extended.execute(input, true);
+            require(!rejected.valid, "Q41 admitted invalid target");
+            for (const auto& cell : rejected.cells) {
+                require(std::isnan(cell.covariance_sum) && std::isnan(cell.variance_x_sum) &&
+                            std::isnan(cell.variance_y_sum) && std::isnan(cell.pearson),
+                        "stale Q41 result after rejection");
+            }
+        }
+    }
+    std::vector<float> zeros(n * kShape.vectors(), -0.0F);
+    const auto restored = extended.execute(zeros, true);
+    require(restored.valid, "Q41 did not recover after invalid target");
+    for (const auto& cell : restored.cells) require_same(cell, Moments{});
+
+    // Exercise both the largest vector sum and cancellation of two
+    // products near 2^116. One row differs by one binary32 step below unity.
+    MomentRunner<kMaxRows, 1, 1, kExtended> large(true, true);
+    std::vector<float> edge(2 * kMaxRows, 1.0F);
+    std::fill_n(edge.begin() + kMaxRows, kMaxRows, -1.0F);
+    edge[0] = 1.0F - 0x1p-24F;
+    const auto constant = large.execute(edge, true);
+    require(constant.valid, "Q41 constant edge rejected");
+    const double variance = 0x1p-48 * (kMaxRows - 1) / kMaxRows;
+    require_same(constant.cells[0], {0.0, variance, 0.0, 0.0});
+    edge[kMaxRows] = -edge[0];
+    const auto opposite = large.execute(edge, true);
+    require(opposite.valid, "Q41 cancellation edge rejected");
+    require_same(opposite.cells[0], {-variance, variance, variance, -1.0});
+    std::puts("scaled-Q41-cancellation-and-rejection,pass");
+}
+
 std::vector<float> benchmark_input(unsigned rows, unsigned vectors) {
     std::vector<float> input(rows * vectors);
     uint32_t bits = 201;
@@ -619,15 +728,16 @@ std::vector<float> benchmark_input(unsigned rows, unsigned vectors) {
     return input;
 }
 
-template <unsigned Targets>
+template <unsigned Targets, unsigned Fraction = kFraction>
 void bench(bool fused_first, bool compare_scale) {
     constexpr unsigned rows = 65'539;
     constexpr unsigned candidates = 32;
     constexpr unsigned trials = 8;
     constexpr unsigned repetitions = 8;
     const auto input = benchmark_input(rows, candidates + Targets);
-    MomentRunner<rows, candidates, Targets> separate(compare_scale, compare_scale);
-    MomentRunner<rows, candidates, Targets> fused(true);
+    constexpr bool wide = Fraction == kExtended;
+    MomentRunner<rows, candidates, Targets, Fraction> separate(compare_scale, compare_scale);
+    MomentRunner<rows, candidates, Targets> fused(true, wide);
     const auto x = separate.execute(input, true);
     const auto y = fused.execute(input, true);
     require(x.valid && y.valid, "graph rejected benchmark input");
@@ -644,10 +754,13 @@ void bench(bool fused_first, bool compare_scale) {
         const bool fused_first_this_trial = fused_first != (trial % 2 != 0);
         for (unsigned position = 0; position < 2; ++position) {
             const bool measure_fused = fused_first_this_trial != (position != 0);
-            auto& runner = measure_fused ? fused : separate;
-            const auto timing = runner.time_replay(start, stop, repetitions);
+            const auto timing = measure_fused ? fused.time_replay(start, stop, repetitions)
+                                              : separate.time_replay(start, stop, repetitions);
+            const auto* route = wide ? (measure_fused ? "scaled" : "scaled-Q41")
+                                     : (measure_fused ? "fused" : (compare_scale ? "scaled" : "separate"));
+            const auto scratch = measure_fused ? fused.scratch_bytes() : separate.scratch_bytes();
             std::printf("%u,%u,%u,%u,%s,%u,%zu,%.9f,%.9f\n", rows, candidates, Targets, trial,
-                measure_fused ? "fused" : (compare_scale ? "scaled" : "separate"), position, runner.scratch_bytes(),
+                route, position, scratch,
                 timing.device_ms, timing.wall_ms);
         }
     }
@@ -658,7 +771,13 @@ void bench(bool fused_first, bool compare_scale) {
 int main(int argc, char** argv) {
     try {
         require(has_int8_mma(), "raw moments require an Ampere-or-newer device and image");
-        if (argc == 2 && (std::string_view(argv[1]) == "bench-separate-first" ||
+        if (argc == 2 && (std::string_view(argv[1]) == "bench-wide-first" ||
+                         std::string_view(argv[1]) == "bench-wide-last")) {
+            const bool narrow_first = std::string_view(argv[1]) == "bench-wide-last";
+            std::puts("rows,candidates,targets,trial,route,position,scratch_bytes,device_ms,wall_ms");
+            bench<1, kExtended>(narrow_first, true);
+            bench<16, kExtended>(!narrow_first, true);
+        } else if (argc == 2 && (std::string_view(argv[1]) == "bench-separate-first" ||
                          std::string_view(argv[1]) == "bench-fused-first" ||
                          std::string_view(argv[1]) == "bench-scaled-first" ||
                          std::string_view(argv[1]) == "bench-scaled-last")) {
@@ -669,12 +788,14 @@ int main(int argc, char** argv) {
             bench<1>(fused_first, compare_scale);
             bench<16>(!fused_first, compare_scale);
         } else {
-            require(argc == 1, "expected bench-{separate-first,fused-first,scaled-first,scaled-last}");
+            require(argc == 1, "expected bench-{separate-first,fused-first,scaled-first,"
+                               "scaled-last,wide-first,wide-last}");
             FixtureRunner separate(false);
             FixtureRunner fused(true);
             compare_valid(separate, fused, raw_inputs(false), false);
             check_rejected_replay(separate, fused);
             check_scales();
+            check_extended();
             compare_valid(separate, fused, raw_inputs(true), true);
         }
     } catch (const std::exception& error) {
