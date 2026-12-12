@@ -107,13 +107,34 @@ __device__ Range<Storage> block_range(Range<Storage> range) {
 }
 
 template <typename Storage>
-__global__ void shard_ranges(const Storage* x, const Storage* y, unsigned rows,
+__device__ Storage mi_value(const Storage* x, unsigned rows, unsigned row) {
+    return x[size_t(blockIdx.y) * rows + row];
+}
+
+#ifdef GAFIME_STREAMED_MI_TIMING
+// A pair is evaluated twice from the original resident columns, just as in
+// the native comparator. Keep the subtraction and product in storage width.
+struct CenteredPairs {
+    const float* columns;
+    const float* means;
+    const uint32_t* indices;
+};
+
+__device__ float mi_value(CenteredPairs x, unsigned rows, unsigned row) {
+    const uint32_t a = x.indices[2 * blockIdx.y];
+    const uint32_t b = x.indices[2 * blockIdx.y + 1];
+    return (x.columns[size_t(a) * rows + row] - x.means[a]) *
+           (x.columns[size_t(b) * rows + row] - x.means[b]);
+}
+#endif
+
+template <typename Storage, typename X>
+__global__ void shard_ranges(X x, const Storage* y, unsigned rows,
                               Range<Storage>* partials) {
-    x += size_t(blockIdx.y) * rows;
     auto range = empty_range<Storage>();
     for (unsigned row = blockIdx.x * blockDim.x + threadIdx.x; row < rows;
          row += gridDim.x * blockDim.x) {
-        const Storage vx = x[row], vy = y[row];
+        const Storage vx = mi_value(x, rows, row), vy = y[row];
         if (isfinite(vx) && isfinite(vy)) {
             range = union_ranges(range, Range<Storage>{vx, vx, vy, vy, 1});
         }
@@ -145,10 +166,9 @@ __device__ unsigned fixed_bin(Storage value, Storage minimum, Storage inverse_sp
     return static_cast<unsigned>(scaled);
 }
 
-template <unsigned Bins, typename Storage>
-__global__ void shard_histograms(const Storage* x, const Storage* y, unsigned rows,
+template <unsigned Bins, typename Storage, typename X>
+__global__ void shard_histograms(X x, const Storage* y, unsigned rows,
                                   const Range<Storage>* global, uint32_t* partials) {
-    x += size_t(blockIdx.y) * rows;
     __shared__ uint32_t joint[Bins * Bins];
     for (unsigned cell = threadIdx.x; cell < Bins * Bins; cell += blockDim.x) joint[cell] = 0;
     __syncthreads();
@@ -160,7 +180,7 @@ __global__ void shard_histograms(const Storage* x, const Storage* y, unsigned ro
         const Storage iy = Storage(Bins) / (range.max_y - range.min_y);
         for (unsigned row = blockIdx.x * blockDim.x + threadIdx.x; row < rows;
              row += gridDim.x * blockDim.x) {
-            const Storage vx = x[row], vy = y[row];
+            const Storage vx = mi_value(x, rows, row), vy = y[row];
             if (isfinite(vx) && isfinite(vy)) {
                 const auto bx = fixed_bin<Bins>(vx, range.min_x, ix);
                 const auto by = fixed_bin<Bins>(vy, range.min_y, iy);
@@ -266,8 +286,11 @@ class StreamedScore {
   public:
     explicit StreamedScore(Shape shape) : shape_(admitted(shape)) {}
 
-    void enqueue(const Storage* x, const Storage* y, Result* score, cudaStream_t stream) {
-        const unsigned rows = shape_.rows, candidates = shape_.candidates, shards = shape_.shards;
+    template <typename X>
+    void enqueue(X x, const Storage* y, Result* score, cudaStream_t stream, unsigned trial_shards = 0) {
+        const unsigned rows = shape_.rows, candidates = shape_.candidates;
+        const unsigned shards = trial_shards ? trial_shards : shape_.shards;
+        require(shards <= shape_.shards, "trial exceeds reserved workspace");
         const dim3 shard_grid(shards, candidates);
         shard_ranges<<<shard_grid, kThreads, 0, stream>>>(x, y, rows, partial_ranges_.get());
         checked(cudaGetLastError(), "ranges");
@@ -299,14 +322,21 @@ class StreamedScore {
 
   private:
     static Shape admitted(Shape shape) {
-        static_assert(Bins == 4 || Bins == 96);
+        static_assert(Bins == 4 || Bins == 64 || Bins == 96);
+        constexpr unsigned max_candidates = Bins == 64 ? 276 : kMaxCandidates;
         require(shape.rows > 0 && shape.rows <= kMaxRows &&
-                    shape.candidates > 0 && shape.candidates <= kMaxCandidates &&
+                    shape.candidates > 0 && shape.candidates <= max_candidates &&
                     shape.shards > 0 && shape.shards <= kMaxShards &&
                     size_t(shape.rows) * shape.candidates <= kMaxInputValues &&
                     size_t(shape.shards) * shape.candidates * Bins * Bins * sizeof(uint32_t)
                         <= kMaxPartialBytes,
                 "unsupported experimental shape");
+        if constexpr (Bins == 64) {
+            const size_t bytes = size_t(shape.candidates) *
+                ((shape.shards + 1) * sizeof(Range<Storage>) +
+                 Bins * Bins * (shape.shards * sizeof(uint32_t) + sizeof(uint64_t)));
+            require(bytes <= kMaxPartialBytes, "64-bin experiment exceeds total workspace cap");
+        }
         return shape;
     }
 
@@ -513,6 +543,8 @@ class Event {
     cudaEvent_t event = nullptr;
 };
 
+#include "cuda_mi_grid_probe.cuh"
+
 void timed_shape(Shape shape, bool streamed_first) {
     constexpr unsigned bins = 96;
     constexpr unsigned iterations = 4;
@@ -712,6 +744,7 @@ void benchmark_compact(bool reverse) {
     }
 }
 
+#include "cuda_compact_mi_ablation.cuh"
 #endif
 #endif
 
@@ -727,12 +760,23 @@ int main(int argc, char** argv) {
 #endif
 #ifdef GAFIME_STREAMED_MI_TIMING
 #ifdef GAFIME_COMPACT_BMMA_EXPERIMENT
+        if (argc == 2 && (std::string_view(argv[1]) == "bench-compact-ablation-forward" ||
+                         std::string_view(argv[1]) == "bench-compact-ablation-reverse")) {
+            benchmark_compact_ablation(std::string_view(argv[1]) == "bench-compact-ablation-reverse");
+            return 0;
+        }
         if (argc == 2 && (std::string_view(argv[1]) == "bench-compact-native-first" ||
                          std::string_view(argv[1]) == "bench-compact-binary-first")) {
             benchmark_compact(std::string_view(argv[1]) == "bench-compact-binary-first");
             return 0;
         }
 #endif
+        if (argc == 2 && (std::string_view(argv[1]) == "bench-grid-forward" ||
+                          std::string_view(argv[1]) == "bench-grid-reverse" ||
+                          std::string_view(argv[1]) == "check-grid")) {
+            benchmark_grid(std::string_view(argv[1]));
+            return 0;
+        }
         if (argc == 2 && (std::string_view(argv[1]) == "bench-native-first" ||
                          std::string_view(argv[1]) == "bench-sharded-first")) {
             benchmark(std::string_view(argv[1]) == "bench-sharded-first");
