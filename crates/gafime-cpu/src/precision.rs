@@ -208,11 +208,24 @@ impl<'a> CpuPrecisionSlice<'a> {
     }
 }
 
+// A derived target fact is shared by all scoring workers. It is populated
+// only by eligible unary MI and invalidated together with the target.
+// Cache temperature is not part of the matrix's value identity.
+#[derive(Clone, Debug, Default)]
+struct TargetRange<T>(std::sync::OnceLock<(T, T)>);
+
+impl<T> PartialEq for TargetRange<T> {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum CpuMatrixStorage {
     F32 {
         columns: Vec<f32>,
         target: Vec<f32>,
+        target_range: TargetRange<f32>,
         column_means: Vec<f32>,
         column_centered_abs_max: Vec<f32>,
         column_finite_ranges: Vec<[f32; 2]>,
@@ -222,6 +235,7 @@ enum CpuMatrixStorage {
     F64 {
         columns: Vec<f64>,
         target: Vec<f64>,
+        target_range: TargetRange<f64>,
         column_means: Vec<f64>,
         column_centered_abs_max: Vec<f64>,
         column_finite_ranges: Vec<[f64; 2]>,
@@ -316,6 +330,7 @@ impl CpuPrecisionMatrix {
             storage: CpuMatrixStorage::F32 {
                 columns,
                 target,
+                target_range: TargetRange::default(),
                 column_means,
                 column_centered_abs_max,
                 column_finite_ranges,
@@ -359,6 +374,7 @@ impl CpuPrecisionMatrix {
             storage: CpuMatrixStorage::F64 {
                 columns,
                 target,
+                target_range: TargetRange::default(),
                 column_means,
                 column_centered_abs_max,
                 column_finite_ranges,
@@ -589,6 +605,58 @@ impl CpuPrecisionMatrix {
         }
     }
 
+    pub(crate) fn finite_unary_ranges_f64(&self, col: usize) -> Option<[(f64, f64); 2]> {
+        let CpuMatrixStorage::F64 {
+            column_finite_ranges,
+            column_has_nonfinite,
+            target,
+            target_range,
+            target_has_nonfinite: false,
+            ..
+        } = &self.storage
+        else {
+            return None;
+        };
+        if *column_has_nonfinite.get(col)? {
+            return None;
+        }
+        let [lo, hi] = column_finite_ranges[col];
+        let bounds = *target_range.0.get_or_init(|| {
+            target
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), &v| {
+                    (min.min(v), max.max(v))
+                })
+        });
+        Some([(lo, hi), bounds])
+    }
+
+    pub(crate) fn finite_unary_ranges_f32(&self, col: usize) -> Option<[(f32, f32); 2]> {
+        let CpuMatrixStorage::F32 {
+            column_finite_ranges,
+            column_has_nonfinite,
+            target,
+            target_range,
+            target_has_nonfinite: false,
+            ..
+        } = &self.storage
+        else {
+            return None;
+        };
+        if *column_has_nonfinite.get(col)? {
+            return None;
+        }
+        let [lo, hi] = column_finite_ranges[col];
+        let bounds = *target_range.0.get_or_init(|| {
+            target
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), &v| {
+                    (min.min(v), max.max(v))
+                })
+        });
+        Some([(lo, hi), bounds])
+    }
+
     /// Replace a resident f32 target.  The operation is intentionally typed so
     /// an fp64 target update cannot pass through a f32 pointer by accident.
     pub fn replace_target_f32(&mut self, target: Vec<f32>) -> OrchestratorResult<()> {
@@ -608,6 +676,7 @@ impl CpuPrecisionMatrix {
         match &mut self.storage {
             CpuMatrixStorage::F32 {
                 target: current,
+                target_range,
                 target_has_nonfinite,
                 ..
             } => {
@@ -617,6 +686,7 @@ impl CpuPrecisionMatrix {
                         "recipe scoring requires a finite target",
                     ));
                 }
+                *target_range = TargetRange::default();
                 *target_has_nonfinite = nonfinite;
                 *current = target;
                 Ok(())
@@ -652,6 +722,7 @@ impl CpuPrecisionMatrix {
             }
             CpuMatrixStorage::F64 {
                 target: current,
+                target_range,
                 target_has_nonfinite,
                 ..
             } => {
@@ -661,6 +732,7 @@ impl CpuPrecisionMatrix {
                         "recipe scoring requires a finite target",
                     ));
                 }
+                *target_range = TargetRange::default();
                 *target_has_nonfinite = nonfinite;
                 *current = target;
                 Ok(())
