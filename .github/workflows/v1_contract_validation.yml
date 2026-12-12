@@ -114,6 +114,8 @@ jobs:
         run: |
           set -euo pipefail
           python -m pytest -q \
+            tests/gpu/experiments/test_toolchain_prefix.py \
+            tests/release_measure/test_run_core_precision_native_benchmark.py \
             tests/release_measure/test_run_core_precision_production_benchmark.py \
             tests/release_measure/test_validate_core_precision_production_evidence.py
           python -m pytest -q tests/release_measure/test_perf_13_precision_profiles.py \

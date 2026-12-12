@@ -38,7 +38,7 @@ def test_parser_defaults_to_pinned_release_toolchain() -> None:
         ]
     )
 
-    assert args.toolchain == "1.97.1"
+    assert args.toolchain == "1.100.1"
 
 
 def _git(root: Path, *arguments: str) -> str:

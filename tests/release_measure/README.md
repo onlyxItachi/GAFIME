@@ -453,8 +453,16 @@ python tests/release_measure/run_core_precision_native_benchmark.py \
   --wheel /artifacts/baseline/gafime.whl \
   --binary /evidence/bin/core-baseline-common-f64 \
   --output /evidence/core-baseline-common-f64.json \
-  --input-policy common-f64 --toolchain 1.97.1
+  --input-policy common-f64 --toolchain 1.100.1
 ```
+
+Both Core harnesses default to Rust 1.100.1, matching development wheels.
+The manual Core comparison and Metal Lab dispatches select the same compiler
+unless `historical_rust` is enabled. Use that switch or locally pass
+`--toolchain 1.97.1` for the previous compiler control. Rebuild both products,
+their wheels and the common harness with one toolchain. Never combine
+observations across compiler identities. The frozen PR #70 Metal Beast
+workflow and historical evidence retain their original pins.
 
 Run the same command with `--input-policy native` for the native-source lane.
 The common-f64 lane derives fp32/mixed vectors from one f64 source; the native

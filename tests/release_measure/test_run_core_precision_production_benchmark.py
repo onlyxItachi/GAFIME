@@ -50,11 +50,17 @@ def test_defaults_preserve_full_profiles_metrics_matrix_and_scaling_labels() -> 
     args = runner._parser().parse_args(_arguments())
     profiles, metrics, workloads, policies, workers = runner._validate_arguments(args)
 
+    assert args.toolchain == "1.100.1"
     assert profiles == ("fp32", "mixed", "fp64")
     assert metrics == ("pearson", "spearman", "mutual_info", "r2")
     assert workloads == ("latency", "medium", "kernel")
     assert policies == ("common-f64", "native")
     assert workers == ("1", "2", "4", "default")
+
+
+def test_historical_toolchain_remains_explicitly_selectable() -> None:
+    args = runner._parser().parse_args(_arguments("--toolchain", "1.97.1"))
+    assert args.toolchain == "1.97.1"
 
 
 def test_stable_mode_rejects_candidate_only_sequence() -> None:
