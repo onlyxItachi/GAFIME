@@ -51,20 +51,47 @@ constexpr unsigned kPlanesQ34 = kPlanes<kFraction>;
 constexpr unsigned kWordRows = 4;
 constexpr unsigned kWordsPerChunk = kChunk / kWordRows;
 
+// A power-of-two envelope per vector extends Q34 to heterogeneous units.
+// Positive finite IEEE binary32 bit patterns sort in magnitude order.
+// Reserve a whole block per slab, then one atomic max per warp.
+__global__ void vector_peaks(const float* input, unsigned rows, unsigned* peaks) {
+    unsigned peak = 0;
+    for (unsigned row = blockIdx.x * blockDim.x + threadIdx.x; row < rows;
+         row += blockDim.x * gridDim.x) {
+        peak = max(peak, __float_as_uint(input[blockIdx.y * rows + row]) & 0x7fffffffU);
+    }
+    for (int offset = 16; offset > 0; offset /= 2) {
+        peak = max(peak, __shfl_down_sync(0xffffffffU, peak, offset));
+    }
+    if (threadIdx.x % kWarp == 0) atomicMax(peaks + blockIdx.y, peak);
+}
+
+// Return e with 2^(e-1) < peak <= 2^e, including subnormal input.
+// A nonfinite vector fails fixed_input during packing, before any MMA.
+__device__ int envelope(unsigned bits) {
+    if (bits == 0 || bits >= 0x7f800000U) return 0;
+    int exponent;
+    const float significand = frexpf(__uint_as_float(bits), &exponent);
+    return exponent - (significand == 0.5F);
+}
+
 // Each block owns one vector chunk. The threads write the same packed words
 // as split_inputs and retain the already decoded integers for row statistics.
 __global__ void pack_and_reduce_rows(const float* input, Shape shape, unsigned stride,
-    unsigned* invalid, std::uint32_t* packed, VectorMoments* partials) {
+    unsigned* invalid, std::uint32_t* packed, VectorMoments* partials, const unsigned* peaks) {
     const unsigned vectors = shape.candidates + shape.targets;
     const unsigned vector = blockIdx.x % vectors;
     const unsigned word = (blockIdx.x / vectors) * kWordsPerChunk + threadIdx.x;
     const unsigned first = word * kWordRows;
     std::uint32_t digits[kPlanesQ34]{};
     VectorMoments value{};
+    const int shift = peaks ? envelope(peaks[vector]) : 0;
     bool rejected = false;
     for (unsigned byte = 0; byte < kWordRows && first + byte < shape.rows; ++byte) {
         long long fixed = 0;
-        if (!fixed_input<kFraction>(input[vector * shape.rows + first + byte], false, fixed)) {
+        const double raw = input[vector * shape.rows + first + byte];
+        const double scaled = peaks ? ldexp(raw, -shift) : raw;
+        if (!fixed_input<kFraction>(scaled, false, fixed)) {
             rejected = true;
             continue;
         }
@@ -109,7 +136,7 @@ __global__ void merge_row_moments(const VectorMoments* partials, unsigned chunks
 
 __global__ void finalize_moments(const Wide* dots, const VectorMoments* vector_moments,
                                  Shape shape, unsigned chunks, const unsigned* invalid,
-                                 Moments* output) {
+                                 Moments* output, const unsigned* peaks) {
     const unsigned cell = blockIdx.x * blockDim.x + threadIdx.x;
     const unsigned cells = shape.candidates * shape.targets;
     if (cell >= cells) return;
@@ -134,7 +161,10 @@ __global__ void finalize_moments(const Wide* dots, const VectorMoments* vector_m
     const double scale = 0x1p-68 / shape.rows;
     const double pearson = var_x == 0 || var_y == 0 ? 0.0
         : fmax(-1.0, fmin(1.0, covariance / sqrt(xx * yy)));
-    output[cell] = {covariance * scale, xx * scale, yy * scale, pearson};
+    const int ex = peaks ? envelope(peaks[cell / shape.targets]) : 0;
+    const int ey = peaks ? envelope(peaks[shape.candidates + cell % shape.targets]) : 0;
+    output[cell] = {ldexp(covariance * scale, ex + ey), ldexp(xx * scale, 2 * ex),
+                    ldexp(yy * scale, 2 * ey), pearson};
 }
 
 class GraphStream {
@@ -186,7 +216,9 @@ class MomentRunner {
                   Targets > 0 && Targets <= kMaxTargets);
 
   public:
-    explicit MomentRunner(bool fused) : fused_(fused) {}
+    explicit MomentRunner(bool fused, bool scaled = false) : fused_(fused), peaks_(scaled ? kVectors : 0) {
+        if (scaled && !fused) throw std::invalid_argument("scaling requires fused packing");
+    }
 
     RunResult<kCells> execute(const std::vector<float>& input, bool graph) {
         checked_shape(kWorkShape, input.size());
@@ -227,16 +259,21 @@ class MomentRunner {
 
     std::size_t scratch_bytes() const {
         return packed_.bytes() + dot_partials_.bytes() + row_partials_.bytes() + row_totals_.bytes() +
-               invalid_.bytes();
+               invalid_.bytes() + peaks_.bytes();
     }
 
   private:
     void enqueue() {
         const auto stream = stream_.stream;
         CUDA_CHECK(cudaMemsetAsync(invalid_.get(), 0, invalid_.bytes(), stream));
+        if (peaks_.get()) {
+            CUDA_CHECK(cudaMemsetAsync(peaks_.get(), 0, peaks_.bytes(), stream));
+            vector_peaks<<<dim3(kChunks, kVectors), kChunk, 0, stream>>>(input_.get(), Rows, peaks_.get());
+            CUDA_CHECK(cudaGetLastError());
+        }
         if (fused_) {
             pack_and_reduce_rows<<<kChunks * kVectors, kWordsPerChunk, 0, stream>>>(
-                input_.get(), kWorkShape, kStride, invalid_.get(), packed_.get(), row_partials_.get());
+                input_.get(), kWorkShape, kStride, invalid_.get(), packed_.get(), row_partials_.get(), peaks_.get());
         } else {
             split_inputs<kFraction><<<div_ceil(kVectors * kStride, kThreads), kThreads, 0, stream>>>(
                 input_.get(), Rows, kVectors, kStride, false, invalid_.get(), packed_.get());
@@ -258,7 +295,7 @@ class MomentRunner {
             row_partials_.get(), kChunks, kVectors, invalid_.get(), row_totals_.get());
         CUDA_CHECK(cudaGetLastError());
         finalize_moments<<<div_ceil(kCells, kThreads), kThreads, 0, stream>>>(
-            dot_partials_.get(), row_totals_.get(), kWorkShape, kChunks, invalid_.get(), output_.get());
+            dot_partials_.get(), row_totals_.get(), kWorkShape, kChunks, invalid_.get(), output_.get(), peaks_.get());
         CUDA_CHECK(cudaGetLastError());
     }
 
@@ -275,6 +312,7 @@ class MomentRunner {
     }
 
     bool fused_;
+    DeviceBuffer<unsigned> peaks_;
     DeviceBuffer<float> input_{Rows * kVectors};
     DeviceBuffer<std::uint32_t> packed_{kPlanesQ34 * kVectors * kStride};
     DeviceBuffer<Wide> dot_partials_{kChunks * kCells};
@@ -516,6 +554,59 @@ void check_rejected_replay(FixtureRunner& separate, FixtureRunner& fused) {
     std::puts("rejected-capture-and-separate-native-fallback,pass");
 }
 
+void check_scales() {
+    FixtureRunner scaled(true, true);
+    FixtureRunner fixed(true);
+    // Reuse a single captured graph across all changes of magnitude and sign.
+    for (const auto& exponents : {std::array{90, -108, 15, -77, 104},
+                                  std::array{-149, 127, 0, -149, 0},
+                                  std::array{0, 0, 0, 0, 0}}) {
+        auto input = raw_inputs(false);
+        for (unsigned i = 0; i < input.size(); ++i) {
+            const int power = exponents[i / kShape.rows];
+            input[i] = power == -149 ? std::ldexp(static_cast<float>(i % 7), power)
+                                     : std::ldexp(input[i], power);
+        }
+        const auto graph = scaled.execute(input, true);
+        const auto direct = scaled.execute(input, false);
+        require(graph.valid && direct.valid, "scaled fixture rejected");
+        if (exponents[0] != 0) require(!fixed.execute(input, true).valid, "fixed control admitted");
+        for (unsigned col = 0; col < kShape.candidates; ++col) {
+            for (unsigned j = 0; j < kShape.targets; ++j) {
+                const unsigned cell = col * kShape.targets + j;
+                const auto& x = graph.cells[cell];
+                const auto expected = reference(input.data() + col * kShape.rows,
+                    input.data() + (kShape.candidates + j) * kShape.rows);
+                require_same(x, direct.cells[cell]);
+                check_sum(x.covariance_sum, expected.covariance_sum);
+                check_sum(x.variance_x_sum, expected.variance_x_sum);
+                check_sum(x.variance_y_sum, expected.variance_y_sum);
+                check_sum(x.pearson, expected.pearson);
+            }
+        }
+        // Include a within-vector span that cannot be represented by Q34.
+        for (float bad : {NAN, INFINITY, -INFINITY, 0x1p-120F}) {
+            auto invalid = input;
+            invalid[0] = bad;
+            invalid[1] = 1.0F;
+            const auto rejected = scaled.execute(invalid, true);
+            require(!rejected.valid, "invalid vector accepted");
+            for (auto& cell : rejected.cells) {
+                require(std::isnan(cell.covariance_sum) && std::isnan(cell.variance_x_sum) &&
+                        std::isnan(cell.variance_y_sum) && std::isnan(cell.pearson),
+                        "stale scaled output");
+            }
+        }
+    }
+    auto zeros = raw_inputs(true);
+    std::fill_n(zeros.begin(), kShape.rows, -0.0F);
+    const auto final = scaled.execute(zeros, true);
+    require(final.valid, "zero vector rejected after invalid graph replay");
+    check_sum(final.cells[0].variance_x_sum, 0);
+    check_sum(final.cells[0].pearson, 0);
+    std::puts("scaled-exact-grid-replay,pass");
+}
+
 std::vector<float> benchmark_input(unsigned rows, unsigned vectors) {
     std::vector<float> input(rows * vectors);
     uint32_t bits = 201;
@@ -529,13 +620,13 @@ std::vector<float> benchmark_input(unsigned rows, unsigned vectors) {
 }
 
 template <unsigned Targets>
-void bench(bool fused_first) {
+void bench(bool fused_first, bool compare_scale) {
     constexpr unsigned rows = 65'539;
     constexpr unsigned candidates = 32;
     constexpr unsigned trials = 8;
     constexpr unsigned repetitions = 8;
     const auto input = benchmark_input(rows, candidates + Targets);
-    MomentRunner<rows, candidates, Targets> separate(false);
+    MomentRunner<rows, candidates, Targets> separate(compare_scale, compare_scale);
     MomentRunner<rows, candidates, Targets> fused(true);
     const auto x = separate.execute(input, true);
     const auto y = fused.execute(input, true);
@@ -556,7 +647,7 @@ void bench(bool fused_first) {
             auto& runner = measure_fused ? fused : separate;
             const auto timing = runner.time_replay(start, stop, repetitions);
             std::printf("%u,%u,%u,%u,%s,%u,%zu,%.9f,%.9f\n", rows, candidates, Targets, trial,
-                measure_fused ? "fused" : "separate", position, runner.scratch_bytes(),
+                measure_fused ? "fused" : (compare_scale ? "scaled" : "separate"), position, runner.scratch_bytes(),
                 timing.device_ms, timing.wall_ms);
         }
     }
@@ -568,17 +659,22 @@ int main(int argc, char** argv) {
     try {
         require(has_int8_mma(), "raw moments require an Ampere-or-newer device and image");
         if (argc == 2 && (std::string_view(argv[1]) == "bench-separate-first" ||
-                         std::string_view(argv[1]) == "bench-fused-first")) {
-            const bool fused_first = std::string_view(argv[1]) == "bench-fused-first";
+                         std::string_view(argv[1]) == "bench-fused-first" ||
+                         std::string_view(argv[1]) == "bench-scaled-first" ||
+                         std::string_view(argv[1]) == "bench-scaled-last")) {
+            const auto mode = std::string_view(argv[1]);
+            const bool fused_first = mode == "bench-fused-first" || mode == "bench-scaled-last";
+            const bool compare_scale = mode.starts_with("bench-scaled");
             std::puts("rows,candidates,targets,trial,route,position,scratch_bytes,device_ms,wall_ms");
-            bench<1>(fused_first);
-            bench<16>(!fused_first);
+            bench<1>(fused_first, compare_scale);
+            bench<16>(!fused_first, compare_scale);
         } else {
-            require(argc == 1, "expected bench-separate-first or bench-fused-first");
+            require(argc == 1, "expected bench-{separate-first,fused-first,scaled-first,scaled-last}");
             FixtureRunner separate(false);
             FixtureRunner fused(true);
             compare_valid(separate, fused, raw_inputs(false), false);
             check_rejected_replay(separate, fused);
+            check_scales();
             compare_valid(separate, fused, raw_inputs(true), true);
         }
     } catch (const std::exception& error) {
