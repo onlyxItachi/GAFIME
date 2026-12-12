@@ -443,9 +443,9 @@ impl PyContinuousReport {
         Ok(Some(out))
     }
 
-    /// Arrow PyCapsule Interface (Polars 1.x >= 1.3, pyarrow, etc. consume this
-    /// zero-copy). Returns the (schema, array) capsule pair; arrow-rs owns the
-    /// FFI release callbacks, so there is no hand-rolled unsafe lifetime logic.
+    /// Arrow PyCapsule Interface for consumers such as Polars 2 and PyArrow.
+    /// Returns the (schema, array) capsule pair. Arrow-rs owns the FFI release
+    /// callbacks.
     #[pyo3(signature = (requested_schema=None))]
     fn __arrow_c_array__<'py>(
         &self,

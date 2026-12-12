@@ -5,11 +5,7 @@ import json
 import shutil
 import textwrap
 from pathlib import Path
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
+import tomllib
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -539,7 +535,7 @@ def stage_payload(
     readme = "README.md"
     license = "Apache-2.0"
     license-files = ["LICENSE"]
-    requires-python = ">=3.10"
+    requires-python = ">=3.11"
     dependencies = ["gafime=={version}"]
     """,
     )

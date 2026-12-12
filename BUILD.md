@@ -47,7 +47,7 @@ qualifying repository changes.
 Core and payload distributions build dedicated CPython wheels for each
 supported minor version. Python's Stable ABI and `abi3` are not used.
 Windows ARM64 uses an ARM64 Python 3.11 workflow host while cibuildwheel
-provisions every target interpreter, including CPython 3.10, from the official
+provisions every target interpreter from the official
 `pythonarm64` NuGet packages.
 
 ### Payloads Included
@@ -70,7 +70,7 @@ payload package policy.
 
 To emulate the CI pipeline locally, ensure you have:
 
-1. CPython 3.10 through 3.14, matching the release wheel matrix
+1. CPython 3.11 through 3.14, matching the [wheel matrix](docs/releases/release-artifact-matrix.md)
 2. Rust 1.89+ (the MSRV; official release builds use exact Rust 1.100.1)
 3. `maturin`
 4. CUDA Toolkit 13.3 when building the CUDA payload locally

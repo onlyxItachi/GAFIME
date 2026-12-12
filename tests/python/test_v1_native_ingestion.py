@@ -597,7 +597,7 @@ def test_native_expected_rows_size_overflow_fails_closed(native):
         )
 
 
-@pytest.mark.parametrize("fallback", ["reader_options", "ordered_api", "paired_native"])
+@pytest.mark.parametrize("fallback", ["reader_options", "paired_native"])
 def test_public_dataload_forwards_known_frame_height(
     native, monkeypatch, tmp_path, fallback
 ):
@@ -613,9 +613,7 @@ def test_public_dataload_forwards_known_frame_height(
         return original(*args, **kwargs)
 
     monkeypatch.setattr(boundary, "_acquire_arrow_input", record_hint)
-    if fallback == "ordered_api":
-        monkeypatch.setattr(pl.LazyFrame, "collect_batches", None, raising=False)
-    elif fallback == "paired_native":
+    if fallback == "paired_native":
         monkeypatch.setattr(
             boundary, "_acquire_paired_arrow_batches", None, raising=False
         )
@@ -644,8 +642,6 @@ def test_paired_dataload_projects_once_and_releases_providers(
 
     pl, boundary = native
     _paired_acquisition(boundary)
-    if not callable(getattr(pl.LazyFrame, "collect_batches", None)):
-        pytest.skip("this Polars version does not provide ordered batches")
 
     frame = _frame(pl, rows=29, cols=3).rename({"x0": "*", "x2": "^x$"})
     path = tmp_path / f"paired.{kind}"
@@ -701,6 +697,37 @@ def test_paired_dataload_projects_once_and_releases_providers(
     assert queries == [expected_batch_values // (len(feature_names) + 1)]
     assert executions == [True]
     assert _snapshot(actual) == _snapshot(expected)
+
+
+def test_paired_dataload_does_not_retry_an_interrupted_query(
+    native, monkeypatch, tmp_path
+):
+    import gafime.dataloader as loader
+
+    pl, boundary = native
+    _paired_acquisition(boundary)
+    frame = _frame(pl, rows=9, cols=3)
+    path = tmp_path / "interrupted.parquet"
+    frame.write_parquet(path)
+    events = []
+
+    def interrupted(reader, **kwargs):
+        events.append("started")
+        try:
+            yield frame.head(3)
+            raise ValueError("ordered read interrupted")
+        finally:
+            events.append("closed")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("interrupted query was retried or partially analyzed")
+
+    monkeypatch.setattr(pl.LazyFrame, "collect_batches", interrupted)
+    monkeypatch.setattr(loader, "_read_frame", forbidden)
+    monkeypatch.setattr(v1_adapter, "_analyze_prepared_frame_acquisition", forbidden)
+    with pytest.raises(ValueError, match="ordered read interrupted"):
+        gafime.dataload(path, "target", config=gafime.EngineConfig(backend="core"))
+    assert events == ["started", "closed"]
 
 
 def test_csv_feature_subset_keeps_unselected_column_parse_errors(native, tmp_path):
@@ -989,8 +1016,8 @@ def test_arrow_export_receives_explicit_no_schema_request(native, monkeypatch):
     original = pl.DataFrame.__arrow_c_stream__
     calls = []
 
-    # The contracted Polars 1.3 floor requires this argument, whereas recent
-    # releases default it. Explicit None works with both protocol shapes.
+    # Other Arrow producers can require an explicit schema request even when
+    # the consumer does not request a cast.
     def required_schema_request(self, requested_schema):
         assert requested_schema is None
         calls.append(True)

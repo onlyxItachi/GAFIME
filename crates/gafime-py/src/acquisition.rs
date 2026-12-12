@@ -261,7 +261,7 @@ impl RecordBatchReader for AcquisitionStreamReader {
 }
 
 pub(crate) fn import_stream(obj: &Bound<'_, PyAny>) -> PyResult<AcquisitionStreamReader> {
-    // Older supported Polars exporters require this argument positionally;
+    // Arrow producers may require this argument positionally;
     // None requests the producer's native schema without dtype negotiation.
     let capsule = obj.call_method1("__arrow_c_stream__", (obj.py().None(),))?;
     let cap: Bound<'_, PyCapsule> = capsule.extract()?;

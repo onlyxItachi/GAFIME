@@ -17,6 +17,11 @@ owns its device-local execution.
 
 ## Installation
 
+The **v1.1 development branch** targets CPython 3.11–3.14 and requires
+`polars>=2.2,<3`. For development, use a fresh environment and follow the
+[build guide](BUILD.md). Python 3.10 users can stay on the published v1.0.0
+release with Polars 1.
+
 Install Stable from PyPI:
 
 ```bash

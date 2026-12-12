@@ -14,13 +14,13 @@ python .claude/skills/check-install/scripts/health_check.py
 ```
 
 The helper routes mutable publication state to `docs/releases/STATUS.md`,
-GitHub Releases, and PyPI. It validates either a published installation or the
-repository development environment without embedding a self-invalidating
-release-status claim.
+GitHub Releases, and PyPI. Its Python check targets the v1.1 development
+matrix. Use the helper from the matching tag when validating a historical
+environment such as v1.0.0 on Python 3.10.
 
 The script checks:
 
-- a release-supported CPython 3.10 through 3.14 interpreter and the installed
+- a CPython 3.11 through 3.14 interpreter and the installed
   GAFIME version;
 - exact-version alignment of every installed `gafime-cuda` or `gafime-rocm`
   payload with the installed `gafime` Core distribution, plus imported-runtime

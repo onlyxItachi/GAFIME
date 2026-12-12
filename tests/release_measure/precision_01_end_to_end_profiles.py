@@ -22,7 +22,6 @@ from array import array
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
-from inspect import signature
 import json
 import math
 import os
@@ -1314,18 +1313,7 @@ def _run_configured_file_ingest_cases(
             f"{backend}: installed wheel lacks native Arrow acquisition"
         )
     acquire_paired = getattr(boundary, "_acquire_paired_arrow_batches", None)
-    collect_batches = getattr(pl.LazyFrame(), "collect_batches", None)
-    try:
-        signature(collect_batches).bind(
-            chunk_size=1, maintain_order=True, lazy=True, engine="streaming"
-        )
-    except (TypeError, ValueError):
-        ordered_batch_support = False
-    else:
-        ordered_batch_support = callable(
-            getattr(pl.DataFrame, "__arrow_c_stream__", None)
-        )
-    if ordered_batch_support and not callable(acquire_paired):
+    if not callable(acquire_paired):
         raise AssertionError(
             f"{backend}: installed wheel lacks paired Arrow acquisition"
         )
@@ -1363,7 +1351,6 @@ def _run_configured_file_ingest_cases(
                         direct, backend, precision, case, f"{label}/direct"
                     )
                     acquisitions: list[str] = []
-                    expect_paired = ordered_batch_support
 
                     def check_native_payload(payload: Mapping[str, object]) -> None:
                         _assert_equal(
@@ -1428,14 +1415,13 @@ def _run_configured_file_ingest_cases(
                                 boundary, "_acquire_arrow_input", checked_acquire
                             )
                         )
-                        if callable(acquire_paired):
-                            guards.enter_context(
-                                patch.object(
-                                    boundary,
-                                    "_acquire_paired_arrow_batches",
-                                    checked_paired,
-                                )
+                        guards.enter_context(
+                            patch.object(
+                                boundary,
+                                "_acquire_paired_arrow_batches",
+                                checked_paired,
                             )
+                        )
                         for name in ("iter_rows", "rows", "to_dicts", "rechunk"):
                             guards.enter_context(
                                 patch.object(
@@ -1459,9 +1445,8 @@ def _run_configured_file_ingest_cases(
                                 )
                             )
                         loaded = gafime.dataload(path, target="target", config=config)
-                    expected_route = "paired" if expect_paired else "eager"
                     _assert_equal(
-                        acquisitions, [expected_route], f"{label}/native-acquisition"
+                        acquisitions, ["paired"], f"{label}/native-acquisition"
                     )
                     stats.eager_analyses += 1
                     stats.arrow_dataload_cases += 1

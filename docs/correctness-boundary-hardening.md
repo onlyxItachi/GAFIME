@@ -56,7 +56,7 @@ Backend release scripts distinguish three outcomes:
 - a configured payload failure, or a selection with no executed backend, exits
   nonzero.
 
-Wheel validation selects each manifest-declared `cp310` through `cp314`
+Wheel validation selects each [manifest-declared](releases/release-artifact-matrix.md)
 artifact for its matching interpreter and platform. Public truthfulness runs
 against the installed native package. Eager/compiled interaction, permutation,
 stability, and final-decision parity are part of the contract workflow.

@@ -185,13 +185,14 @@ class CurrentTruthHelperTests(unittest.TestCase):
             )
 
     def test_health_check_fails_closed_outside_release_python_matrix(self) -> None:
-        self.assertIn("3.10-3.14", self.health._validate_python_version((3, 10, 0)))
-        self.assertIn("3.10-3.14", self.health._validate_python_version((3, 14, 9)))
-        for unsupported in ((3, 9, 20), (3, 15, 0), (4, 0, 0)):
-            with self.assertRaisesRegex(RuntimeError, "3.10 through 3.14"):
+        for minor in range(11, 15):
+            result = self.health._validate_python_version((3, minor, 0))
+            self.assertIn("3.11-3.14", result)
+        for unsupported in ((3, 9, 20), (3, 10, 19), (3, 15, 0), (4, 0, 0)):
+            with self.assertRaisesRegex(RuntimeError, r"3\.11 through 3\.14"):
                 self.health._validate_python_version(unsupported)
         with self.assertRaisesRegex(RuntimeError, "supports CPython only"):
-            self.health._validate_python_version((3, 10, 0), implementation="PyPy")
+            self.health._validate_python_version((3, 11, 0), implementation="PyPy")
 
     def test_profiler_precision_and_small_batch_are_conservative(self) -> None:
         self.assertEqual(self.profiler._resident_element_bytes("mixed"), 4)
@@ -208,9 +209,10 @@ class CurrentTruthHelperTests(unittest.TestCase):
             path = Path(temp_dir) / "sample.csv"
             self.profiler.pl.DataFrame(
                 {
-                    "timestamp": ["2026-01-01", "2026-01-02", "2026-01-03"],
-                    "feature": [1.0, 2.0, 3.0],
-                    "outcome": [0.0, 1.0, 0.0],
+                    "timestamp": [f"2026-01-0{day}" for day in range(1, 5)],
+                    "group": ["left", "right", "left", "right"],
+                    "feature": [1.0, 2.0, 3.0, 4.0],
+                    "outcome": [0.0, 1.0, 0.0, 1.0],
                 }
             ).write_csv(path)
             profile = self.profiler.profile_dataset(
@@ -221,6 +223,7 @@ class CurrentTruthHelperTests(unittest.TestCase):
                 str(path), target_col="outcome"
             )
             self.assertEqual(structure["target_used_for_estimate"], "outcome")
+            self.assertEqual(structure["group_candidates"][0]["name"], "group")
             self.assertEqual(
                 structure["feature_estimates"]["numeric_input_features"], 1
             )
