@@ -575,6 +575,38 @@ fn materialize<T>(
     Ok(())
 }
 
+/// For a column traversal, discriminate the single uncentered operation once.
+/// The transform implementation already rejects nonfinite inputs and outputs,
+/// so a following identity cannot change either the bits or the rejection row.
+/// All composed and centered shapes keep the ordinary evaluator.
+fn materialize_columns<T: RecipeValue>(
+    signal: &mut Vec<T>,
+    recipe: &Recipe,
+    columns: &[&[T]; MAX_TERMS],
+    centers: &[Option<T>; MAX_TERMS],
+) -> Result<(), usize> {
+    if let [Term {
+        transform,
+        center: false,
+        ..
+    }] = recipe.terms.as_slice()
+    {
+        if matches!(recipe.output, Transform::Identity) {
+            let input = columns[0];
+            let mut run =
+                |operation| materialize(signal, input.len(), |row| input[row].transform(operation));
+            return match transform {
+                Transform::Square => run(Transform::Square),
+                Transform::Softplus => run(Transform::Softplus),
+                other => run(*other),
+            };
+        }
+    }
+    materialize(signal, columns[0].len(), |row| {
+        recipe.evaluate(centers, |index| columns[index][row])
+    })
+}
+
 struct TypedScoreScratch<T> {
     first: RecipeScoreGroup<T>,
     additional: Vec<RecipeScoreGroup<T>>,
@@ -756,9 +788,7 @@ fn fit_signal<'a, T: RecipeValue>(
                 })
             })
         } else {
-            materialize(signal, columns[0].len(), |row| {
-                recipe.evaluate(&centers, |index| columns[index][row])
-            })
+            materialize_columns(signal, recipe, &columns, &centers)
         };
         if let Err(row) = result {
             return Ok(Err(row));
@@ -1124,13 +1154,7 @@ fn replay_resident<T: RecipeValue>(
         ))?;
     }
     let mut signal = reserve_signal(rows)?;
-    for (row, _) in columns[0].iter().enumerate() {
-        let Some(value) = recipe.evaluate(&centers, |term| columns[term][row]) else {
-            return Ok(Err(row));
-        };
-        signal.push(value);
-    }
-    Ok(Ok(signal))
+    Ok(materialize_columns(&mut signal, recipe, &columns, &centers).map(|()| signal))
 }
 
 /// Score a replay against the current Core target using its native result lane.
@@ -1166,6 +1190,89 @@ pub fn score_resident_fitted_pearson(
 #[cfg(test)]
 mod fitted_signal_tests {
     use super::*;
+
+    #[test]
+    fn column_dispatch_matches_checked_row_evaluation() {
+        fn check<T: RecipeValue>(input: &[T], mean: T) {
+            let mut columns = [&[][..]; MAX_TERMS];
+            columns[0] = input;
+            for transform in [
+                Transform::Identity,
+                Transform::Log,
+                Transform::Exp,
+                Transform::Sqrt,
+                Transform::Tanh,
+                Transform::Sigmoid,
+                Transform::Square,
+                Transform::Negate,
+                Transform::Abs,
+                Transform::Inverse,
+                Transform::Cube,
+                Transform::Relu,
+                Transform::LeakyRelu(0.01),
+                Transform::GeluTanh,
+                Transform::Silu,
+                Transform::Softplus,
+            ] {
+                for (center, output) in [
+                    (false, Transform::Identity),
+                    (true, Transform::Identity),
+                    (false, Transform::Negate),
+                ] {
+                    let recipe = Recipe {
+                        terms: vec![Term {
+                            column: 0,
+                            transform,
+                            center,
+                        }],
+                        combiners: vec![],
+                        output,
+                    };
+                    let mut centers = [None; MAX_TERMS];
+                    centers[0] = center.then_some(mean);
+                    let mut actual = vec![mean];
+                    let mut expected = Vec::new();
+                    let end = materialize(&mut expected, input.len(), |row| {
+                        recipe.evaluate_row(&input[row..], &centers)
+                    });
+                    assert_eq!(
+                        materialize_columns(&mut actual, &recipe, &columns, &centers),
+                        end
+                    );
+                    let bits = |value: &T| Into::<f64>::into(*value).to_bits();
+                    assert!(actual.iter().map(bits).eq(expected.iter().map(bits)));
+                }
+            }
+        }
+        check::<f32>(
+            &[
+                2.,
+                0.125,
+                -0.,
+                0.,
+                -12.,
+                f32::MIN_POSITIVE,
+                f32::MAX,
+                f32::NAN,
+            ],
+            0.5,
+        );
+        check::<f64>(
+            &[
+                2.,
+                0.125,
+                -0.,
+                0.,
+                -12.,
+                f64::MIN_POSITIVE,
+                f64::MAX,
+                f64::NAN,
+            ],
+            0.5,
+        );
+        check::<f32>(&[f32::NEG_INFINITY], 0.);
+        check::<f64>(&[f64::INFINITY], 0.);
+    }
 
     #[test]
     fn device_projection_preserves_lanes_centers_and_rejection_order() {
