@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 import types
 
 import pytest
@@ -392,6 +393,11 @@ def test_staged_payload_uses_release_optimization_and_complete_sources(
         check=True,
     )
 
+    project = tomllib.loads((output / "pyproject.toml").read_text(encoding="utf-8"))
+    expected = ["setuptools==84.2.1", "wheel==0.48.0"]
+    if backend == "rocm":
+        expected.append("patchelf==0.19.3.0")
+    assert project["build-system"]["requires"] == expected
     setup_source = (output / "setup.py").read_text(encoding="utf-8")
     assert '"-O3"' in setup_source
     assert "py_limited_api" not in setup_source

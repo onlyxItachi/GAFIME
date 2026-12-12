@@ -1022,7 +1022,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Build sdist
-        run: pipx run build --sdist
+        run: pipx run --spec build==1.6.1 pyproject-build --sdist
 
       - name: Validate core sdist reproducibility sources
         run: >-
@@ -1048,7 +1048,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install build
-        run: python -m pip install build
+        run: python -m pip install build==1.6.1
 
       - name: Stage CUDA payload source
         run: python .github/scripts/stage_gpu_payload.py cuda payload-src/gafime-cuda
@@ -1079,7 +1079,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install build
-        run: python -m pip install build
+        run: python -m pip install build==1.6.1
 
       - name: Stage ROCm payload source
         run: >-

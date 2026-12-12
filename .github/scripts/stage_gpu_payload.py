@@ -516,16 +516,14 @@ def stage_payload(
         if kind == "cuda"
         else "AMD ROCm/HIP system-runtime payload for GAFIME"
     )
-    build_requirements = (
-        '["setuptools>=77", "wheel", "patchelf>=0.17"]'
-        if kind == "rocm"
-        else '["setuptools>=77", "wheel"]'
-    )
+    build_requirements = ["setuptools==84.2.1", "wheel==0.48.0"]
+    if kind == "rocm":
+        build_requirements.append("patchelf==0.19.3.0")
     write_text(
         output / "pyproject.toml",
         f"""
     [build-system]
-    requires = {build_requirements}
+    requires = {json.dumps(build_requirements)}
     build-backend = "setuptools.build_meta"
 
     [project]

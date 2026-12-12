@@ -303,7 +303,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install source distribution tooling
-        run: python -m pip install build
+        run: python -m pip install build==1.6.1
 
       - name: Verify release source policy
         run: >-
