@@ -262,6 +262,57 @@ GAFIME_TEST_INSTALLED_PACKAGE=1 GAFIME_TEST_RECIPE_DISCOVERY_PROJECTION=standard
   python -m pytest -q tests/python/test_recipe_discovery.py
 ```
 
+### Pull selected CUDA signals into PyTorch or CuPy
+
+`CompiledDiscovery.iter_cuda_features(indices)` is an experimental Linux
+source-build route. It requires CUDA scoring, the `local-cuda-recipe-dlpack`
+extension feature and a matching device export payload. Both Core and GPU
+projection can feed the CUDA scoring matrix. The optional GPU projection
+flag is independent of delivery. Ordinary wheels, non-CUDA scoring and
+missing export queries fail explicitly without host fallback.
+
+For a CUDA scoring configuration `gpu` and the inputs from the example above,
+select compact columns from the ranked report. The returned indices refer to
+the original declaration order, including gaps from rejected recipes.
+
+```python
+import torch
+
+with compile_discovery(X, y, names, family, config=gpu) as search:
+    top = search.artifact.analyze().interactions.top_k(3, "pearson")
+    selected = [row.combo[0] for row in top]
+    signals = search.iter_cuda_features(selected)
+    index, producer = next(signals)
+    signals.close()  # No work on the unrequested columns.
+
+values = torch.from_dlpack(producer, copy=False)
+```
+
+Use `cupy.from_dlpack(producer, copy=False)` instead for CuPy. A producer
+supports one DLPack 1.0 transfer. The consumer receives a mutable vector of
+length `rows`, float32 for FP32 and mixed or float64 for FP64. The CUDA
+identity kernel reads one stored column, preserving signed zero, and writes
+one independent signal allocation. It does not re-evaluate the original
+expression. The stream completes before the producer is returned. Consumer
+import shares that allocation without a copy. Extraction itself still costs
+one device pass, temporary kernel storage and synchronization per pull.
+
+Supply a nonempty sequence or iterator of distinct, in-range Python integers.
+The complete selection is checked before any device work. Creation and each
+pull require the artifact's owner thread. Closing the artifact prevents further
+pulls. Replacing the target leaves the fixed projection intact. Each returned
+signal survives closure and consumer writes cannot mutate the scoring matrix.
+Finish consumer stream work before releasing its allocation. Budget separately
+for every signal retained. The device export query accepts resident scoring
+matrices of at most ten million values. There is no gradient path back into
+GAFIME.
+
+Use the [typed CUDA build instructions](evidence/v1.1-cuda-recipe-dlpack-typed.md)
+and run the [delivery check](../tests/gpu/experiments/check_cuda_discovery_dlpack.py)
+with `torch` and `cupy` separately. Use `standard-wheel` with the ordinary
+extension and `standard-payload` with the opt-in extension and an ordinary
+CUDA payload to check rejection and continued analysis.
+
 ## Compile and reuse
 
 `compile_recipes(X, y, names, recipes, precision="mixed")` captures the
@@ -388,5 +439,8 @@ Standard distributions keep the supported Core replay route.
 
 [Native GPU replay evidence](evidence/v1.1-fitted-resident-gpu-recipes.md)
 describes the earlier source-specific device tests. A separate
-[CUDA DLPack experiment](evidence/v1.1-cuda-recipe-dlpack.md) transfers one
-independently owned FP32 signal with an additional source-build opt-in.
+[typed CUDA DLPack experiment](evidence/v1.1-cuda-recipe-dlpack-typed.md)
+transfers one independent CUDA allocation to CuPy or PyTorch through a
+private source-build opt-in. FP32 and mixed produce float32 signals. FP64
+produces float64 signals. The capsule is single-use and can outlive the
+compiled artifact.
