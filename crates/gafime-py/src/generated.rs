@@ -243,7 +243,7 @@ fn append_unique_generated_names(
 )]
 fn expand_time_series_precision(
     profile: PrecisionProfile,
-    input: OwnedNumericInput,
+    input: &OwnedNumericInput,
     rows: usize,
     source_cols: usize,
     base_candidate_cols: usize,
@@ -273,7 +273,7 @@ fn expand_time_series_precision(
     // emitted, a later source cannot contribute to the capped prefix.
     let source_features = &source_features[..source_features.len().min(generated_limit)];
     let selected =
-        column_major_feature_selection_precision(&input, rows, source_cols, source_features)?;
+        column_major_feature_selection_precision(input, rows, source_cols, source_features)?;
     let selected_slice = match &selected {
         CpuPrecisionValues::F32(values) => CpuPrecisionSlice::F32(values),
         CpuPrecisionValues::F64(values) => CpuPrecisionSlice::F64(values),
@@ -289,6 +289,8 @@ fn expand_time_series_precision(
             velocity,
             generated_limit,
         )?;
+    // Only the generated values and original rows enter the expanded matrix.
+    drop(selected);
     for descriptor in &mut descriptors {
         descriptor.base_feature = source_features
             .get(descriptor.base_feature as usize)
@@ -326,7 +328,7 @@ fn expand_time_series_precision(
             Ok((
                 OwnedNumericInput::F32 {
                     features: expanded,
-                    target,
+                    target: target.clone(),
                 },
                 expanded_cols,
                 descriptors,
@@ -347,7 +349,7 @@ fn expand_time_series_precision(
             Ok((
                 OwnedNumericInput::F64 {
                     features: expanded,
-                    target,
+                    target: target.clone(),
                 },
                 expanded_cols,
                 descriptors,
@@ -1343,7 +1345,7 @@ impl PrecisionTimeSeriesCompiledState {
             config.budget.max_feature_candidate = -2;
             expand_time_series_precision(
                 config.precision,
-                input.clone(),
+                input,
                 rows,
                 self.source_cols as usize,
                 base_cols,
@@ -1406,22 +1408,25 @@ impl PrecisionTimeSeriesCompiledState {
                 ))
             }
         };
-        self.rebuild(current, input)
+        self.rebuild(current, Some(input))
     }
 
     pub(crate) fn rebuild_current(
         &mut self,
         current: &EngineConfig,
     ) -> Result<PyCompiledContinuousArtifact, PyBoundaryError> {
-        self.rebuild(current, self.input.clone())
+        self.rebuild(current, None)
     }
 
     fn rebuild(
         &mut self,
         current: &EngineConfig,
-        input: OwnedNumericInput,
+        replacement: Option<OwnedNumericInput>,
     ) -> Result<PyCompiledContinuousArtifact, PyBoundaryError> {
-        let expanded = self.prepare(current, &input)?;
+        // Compilation and reseeding already own the original snapshot. Only
+        // target replacement stages a different input for the eventual swap.
+        let input = replacement.as_ref().unwrap_or(&self.input);
+        let expanded = self.prepare(current, input)?;
         let mut artifact = compile_continuous_input(
             expanded.config,
             input.target_len() as u64,
@@ -1432,7 +1437,9 @@ impl PrecisionTimeSeriesCompiledState {
         artifact.generated_family = true;
         // Commit retained discovery inputs only after native preparation succeeds.
         // The caller's final artifact/state swap is infallible.
-        self.input = input;
+        if let Some(input) = replacement {
+            self.input = input;
+        }
         self.selection_config.random_seed = current.random_seed;
         self.selection_config
             .planning_seed_words
@@ -1701,17 +1708,92 @@ mod tests {
     }
 
     #[test]
+    fn time_series_retains_acquired_buffers_through_reseed_and_rejected_update() {
+        fn owners(input: &OwnedNumericInput) -> (*const (), *const ()) {
+            match input {
+                OwnedNumericInput::F32 { features, target } => {
+                    (features.as_ptr().cast(), target.as_ptr().cast())
+                }
+                OwnedNumericInput::F64 { features, target } => {
+                    (features.as_ptr().cast(), target.as_ptr().cast())
+                }
+            }
+        }
+
+        for precision in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let mut config = EngineConfig {
+                precision,
+                metric_ids: vec![gafime_types::GAFIME_METRIC_PEARSON],
+                permutation_tests: 0,
+                num_repeats: 1,
+                random_seed: 201,
+                ..Default::default()
+            };
+            config.budget.max_comb_size = 1;
+            config.budget.max_time_series_candidates = 1;
+            let (input, invalid) = if precision == PrecisionProfile::Fp64 {
+                (
+                    OwnedNumericInput::F64 {
+                        features: vec![1.0, 4.0, 2.0, 8.0, 3.0, 7.0, 4.0, 6.0],
+                        target: vec![1.0, 2.0, 3.0, 4.0],
+                    },
+                    CpuPrecisionValues::F64(vec![0.0; 3]),
+                )
+            } else {
+                (
+                    OwnedNumericInput::F32 {
+                        features: vec![1.0, 4.0, 2.0, 8.0, 3.0, 7.0, 4.0, 6.0],
+                        target: vec![1.0, 2.0, 3.0, 4.0],
+                    },
+                    CpuPrecisionValues::F32(vec![0.0; 3]),
+                )
+            };
+            let original = owners(&input);
+            let expected = input.clone();
+            let mut artifact = compile_time_series_input(
+                config.clone(),
+                4,
+                2,
+                input,
+                vec!["a".into(), "b".into()],
+                vec![1],
+                vec![],
+                false,
+            )
+            .unwrap();
+            assert_eq!(artifact.feature_names, ["a", "b", "a_lag1"]);
+            let state = artifact.time_series_state.as_mut().unwrap();
+            assert_eq!(owners(&state.input), original);
+            config.random_seed = 202;
+            let reseeded = state.rebuild_current(&config).unwrap();
+            assert_eq!(reseeded.feature_names, artifact.feature_names);
+            assert_eq!(owners(&state.input), original);
+            // Exercise failure after staging a same-width replacement with
+            // the wrong row count. No input or planning state may advance.
+            config.random_seed = 203;
+            assert!(state.rebuild_target(&config, invalid).is_err());
+            assert_eq!(state.selection_config.random_seed, 202);
+            assert_eq!(owners(&state.input), original);
+            assert_eq!(state.input, expected);
+        }
+    }
+
+    #[test]
     fn time_series_expansion_honors_source_and_candidate_caps() {
         let features = vec![
             1.0, 10.0, 100.0, 2.0, 20.0, 200.0, 4.0, 40.0, 400.0, 8.0, 80.0, 800.0,
         ];
         let input = OwnedNumericInput::F32 {
-            features: features.clone(),
-            target: vec![0.0; 4],
+            features,
+            target: vec![-0.0, 1.0, 2.0, 3.0],
         };
         let (expanded, cols, descriptors) = expand_time_series_precision(
             PrecisionProfile::Fp32,
-            input,
+            &input,
             4,
             3,
             3,
@@ -1723,12 +1805,18 @@ mod tests {
         )
         .unwrap();
         let OwnedNumericInput::F32 {
-            features: expanded, ..
+            features: expanded,
+            target,
         } = expanded
         else {
             panic!("fp32 time-series expansion must retain f32 storage")
         };
 
+        let (_, original) = input_slices(&input);
+        let original = original.as_f32().unwrap();
+        assert_ne!(target.as_ptr(), original.as_ptr());
+        assert_eq!(target, original);
+        assert_eq!(target[0].to_bits(), (-0.0f32).to_bits());
         assert_eq!(cols, 5);
         assert_eq!(descriptors.len(), 2);
         assert!(descriptors.iter().all(|item| item.base_feature == 0));
@@ -1737,10 +1825,7 @@ mod tests {
 
         let (_, uncapped_base_cols, none) = expand_time_series_precision(
             PrecisionProfile::Fp32,
-            OwnedNumericInput::F32 {
-                features,
-                target: vec![0.0; 4],
-            },
+            &input,
             4,
             3,
             3,
@@ -1766,7 +1851,7 @@ mod tests {
         };
         let (expanded, cols, descriptors) = expand_time_series_precision(
             PrecisionProfile::Fp64,
-            input,
+            &input,
             3,
             1,
             1,
