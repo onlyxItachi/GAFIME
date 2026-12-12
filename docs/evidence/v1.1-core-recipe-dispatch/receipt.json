@@ -1,0 +1,16 @@
+{
+  "source": "3fdbb7418f143d7d857044121a5790b2907cee7c",
+  "crates_tree": "9cfdc95020677ff7f659e9e6cddff66604e4f76c",
+  "probe_sha256": "992302a90bc9b61c878ccb72f5415902e3936fdd54c4d7a2bc69cedf84c4f484",
+  "runner_sha256": "e9058c9d9e1329d29b6ce0f3878e8b4ede0f42efa652190f78d44bb41e2492dc",
+  "binary_sha256": "db612ebdc5d9c91c23232715d58ed99af68773aba3c49442958780e4df544225",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5",
+  "os": "Linux 7.0.0-48-generic",
+  "libc": [
+    "glibc",
+    "2.43"
+  ],
+  "cpu": 2,
+  "cpu_model": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+  "samples_sha256": "45080517d0dcac13f41a9de8042b4243c44d1efd36144bb4da6224d1fcddffe8"
+}
