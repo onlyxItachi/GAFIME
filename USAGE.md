@@ -216,7 +216,7 @@ the top-level package as in v0.4.7. `GafimeStreamer` reads batches from CSV,
 Parquet, and Arrow IPC files through Polars. `generate_tutorial(path)` writes
 a notebook using the current v1 API.
 
-The v1.1 development line supports CPython 3.11–3.14 and requires
+The v1.1 development line supports CPython 3.11–3.15 and requires
 `polars>=2.2,<3` on all supported interpreters. Use a separate environment
 when migrating from v1.0.0, which retains its Polars 1 requirement.
 See [issue #87](https://github.com/onlyxItachi/GAFIME/issues/87)

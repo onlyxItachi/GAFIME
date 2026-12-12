@@ -70,7 +70,7 @@ payload package policy.
 
 To emulate the CI pipeline locally, ensure you have:
 
-1. CPython 3.11 through 3.14, matching the [wheel matrix](docs/releases/release-artifact-matrix.md)
+1. CPython 3.11 through 3.15, matching the [wheel matrix](docs/releases/release-artifact-matrix.md)
 2. Rust 1.89+ (the MSRV; official release builds use exact Rust 1.100.1)
 3. `maturin`
 4. CUDA Toolkit 13.3 when building the CUDA payload locally

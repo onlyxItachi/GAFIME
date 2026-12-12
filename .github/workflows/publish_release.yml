@@ -398,7 +398,7 @@ jobs:
             architecture: x64
             cuda: true
             metal: false
-        python_version: ["3.11", "3.12", "3.13", "3.14"]
+        python_version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -570,6 +570,8 @@ jobs:
             identifier: cp313-win_arm64
           - python_version: "3.14"
             identifier: cp314-win_arm64
+          - python_version: "3.15"
+            identifier: cp315-win_arm64
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -604,7 +606,7 @@ jobs:
           }
 
       - name: Install pinned cibuildwheel NuGet provisioner
-        run: python -m pip install "cibuildwheel==3.4.1"
+        run: python -m pip install "cibuildwheel==4.4.0"
 
       - name: Provision target ARM64 interpreter from NuGet
         id: target_python
@@ -737,7 +739,7 @@ jobs:
               export LD_LIBRARY_PATH=/opt/rocm-7.2.3/lib
               export GAFIME_ROCM_ARCHS=linux-release
               export GAFIME_ROCM_WHEEL_POLICY=system
-              python=/opt/python/cp314-cp314/bin/python
+              python=/opt/python/cp315-cp315/bin/python
               "$python" -m pip install --no-cache-dir --only-binary=:all: \
                 -r /project/requirements.txt
               receipt_dir=""

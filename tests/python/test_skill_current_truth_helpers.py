@@ -185,11 +185,11 @@ class CurrentTruthHelperTests(unittest.TestCase):
             )
 
     def test_health_check_fails_closed_outside_release_python_matrix(self) -> None:
-        for minor in range(11, 15):
+        for minor in range(11, 16):
             result = self.health._validate_python_version((3, minor, 0))
-            self.assertIn("3.11-3.14", result)
-        for unsupported in ((3, 9, 20), (3, 10, 19), (3, 15, 0), (4, 0, 0)):
-            with self.assertRaisesRegex(RuntimeError, r"3\.11 through 3\.14"):
+            self.assertIn("3.11-3.15", result)
+        for unsupported in ((3, 9, 20), (3, 10, 19), (3, 16, 0), (4, 0, 0)):
+            with self.assertRaisesRegex(RuntimeError, r"3\.11 through 3\.15"):
                 self.health._validate_python_version(unsupported)
         with self.assertRaisesRegex(RuntimeError, "supports CPython only"):
             self.health._validate_python_version((3, 11, 0), implementation="PyPy")

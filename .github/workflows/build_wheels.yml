@@ -24,7 +24,7 @@ env:
   ROCM_VERSION: '7.2.3'
   ROCM_WHEEL_BUILDER_IMAGE: 'quay.io/pypa/manylinux_2_28_x86_64@sha256:a61875a2f84cab7df8de222ff12cabc08ff86eb4ad402ac90ba7bdaed9600cca'
   RUST_VERSION: '1.100.1'
-  CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-*"
+  CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-* cp315-*"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 permissions:
@@ -59,6 +59,8 @@ jobs:
       - name: Setup Visual Studio 2026 (Windows Server 2025)
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          toolset: '14.52'
 
       - name: Verify Visual Studio 2026 environment
         if: runner.os == 'Windows'
@@ -70,7 +72,7 @@ jobs:
           cl 2>&1 | Select-Object -First 3
 
       - name: Install cibuildwheel
-        run: python -m pip install "cibuildwheel>=2.22.0"
+        run: python -m pip install "cibuildwheel==4.4.0"
 
       - name: Cache Rust
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -81,6 +83,19 @@ jobs:
           key: rust-${{ env.RUST_VERSION }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml') }}
           restore-keys: |
             rust-${{ env.RUST_VERSION }}-${{ runner.os }}-
+
+      - name: Select the Apple Silicon distribution toolchain
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          xcrun --sdk macosx clang --version
+          xcrun --sdk macosx metal --version
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
 
       - name: Stage bundled Metal payload
         if: runner.os == 'macOS'
@@ -100,7 +115,7 @@ jobs:
           CIBW_BEFORE_ALL_LINUX: "curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain ${{ env.RUST_VERSION }} && . $HOME/.cargo/env"
           CIBW_BEFORE_ALL_MACOS: "curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain ${{ env.RUST_VERSION }} && source $HOME/.cargo/env"
           CIBW_BEFORE_ALL_WINDOWS: "rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal && rustup default ${{ env.RUST_VERSION }}"
-          CIBW_BEFORE_BUILD_WINDOWS: "pip install delvewheel"
+          CIBW_BEFORE_BUILD_WINDOWS: "pip install delvewheel==1.13.4"
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: "delvewheel repair -w {dest_dir} {wheel}"
           CIBW_BUILD_VERBOSITY: "1"
           CIBW_ENVIRONMENT: "GAFIME_SKIP_CUDA=1 GAFIME_SKIP_ROCM=1 STRICT_CPU=1 PATH=$HOME/.cargo/bin:$PATH"
@@ -208,7 +223,7 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install cibuildwheel
-        run: python -m pip install "cibuildwheel>=2.22.0"
+        run: python -m pip install "cibuildwheel==4.4.0"
 
       - name: Cache Rust
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -274,9 +289,10 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: arm64
+          toolset: '14.52'
 
       - name: Install pinned cibuildwheel NuGet provisioner
-        run: python -m pip install "cibuildwheel==3.4.1"
+        run: python -m pip install "cibuildwheel==4.4.0"
 
       - name: Verify CPython 3.11 Windows ARM64 NuGet selection
         run: >-
@@ -300,7 +316,7 @@ jobs:
           CIBW_BUILD: ${{ env.CIBW_BUILD }}
           CIBW_ARCHS_WINDOWS: "ARM64"
           CIBW_BEFORE_ALL_WINDOWS: "rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal && rustup default ${{ env.RUST_VERSION }}"
-          CIBW_BEFORE_BUILD_WINDOWS: "pip install delvewheel"
+          CIBW_BEFORE_BUILD_WINDOWS: "pip install delvewheel==1.13.4"
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: "delvewheel repair -w {dest_dir} {wheel}"
           CIBW_BUILD_VERBOSITY: "1"
           CIBW_ENVIRONMENT_WINDOWS: "GAFIME_SKIP_CUDA=1 GAFIME_SKIP_ROCM=1 STRICT_CPU=1"
@@ -475,7 +491,7 @@ jobs:
           "CUDA_PATH=$cudaLink" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install cibuildwheel
-        run: python -m pip install "cibuildwheel>=2.22.0"
+        run: python -m pip install "cibuildwheel==4.4.0"
 
       - name: Stage CUDA payload source
         run: python .github/scripts/stage_gpu_payload.py cuda payload-src/gafime-cuda
@@ -495,7 +511,7 @@ jobs:
           CIBW_ARCHS_WINDOWS: "AMD64"
           CIBW_MANYLINUX_X86_64_IMAGE: "manylinux_2_28"
           CIBW_BEFORE_ALL_LINUX: 'bash "{project}/.github/scripts/provision_cuda_13_3_rpms.sh"'
-          CIBW_BEFORE_BUILD_WINDOWS: "pip install delvewheel"
+          CIBW_BEFORE_BUILD_WINDOWS: "pip install delvewheel==1.13.4"
           CIBW_REPAIR_WHEEL_COMMAND_LINUX: "auditwheel repair --plat manylinux_2_28_x86_64 --exclude libcudart.so.13 -w {dest_dir} {wheel}"
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: 'delvewheel repair --exclude "cudart64_13.dll;nvcudart_hybrid64.dll" -w {dest_dir} {wheel}'
           CIBW_BUILD_VERBOSITY: "1"
@@ -561,7 +577,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install cibuildwheel
-        run: python -m pip install "cibuildwheel>=2.22.0"
+        run: python -m pip install "cibuildwheel==4.4.0"
 
       - name: Stage ROCm payload source
         run: >-
@@ -678,7 +694,7 @@ jobs:
             python_arch: x64
             artifact: cibw-wheels-windows-x86_64
             wheel_suffix: "win_amd64.whl"
-        python_version: ["3.11", "3.12", "3.13", "3.14"]
+        python_version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -769,6 +785,8 @@ jobs:
             identifier: cp313-win_arm64
           - python_version: "3.14"
             identifier: cp314-win_arm64
+          - python_version: "3.15"
+            identifier: cp315-win_arm64
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -779,7 +797,7 @@ jobs:
           architecture: arm64
 
       - name: Install pinned cibuildwheel NuGet provisioner
-        run: python -m pip install "cibuildwheel==3.4.1"
+        run: python -m pip install "cibuildwheel==4.4.0"
 
       - name: Provision target ARM64 interpreter from NuGet
         id: target_python
@@ -843,7 +861,7 @@ jobs:
             payload_artifact: cibw-cuda-windows-wheels
             payload_suffix: "win_amd64.whl"
             backend: cuda
-        python_version: ["3.11", "3.12", "3.13", "3.14"]
+        python_version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -947,7 +965,7 @@ jobs:
           name: cibw-rocm-linux-wheels
           path: payload-wheelhouse
 
-      - name: Validate installed pair on Python 3.11-3.14 in pinned ROCm 7.2.3 userspace
+      - name: Validate installed pair on Python 3.11-3.15 in pinned ROCm 7.2.3 userspace
         shell: bash
         run: |
           set -euo pipefail
@@ -972,12 +990,7 @@ jobs:
               export LD_LIBRARY_PATH=/opt/rocm-7.2.3/lib
               cp /project/tests/release_measure/installed_payload_smoke.py \
                 /tmp/installed_payload_smoke.py
-              for python_tag in \
-                cp311 \
-                cp312 \
-                cp313 \
-                cp314
-              do
+              for python_tag in cp311 cp312 cp313 cp314 cp315; do
                 python_abi_tag="${python_tag}-${python_tag}"
                 python="/opt/python/${python_abi_tag}/bin/python"
                 core=(/project/base-wheelhouse/gafime-*-"${python_abi_tag}"-manylinux_2_28_x86_64.whl)

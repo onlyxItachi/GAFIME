@@ -327,7 +327,7 @@ def _cells() -> list:
             """
             ## 1. Installation and package topology
 
-            The v1.1 development branch targets CPython 3.11–3.14 with dedicated
+            The v1.1 development branch targets CPython 3.11–3.15 with dedicated
             interpreter-specific wheels. The commands below install Stable.
             Payload metadata enforces exact Core alignment.
 

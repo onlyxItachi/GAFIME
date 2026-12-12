@@ -72,7 +72,7 @@ def test_v1_reference_is_deterministic_and_substantial() -> None:
     }
     assert len({cell["id"] for cell in notebook["cells"]}) == len(notebook["cells"])
     source = _source_text(notebook)
-    assert "CPython 3.11–3.14" in source
+    assert "CPython 3.11–3.15" in source
     assert "`polars>=1.3,<2`" not in source
     assert "`polars>=2.2,<3`" in source
 

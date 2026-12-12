@@ -450,7 +450,7 @@ def _validate_release_docs() -> None:
     for token in (
         "Windows ARM64 uses an ARM64 Python 3.11",
         "workflow host while cibuildwheel",
-        "CPython 3.11 through 3.14",
+        "CPython 3.11 through 3.15",
         "provisions every target interpreter",
         "`pythonarm64` NuGet packages",
     ):
@@ -656,7 +656,7 @@ def _validate_release_docs() -> None:
     )
     for token in (
         'python-version: "3.11"',
-        "cibuildwheel==3.4.1",
+        "cibuildwheel==4.4.0",
         "provision_windows_arm64_python.py",
         "--venv ",
         "$env:TARGET_PYTHON",

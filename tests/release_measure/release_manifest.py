@@ -362,8 +362,8 @@ def load_release_manifest(root: Path) -> ReleaseManifest:
         "release manifest supported Python versions must be unique",
     )
     _require(
-        supported == ["3.11", "3.12", "3.13", "3.14"],
-        "release Python support must remain CPython 3.11 through 3.14",
+        supported == ["3.11", "3.12", "3.13", "3.14", "3.15"],
+        "release Python support must remain CPython 3.11 through 3.15",
     )
     distributions_data = data["distributions"]
     _require(

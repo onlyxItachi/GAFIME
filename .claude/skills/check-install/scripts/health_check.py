@@ -55,13 +55,13 @@ def _validate_python_version(
     if implementation != "CPython":
         raise RuntimeError(f"GAFIME v1.1 supports CPython only; found {implementation}")
     major_minor = tuple(version_info[:2])
-    if major_minor not in {(3, minor) for minor in range(11, 15)}:
+    if major_minor not in {(3, minor) for minor in range(11, 16)}:
         raise RuntimeError(
-            "GAFIME v1.1 supports CPython 3.11 through 3.14; "
+            "GAFIME v1.1 supports CPython 3.11 through 3.15; "
             f"found {major_minor[0]}.{major_minor[1]}"
         )
     version = ".".join(map(str, version_info[:3]))
-    return f"{version} (v1.1 wheel matrix 3.11-3.14)"
+    return f"{version} (v1.1 wheel matrix 3.11-3.15)"
 
 
 def main() -> int:

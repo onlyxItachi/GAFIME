@@ -21,8 +21,8 @@ retain their original source, artifact, hardware, harness and coverage.
 
 ## v1.1 Development
 
-The v1.1 development matrix covers CPython 3.11–3.14 and requires
-`polars>=2.2,<3`. Python 3.15 has no qualified wheel lane yet. For the
+The v1.1 development matrix covers CPython 3.11–3.15 and requires
+`polars>=2.2,<3`. Only standard GIL-enabled builds are in scope. For the
 published v1.0.0 matrix, including Python 3.10, see the
 [tagged manifest](https://github.com/onlyxItachi/GAFIME/blob/v1.0.0/.github/release-artifacts.json).
 

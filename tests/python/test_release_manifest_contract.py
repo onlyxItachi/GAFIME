@@ -34,8 +34,8 @@ def test_manifest_derives_bundle_count_and_generated_document() -> None:
         for wheel in distribution.wheels
     )
     sdist_count = len(manifest.standard_distributions)
-    assert manifest.supported_python == ("3.11", "3.12", "3.13", "3.14")
-    assert (wheel_count, sdist_count) == (32, 3)
+    assert manifest.supported_python == ("3.11", "3.12", "3.13", "3.14", "3.15")
+    assert (wheel_count, sdist_count) == (40, 3)
     assert manifest.standard_artifact_count == sum(
         distribution.artifact_count for distribution in manifest.standard_distributions
     )
@@ -76,8 +76,19 @@ def test_windows_arm64_uses_full_cpython_nuget_matrix() -> None:
     assert "from cibuildwheel.venv import virtualenv" in provisioner
     assert "python -m virtualenv" not in workflow
     assert "\n          fi\n" not in validator
-    assert "cibuildwheel==3.4.1" in builder
-    assert "cibuildwheel==3.4.1" in validator
+    assert "cibuildwheel==4.4.0" in builder
+    assert "cibuildwheel==4.4.0" in validator
+
+
+def test_rocm_loop_rejects_split_or_reordered_matrix() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "build_wheels.yml").read_text(
+        encoding="utf-8"
+    )
+    for replacement in ("cp314\n                cp315", "cp315 cp314"):
+        mutated = workflow.replace("cp314 cp315; do", f"{replacement}; do")
+        assert mutated != workflow
+        with pytest.raises(AssertionError, match="ROCm install loop"):
+            artifact_gate._assert_build_workflow(mutated)
 
 
 def test_workflow_artifact_drift_names_distribution_and_platform() -> None:
@@ -283,7 +294,7 @@ def test_release_tag_mapping_preserves_prerelease_and_stable_rules(
 def test_rocm_policy_report_aggregates_every_cpython_wheel_deterministically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    python_tags = ("cp311", "cp312", "cp313", "cp314")
+    python_tags = ("cp311", "cp312", "cp313", "cp314", "cp315")
     artifacts = [
         artifact_gate.Artifact(
             path=tmp_path / f"gafime_rocm-1.0.0b2-{tag}-{tag}-linux_x86_64.whl",

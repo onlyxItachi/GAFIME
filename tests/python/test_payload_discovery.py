@@ -770,7 +770,7 @@ def test_payload_workflows_use_per_cpython_frozen_core_first_publication():
             f"cp{version.replace('.', '')}-win_arm64" for version in versions
         ]
         assert 'python-version: "3.11"' in job
-        assert "cibuildwheel==3.4.1" in job
+        assert "cibuildwheel==4.4.0" in job
         assert "provision_windows_arm64_python.py" in job
         assert "--venv " in job
         assert "$env:TARGET_PYTHON" in job

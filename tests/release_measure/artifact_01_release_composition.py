@@ -3425,7 +3425,7 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
     windows_arm_builder = _workflow_job_block(workflow, "build_arm_windows_wheels")
     _require(
         "python-version: '3.11'" in windows_arm_builder
-        and "cibuildwheel==3.4.1" in windows_arm_builder
+        and "cibuildwheel==4.4.0" in windows_arm_builder
         and "provision_windows_arm64_python.py" in windows_arm_builder
         and "--identifier cp311-win_arm64" in windows_arm_builder
         and "CIBW_BUILD: ${{ env.CIBW_BUILD }}" in windows_arm_builder
@@ -3443,7 +3443,7 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
         )
     _require(
         'python-version: "3.11"' in windows_arm_validator
-        and "cibuildwheel==3.4.1" in windows_arm_validator
+        and "cibuildwheel==4.4.0" in windows_arm_validator
         and "provision_windows_arm64_python.py" in windows_arm_validator
         and "--venv " in windows_arm_validator
         and "$env:TARGET_PYTHON" in windows_arm_validator,
@@ -3465,6 +3465,13 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
         "fresh wheel",
     )
     rocm_validator = _workflow_job_block(workflow, "validate_rocm_payload_wheels")
+    rocm_tags = " ".join(
+        python_tag(version) for version in RELEASE_MANIFEST.supported_python
+    )
+    _require(
+        f"for python_tag in {rocm_tags}; do" in rocm_validator,
+        "ROCm install loop must execute the manifest CPython matrix",
+    )
     _require(
         'python_abi_tag="${python_tag}-${python_tag}"' in rocm_validator
         and 'python="/opt/python/${python_abi_tag}/bin/python"' in rocm_validator
@@ -3719,7 +3726,7 @@ def _assert_publish_workflow(workflow: str) -> None:
         )
     _require(
         'python-version: "3.11"' in public_windows_arm
-        and "cibuildwheel==3.4.1" in public_windows_arm
+        and "cibuildwheel==4.4.0" in public_windows_arm
         and "provision_windows_arm64_python.py" in public_windows_arm
         and "--venv " in public_windows_arm
         and "$env:TARGET_PYTHON" in public_windows_arm,

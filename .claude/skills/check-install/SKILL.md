@@ -20,7 +20,7 @@ environment such as v1.0.0 on Python 3.10.
 
 The script checks:
 
-- a CPython 3.11 through 3.14 interpreter and the installed
+- a CPython 3.11 through 3.15 interpreter and the installed
   GAFIME version;
 - exact-version alignment of every installed `gafime-cuda` or `gafime-rocm`
   payload with the installed `gafime` Core distribution, plus imported-runtime

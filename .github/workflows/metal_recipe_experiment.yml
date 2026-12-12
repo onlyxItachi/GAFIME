@@ -62,10 +62,19 @@ jobs:
           "$dir/recipe" "$dir/recipe.metallib"
 
   metal_resident:
-    name: Execute resident FP32 recipe through public Metal matrix ABI
-    runs-on: macos-26
+    name: Execute resident FP32 recipe through public Metal matrix ABI (Xcode ${{ matrix.xcode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            xcode: "26.6"
+          - runner: xcode-27
+            xcode: "27.2"
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
       RUST_TOOLCHAIN: "1.100.1"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -81,6 +90,9 @@ jobs:
           set -euo pipefail
           system_profiler SPHardwareDataType SPDisplaysDataType
           xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          xcrun --sdk macosx clang --version
+          xcrun --sdk macosx metal --version
           dir="$(mktemp -d "${RUNNER_TEMP}/metal-resident.XXXXXX")"
           cmake -S src/metal -B "$dir/opt-in" -DCMAKE_BUILD_TYPE=Release \
             -DGAFIME_METAL_BUILD_TESTS=ON -DGAFIME_METAL_LOCAL_RECIPE_APPLY=ON
