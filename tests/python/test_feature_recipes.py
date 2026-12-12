@@ -24,6 +24,7 @@ from gafime.recipes import (  # noqa: E402
     FeatureTerm,
     FittedRecipe,
     RecipeAdmission,
+    compile_discovery,
     compile_recipes,
     generate_recipes,
     materialize_recipes,
@@ -570,10 +571,15 @@ def test_fitted_recipe_replays_on_existing_core_owner(precision, acquisition):
             mismatched.apply_to_compiled(artifact)
         assert fitted.apply_to_compiled(artifact) == output
         assert struct.pack("<d", fitted.pearson_on_compiled(artifact)) == updated
-        with ThreadPoolExecutor(max_workers=1) as worker:
-            future = worker.submit(fitted.apply_to_compiled, artifact)
+
+        def check_thread_affinity():
+            # Keep the rejected call's traceback out of the Future. Otherwise a
+            # cycle can release the thread-bound owner during GC on a worker.
             with pytest.raises(RuntimeError, match="thread-affine"):
-                future.result(timeout=10)
+                fitted.apply_to_compiled(artifact)
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            worker.submit(check_thread_affinity).result(timeout=10)
     finally:
         artifact.close()
 
@@ -678,7 +684,9 @@ def test_fitted_replay_requires_names_for_the_full_resident_width():
         artifact.close()
 
 
-@pytest.mark.parametrize("evaluate", [score_recipes, compile_recipes])
+@pytest.mark.parametrize(
+    "evaluate", [score_recipes, compile_recipes, compile_discovery]
+)
 def test_scoring_preserves_target_iterator_failure_at_exact_length(evaluate):
     recipe = FeatureRecipe((FeatureTerm("x"),))
 
@@ -690,7 +698,9 @@ def test_scoring_preserves_target_iterator_failure_at_exact_length(evaluate):
         evaluate([[1], [3], [5]], target(), ["x"], [recipe])
 
 
-@pytest.mark.parametrize("evaluate", [score_recipes, compile_recipes])
+@pytest.mark.parametrize(
+    "evaluate", [score_recipes, compile_recipes, compile_discovery]
+)
 def test_recipe_scoring_checks_row_budget_before_overage_or_target(evaluate):
     recipes = [
         FeatureRecipe((FeatureTerm("x", "leaky_relu", parameter=i / 1024),))
@@ -1052,3 +1062,72 @@ def test_recipe_row_budget_preserves_iterator_failure_at_exact_boundary():
 
     with pytest.raises(RuntimeError, match="source stopped unexpectedly"):
         materialize_recipes(rows(), ["x"], ((str(i), fitted) for i in range(1024)))
+
+
+@pytest.mark.parametrize("precision", ("fp32", "mixed", "fp64"))
+def test_live_recipe_scores_preserve_positions_and_fitted_state(precision):
+    x = [[1, 2], [2, 5], [4, -1], [7, 3], [9, 4]]
+    y = [3, 4, 7, 9, 0]
+    family = (
+        FeatureRecipe((FeatureTerm("a"),)),
+        FeatureRecipe((FeatureTerm("b", "sqrt"),)),
+        FeatureRecipe((FeatureTerm("a", center=True), FeatureTerm("b")), ("add",)),
+    )
+    budget = RecipeAdmission(len(x) * len(family))
+    with compile_recipes(
+        x,
+        y,
+        ["a", "b"],
+        family,
+        admission=budget,
+        precision=precision,
+        metrics=("pearson", "r2", "spearman", "mutual_info"),
+    ) as compiled:
+        expected = compiled.analyze()
+        for size in (1, 2, 3, 1024):
+            chunks = tuple(compiled.batches(size))
+            assert all(1 <= len(chunk) <= size for chunk in chunks)
+            assert tuple(score for chunk in chunks for score in chunk) == expected
+        with pytest.raises(ValueError, match="batch position"):
+            compiled._native.batch(compiled._native.generation(), len(family), 1)
+        for invalid in (False, 0, -1, 1025, 2.0, None):
+            with pytest.raises(ValueError, match="limit"):
+                compiled.batches(invalid)
+        stream = compiled.batches(2)
+        retained = next(stream)
+        assert retained[1].invalid_row == 2
+        assert budget.active_candidate_rows == 0
+        # A paused consumer keeps neither the lock nor any admission permit.
+        assert compiled.analyze() == expected
+        stream.close()
+        assert list(stream) == []
+        assert compiled.analyze() == expected
+    assert retained == expected[:2]
+    assert retained[0].fitted.apply([[12, 4]], ["a", "b"]) == [12.0]
+
+
+def test_pull_generation_and_cross_thread_target_replacement():
+    family = generate_recipes(["a"], transforms=("identity", "square", "abs"))
+    y = [1, 4, 2, 9]
+    with compile_recipes([[1], [2], [3], [5]], y, ["a"], family) as compiled:
+        expected = compiled.analyze()
+        untouched = compiled.batches(1)
+        stream = compiled.batches(1)
+        assert next(stream) == expected[:1]
+        with pytest.raises(ValueError, match="finite target"):
+            compiled.replace_target([1, 2, 3, math.inf])
+        assert next(stream) == expected[1:2]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(compiled.replace_target, y[::-1]).result(timeout=10)
+            pool.submit(compiled.replace_target, y).result(timeout=10)
+        for stale in (stream, untouched):
+            with pytest.raises(RuntimeError, match="target changed"):
+                next(stale)
+            assert list(stale) == []
+        assert next(compiled.batches(3)) == expected
+        pending = compiled.batches(1)
+        assert next(pending) == expected[:1]
+    with pytest.raises(RuntimeError, match="closed"):
+        next(pending)
+    with pytest.raises(RuntimeError, match="closed"):
+        compiled.batches()

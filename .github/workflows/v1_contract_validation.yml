@@ -13,7 +13,16 @@ permissions:
 
 jobs:
   cuda_native_source_contract:
-    name: CUDA 13.3 native source and lifecycle fixtures
+    # Keep the existing required compatibility check while exercising the wheel SDK.
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: CUDA 13.3 native source and lifecycle fixtures
+            image: nvidia/cuda:13.3.0-devel-ubuntu24.04
+          - check: CUDA 13.5 native source and lifecycle fixtures
+            image: nvidia/cuda:13.5.0-devel-ubuntu24.04@sha256:d3fa71793540a2b76ab227ee00016e754da2758b7a51b49bc8a72543af5a8bc2
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -27,12 +36,19 @@ jobs:
           docker run --rm \
             --volume "$GITHUB_WORKSPACE:/workspace" \
             --workdir /workspace \
-            nvidia/cuda:13.3.0-devel-ubuntu24.04 \
+            "${{ matrix.image }}" \
             bash -lc '
               set -euo pipefail
               apt-get update -qq
-              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake g++
-              cmake -S src/cuda -B build/ci-cuda-native \
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                ca-certificates g++ python3-venv
+              python3 -m venv /tmp/sdk-tools
+              export PATH="/tmp/sdk-tools/bin:$PATH"
+              python -m pip install --only-binary=:all: --require-hashes \
+                -r .github/scripts/linux-sdk-build-tools.txt
+              cmake --version
+              ninja --version
+              cmake -S src/cuda -B build/ci-cuda-native -G Ninja \
                 -DGAFIME_CUDA_RT_BUILD_MODE=off \
                 -DGAFIME_CUDA_BUILD_TESTS=ON \
                 -DGAFIME_CUDA_ARCHITECTURES=89-real
@@ -107,6 +123,8 @@ jobs:
         run: |
           set -euo pipefail
           python -m pytest -q \
+            tests/gpu/experiments/test_toolchain_prefix.py \
+            tests/release_measure/test_run_core_precision_native_benchmark.py \
             tests/release_measure/test_run_core_precision_production_benchmark.py \
             tests/release_measure/test_validate_core_precision_production_evidence.py
           python -m pytest -q tests/release_measure/test_perf_13_precision_profiles.py \
@@ -294,7 +312,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install source distribution tooling
-        run: python -m pip install build
+        run: python -m pip install build==1.6.1
 
       - name: Verify release source policy
         run: >-

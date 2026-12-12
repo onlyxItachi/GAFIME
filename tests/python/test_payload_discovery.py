@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 import types
 
 import pytest
@@ -392,6 +393,11 @@ def test_staged_payload_uses_release_optimization_and_complete_sources(
         check=True,
     )
 
+    project = tomllib.loads((output / "pyproject.toml").read_text(encoding="utf-8"))
+    expected = ["setuptools==84.2.1", "wheel==0.48.0"]
+    if backend == "rocm":
+        expected.append("patchelf==0.19.3.0")
+    assert project["build-system"]["requires"] == expected
     setup_source = (output / "setup.py").read_text(encoding="utf-8")
     assert '"-O3"' in setup_source
     assert "py_limited_api" not in setup_source
@@ -533,7 +539,7 @@ def test_staged_rocm_policy_is_immutable_and_matches_system_manifest(
     )
 
     expected = json.loads(
-        (ROOT / ".github" / "scripts" / "rocm_7_2_3_system_policy.json").read_text(
+        (ROOT / ".github" / "scripts" / "rocm_10_2_0_system_policy.json").read_text(
             encoding="utf-8"
         )
     )
@@ -766,14 +772,16 @@ def test_payload_workflows_use_per_cpython_frozen_core_first_publication():
         1
     ].split("\n  validate_cuda_payload_wheels:\n", 1)[0]
     for job in (windows_arm_validator, public_windows_arm):
-        assert "cp310-win_arm64" in job
+        assert re.findall(r"identifier: (cp\d+-win_arm64)", job) == [
+            f"cp{version.replace('.', '')}-win_arm64" for version in versions
+        ]
         assert 'python-version: "3.11"' in job
-        assert "cibuildwheel==3.4.1" in job
+        assert "cibuildwheel==4.4.0" in job
         assert "provision_windows_arm64_python.py" in job
         assert "--venv " in job
         assert "$env:TARGET_PYTHON" in job
     assert "CIBW_BUILD: ${{ env.CIBW_BUILD }}" in windows_arm_builder
-    assert "--identifier cp310-win_arm64" in windows_arm_builder
+    assert "--identifier cp311-win_arm64" in windows_arm_builder
     assert "CIBW_TEST_COMMAND:" in windows_arm_builder
     assert (
         "pip download --no-cache-dir --only-binary=:all: --no-deps"

@@ -34,7 +34,7 @@ RUN python -m venv "$VIRTUAL_ENV" \
         pip \
         setuptools \
         wheel \
-        "maturin>=1.7,<2" \
+        "maturin==1.16.0" \
         pybind11 \
         cmake \
     && python -m pip install --no-build-isolation -e ".[sklearn]" \

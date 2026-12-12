@@ -327,8 +327,8 @@ def _cells() -> list:
             """
             ## 1. Installation and package topology
 
-            GAFIME supports CPython 3.10–3.14 with dedicated interpreter-specific
-            wheels rather than `abi3`. The commands below install Stable.
+            The v1.1 development branch targets CPython 3.11–3.15 with dedicated
+            interpreter-specific wheels. The commands below install Stable.
             Payload metadata enforces exact Core alignment.
 
             ```bash
@@ -357,7 +357,7 @@ def _cells() -> list:
             |---|---|---|
             | Core | `gafime` | Rust CPU execution is always present |
             | CUDA | `gafime-cuda` on Linux/Windows x86_64 | exact matching Core; system CUDA 13 runtime |
-            | ROCm/HIP | `gafime-rocm`; PyPI sdist plus raw Linux wheel on the GitHub Release | exact matching Core; thin system ROCm 7.2.x runtime |
+            | ROCm/HIP | `gafime-rocm`; PyPI sdist plus raw Linux wheel on the GitHub Release | exact matching Core; thin system ROCm 10.2.0 runtime |
             | Metal | embedded only in the macOS arm64 Core wheel | no standalone Metal package; fp32 only |
 
             Core never depends on a GPU payload. Payload packages require the exact
@@ -1145,12 +1145,11 @@ def _cells() -> list:
             `GafimeStreamer.stream_frames(batch_size=..., include_target=True)`
             yields ordered Polars batches with features and target together.
             It preserves reader dtypes for checked numeric ingestion. The list
-            methods keep their existing precision conversion. The available
-            Polars batch API uses one streaming query, with the sliced fallback
-            on older versions. See [ordered acquisition](../ingest-validation.md#ordered-file-batch-acquisition).
+            methods keep their existing precision conversion. Nonempty projections
+            use one ordered streaming query. See [ordered acquisition](../ingest-validation.md#ordered-file-batch-acquisition).
 
-            Distribution metadata selects `polars>=1.3,<2` on Python 3.10
-            and `polars>=2.2,<3` on Python 3.11 and newer.
+            The v1.1 development branch requires `polars>=2.2,<3`.
+            Published v1.0.0 installations retain Polars 1.
             Issue #87 tracks further Arrow-native ingestion work.
             """
         ),
@@ -1352,7 +1351,7 @@ def _cells() -> list:
             ### ROCm/HIP
 
             Install exact matching Core plus the thin ROCm payload appropriate to
-            its distribution channel, provide the system ROCm 7.2.x runtime, and
+            its distribution channel, provide the system ROCm 10.2.0 runtime, and
             probe `rocm` or its public `hip` alias. Mixed-runtime coexistence and
             caller-device ownership are reported/fail-closed by the native boundary.
             """

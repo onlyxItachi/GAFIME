@@ -206,8 +206,7 @@ pub(crate) fn build_continuous_state(
                 (CompiledContinuousBackend::Cpu { matrix }, None)
             }
             GAFIME_BACKEND_CUDA => {
-                let backend = GpuBackend::cuda_from_env(config.device_id)?;
-                let matrix = backend.alloc_matrix_for_profile(precision, rows, cols)?;
+                let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
                 upload_precision_matrix(&matrix, &input)?;
                 let use_device_pvalues = needs_significance
                     && device_permutation_pvalues_are_valid(
@@ -230,8 +229,7 @@ pub(crate) fn build_continuous_state(
                 )
             }
             GAFIME_BACKEND_ROCM => {
-                let backend = GpuBackend::rocm_from_env(config.device_id)?;
-                let matrix = backend.alloc_matrix_for_profile(precision, rows, cols)?;
+                let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
                 upload_precision_matrix(&matrix, &input)?;
                 let significance_matrix = if needs_significance {
                     Some(cpu_matrix_from_input(precision, rows, cols, input)?)
@@ -247,8 +245,7 @@ pub(crate) fn build_continuous_state(
                 )
             }
             GAFIME_BACKEND_METAL => {
-                let backend = GpuBackend::metal_from_env(config.device_id)?;
-                let matrix = backend.alloc_matrix_for_profile(precision, rows, cols)?;
+                let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
                 upload_precision_matrix(&matrix, &input)?;
                 let significance_matrix = if needs_significance {
                     Some(cpu_matrix_from_input(precision, rows, cols, input)?)
@@ -268,6 +265,16 @@ pub(crate) fn build_continuous_state(
                     .to_string(),
             )),
         };
+    prepare_continuous_state(config, rows, cols, backend, significance_matrix)
+}
+
+pub(crate) fn prepare_continuous_state(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    backend: CompiledContinuousBackend,
+    significance_matrix: Option<CpuPrecisionMatrix>,
+) -> Result<ContinuousRunState, PyBoundaryError> {
     let run = prepare_screened_continuous_execution(config, rows, cols, &backend)?;
     Ok(ContinuousRunState {
         significance_matrix,
@@ -297,7 +304,26 @@ pub(crate) fn cpu_matrix_from_input(
     }
 }
 
-fn upload_precision_matrix(
+pub(crate) fn allocate_gpu_matrix(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+) -> Result<(GpuBackend, OwnedGpuMatrix), PyBoundaryError> {
+    let backend = match config.backend_kind {
+        GAFIME_BACKEND_CUDA => GpuBackend::cuda_from_env(config.device_id)?,
+        GAFIME_BACKEND_ROCM => GpuBackend::rocm_from_env(config.device_id)?,
+        GAFIME_BACKEND_METAL => GpuBackend::metal_from_env(config.device_id)?,
+        _ => {
+            return Err(PyBoundaryError::UnsupportedFeature(
+                "GPU matrix allocation requires explicit CUDA, ROCm or Metal".to_string(),
+            ))
+        }
+    };
+    let matrix = backend.alloc_matrix_for_profile(config.precision, rows, cols)?;
+    Ok((backend, matrix))
+}
+
+pub(crate) fn upload_precision_matrix(
     matrix: &OwnedGpuMatrix,
     input: &OwnedNumericInput,
 ) -> Result<(), PyBoundaryError> {

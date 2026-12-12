@@ -1,0 +1,155 @@
+//! Project fitted declarations on the source matrix before ordinary discovery.
+//! No continuous candidate plan or scoring scratch is needed for that matrix.
+
+use gafime_cpu::recipes::{self as core_recipes, DeviceSignal, DiscoveryProjection};
+use gafime_gpu_sys::{resident_recipe::MAX_INPUT_VALUES, GpuSysError};
+use gafime_orchestrator::{
+    config::EngineConfig, continuous::continuous_matrix_device_footprint_bytes,
+};
+use gafime_types::{
+    PrecisionProfile, GAFIME_BACKEND_CUDA, GAFIME_BACKEND_ROCM, GAFIME_STATUS_UNSUPPORTED_BACKEND,
+};
+use pyo3::{exceptions::PyNotImplementedError, prelude::*};
+
+use super::with_descriptor;
+use crate::{
+    common::{validate_shape, OwnedNumericInput, PyBoundaryError},
+    continuous::{allocate_gpu_matrix, cpu_matrix_from_input, upload_precision_matrix},
+};
+
+fn preflight(config: &EngineConfig, rows: u64, cols: u32) -> Result<(), PyBoundaryError> {
+    // The source-only CUDA/HIP pointwise descriptor also limits the width.
+    // Metal has only the total-value bound. Check before allocating on device.
+    if rows == 0
+        || cols == 0
+        || rows > MAX_INPUT_VALUES / u64::from(cols)
+        || (matches!(
+            config.backend_kind,
+            GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM
+        ) && cols > 100_000)
+    {
+        return Err(PyBoundaryError::InvalidInput(
+            "local recipe matrix exceeds its supported shape".into(),
+        ));
+    }
+    let budget = config.budget.vram_budget_mb;
+    if budget != 0 {
+        let matrix = continuous_matrix_device_footprint_bytes(
+            config.backend_kind,
+            config.precision,
+            rows,
+            cols,
+        );
+        // One synchronous apply at a time. Descriptor<double> is the largest
+        // CUDA/HIP descriptor (8 + 5*40 + 8 + 16 bytes); Metal uses 128 + 12
+        // bytes for descriptor and shape. All routes add a u32 invalid row.
+        let width = if config.precision == PrecisionProfile::Fp64 {
+            8
+        } else {
+            4
+        };
+        let scratch = rows * width + 232 + 4;
+        if matrix.saturating_add(scratch) > budget.saturating_mul(1024 * 1024) {
+            return Err(PyBoundaryError::InvalidInput(
+                "recipe projection device footprint exceeds budget.vram_budget_mb".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn projection_error(error: PyBoundaryError) -> PyErr {
+    match error {
+        PyBoundaryError::Gpu(
+            error @ (GpuSysError::MissingFunction(_)
+            | GpuSysError::BackendStatus {
+                status: GAFIME_STATUS_UNSUPPORTED_BACKEND,
+                ..
+            }),
+        ) => PyNotImplementedError::new_err(format!("backend projection unsupported: {error}")),
+        other => other.into(),
+    }
+}
+
+pub(crate) fn project_discovery(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    input: OwnedNumericInput,
+    recipes: &[core_recipes::Recipe],
+    budget: core_recipes::DiscoveryBudget,
+) -> PyResult<DiscoveryProjection> {
+    validate_shape(rows, cols, input.feature_len(), input.target_len())?;
+    preflight(config, rows, cols)?;
+    let (_owner, mut matrix) = allocate_gpu_matrix(config, rows, cols).map_err(projection_error)?;
+    // Require the right query and precision even when every fitted mean would
+    // reject its recipe before dispatch. Never silently switch to Core.
+    matrix
+        .local_recipe_output_len()
+        .map_err(|e| projection_error(e.into()))?;
+    upload_precision_matrix(&matrix, &input).map_err(projection_error)?;
+    // Move the same buffers into the host fitter after synchronous upload.
+    // Both owners drop here, on their creation thread, before scoring begins.
+    let host = cpu_matrix_from_input(config.precision, rows, cols, input)?;
+    core_recipes::project_with_device_budget(host, recipes, budget, |recipe, centers, signal| {
+        let invalid = with_descriptor(recipe, centers, |descriptor| match signal {
+            DeviceSignal::F32(values) => matrix.apply_local_recipe_f32(descriptor, values),
+            DeviceSignal::F64(values) => matrix.apply_local_recipe_f64(descriptor, values),
+        })??;
+        Ok(invalid.map(|row| row as usize))
+    })
+    .map_err(projection_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gafime_types::GAFIME_BACKEND_METAL;
+
+    #[test]
+    fn source_and_single_signal_must_fit_before_payload_loading() {
+        for backend_kind in [
+            GAFIME_BACKEND_CUDA,
+            GAFIME_BACKEND_ROCM,
+            GAFIME_BACKEND_METAL,
+        ] {
+            let mut config = EngineConfig {
+                backend_kind,
+                precision: PrecisionProfile::Fp32,
+                ..Default::default()
+            };
+            config.budget.vram_budget_mb = 1;
+            // The matrix alone fits in 1 MiB, with the signal it does not.
+            assert!(
+                continuous_matrix_device_footprint_bytes(
+                    backend_kind,
+                    config.precision,
+                    100_000,
+                    1
+                ) < 1024 * 1024
+            );
+            let error = preflight(&config, 100_000, 1).unwrap_err();
+            assert!(error.to_string().contains("budget.vram_budget_mb"));
+            preflight(&config, 80_000, 1).unwrap();
+            if backend_kind != GAFIME_BACKEND_METAL {
+                config.precision = PrecisionProfile::Fp64;
+                assert!(preflight(&config, 80_000, 1).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn unlimited_vram_does_not_disable_kernel_shape_checks() {
+        let mut config = EngineConfig {
+            backend_kind: GAFIME_BACKEND_CUDA,
+            ..Default::default()
+        };
+        config.budget.vram_budget_mb = 0;
+        for shape in [(0, 1), (1, 0), (1, 100_001), (u64::MAX, 2), (100_001, 100)] {
+            assert!(preflight(&config, shape.0, shape.1).is_err());
+        }
+        preflight(&config, 100_000, 100).unwrap();
+        config.backend_kind = GAFIME_BACKEND_ROCM;
+        assert!(preflight(&config, 1, 100_001).is_err());
+    }
+}

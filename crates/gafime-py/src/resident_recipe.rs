@@ -21,6 +21,12 @@ use crate::{
 ))]
 mod gpu;
 
+#[cfg(all(
+    feature = "local-resident-recipe-experiment",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(crate) use gpu::project_discovery;
+
 #[cfg(all(feature = "local-cuda-recipe-dlpack", target_os = "linux"))]
 pub(crate) use gpu::cuda_dlpack;
 
