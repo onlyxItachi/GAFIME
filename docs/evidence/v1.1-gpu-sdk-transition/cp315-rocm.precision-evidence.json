@@ -1,0 +1,273 @@
+{
+  "backend": "rocm",
+  "native_sha256": "e69f3514767fbaf4dacf1f898d10abcb54d1aa72d463b8ce2d480b6c5d334431",
+  "native_size": 28453592,
+  "schema_version": 1,
+  "targets": [
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx1030"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx1031"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx1032"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx1100"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx1101"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx1102"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx1150"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx1151"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx1200"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx1201"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx90a"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx942"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "fp64": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        },
+        "mixed": {
+          "continuous": 10,
+          "mi": 50,
+          "spearman": 5
+        }
+      },
+      "target": "gfx950"
+    }
+  ],
+  "wheel": {
+    "filename": "gafime_rocm-1.0.0-cp315-cp315-linux_x86_64.whl",
+    "native_member": "gafime_rocm/libgafime_rocm.so",
+    "sha256": "b7918843a5e45a7199596ea019ac7a8f55f1492df2470ce82d56677396ccd8ee"
+  }
+}
