@@ -1579,7 +1579,9 @@ pub fn continuous_device_footprint_bytes(
     ))
 }
 
-fn continuous_matrix_device_footprint_bytes(
+/// Resident matrix allocation estimate without launch descriptors or metric
+/// scratch. Callers of standalone device operations must budget their scratch.
+pub fn continuous_matrix_device_footprint_bytes(
     backend_kind: BackendKind,
     precision: PrecisionProfile,
     rows: u64,

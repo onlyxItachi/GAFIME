@@ -21,7 +21,8 @@ const VERSION: u32 = 1;
 const APPLY_QUERY: &str = "gafime_gpu_query_recipe_apply_v1";
 const PEARSON_QUERY: &str = "gafime_gpu_query_recipe_pearson_v1";
 const MAX_TERMS: usize = 5;
-const MAX_INPUT_VALUES: u64 = 10_000_000;
+/// Matrix size limit shared by the source-only resident apply kernels.
+pub const MAX_INPUT_VALUES: u64 = 10_000_000;
 const NO_ROW: u32 = u32::MAX;
 
 /// Operator IDs of the local version-one query.

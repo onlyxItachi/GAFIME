@@ -176,6 +176,10 @@ fn decode_scoring(
 type FitMetadata = (Vec<Option<f64>>, Option<usize>);
 
 #[pyfunction]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat private boundary keeps the projection choice explicit"
+)]
 pub(crate) fn _compile_recipe_discovery(
     py: Python<'_>,
     config: &Bound<'_, PyDict>,
@@ -184,7 +188,31 @@ pub(crate) fn _compile_recipe_discovery(
     cols: u32,
     descriptors: &Bound<'_, PyTuple>,
     arrow_names: Option<&Bound<'_, PyTuple>>,
+    use_backend_projection: bool,
 ) -> PyResult<(PyCompiledContinuousArtifact, Vec<FitMetadata>)> {
+    if use_backend_projection {
+        let backend = config
+            .get_item("backend")?
+            .map(|name| name.extract::<String>())
+            .transpose()?;
+        if !matches!(
+            backend
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "cuda" | "rocm" | "hip" | "metal"
+        ) {
+            return Err(PyValueError::new_err(
+                "backend projection requires explicit CUDA, ROCm or Metal",
+            ));
+        }
+        #[cfg(not(all(feature = "local-resident-recipe-experiment", any(target_os = "linux", target_os = "macos"))))]
+        return Err(pyo3::exceptions::PyNotImplementedError::new_err(
+            "backend projection requires a local-resident-recipe-experiment build on Linux or macOS",
+        ));
+    }
     let config = parse_engine_config(config)?;
     let profile = config.precision;
     let recipes = decode_recipes(descriptors)?;
@@ -222,9 +250,18 @@ pub(crate) fn _compile_recipe_discovery(
     } else {
         acquire_scoring_input(py, features, target, cols, profile, recipes.len())?
     };
-    let projection = py.detach(move || {
+    // detach releases the interpreter on this same OS thread. The temporary
+    // source matrix is gone before compiling the compact scoring matrix.
+    let projection = py.detach(|| -> PyResult<_> {
+        #[cfg(all(
+            feature = "local-resident-recipe-experiment",
+            any(target_os = "linux", target_os = "macos")
+        ))]
+        if use_backend_projection {
+            return crate::resident_recipe::project_discovery(&config, rows, cols, input, &recipes);
+        }
         let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
-        recipes::project_discovery(matrix, &recipes).map_err(PyBoundaryError::from)
+        Ok(recipes::project_discovery(matrix, &recipes).map_err(PyBoundaryError::from)?)
     })?;
     let width = projection.fits.iter().filter(|fit| fit.is_ok()).count() as u32;
     if width == 0 {

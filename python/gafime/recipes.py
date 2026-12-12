@@ -491,6 +491,8 @@ class CompiledDiscovery:
     For a row in an analysis or its significance tables, use `row.combo[0]`
     to index `fitted` and `declaration_indices`. Rejections are pairs of
     original declaration index and first invalid row. All indices start at zero.
+    `projection_backend` identifies the pointwise evaluator. Training means
+    always come from Core. The report identifies the scoring backend.
     Closing the artifact leaves its returned reports and fitted recipes usable.
     """
 
@@ -498,6 +500,7 @@ class CompiledDiscovery:
     fitted: tuple[FittedRecipe, ...]
     declaration_indices: tuple[int, ...]
     rejected: tuple[tuple[int, int], ...]
+    projection_backend: str = "core"
 
     def __enter__(self) -> CompiledDiscovery:
         self.artifact._ensure_open()
@@ -516,8 +519,9 @@ def compile_discovery(
     config: EngineConfig | None = None,
     flags: CompileFlags | None = None,
     input_format: Literal["rows", "paired_arrow"] = "rows",
+    projection: Literal["core", "backend"] = "core",
 ) -> CompiledDiscovery:
-    """Fit mathematical features once on Core and run ordinary unary discovery.
+    """Fit mathematical features once and run ordinary unary discovery.
 
     Supply explicit recipes or the output of `generate_recipes`. A custom
     config must allow every declaration and set budget.max_comb_size=1.
@@ -526,6 +530,12 @@ def compile_discovery(
     ordinary ranking, optional significance and target replacement lifecycle.
     Use a context manager or explicitly close the returned artifact.
 
+    Core fits training means and evaluates the operators by default.
+    Experimental projection="backend" requires an explicit GPU backend and
+    a matching source build and payload. The device evaluates each recipe,
+    returns accepted signals to the host and receives the compact scoring
+    matrix. Core replay can differ in the final bits for device math functions.
+
     With input_format="paired_arrow", X supplies ordered Arrow C Stream
     providers with the declared features followed by the named target y.
     """
@@ -533,10 +543,21 @@ def compile_discovery(
 
     if type(input_format) is not str or input_format not in ("rows", "paired_arrow"):
         raise ValueError("input_format must be 'rows' or 'paired_arrow'")
+    if type(projection) is not str or projection not in ("core", "backend"):
+        raise ValueError("projection must be 'core' or 'backend'")
     if config is None:
         config = EngineConfig(budget=ComputeBudget(max_comb_size=1))
     if not isinstance(config, EngineConfig):
         raise TypeError("config must be an EngineConfig")
+    projection_backend = "core"
+    if projection == "backend":
+        projection_backend = str(config.backend).strip().lower()
+        if projection_backend == "hip":
+            projection_backend = "rocm"
+        if projection_backend not in ("cuda", "rocm", "metal"):
+            raise V1UnsupportedError(
+                "projection='backend' requires an explicit CUDA, ROCm or Metal backend"
+            )
     if config.enable_decision_path_functions or config.enable_time_series_functions:
         raise V1UnsupportedError("recipe discovery requires the continuous family")
     payload = adapter._config_payload(config)
@@ -553,12 +574,26 @@ def compile_discovery(
     compile_native = getattr(boundary, "_compile_recipe_discovery", None)
     if not callable(compile_native):
         raise V1UnsupportedError("native boundary lacks recipe discovery")
-    handle, metadata = compile_native(
-        payload, X, y, len(names), descriptors, arrow_names
-    )
+    try:
+        handle, metadata = compile_native(
+            payload, X, y, len(names), descriptors, arrow_names, projection == "backend"
+        )
+    except NotImplementedError as error:
+        # Acquisition can propagate a caller's iterator error. Translate
+        # only explicit capability failures from the projection boundary.
+        if projection == "backend" and str(error).startswith(
+            (
+                "backend projection requires a local-resident-recipe-experiment build",
+                "backend projection unsupported: ",
+            )
+        ):
+            raise V1UnsupportedError(str(error)) from error
+        raise
     if graph:
         adapter._require_native_graph_activation(handle)
     try:
+        if projection == "backend" and handle.selected_backend != projection_backend:
+            raise V1UnsupportedError("projection and scoring backends do not match")
         fitted = []
         indices = []
         rejected = []
@@ -572,6 +607,9 @@ def compile_discovery(
                 indices.append(index)
         if handle.cols != len(fitted):
             raise RuntimeError("recipe bindings do not match projected width")
+        projector = (
+            "Core" if projection == "core" else f"Experimental {projection_backend}"
+        )
         artifact = adapter.NativeCompiledGafime(
             config=config,
             feature_names=[f"recipe[{index}]" for index in indices],
@@ -580,12 +618,12 @@ def compile_discovery(
             graph_requested=graph,
             export=export,
             warnings=[
-                f"Core projected {len(fitted)} recipes for continuous scoring. "
+                f"{projector} projected {len(fitted)} recipes for continuous scoring. "
                 f"Rejected {len(rejected)} before ranking and significance."
             ],
         )
         return CompiledDiscovery(
-            artifact, tuple(fitted), tuple(indices), tuple(rejected)
+            artifact, tuple(fitted), tuple(indices), tuple(rejected), projection_backend
         )
     except BaseException:
         handle.close()

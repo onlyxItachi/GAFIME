@@ -44,7 +44,7 @@ precision. Orders that might coincide algebraically remain separate.
 | Candidate generation | Explicit recipes or bounded deterministic generation through arity five |
 | Numerical profiles | Core `fp32`, `mixed`, and `fp64` |
 | Scores | Existing Core Pearson, R², Spearman and adaptive mutual information |
-| Ordinary discovery | Host-fitted recipes with ordinary continuous scoring, ranking, significance and target updates on the selected backend |
+| Ordinary discovery | Core fitting, Core projection by default or opt-in GPU projection, then ordinary continuous scoring, ranking, significance and target updates on the selected backend |
 | Executable export | Version-one JSON with input names, operator parameters, fitted means and precision |
 | Application | Owned Python float list or named Arrow batch for new input, plus typed bytes for an existing Core continuous artifact |
 
@@ -117,8 +117,8 @@ interoperable array output through these ownership and numerical boundaries.
 
 ## Discover mathematical features with the ordinary engine
 
-`compile_discovery` projects explicit or generated recipes on native Core
-once and sends the surviving signals to the ordinary continuous compiler.
+`compile_discovery` fits explicit or generated recipes on native Core,
+projects them once and sends the surviving signals to the ordinary continuous compiler.
 This route restores operator-aware search for a bounded, target-independent
 family. The existing `GafimeEngine.analyze` defaults stay unchanged.
 
@@ -159,7 +159,8 @@ assert fitted.apply([[4, 3]], ["b", "a"]) == [36.0]
   both the feature and per-arity budgets. Time-series and decision-path
   generation are excluded. Include identity recipes when the original
   features should compete with transformed features.
-- Selected-width training and domain checks match `score_recipes`.
+- The default projection uses the same selected-width training and domain
+  checks as `score_recipes`.
   `search.rejected` holds the original declaration index and first invalid
   row for each rejected recipe. An entirely invalid family fails compilation.
   Successful columns remain in declaration order, with compact indices and
@@ -168,13 +169,13 @@ assert fitted.apply([[4, 3]], ["b", "a"]) == [36.0]
   Preserve the binding tuple when persisting results. Native candidate IDs,
   Arrow tables and projected names alone do not encode a reusable expression.
   Save each selected `FittedRecipe.to_json()` for application to original inputs.
-- Core fits and evaluates the operators even when the requested score
-  backend is a GPU. The ordinary backend accepts the projected matrix in
-  its own supported precision and uses its usual estimator, ranking,
-  significance and execution policy. Reports disclose the projection
-  in their warnings. Backend facts identify scoring placement. A supplied
-  `CompileFlags` applies to that ordinary artifact, including graph and
-  export validation. This path requires no optional GPU recipe ABI.
+- With `projection="core"` (the default), Core evaluates the operators even
+  when a GPU scores the results. This route requires no optional GPU recipe
+  ABI. The ordinary backend uses its usual estimator, ranking, significance
+  and execution policy. `search.projection_backend` identifies the operator
+  evaluator. The report discloses projection in its warnings and scoring
+  placement in its backend facts. Graph and export flags apply to the
+  ordinary scoring artifact.
 - MaxT uses the complete surviving family. Domain rejection depends only
   on the features. Stability resamples the already-fitted signals and
   target together. It measures conditional stability with training means
@@ -201,6 +202,65 @@ assert fitted.apply([[4, 3]], ["b", "a"]) == [36.0]
   ordinary resident layout, metric scratch and device admission still apply.
   Use `compile_recipes` for Core-only point scoring without retaining all
   projected signals.
+
+### Experimental GPU projection
+
+Use `projection="backend"` with a source build of the Python extension
+that enables `local-resident-recipe-experiment` and a matching native
+payload with the fitted recipe application query. Select CUDA or ROCm
+on Linux (FP32, mixed, FP64), or Metal on macOS (FP32). The backend must
+be explicit. A missing query, unavailable device or unsupported profile
+fails the request without switching to Core.
+
+The following call reuses the data and declarations above on an opt-in CUDA
+installation.
+
+```python
+from dataclasses import replace
+
+gpu = replace(config, backend="cuda")
+with compile_discovery(X, y, names, family, config=gpu, projection="backend") as search:
+    assert search.projection_backend == "cuda"
+    report = search.artifact.analyze()
+    assert report.backend.selected_backend == "cuda"
+```
+
+Core fits the means from the same typed snapshot that supplies the device.
+A nonfinite fitted mean rejects the recipe at row zero. The device evaluates
+the ordered transforms, combiners and final transform, reporting the first
+invalid row per recipe. Ordinary domain and overflow rules apply. Device
+math libraries can round differently from Core, which can also affect
+downstream domain checks or ranks near ties. A saved recipe preserves the
+operators, means and precision. Its `apply` method runs on Core and does
+not promise bitwise reproduction of the device signal. Record the
+projection backend alongside the fitted JSON when preserving evidence.
+
+Compilation uploads the source matrix once for projection. Each synchronous
+recipe call returns an accepted signal to host storage in binary32 (FP32 or
+mixed) or binary64 (FP64). Rust compacts the accepted columns in declaration
+order, releases the temporary source matrix and uploads the compact matrix
+for ordinary scoring. The source matrix and single-signal device scratch
+are admitted against the configured VRAM budget before allocation. Scoring
+has a separate admission check. The existing declaration and row limits
+still apply. This route incurs per-recipe synchronization and transfer costs.
+Repeated analysis, target replacement and supported CUDA/HIP graph replay
+reuse the projected matrix. The graph covers scoring only.
+
+To run the focused checks against an installed extension and configured
+payload, substitute the appropriate backend below. The checks compare
+scoring and significance with independent projected inputs, read back a
+typed nonlinear signal, exercise Arrow batches and verify target updates.
+Run the last command separately with the ordinary wheel installed to check
+that it rejects device projection before consuming input.
+
+```sh
+GAFIME_TEST_INSTALLED_PACKAGE=1 GAFIME_TEST_RECIPE_DISCOVERY_BACKEND=cuda \
+  GAFIME_TEST_RECIPE_DISCOVERY_PROJECTION=backend \
+  python -m pytest -q tests/python/test_recipe_discovery.py
+
+GAFIME_TEST_INSTALLED_PACKAGE=1 GAFIME_TEST_RECIPE_DISCOVERY_PROJECTION=standard-wheel \
+  python -m pytest -q tests/python/test_recipe_discovery.py
+```
 
 ## Compile and reuse
 

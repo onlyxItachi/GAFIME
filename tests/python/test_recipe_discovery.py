@@ -27,6 +27,15 @@ from gafime.recipes import (  # noqa: E402
 )
 
 
+# Device projection requires an explicit source-build opt-in. The original
+# backend-only control still scores Core-projected signals on the device.
+_BACKEND = os.environ.get("GAFIME_TEST_RECIPE_DISCOVERY_BACKEND", "core")
+_MODE = os.environ.get("GAFIME_TEST_RECIPE_DISCOVERY_PROJECTION", "core")
+if _MODE not in {"core", "backend", "standard-wheel"}:
+    raise ValueError("invalid recipe discovery test projection")
+_PROFILES = ("fp32",) if _BACKEND == "metal" else ("fp32", "mixed", "fp64")
+
+
 def _compare_reports(actual, expected):
     assert actual.interactions.is_native_backed
     assert actual.feature_names == expected.feature_names
@@ -39,11 +48,9 @@ def _compare_reports(actual, expected):
     )
 
 
-@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+@pytest.mark.parametrize("precision", _PROFILES)
 def test_discovery_reports_match_ordinary_engine_on_independent_projection(precision):
-    # Set explicitly for a physical installed-payload check. The default suite
-    # requires only Core. Never convert a requested device failure to a skip.
-    backend = os.environ.get("GAFIME_TEST_RECIPE_DISCOVERY_BACKEND", "core")
+    backend = _BACKEND
     config = EngineConfig(
         backend=backend,
         budget=ComputeBudget(max_comb_size=1),
@@ -78,7 +85,13 @@ def test_discovery_reports_match_ordinary_engine_on_independent_projection(preci
     engine = GafimeEngine(config)
     expected = engine.analyze(projected, y, names)
     with compile_discovery(
-        X, y, ["a", "b"], recipes, config=config, flags=CompileFlags(export=True)
+        X,
+        y,
+        ["a", "b"],
+        recipes,
+        config=config,
+        flags=CompileFlags(export=True),
+        **({"projection": "backend"} if _MODE == "backend" else {}),
     ) as selection:
         X.fill(0)
         y.fill(0)
@@ -91,7 +104,9 @@ def test_discovery_reports_match_ordinary_engine_on_independent_projection(preci
         assert observed.backend.selected_backend == backend
         assert observed.backend.effective_precision == precision
         assert len(observed.permutations) == len(observed.stability) == 2
-        assert "Core projected 3" in observed.warnings[0]
+        projector = backend if _MODE == "backend" else "core"
+        assert selection.projection_backend == projector
+        assert f"{projector} projected 3" in observed.warnings[0].lower()
         _compare_reports(observed, expected)
         best = observed.interactions.top_k(1, "pearson")[0]
         assert best.combo == (1,)
@@ -105,6 +120,195 @@ def test_discovery_reports_match_ordinary_engine_on_independent_projection(preci
     assert restored.apply([[2.0, 1.0]], ["b", "a"]) == [6.0]
     with pytest.raises(RuntimeError, match="closed"):
         selection.artifact.analyze()
+
+
+@pytest.mark.parametrize("precision", _PROFILES)
+def test_paired_composition_projects_the_expected_typed_signal(precision):
+    import polars as pl
+
+    backend = _BACKEND if _MODE == "backend" else "core"
+    graph = backend in {"cuda", "rocm"}
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        budget=ComputeBudget(max_comb_size=1),
+        metric_names=("pearson",),
+        num_repeats=1,
+        permutation_tests=0,
+    )
+    # Cross an Arrow batch boundary and the 256/512-row kernel boundaries.
+    rows = np.arange(513)
+    a = 1.0 + rows % 4
+    b = np.full(len(rows), 4.0)
+    c = (rows % 9) * 0.25
+    invalid = np.ones(len(rows))
+    invalid[[257, 512]] = [0, -1]
+    raw = np.log(a) * np.sqrt(b) - (c - 1.0)
+    expected = np.where(raw < 0, raw * 0.25, raw)
+    frame = pl.DataFrame({"a": a, "b": b, "c": c, "bad": invalid, "y": expected})
+    recipes = [
+        FeatureRecipe((FeatureTerm("bad", "inverse"),)),
+        FeatureRecipe(
+            (
+                FeatureTerm("a", "log"),
+                FeatureTerm("b", "sqrt"),
+                FeatureTerm("c", center=True),
+            ),
+            ("multiply", "subtract"),
+            output="leaky_relu",
+            output_parameter=0.25,
+        ),
+        FeatureRecipe((FeatureTerm("bad", "sqrt"),)),
+    ]
+    with compile_discovery(
+        frame.iter_slices(137),
+        "y",
+        ["a", "b", "c", "bad"],
+        recipes,
+        config=config,
+        flags=CompileFlags(graph=graph),
+        input_format="paired_arrow",
+        projection="backend" if _MODE == "backend" else "core",
+    ) as session:
+        assert session.projection_backend == backend
+        assert session.declaration_indices == (1,)
+        assert session.rejected == ((0, 257), (2, 512))
+        assert session.fitted[0].means == (None, None, 1.0)
+        # Inspect the compact, resident matrix itself. A Pearson score alone
+        # would miss affine errors in the materialized feature.
+        identity = FittedRecipe(
+            FeatureRecipe((FeatureTerm("recipe[1]"),)), (None,), precision=precision
+        )
+        dtype = np.dtype("<f8" if precision == "fp64" else "<f4")
+        actual = np.frombuffer(identity.apply_to_compiled(session.artifact), dtype)
+        tolerance = 8 * np.finfo(dtype).eps
+        np.testing.assert_allclose(actual, expected, rtol=tolerance, atol=tolerance)
+        for sign in (1, -1):
+            if sign < 0:
+                session.artifact.update_target(-expected)
+            report = session.artifact.analyze()
+            assert report.backend.selected_backend == backend
+            assert session.artifact.graph_replayed is graph
+            score = report.interactions[0].metrics["pearson"]
+            assert score == pytest.approx(sign, abs=1e-6)
+
+
+@pytest.mark.parametrize("projection", [None, True, "auto", "cuda", ["core"]])
+def test_unknown_projection_is_rejected_before_input(projection):
+    with pytest.raises(ValueError, match="projection"):
+        compile_discovery(None, None, [], [], projection=projection)
+
+
+@pytest.mark.parametrize("backend", ["core", "cpu", "auto", "gpu"])
+def test_device_projection_requires_explicit_device(backend):
+    config = EngineConfig(backend=backend, budget=ComputeBudget(max_comb_size=1))
+    with pytest.raises(V1UnsupportedError, match="explicit CUDA"):
+        compile_discovery(None, None, [], [], config=config, projection="backend")
+
+
+@pytest.mark.parametrize("backend", ["cuda", "rocm", "metal"])
+@pytest.mark.parametrize(
+    "boundary_kind",
+    ["stub", "standard-wheel"] if _MODE == "standard-wheel" else ["stub"],
+)
+def test_backend_projection_never_falls_back_when_unavailable(
+    monkeypatch, backend, boundary_kind
+):
+    from types import SimpleNamespace
+    from gafime import v1_adapter
+
+    config = EngineConfig(
+        backend=backend, precision="fp32", budget=ComputeBudget(max_comb_size=1)
+    )
+
+    def missing_feature(*args):
+        assert args[-1] is True
+        raise NotImplementedError(
+            "backend projection requires a local-resident-recipe-experiment build"
+        )
+
+    if boundary_kind == "stub":
+        boundary = SimpleNamespace(_compile_recipe_discovery=missing_feature)
+        monkeypatch.setattr(
+            v1_adapter, "_load_boundary_for_backend", lambda _: boundary
+        )
+
+    def unreadable():
+        pytest.fail("unsupported projection consumed an input")
+        yield
+
+    with pytest.raises(V1UnsupportedError, match="local-resident-recipe-experiment"):
+        compile_discovery(
+            unreadable(),
+            unreadable(),
+            ["a"],
+            generate_recipes(["a"]),
+            config=config,
+            projection="backend",
+        )
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("backend projection unsupported: missing query", V1UnsupportedError),
+        ("unimplemented data provider", NotImplementedError),
+    ],
+)
+def test_backend_projection_distinguishes_payload_from_provider_errors(
+    message, expected, monkeypatch
+):
+    from types import SimpleNamespace
+    from gafime import v1_adapter
+
+    def compile_native(*args):
+        raise NotImplementedError(message)
+
+    boundary = SimpleNamespace(_compile_recipe_discovery=compile_native)
+    monkeypatch.setattr(v1_adapter, "_load_boundary_for_backend", lambda _: boundary)
+    config = EngineConfig(backend="cuda", budget=ComputeBudget(max_comb_size=1))
+    with pytest.raises(expected, match=message):
+        compile_discovery(
+            [[1]],
+            [1],
+            ["a"],
+            generate_recipes(["a"]),
+            config=config,
+            projection="backend",
+        )
+
+
+def test_default_projection_preserves_input_errors():
+    def unreadable():
+        raise NotImplementedError("unimplemented data provider")
+        yield
+
+    config = EngineConfig(backend="core", budget=ComputeBudget(max_comb_size=1))
+    with pytest.raises(NotImplementedError, match="unimplemented data provider"):
+        compile_discovery(
+            unreadable(), unreadable(), ["a"], generate_recipes(["a"]), config=config
+        )
+
+
+def test_unexpected_scoring_backend_closes_the_returned_handle(monkeypatch):
+    from types import SimpleNamespace
+    from gafime import v1_adapter
+
+    closed = []
+    handle = SimpleNamespace(selected_backend="core", close=lambda: closed.append(True))
+    boundary = SimpleNamespace(_compile_recipe_discovery=lambda *args: (handle, []))
+    monkeypatch.setattr(v1_adapter, "_load_boundary_for_backend", lambda _: boundary)
+    config = EngineConfig(backend="cuda", budget=ComputeBudget(max_comb_size=1))
+    with pytest.raises(V1UnsupportedError, match="backends do not match"):
+        compile_discovery(
+            [[1]],
+            [1],
+            ["a"],
+            generate_recipes(["a"]),
+            config=config,
+            projection="backend",
+        )
+    assert closed == [True]
 
 
 @pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
