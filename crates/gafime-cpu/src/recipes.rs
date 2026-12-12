@@ -16,6 +16,9 @@ use crate::precision::{
     CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice, CpuPrecisionValues,
 };
 
+mod batches;
+pub use batches::{RecipeBatch, RecipeBatches};
+
 pub const MAX_TERMS: usize = 5;
 pub const MAX_CANDIDATES: usize = 1024;
 pub const MAX_INPUT_VALUES: usize = 10_000_000;
