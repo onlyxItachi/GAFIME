@@ -2,7 +2,9 @@
 
 use std::{collections::HashMap, mem};
 
-use gafime_orchestrator::{OrchestratorError, OrchestratorResult};
+use gafime_orchestrator::{
+    plan::combos::DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES, OrchestratorError, OrchestratorResult,
+};
 use gafime_types::PrecisionProfile;
 use rayon::prelude::*;
 
@@ -782,6 +784,90 @@ pub struct DiscoveryProjection {
     pub fits: Vec<RecipeFit>,
 }
 
+/// Admission for the complete row-major discovery projection, before any
+/// domain failures are known. Other recipe APIs retain their original limits.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DiscoveryBudget {
+    projection_bytes: Option<usize>,
+}
+
+impl DiscoveryBudget {
+    pub fn new(projection_bytes: usize) -> OrchestratorResult<Self> {
+        if projection_bytes == 0
+            || projection_bytes as u64 > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES
+        {
+            return Err(OrchestratorError::InvalidPlan(
+                "projection_bytes must be positive and at most 512 MiB",
+            ));
+        }
+        Ok(Self {
+            projection_bytes: Some(projection_bytes),
+        })
+    }
+
+    pub fn max_candidates(self) -> usize {
+        // Keep the compact scoring width within the CUDA/HIP pointwise
+        // descriptor's column range, even if every declaration survives.
+        if self.projection_bytes.is_some() {
+            100_000
+        } else {
+            MAX_CANDIDATES
+        }
+    }
+
+    /// Derive the same limit for row iterators, paired batches and the
+    /// acquired matrix. Division avoids multiplying untrusted dimensions.
+    pub fn row_limit(
+        self,
+        precision: PrecisionProfile,
+        cols: u32,
+        count: usize,
+    ) -> OrchestratorResult<(usize, &'static str)> {
+        if cols == 0 || count == 0 || count > self.max_candidates() {
+            return Err(OrchestratorError::InvalidPlan(
+                "invalid recipe discovery shape or bounds",
+            ));
+        }
+        let (work_rows, reason) = if let Some(bytes) = self.projection_bytes {
+            let width = match precision {
+                PrecisionProfile::Fp32 | PrecisionProfile::Mixed => mem::size_of::<f32>(),
+                PrecisionProfile::Fp64 => mem::size_of::<f64>(),
+            };
+            (
+                bytes / width / count,
+                "recipe projection_bytes budget exceeded",
+            )
+        } else {
+            (MAX_CANDIDATE_ROWS / count, "recipe scoring budget exceeded")
+        };
+        let input_rows = MAX_INPUT_VALUES / cols as usize;
+        let limit = if input_rows < work_rows {
+            (input_rows, "recipe input value budget exceeded")
+        } else {
+            (work_rows, reason)
+        };
+        if limit.0 == 0 {
+            return Err(OrchestratorError::InvalidPlan(limit.1));
+        }
+        Ok(limit)
+    }
+
+    fn validate(
+        self,
+        matrix: &CpuPrecisionMatrix,
+        recipes: &[Recipe],
+    ) -> OrchestratorResult<usize> {
+        let (limit, reason) = self.row_limit(matrix.profile(), matrix.cols(), recipes.len())?;
+        let rows = usize::try_from(matrix.rows())
+            .map_err(|_| OrchestratorError::InvalidPlan("recipe row count overflow"))?;
+        if rows == 0 || rows > limit {
+            return Err(OrchestratorError::InvalidPlan(reason));
+        }
+        validate_fit_input(matrix, recipes)?;
+        Ok(rows)
+    }
+}
+
 /// Project once before ordinary unary discovery. The target does not select
 /// recipes or change their values, so the projection also serves permutations,
 /// conditional bootstrap stability and subsequent target updates.
@@ -789,8 +875,16 @@ pub fn project_discovery(
     matrix: CpuPrecisionMatrix,
     recipes: &[Recipe],
 ) -> OrchestratorResult<DiscoveryProjection> {
-    let rows = validate_fit_budget(&matrix, recipes)?;
-    validate_fit_input(&matrix, recipes)?;
+    project_discovery_with_budget(matrix, recipes, DiscoveryBudget::default())
+}
+
+/// Project on Core with explicit discovery-only admission.
+pub fn project_discovery_with_budget(
+    matrix: CpuPrecisionMatrix,
+    recipes: &[Recipe],
+    budget: DiscoveryBudget,
+) -> OrchestratorResult<DiscoveryProjection> {
+    let rows = budget.validate(&matrix, recipes)?;
     let (features, fits) = match matrix.profile() {
         PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
             let (features, fits) = project_typed::<f32>(&matrix, recipes, rows)?;
@@ -892,10 +986,19 @@ pub enum DeviceSignal<'a> {
 pub fn project_with_device<E: From<OrchestratorError>>(
     matrix: CpuPrecisionMatrix,
     recipes: &[Recipe],
+    evaluate: impl FnMut(&Recipe, &[Option<f64>], DeviceSignal<'_>) -> Result<Option<usize>, E>,
+) -> Result<DiscoveryProjection, E> {
+    project_with_device_budget(matrix, recipes, DiscoveryBudget::default(), evaluate)
+}
+
+/// Use the same source and full output limits as Core before dispatch.
+pub fn project_with_device_budget<E: From<OrchestratorError>>(
+    matrix: CpuPrecisionMatrix,
+    recipes: &[Recipe],
+    budget: DiscoveryBudget,
     mut evaluate: impl FnMut(&Recipe, &[Option<f64>], DeviceSignal<'_>) -> Result<Option<usize>, E>,
 ) -> Result<DiscoveryProjection, E> {
-    let rows = validate_fit_budget(&matrix, recipes)?;
-    validate_fit_input(&matrix, recipes)?;
+    let rows = budget.validate(&matrix, recipes)?;
     let (features, fits) = match matrix.profile() {
         PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
             let (features, fits) =
@@ -1166,6 +1269,73 @@ pub fn score_resident_fitted_pearson(
 #[cfg(test)]
 mod fitted_signal_tests {
     use super::*;
+
+    #[test]
+    fn discovery_budget_uses_storage_width_and_independent_input_limit() {
+        use PrecisionProfile::{Fp32, Fp64, Mixed};
+        let ceiling = DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES as usize;
+        assert!(DiscoveryBudget::new(0).is_err());
+        assert!(DiscoveryBudget::new(ceiling + 1).is_err());
+        let budget = DiscoveryBudget::new(ceiling).unwrap();
+        assert_eq!(budget.row_limit(Fp32, 1, 100_000).unwrap().0, 1342);
+        assert_eq!(budget.row_limit(Mixed, 1, 100_000).unwrap().0, 1342);
+        assert_eq!(budget.row_limit(Fp64, 1, 100_000).unwrap().0, 671);
+        assert_eq!(budget.row_limit(Mixed, 100_000, 1).unwrap().0, 100);
+        for (cols, count) in [(0, 1), (1, 0), (1, 100_001), (u32::MAX, 1), (1, usize::MAX)] {
+            assert!(budget.row_limit(Fp32, cols, count).is_err());
+        }
+        assert!(DiscoveryBudget::default().row_limit(Fp32, 1, 1025).is_err());
+        assert_eq!(
+            DiscoveryBudget::default()
+                .row_limit(Fp32, 1, 1024)
+                .unwrap()
+                .0,
+            9765
+        );
+    }
+
+    #[test]
+    fn declared_width_is_admitted_before_device_evaluation() {
+        let matrix = || {
+            CpuPrecisionMatrix::from_row_major_f64(
+                PrecisionProfile::Mixed,
+                2,
+                1,
+                vec![1., -1.],
+                vec![2., 3.],
+            )
+            .unwrap()
+        };
+        let declarations = [Recipe {
+            terms: vec![Term {
+                column: 0,
+                transform: Transform::Log,
+                center: false,
+            }],
+            combiners: vec![],
+            output: Transform::Identity,
+        }];
+        let too_small = DiscoveryBudget::new(7).unwrap();
+        assert!(project_discovery_with_budget(matrix(), &declarations, too_small).is_err());
+        assert!(project_with_device_budget::<OrchestratorError>(
+            matrix(),
+            &declarations,
+            too_small,
+            |_, _, _| panic!("over-budget dispatch")
+        )
+        .is_err());
+        let exact = DiscoveryBudget::new(8).unwrap();
+        let core = project_discovery_with_budget(matrix(), &declarations, exact).unwrap();
+        let device = project_with_device_budget::<OrchestratorError>(
+            matrix(),
+            &declarations,
+            exact,
+            |_, _, _| Ok(Some(1)),
+        )
+        .unwrap();
+        assert_eq!(core.fits, [Err(1)]);
+        assert_eq!(device.fits, core.fits);
+    }
 
     #[test]
     fn device_projection_preserves_lanes_centers_and_rejection_order() {

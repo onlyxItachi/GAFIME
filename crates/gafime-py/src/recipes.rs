@@ -23,7 +23,7 @@ use gafime_types::PrecisionProfile;
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyCapsule, PyDict, PyFloat, PyFloatMethods, PyString, PyTuple},
+    types::{PyAny, PyCapsule, PyDict, PyFloat, PyFloatMethods, PyInt, PyString, PyTuple},
 };
 
 use crate::{
@@ -143,8 +143,11 @@ pub(crate) fn _score_recipes(
     Ok(into_python_scores(scores))
 }
 
-fn decode_recipes(descriptors: &Bound<'_, PyTuple>) -> PyResult<Vec<Recipe>> {
-    if descriptors.is_empty() || descriptors.len() > MAX_CANDIDATES {
+fn decode_recipes(
+    descriptors: &Bound<'_, PyTuple>,
+    max_candidates: usize,
+) -> PyResult<Vec<Recipe>> {
+    if descriptors.is_empty() || descriptors.len() > max_candidates {
         return Err(PyValueError::new_err(
             "invalid recipe scoring shape or bounds",
         ));
@@ -165,7 +168,7 @@ fn decode_scoring(
             "invalid recipe scoring shape or bounds",
         ));
     }
-    let descriptors = decode_recipes(descriptors)?;
+    let descriptors = decode_recipes(descriptors, MAX_CANDIDATES)?;
     let metrics = metrics
         .iter()
         .map(|name| parse_metric(name.extract()?))
@@ -176,6 +179,7 @@ fn decode_scoring(
 type FitMetadata = (Vec<Option<f64>>, Option<usize>);
 
 #[pyfunction]
+#[pyo3(signature = (config, features, target, cols, descriptors, arrow_names, use_backend_projection, *, projection_bytes=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "flat private boundary keeps the projection choice explicit"
@@ -189,6 +193,7 @@ pub(crate) fn _compile_recipe_discovery(
     descriptors: &Bound<'_, PyTuple>,
     arrow_names: Option<&Bound<'_, PyTuple>>,
     use_backend_projection: bool,
+    projection_bytes: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<(PyCompiledContinuousArtifact, Vec<FitMetadata>)> {
     if use_backend_projection {
         let backend = config
@@ -215,8 +220,15 @@ pub(crate) fn _compile_recipe_discovery(
     }
     let config = parse_engine_config(config)?;
     let profile = config.precision;
-    let recipes = decode_recipes(descriptors)?;
-    let count = recipes.len() as u32; // bounded by MAX_CANDIDATES
+    let budget = match projection_bytes {
+        Some(value) => recipes::DiscoveryBudget::new(value.cast_exact::<PyInt>()?.extract()?)
+            .map_err(PyBoundaryError::from)?,
+        None => recipes::DiscoveryBudget::default(),
+    };
+    let (max_rows, reason) = budget
+        .row_limit(profile, cols, descriptors.len())
+        .map_err(PyBoundaryError::from)?;
+    let count = descriptors.len() as u32; // validated against budget.max_candidates()
     if config.budget.max_comb_size != 1
         || config.effective_feature_candidate_count(count) != count
         || config.budget.max_combinations_per_k < u64::from(count)
@@ -225,6 +237,7 @@ pub(crate) fn _compile_recipe_discovery(
             "recipe discovery requires max_comb_size=1 and a budget covering every recipe",
         ));
     }
+    let recipes = decode_recipes(descriptors, budget.max_candidates())?;
     let (input, rows, cols) = if let Some(names) = arrow_names {
         if cols == 0 || names.len() != cols as usize {
             return Err(PyValueError::new_err(
@@ -233,22 +246,24 @@ pub(crate) fn _compile_recipe_discovery(
         }
         let mut columns: Vec<String> = names.extract()?;
         columns.push(target.extract()?);
-        let input_rows = recipes::MAX_INPUT_VALUES / cols as usize;
-        let work_rows = MAX_CANDIDATE_ROWS / recipes.len();
         read_paired_arrow_batches(profile, features, &columns, |rows, batch| {
             let total = rows
                 .checked_add(batch)
                 .ok_or_else(|| PyValueError::new_err("recipe row count overflow"))?;
-            if total > work_rows {
-                return Err(PyValueError::new_err("recipe scoring budget exceeded"));
-            }
-            if total > input_rows {
-                return Err(PyValueError::new_err("recipe input value budget exceeded"));
+            if total > max_rows {
+                return Err(PyValueError::new_err(reason));
             }
             Ok(())
         })?
     } else {
-        acquire_scoring_input(py, features, target, cols, profile, recipes.len())?
+        acquire_recipe_rows(
+            py,
+            features,
+            Some(target),
+            cols,
+            profile,
+            Some((max_rows, reason)),
+        )?
     };
     // detach releases the interpreter on this same OS thread. The temporary
     // source matrix is gone before compiling the compact scoring matrix.
@@ -258,10 +273,15 @@ pub(crate) fn _compile_recipe_discovery(
             any(target_os = "linux", target_os = "macos")
         ))]
         if use_backend_projection {
-            return crate::resident_recipe::project_discovery(&config, rows, cols, input, &recipes);
+            return crate::resident_recipe::project_discovery(
+                &config, rows, cols, input, &recipes, budget,
+            );
         }
         let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
-        Ok(recipes::project_discovery(matrix, &recipes).map_err(PyBoundaryError::from)?)
+        Ok(
+            recipes::project_discovery_with_budget(matrix, &recipes, budget)
+                .map_err(PyBoundaryError::from)?,
+        )
     })?;
     let width = projection.fits.iter().filter(|fit| fit.is_ok()).count() as u32;
     if width == 0 {

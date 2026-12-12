@@ -34,6 +34,8 @@ __all__ = [
 
 _MAX_TERMS = 5
 _MAX_CANDIDATES = 1024
+_MAX_DISCOVERY_CANDIDATES = 100_000
+_MAX_PROJECTION_BYTES = 512 * 1024 * 1024
 _MAX_FEATURES = 100_000
 _MAX_NAME_LENGTH = 256
 _MAX_JSON_CHARACTERS = 32_768
@@ -368,12 +370,22 @@ def generate_recipes(
     independently. Unary candidates come first if enabled. The default generates
     the same unary and pair choices as before. Explicit declarations can use other
     term orders or repeat a column. Generated leaky ReLU uses a slope of 0.01.
+    Explicit max_candidates values up to 100,000 are for discovery with a
+    projection_bytes budget. Generation never truncates the declared family.
     """
-    if type(max_candidates) is not int or not 1 <= max_candidates <= _MAX_CANDIDATES:
-        raise ValueError("max_candidates must be from 1 to 1024")
+    if (
+        type(max_candidates) is not int
+        or not 1 <= max_candidates <= _MAX_DISCOVERY_CANDIDATES
+    ):
+        raise ValueError(
+            f"max_candidates must be from 1 to {_MAX_DISCOVERY_CANDIDATES}"
+        )
     if type(include_unary) is not bool:
         raise TypeError("include_unary must be a bool")
-    names = tuple(_indices(feature_names, _MAX_CANDIDATES + 1))
+    # Choosing all five features can yield just one recipe. Keep the
+    # historical input bound for smaller requests and widen only by opt-in.
+    name_limit = min(_MAX_FEATURES, max(_MAX_CANDIDATES, max_candidates) + 1)
+    names = tuple(_indices(feature_names, name_limit))
     transforms = _names(transforms, _TRANSFORMS, "transforms")
     combiners = _names(combiners, _COMBINERS, "combiners")
     output_transforms = _names(output_transforms, _TRANSFORMS, "output transforms")
@@ -520,6 +532,7 @@ def compile_discovery(
     flags: CompileFlags | None = None,
     input_format: Literal["rows", "paired_arrow"] = "rows",
     projection: Literal["core", "backend"] = "core",
+    projection_bytes: int | None = None,
 ) -> CompiledDiscovery:
     """Fit mathematical features once and run ordinary unary discovery.
 
@@ -535,6 +548,11 @@ def compile_discovery(
     a matching source build and payload. The device evaluates each recipe,
     returns accepted signals to the host and receives the compact scoring
     matrix. Core replay can differ in the final bits for device math functions.
+
+    By default at most 1,024 declarations and ten million candidate rows
+    are allowed. Set projection_bytes to bound the full typed matrix before
+    rejection (up to 512 MiB), permitting up to 100,000 declarations within
+    the scoring budget. This limit excludes source data and working storage.
 
     With input_format="paired_arrow", X supplies ordered Arrow C Stream
     providers with the declared features followed by the named target y.
@@ -564,7 +582,21 @@ def compile_discovery(
     graph, export = adapter._compile_flag_values(flags)
     adapter._validate_graph_request(config, graph)
     payload["compile_flags"] = {"graph": graph, "export": export}
-    names, declarations = _recipe_request(feature_names, recipes)
+    limit = _MAX_CANDIDATES
+    if projection_bytes is not None:
+        if (
+            type(projection_bytes) is not int
+            or not 1 <= projection_bytes <= _MAX_PROJECTION_BYTES
+        ):
+            raise ValueError(
+                "projection_bytes must be a positive integer at most 512 MiB"
+            )
+        limit = min(
+            _MAX_DISCOVERY_CANDIDATES, int(config.budget.max_combinations_per_k)
+        )
+        if limit <= 0:
+            raise ValueError("max_combinations_per_k must be positive")
+    names, declarations = _recipe_request(feature_names, recipes, limit)
     descriptors = tuple(recipe._descriptor(names) for recipe in declarations)
     arrow_names = None
     if input_format == "paired_arrow":
@@ -576,7 +608,14 @@ def compile_discovery(
         raise V1UnsupportedError("native boundary lacks recipe discovery")
     try:
         handle, metadata = compile_native(
-            payload, X, y, len(names), descriptors, arrow_names, projection == "backend"
+            payload,
+            X,
+            y,
+            len(names),
+            descriptors,
+            arrow_names,
+            projection == "backend",
+            projection_bytes=projection_bytes,
         )
     except NotImplementedError as error:
         # Acquisition can propagate a caller's iterator error. Translate
@@ -743,9 +782,9 @@ class CompiledRecipes:
         self.close()
 
 
-def _recipe_request(feature_names, recipes):
+def _recipe_request(feature_names, recipes, limit=_MAX_CANDIDATES):
     indices = _indices(feature_names)
-    recipes = _bounded(recipes, _MAX_CANDIDATES, "recipes")
+    recipes = _bounded(recipes, limit, "recipes")
     if not recipes or any(type(r) is not FeatureRecipe for r in recipes):
         raise ValueError("expected at least one FeatureRecipe")
     if len(set(recipes)) != len(recipes):

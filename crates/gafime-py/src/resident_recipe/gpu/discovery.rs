@@ -77,6 +77,7 @@ pub(crate) fn project_discovery(
     cols: u32,
     input: OwnedNumericInput,
     recipes: &[core_recipes::Recipe],
+    budget: core_recipes::DiscoveryBudget,
 ) -> PyResult<DiscoveryProjection> {
     validate_shape(rows, cols, input.feature_len(), input.target_len())?;
     preflight(config, rows, cols)?;
@@ -90,7 +91,7 @@ pub(crate) fn project_discovery(
     // Move the same buffers into the host fitter after synchronous upload.
     // Both owners drop here, on their creation thread, before scoring begins.
     let host = cpu_matrix_from_input(config.precision, rows, cols, input)?;
-    core_recipes::project_with_device(host, recipes, |recipe, centers, signal| {
+    core_recipes::project_with_device_budget(host, recipes, budget, |recipe, centers, signal| {
         let invalid = with_descriptor(recipe, centers, |descriptor| match signal {
             DeviceSignal::F32(values) => matrix.apply_local_recipe_f32(descriptor, values),
             DeviceSignal::F64(values) => matrix.apply_local_recipe_f64(descriptor, values),
