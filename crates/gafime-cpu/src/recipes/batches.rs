@@ -35,6 +35,22 @@ impl CompiledRecipes {
             limit,
         })
     }
+
+    /// Score a single contiguous prefix starting at a declaration index.
+    /// For callers that cannot keep a mutable borrow between pulls. Callers
+    /// spanning target updates must check target identity before each pull.
+    pub fn batch_at(&mut self, first: usize, limit: usize) -> OrchestratorResult<RecipeBatch> {
+        if first >= self.recipes.len() {
+            return Err(OrchestratorError::InvalidPlan(
+                "invalid recipe batch position",
+            ));
+        }
+        let mut cursor = self.batches(limit)?;
+        cursor.next = first;
+        cursor
+            .next()
+            .ok_or(OrchestratorError::InvalidPlan("missing recipe batch"))?
+    }
 }
 
 impl Iterator for RecipeBatches<'_> {
@@ -168,6 +184,8 @@ mod tests {
                     let mut compiled = fixture(profile, 517, 7, 4);
                     let reference = compiled.analyze().unwrap();
                     assert_eq!(reference[2], Err(0));
+                    assert!(compiled.batch_at(usize::MAX, 1).is_err());
+                    assert!(compiled.batch_at(0, 0).is_err());
                     assert!(compiled.batches(0).is_err());
                     assert!(compiled.batches(usize::MAX).is_err());
                     for limit in [1, 2, 3, 7, MAX_CANDIDATES] {

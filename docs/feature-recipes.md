@@ -156,6 +156,45 @@ concurrent use would exceed its limit. The optional policy counts actual
 admitted candidate rows. It does not estimate memory, impose a process-wide
 limit, queue work, or change target replacement.
 
+## Observe resident Core scores as they finish
+
+Use `batches(limit=16)` when a notebook or downstream consumer wants to
+inspect the first results before deciding whether to compute the rest.
+
+```python
+from contextlib import closing
+from gafime.recipes import compile_recipes, generate_recipes
+
+family = generate_recipes(["x"], transforms=("identity", "log", "square"))
+with compile_recipes([[1], [2], [4], [8]], [1, 4, 16, 64], ["x"], family) as model:
+    with closing(model.batches(limit=2)) as stream:
+        first = next(stream)
+        print(first[0].scores)
+        assert first + next(stream) == model.analyze()
+```
+
+Each pull returns a tuple of at most `limit` complete `CandidateScore` values
+in declaration order. The allowed range is 1 to 1,024. Rejections keep
+their original positions. Fitted definitions and scores remain valid after
+close. Full consumption gives the same ordered result as `analyze()` on that
+target. There is no provisional ranking, significance, or background queue.
+
+Creating the generator fixes its target generation immediately. Each
+`next()` checks it under the native handle lock before work. A successful
+target replacement, even with identical values, invalidates future pulls.
+A failed replacement leaves the generation intact. Closing the handle
+invalidates pending work. A batch already computed belongs to its original
+generation, even if another thread updates the target before Python receives
+it. Use a single consumer per generator. A busy, stale, closed or failed
+pull raises and ends the generator. Start a new generator to retry.
+
+Each pull detaches native work and reserves at most the remaining prefix
+times the row count under the same admission policy. Compilation still checks
+the whole declaration. Nothing runs between pulls. A pause holds a reference
+to the handle, with its resident data, but no lock or work permit. Closing
+the generator between pulls cancels its suffix. A running pull completes
+synchronously. See [latency, backpressure and replay](evidence/v1.1-python-recipe-pull.md).
+
 ## Replay on an existing Core artifact
 
 `FittedRecipe.apply_to_compiled(artifact)` applies saved state to the matrix of
