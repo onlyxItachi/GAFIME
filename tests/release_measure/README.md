@@ -30,11 +30,11 @@ when the matching `GAFIME_*_V1_LIB` variable is unset and the request reaches
 that missing-payload boundary. A configured payload error or a selection that
 completes no backend exits nonzero.
 
-When `PYTHONPATH` points at this checkout, rebuild and copy the current native
-extension first (`cargo build --release -p gafime-py`, then install
-`target/release/libgafime_py.so` under the matching CPython extension filename in
-`python/gafime/`). The full
-ordered sequence is in `docs/cuda-template-kernel-hardening.md`.
+When `PYTHONPATH` points at this checkout, activate the matching virtual
+environment and rebuild the native extension with `maturin develop --release
+--locked` using the [pinned builder](../../BUILD.md#building-the-wheel-locally).
+Maturin selects extension linkage for this interpreter. The full ordered
+sequence is in `docs/cuda-template-kernel-hardening.md`.
 
 When native GPU payloads are available:
 

@@ -96,7 +96,7 @@ jobs:
 
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           python -m venv "$dir/python"
-          "$dir/python/bin/python" -m pip install 'maturin==1.9.6'
+          "$dir/python/bin/python" -m pip install 'maturin==1.16.0'
           RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" CARGO_BUILD_JOBS=2 "$dir/python/bin/maturin" build \
             --release --locked --features local-resident-recipe-experiment \
             --interpreter "$dir/python/bin/python" --out "$dir/wheel"

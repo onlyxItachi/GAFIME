@@ -72,14 +72,20 @@ To emulate the CI pipeline locally, ensure you have:
 
 1. CPython 3.11 through 3.14, matching the [wheel matrix](docs/releases/release-artifact-matrix.md)
 2. Rust 1.89+ (the MSRV; official release builds use exact Rust 1.100.1)
-3. `maturin`
+3. Maturin 1.16.0, matching the root PEP 517 build requirement
 4. CUDA Toolkit 13.3 when building the CUDA payload locally
 5. ROCm/HIP toolchain when building the ROCm payload locally
 
 ```bash
-python -m pip install maturin
-maturin build --release
+python -m pip install "maturin==1.16.0"
+maturin build --release --locked
 ```
+
+Core uses PyO3 0.30.1 with one extension per CPython ABI. Maturin sets
+[`PYO3_BUILD_EXTENSION_MODULE`](https://pyo3.rs/v0.30.1/building-and-distribution)
+during extension builds. Leave this variable unset for Rust tests that link
+the interpreter. Upstream interpreter support does not change the wheel
+matrix until GAFIME qualifies that interpreter separately.
 
 For editable local development:
 

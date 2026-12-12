@@ -843,7 +843,7 @@ def test_workflow_uses_the_compatible_before_fix_precision_head_and_tracks_the_r
     assert "run_variant 0 baseline baseline,candidate" in workflow
     assert "run_variant 1 candidate candidate,baseline" in workflow
     assert "maturin build --release --locked" in workflow
-    assert "'maturin==1.9.6'" in workflow
+    assert "'maturin==1.16.0'" in workflow
     assert (
         workflow.count('RUSTUP_TOOLCHAIN="$RUST_VERSION" CARGO_TARGET_DIR="$target"')
         == 2

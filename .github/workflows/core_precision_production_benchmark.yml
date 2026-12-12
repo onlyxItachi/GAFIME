@@ -99,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install "$RUST_VERSION" --profile minimal
-          python -m pip install --upgrade pip 'maturin==1.9.6'
+          python -m pip install --upgrade pip 'maturin==1.16.0'
 
       - name: Resolve and bind exact base and head
         shell: bash

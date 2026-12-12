@@ -151,6 +151,26 @@ def test_artifact_requires_manifest_python_floor(
     artifact_gate._assert_common_metadata(artifact, "1.0.0")
 
 
+def test_core_builder_rejects_stale_tooling_or_opt_in_extension_features() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    version = project["project"]["version"]
+    artifact_gate._assert_release_manifest_pyproject(project, version)
+
+    stale = copy.deepcopy(project)
+    stale["build-system"]["requires"] = ["maturin>=1.7,<2"]
+    with pytest.raises(AssertionError, match="PEP 517"):
+        artifact_gate._assert_release_manifest_pyproject(stale, version)
+
+    for feature in (
+        "pyo3/extension-module",
+        "pyo3/abi3",
+        "local-resident-recipe-experiment",
+    ):
+        project["tool"]["maturin"]["features"] = [feature]
+        with pytest.raises(AssertionError, match="extension linkage"):
+            artifact_gate._assert_release_manifest_pyproject(project, version)
+
+
 POLARS_MODERN = "polars>=2.2,<3"
 
 

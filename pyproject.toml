@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.7,<2"]
+requires = ["maturin==1.16.0"]
 build-backend = "maturin"
 
 [project]
@@ -72,7 +72,6 @@ gafime = "gafime.cli:main"
 manifest-path = "crates/gafime-py/Cargo.toml"
 module-name = "gafime.gafime_py"
 python-source = "python"
-features = ["pyo3/extension-module"]
 no-default-features = true
 include = [
     { path = "gafime/_metal/*.dylib", format = "wheel" },

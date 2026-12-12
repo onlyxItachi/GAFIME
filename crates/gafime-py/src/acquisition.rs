@@ -620,8 +620,8 @@ fn copy_contiguous_pair<T: Element + Default>(
     let features = PyBuffer::<T>::get(features)?;
     let target = PyBuffer::<T>::get(target)?;
     // PyBuffer checks element type, width and alignment. Restrict acquisition
-    // to the canonical native byte formats explicitly: PyO3 0.27.2 can accept
-    // an explicit opposite-endian prefix, which raw copying would misread.
+    // to canonical native byte formats independently of the binding version.
+    // A raw copy cannot convert an opposite-endian buffer.
     if ![features.format(), target.format()]
         .into_iter()
         .all(|format| matches!(format.to_bytes(), [b'f' | b'd'] | [b'@', b'f' | b'd']))

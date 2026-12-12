@@ -38,6 +38,7 @@ from release_version import ReleaseVersion, validate_project_versions  # noqa: E
 
 
 RELEASE_MANIFEST = load_release_manifest(ROOT)
+CORE_BUILDER = "maturin==1.16.0"
 LICENSE_EXPRESSION = "Apache-2.0"
 ROCM_SYSTEM_POLICY = ROOT / ".github" / "scripts" / "rocm_7_2_3_system_policy.json"
 ROCM_MANYLINUX_IMAGE = (
@@ -3071,6 +3072,15 @@ def _assert_polars_profile_jobs(
 def _assert_release_manifest_pyproject(
     project: dict[str, object], version: str
 ) -> None:
+    _require(
+        project["build-system"].get("build-backend") == "maturin"
+        and project["build-system"].get("requires") == [CORE_BUILDER],
+        f"Core PEP 517 builds must use {CORE_BUILDER}",
+    )
+    _require(
+        not project["tool"]["maturin"].get("features"),
+        "Core release builds must leave extension linkage to Maturin and avoid opt-in features",
+    )
     project_metadata = project["project"]
     _assert_polars_package_profiles(
         project_metadata["dependencies"], "pyproject.toml project dependencies"
@@ -3810,7 +3820,7 @@ def _assert_source_tree(root: Path) -> None:
             "--no-build-isolation" in text,
             f"{path.name} must exercise no-build-isolation",
         )
-        _require('"maturin>=1.7,<2"' in text, f"{path.name} must install Maturin")
+        _require(f'"{CORE_BUILDER}"' in text, f"{path.name} must install {CORE_BUILDER}")
         _require("1.100.1" in text, f"{path.name} must pin Rust 1.100.1")
         _require(
             'CMD ["gafime", "--check"' in text,
@@ -3882,8 +3892,9 @@ def _assert_source_tree(root: Path) -> None:
         encoding="utf-8"
     )
     _require(
-        "abi3" not in cargo_py and 'pyo3 = "0.27.2"' in cargo_py,
-        "Core Python extension must use dedicated CPython wheels, not Stable ABI",
+        "abi3" not in cargo_py
+        and tomllib.loads(cargo_py)["dependencies"]["pyo3"] == "0.30.1",
+        "Core Python extension must use PyO3 0.30.1 and dedicated CPython wheels",
     )
 
     stage_path = root / ".github" / "scripts" / "stage_gpu_payload.py"

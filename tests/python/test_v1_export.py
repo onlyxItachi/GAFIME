@@ -70,3 +70,31 @@ def test_exported_table_roundtrips_through_pyarrow_when_available():
     assert len(table) == len(report.interactions)
     field_names = {f.name for f in table.type}
     assert {"candidate_id", "rank", "combo", "metrics"}.issubset(field_names)
+
+
+def test_arrow_capsules_retain_results_until_consumed_after_artifact_close():
+    pa = pytest.importorskip("pyarrow")
+    X, y = _dataset()
+    artifact = gafime_compile(
+        X, y, ["a", "b"], config=_config(), flags=CompileFlags(export=True)
+    )
+    artifact.analyze()
+    expected = pa.array(artifact).to_pylist()
+    capsules = artifact.export_arrow()
+    # Dropping an independent, unconsumed export must not release this one.
+    unused = artifact.export_arrow()
+    del unused
+    artifact.close()
+    del artifact
+
+    class DelayedExport:
+        def __init__(self, pair):
+            self.pair = pair
+
+        def __arrow_c_array__(self, requested_schema=None):
+            assert requested_schema is None
+            return self.pair
+
+    restored = pa.array(DelayedExport(capsules))
+    del capsules
+    assert restored.to_pylist() == expected

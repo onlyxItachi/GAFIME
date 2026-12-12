@@ -571,10 +571,15 @@ def test_fitted_recipe_replays_on_existing_core_owner(precision, acquisition):
             mismatched.apply_to_compiled(artifact)
         assert fitted.apply_to_compiled(artifact) == output
         assert struct.pack("<d", fitted.pearson_on_compiled(artifact)) == updated
-        with ThreadPoolExecutor(max_workers=1) as worker:
-            future = worker.submit(fitted.apply_to_compiled, artifact)
+
+        def check_thread_affinity():
+            # Keep the rejected call's traceback out of the Future. Otherwise a
+            # cycle can release the thread-bound owner during GC on a worker.
             with pytest.raises(RuntimeError, match="thread-affine"):
-                future.result(timeout=10)
+                fitted.apply_to_compiled(artifact)
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            worker.submit(check_thread_affinity).result(timeout=10)
     finally:
         artifact.close()
 
