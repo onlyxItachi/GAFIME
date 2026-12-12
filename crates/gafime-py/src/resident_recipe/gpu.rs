@@ -14,6 +14,9 @@ use pyo3::{
     types::{PyBytes, PyTuple},
 };
 
+mod discovery;
+pub(crate) use discovery::project_discovery;
+
 use super::{output_bytes, unsupported_backend};
 use crate::{
     artifact::PyCompiledContinuousArtifact, common::PyBoundaryError,
@@ -127,6 +130,50 @@ pub(crate) fn cuda_dlpack(
     })
 }
 
+/// Both discovery and fitted replay lower the same validated bounded
+/// declaration. The synchronous consumer cannot retain descriptor slices.
+fn with_descriptor<T>(
+    recipe: &core_recipes::Recipe,
+    centers: &[Option<f64>],
+    execute: impl FnOnce(Recipe<'_>) -> T,
+) -> Result<T, PyBoundaryError> {
+    let count = recipe.terms.len();
+    if !(1..=core_recipes::MAX_TERMS).contains(&count)
+        || centers.len() != count
+        || recipe.combiners.len() != count - 1
+    {
+        return Err(PyBoundaryError::InvalidInput(
+            "invalid fitted recipe arity".into(),
+        ));
+    }
+    let mut terms = [Term {
+        column: 0,
+        operation: operation(core_recipes::Transform::Identity),
+        fitted_mean: None,
+    }; core_recipes::MAX_TERMS];
+    for ((slot, term), &fitted_mean) in terms.iter_mut().zip(&recipe.terms).zip(centers) {
+        if term.center != fitted_mean.is_some() {
+            return Err(PyBoundaryError::InvalidInput(
+                "fitted mean does not match recipe centering".into(),
+            ));
+        }
+        *slot = Term {
+            column: term.column,
+            operation: operation(term.transform),
+            fitted_mean,
+        };
+    }
+    let mut combiners = [Combiner::Multiply; core_recipes::MAX_TERMS - 1];
+    for (slot, &operator) in combiners.iter_mut().zip(&recipe.combiners) {
+        *slot = combiner(operator);
+    }
+    Ok(execute(Recipe {
+        terms: &terms[..count],
+        combiners: &combiners[..count - 1],
+        output: operation(recipe.output),
+    }))
+}
+
 fn with_resident_recipe<T>(
     artifact: &mut PyCompiledContinuousArtifact,
     descriptor: &Bound<'_, PyTuple>,
@@ -142,38 +189,10 @@ fn with_resident_recipe<T>(
         _ => return Err(unsupported_backend()),
     };
     let (recipe, centers) = decode_fitted(descriptor, centers)?;
-    let terms = recipe
-        .terms
-        .iter()
-        .zip(centers)
-        .map(|(term, fitted_mean)| {
-            if term.center != fitted_mean.is_some() {
-                return Err(PyValueError::new_err(
-                    "fitted mean does not match recipe centering",
-                ));
-            }
-            Ok(Term {
-                column: term.column,
-                operation: operation(term.transform),
-                fitted_mean,
-            })
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    let combiners = recipe
-        .combiners
-        .iter()
-        .copied()
-        .map(combiner)
-        .collect::<Vec<_>>();
-    let recipe = Recipe {
-        terms: &terms,
-        combiners: &combiners,
-        output: operation(recipe.output),
-    };
-
+    let result = with_descriptor(&recipe, &centers, |recipe| execute(matrix, recipe))??;
     // Keep the exclusive borrow of the thread-affine artifact until synchronous
     // native execution completes. The returned signal never borrows that matrix.
-    match execute(matrix, recipe)? {
+    match result {
         Ok(result) => Ok(result),
         Err(
             error @ (GpuSysError::MissingFunction(_)

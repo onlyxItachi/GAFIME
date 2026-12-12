@@ -3871,6 +3871,7 @@ def _assert_source_tree(root: Path) -> None:
         "crates/gafime-gpu-sys/src/resident_recipe/**",
         "crates/gafime-gpu-sys/tests/local_resident_recipe.rs",
         "crates/gafime-py/src/resident_recipe/gpu.rs",
+        "crates/gafime-py/src/resident_recipe/gpu/**",
         "crates/gafime-py/src/cuda_recipe_dlpack.rs",
     }
     _require(
