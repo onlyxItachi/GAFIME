@@ -22,12 +22,20 @@ struct PairBounds<T> {
 fn finite_pair_bounds<T: Copy + PartialOrd>(
     x: &[T],
     y: &[T],
+    known: Option<[(T, T); 2]>,
     empty_range: (T, T),
     finite: impl Fn(T) -> bool,
     observe: impl Fn((T, T), T) -> (T, T),
 ) -> Option<PairBounds<T>> {
     if x.len() != y.len() {
         return None;
+    }
+    if let Some([x, y]) = known {
+        return (x.0 < x.1 && y.0 < y.1).then_some(PairBounds {
+            x,
+            y,
+            all_finite: true,
+        });
     }
     let mut bounds = PairBounds {
         x: empty_range,
@@ -51,10 +59,12 @@ pub(super) fn fill_f32(
     bins: usize,
     scratch: &mut FixedMiScratch,
     stripe_rows: usize,
+    known: Option<[(f32, f32); 2]>,
 ) -> bool {
     let Some(bounds) = finite_pair_bounds(
         x,
         y,
+        known,
         (f32::INFINITY, f32::NEG_INFINITY),
         f32::is_finite,
         |(min, max), value| (min.min(value), max.max(value)),
@@ -97,10 +107,12 @@ pub(super) fn fill_f64(
     bins: usize,
     scratch: &mut FixedMiScratch,
     stripe_rows: usize,
+    known: Option<[(f64, f64); 2]>,
 ) -> bool {
     let Some(bounds) = finite_pair_bounds(
         x,
         y,
+        known,
         (f64::INFINITY, f64::NEG_INFINITY),
         f64::is_finite,
         |(min, max), value| (min.min(value), max.max(value)),
