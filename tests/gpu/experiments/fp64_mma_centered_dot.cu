@@ -260,15 +260,19 @@ void run_case(const Shape& s, Route route, bool bench) {
 }
 
 #include "cuda_mma_pearson.cuh"
+#include "cuda_mma_permutation.cuh"
 
 int run(int argc, char** argv) {
-    const bool pearson = argc == 3 && (std::string_view(argv[1]) == "pearson" ||
-                                     std::string_view(argv[1]) == "bench-pearson");
-    if (!pearson && (argc != 3 || (std::string_view(argv[1]) != "check" && std::string_view(argv[1]) != "bench"))) {
-        throw std::invalid_argument("usage: fp64_mma_centered_dot {check|bench|pearson|bench-pearson} "
-                                    "{auto|scalar-fma|fp64-mma}");
+    const std::string_view mode = argc == 3 ? argv[1] : "";
+    const bool permutation = mode == "permutation" || mode == "bench-permutation" ||
+                             mode == "permutation-ties";
+    const bool pearson = mode == "pearson" || mode == "bench-pearson";
+    if (!permutation && !pearson && mode != "check" && mode != "bench") {
+        throw std::invalid_argument(
+            "usage: fp64_mma_centered_dot {check|bench|pearson|bench-pearson|"
+            "permutation|bench-permutation|permutation-ties} {auto|scalar-fma|fp64-mma}");
     }
-    const bool bench = std::string_view(argv[1]) == "bench";
+    const bool bench = mode == "bench";
     const std::string_view requested = argv[2];
     if (requested != "auto" && requested != "scalar-fma" && requested != "fp64-mma") {
         throw std::invalid_argument("unknown centered dot route");
@@ -299,6 +303,26 @@ int run(int argc, char** argv) {
     CUDA_CHECK(cudaRuntimeGetVersion(&runtime));
     std::printf("device=%s,sm=%d%d,image_dmma_arch=%u,driver_api=%d,runtime=%d,requested=%s\n",
                 prop.name, prop.major, prop.minor, image, driver, runtime, argv[2]);
+    if (permutation) {
+        check_count_threshold();
+        std::puts("rows,candidates,permutations,route,trial,position,max_abs_error,bank_ms,device_ms,wall_ms,oracle_hits,actual_hits");
+        bool matches = true;
+        const bool mma = route == Route::dmma;
+        if (mode == "permutation-ties") {
+            // Power-of-two chunk boundaries and the ragged Pearson control.
+            for (const unsigned n : {255U, 256U, 257U, 511U, 512U, 513U, 517U, 1023U, 1024U, 1025U}) {
+                matches &= permutation_case({n, 3, 16, true}, mma, false);
+            }
+        } else if (mode == "permutation") {
+            matches = permutation_case({517, 11, 9, false}, mma, false);
+        } else {
+            for (const unsigned targets : {8U, 16U}) {
+                matches &= permutation_case({65539, 32, targets, false}, mma, true);
+            }
+        }
+        if (!matches) throw std::runtime_error("score tolerance did not preserve exact maxT decisions");
+        return 0;
+    }
     if (pearson) {
         const bool timing = std::string_view(argv[1]) == "bench-pearson";
         std::puts("input_bits,rows,candidates,targets,route,trial,position,scratch_bytes,max_abs_error,device_ms,wall_ms");
