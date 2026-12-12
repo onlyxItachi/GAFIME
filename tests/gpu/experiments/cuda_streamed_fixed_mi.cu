@@ -166,7 +166,9 @@ __device__ unsigned fixed_bin(Storage value, Storage minimum, Storage inverse_sp
     return static_cast<unsigned>(scaled);
 }
 
-template <unsigned Bins, typename Storage, typename X>
+enum class Counter { direct, match, first };
+
+template <unsigned Bins, Counter Method, typename Storage, typename X>
 __global__ void shard_histograms(X x, const Storage* y, unsigned rows,
                                   const Range<Storage>* global, uint32_t* partials) {
     __shared__ uint32_t joint[Bins * Bins];
@@ -176,6 +178,7 @@ __global__ void shard_histograms(X x, const Storage* y, unsigned rows,
     // Every shard shares these global boundaries for both dimensions.
     const auto range = global[blockIdx.y];
     if (admits_histogram(range)) {
+        unsigned first = Bins * Bins, repeats = 0;
         const Storage ix = Storage(Bins) / (range.max_x - range.min_x);
         const Storage iy = Storage(Bins) / (range.max_y - range.min_y);
         for (unsigned row = blockIdx.x * blockDim.x + threadIdx.x; row < rows;
@@ -184,8 +187,28 @@ __global__ void shard_histograms(X x, const Storage* y, unsigned rows,
             if (isfinite(vx) && isfinite(vy)) {
                 const auto bx = fixed_bin<Bins>(vx, range.min_x, ix);
                 const auto by = fixed_bin<Bins>(vy, range.min_y, iy);
-                atomicAdd(&joint[bx * Bins + by], 1U);
+                const unsigned key = bx * Bins + by;
+                if constexpr (Method == Counter::match) {
+                    // Only finite pairs reach this instruction. Active subgroups
+                    // may be smaller than a warp (tail, missing rows or divergence).
+                    // Each subgroup contributes each participating lane once.
+                    const unsigned peers = __match_any_sync(__activemask(), key);
+                    if ((threadIdx.x % kWarp) == static_cast<unsigned>(__ffs(peers) - 1)) {
+                        atomicAdd(&joint[key], static_cast<unsigned>(__popc(peers)));
+                    }
+                } else if constexpr (Method == Counter::first) {
+                    // Cache the first valid key of this thread's strided
+                    // subsequence. Other keys still increment directly.
+                    if (first == Bins * Bins) first = key;
+                    if (key == first) ++repeats;
+                    else atomicAdd(&joint[key], 1U);
+                } else {
+                    atomicAdd(&joint[key], 1U);
+                }
             }
+        }
+        if constexpr (Method == Counter::first) {
+            if (repeats) atomicAdd(&joint[first], repeats);
         }
     }
     __syncthreads();
@@ -286,7 +309,7 @@ class StreamedScore {
   public:
     explicit StreamedScore(Shape shape) : shape_(admitted(shape)) {}
 
-    template <typename X>
+    template <Counter Method = Counter::direct, typename X>
     void enqueue(X x, const Storage* y, Result* score, cudaStream_t stream, unsigned trial_shards = 0) {
         const unsigned rows = shape_.rows, candidates = shape_.candidates;
         const unsigned shards = trial_shards ? trial_shards : shape_.shards;
@@ -296,8 +319,8 @@ class StreamedScore {
         checked(cudaGetLastError(), "ranges");
         global_ranges<<<candidates, kThreads, 0, stream>>>(partial_ranges_.get(), shards, range_.get());
         checked(cudaGetLastError(), "global ranges");
-        shard_histograms<Bins><<<shard_grid, kThreads, 0, stream>>>(x, y, rows, range_.get(),
-                                                                 partial_histograms_.get());
+        shard_histograms<Bins, Method><<<shard_grid, kThreads, 0, stream>>>(
+            x, y, rows, range_.get(), partial_histograms_.get());
         checked(cudaGetLastError(), "histograms");
         const dim3 merge_grid((Bins * Bins + kThreads - 1) / kThreads, candidates);
         merge_histograms<Bins><<<merge_grid, kThreads, 0, stream>>>(partial_histograms_.get(), shards,
@@ -374,7 +397,7 @@ Measurements<Bins, Storage, Result> execute(
 
 template <unsigned Bins, typename T>
 std::array<uint64_t, Bins * Bins> host_histogram(const std::vector<T>& x,
-    const std::vector<T>& y, Range<T>& range) {
+    const std::vector<T>& y, Range<T>& range, uint64_t* distinct_warp_cells = nullptr) {
     range = {T(INFINITY), T(-INFINITY), T(INFINITY), T(-INFINITY), 0};
     for (size_t row = 0; row < x.size(); ++row) {
         if (!std::isfinite(x[row]) || !std::isfinite(y[row])) continue;
@@ -390,10 +413,19 @@ std::array<uint64_t, Bins * Bins> host_histogram(const std::vector<T>& x,
         const T scaled = (value - lo) * (T(Bins) / (hi - lo));
         return !(scaled > T(0)) ? 0U : static_cast<unsigned>(std::min(T(Bins - 1), scaled));
     };
+    // A shard iterates aligned 128-row blocks. Count one update per distinct
+    // cell in each aligned warp, a lower bound if a warp executes in subgroups.
+    std::array<unsigned, Bins * Bins> last_warp{};
     for (size_t row = 0; row < x.size(); ++row) {
         if (!std::isfinite(x[row]) || !std::isfinite(y[row])) continue;
-        ++joint[Bins * index(x[row], range.min_x, range.max_x) +
-            index(y[row], range.min_y, range.max_y)];
+        const unsigned key = Bins * index(x[row], range.min_x, range.max_x) +
+            index(y[row], range.min_y, range.max_y);
+        ++joint[key];
+        const unsigned warp = static_cast<unsigned>(row / kWarp) + 1;
+        if (distinct_warp_cells && last_warp[key] != warp) {
+            last_warp[key] = warp;
+            ++*distinct_warp_cells;
+        }
     }
     return joint;
 }
@@ -421,7 +453,7 @@ Result native_score(const std::vector<Storage>& x, const std::vector<Storage>& y
     require(gafime_gpu_matrix_upload_v2(matrix.handle, &route, &x_view, &y_view, x.size(), 1)
                 == GAFIME_STATUS_OK, "native upload");
 
-    const uint32_t col = 0, metric = GAFIME_METRIC_MUTUAL_INFO;
+    const std::array<uint32_t, 1> col{0}, metric{GAFIME_METRIC_MUTUAL_INFO};
     GafimeShapeHint hint{};
     hint.vendor_hint = Bins;
     GafimeArityChunk chunk{};
@@ -436,8 +468,8 @@ Result native_score(const std::vector<Storage>& x, const std::vector<Storage>& y
     base.n_samples = x.size();
     base.n_features = 1;
     base.family_count = 1;
-    base.combo_indices = {&col, 1};
-    base.metric_ids = {&metric, 1};
+    base.combo_indices = {col.data(), 1};
+    base.metric_ids = {metric.data(), 1};
     base.chunks = &chunk;
     base.chunk_count = 1;
     base.shape_hints = &hint;
@@ -773,7 +805,11 @@ int main(int argc, char** argv) {
 #endif
         if (argc == 2 && (std::string_view(argv[1]) == "bench-grid-forward" ||
                           std::string_view(argv[1]) == "bench-grid-reverse" ||
-                          std::string_view(argv[1]) == "check-grid")) {
+                          std::string_view(argv[1]) == "check-grid" ||
+                          std::string_view(argv[1]) == "bench-match-forward" ||
+                          std::string_view(argv[1]) == "bench-match-reverse" ||
+                          std::string_view(argv[1]) == "profile-match" ||
+                          std::string_view(argv[1]) == "check-match")) {
             benchmark_grid(std::string_view(argv[1]));
             return 0;
         }
