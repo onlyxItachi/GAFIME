@@ -1359,7 +1359,7 @@ impl HostSignificanceScalar for f32 {
     }
 
     fn pvalue(count: u32, permutations: u32) -> Self {
-        (count as f32 + 1.0) / (permutations as f32 + 1.0)
+        significance::permutation_pvalue_f32(count, permutations)
     }
 
     fn into_precision_values(values: Vec<Self>) -> CpuPrecisionValues {
@@ -1392,7 +1392,7 @@ impl HostSignificanceScalar for f64 {
     }
 
     fn pvalue(count: u32, permutations: u32) -> Self {
-        (f64::from(count) + 1.0) / (f64::from(permutations) + 1.0)
+        significance::permutation_pvalue_f64(count, permutations)
     }
 
     fn into_precision_values(values: Vec<Self>) -> CpuPrecisionValues {
@@ -2408,6 +2408,18 @@ mod tests {
     use super::*;
 
     use crate::artifact::{compile_continuous_rows, execute_compiled_artifact};
+
+    #[test]
+    fn host_permutation_pvalues_use_corrected_counts_in_result_precision() {
+        assert_eq!(
+            <f32 as HostSignificanceScalar>::pvalue(16_777_217, 33_554_432).to_bits(),
+            0x3f00_0001
+        );
+        assert_eq!(
+            <f64 as HostSignificanceScalar>::pvalue(u32::MAX - 1, u32::MAX),
+            1.0 - 1.0 / 4_294_967_296.0
+        );
+    }
 
     #[test]
     fn screened_host_admission_counts_cached_and_combined_result_owners() {

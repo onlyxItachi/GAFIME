@@ -225,6 +225,21 @@ precision policy. Different profiles are not required to return identical
 numbers, but each must satisfy its declared arithmetic and stable candidate
 identity/order contract.
 
+### Permutation p-values
+
+For `P > 0` permutations and `c` exceedances, compute `(c + 1) / (P + 1)`.
+Widen both counts to unsigned 64-bit integers before adding one. Convert
+each corrected count separately to the result type and divide in that
+type (FP32 for `fp32`, FP64 for `mixed` and `fp64`). A zero permutation
+request continues to skip permutation significance.
+
+This order matters for long schedules. At `P = 33,554,432` and
+`c = 16,777,217`, the FP32 result is one representable step above 0.5.
+Converting the raw counts before adding one would give 0.5. At the maximum
+unsigned 32-bit schedule length, the corrected denominator is exactly
+`2^32` in all profiles. The correction leaves the shuffle, null family,
+comparison rule, and reported row order unchanged.
+
 ### Fixed-width mutual information
 
 Core with `mi_approximate=True` and GPU fixed-width MI first exclude pairs

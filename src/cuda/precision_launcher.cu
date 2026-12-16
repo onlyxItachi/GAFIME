@@ -1888,11 +1888,10 @@ int permutation_precision(
         counts.data(), matrix->significance_exceedance_counts,
         counts.size() * sizeof(uint32_t), cudaMemcpyDeviceToHost));
     if (status != GAFIME_STATUS_OK) return status;
-    const Result denominator = static_cast<Result>(base->permutations.permutation_count) +
-        static_cast<Result>(1);
+    const uint32_t permutations = base->permutations.permutation_count;
     for (uint64_t index = 0; index < observed_values; ++index) {
         significance->p_values[index] =
-            (static_cast<Result>(counts[index]) + static_cast<Result>(1)) / denominator;
+            gafime_gpu_abi::permutation_pvalue<Result>(counts[index], permutations);
     }
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {

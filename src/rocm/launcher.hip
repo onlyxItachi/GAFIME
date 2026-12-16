@@ -3623,11 +3623,10 @@ int precision_permutation_pvalues_host(
         matrix->dispatch->update_target(matrix, original_target.data(), matrix->rows);
     if (status != GAFIME_STATUS_OK) return status;
     if (restore_status != GAFIME_STATUS_OK) return restore_status;
-    const ResultT denominator =
-        static_cast<ResultT>(protocol->permutations.permutation_count) + static_cast<ResultT>(1);
+    const uint32_t permutations = protocol->permutations.permutation_count;
     for (uint64_t index = 0; index < selected_values; ++index) {
         p_values[index] =
-            (static_cast<ResultT>(exceedances[index]) + static_cast<ResultT>(1)) / denominator;
+            gafime_gpu_abi::permutation_pvalue<ResultT>(exceedances[index], permutations);
     }
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {
