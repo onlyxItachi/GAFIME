@@ -1071,52 +1071,47 @@ pub(crate) fn unary_strengths_from_table(
     }
     match table.metric_values() {
         crate::common::MetricValuesRef::F32(values) => {
-            let mut strengths = Vec::with_capacity(unary_features.len());
-            for (row, &feature) in unary_features.iter().enumerate() {
-                let base = row * metric_ids.len();
-                let row_values = values.get(base..base + metric_ids.len()).ok_or_else(|| {
-                    PyBoundaryError::InvalidInput(
-                        "unary screening metric row is missing".to_string(),
-                    )
-                })?;
-                let mut strength = None::<f32>;
-                for (&metric_id, &value) in metric_ids.iter().zip(row_values) {
-                    let candidate =
-                        if matches!(metric_id, GAFIME_METRIC_PEARSON | GAFIME_METRIC_SPEARMAN) {
-                            value.abs()
-                        } else {
-                            value
-                        };
-                    strength = Some(strength.map_or(candidate, |current| current.max(candidate)));
-                }
-                strengths.push((feature, strength.unwrap_or(0.0)));
-            }
-            Ok(PrecisionUnaryStrengths::F32(strengths))
+            collect_unary_strengths(values, unary_features, metric_ids)
+                .map(PrecisionUnaryStrengths::F32)
         }
         crate::common::MetricValuesRef::F64(values) => {
-            let mut strengths = Vec::with_capacity(unary_features.len());
-            for (row, &feature) in unary_features.iter().enumerate() {
-                let base = row * metric_ids.len();
-                let row_values = values.get(base..base + metric_ids.len()).ok_or_else(|| {
-                    PyBoundaryError::InvalidInput(
-                        "unary screening metric row is missing".to_string(),
-                    )
-                })?;
-                let mut strength = None::<f64>;
-                for (&metric_id, &value) in metric_ids.iter().zip(row_values) {
-                    let candidate =
-                        if matches!(metric_id, GAFIME_METRIC_PEARSON | GAFIME_METRIC_SPEARMAN) {
-                            value.abs()
-                        } else {
-                            value
-                        };
-                    strength = Some(strength.map_or(candidate, |current| current.max(candidate)));
-                }
-                strengths.push((feature, strength.unwrap_or(0.0)));
-            }
-            Ok(PrecisionUnaryStrengths::F64(strengths))
+            collect_unary_strengths(values, unary_features, metric_ids)
+                .map(PrecisionUnaryStrengths::F64)
         }
     }
+}
+
+// A nonfinite metric cannot win a null maximum or act as a tie with
+// every possible finite strength. Keep an invalid feature at the stable
+// tail, preserving the size of the requested shortlist and its RNG draws.
+fn collect_unary_strengths<T: HostSignificanceScalar>(
+    values: &[T],
+    unary_features: &[u32],
+    metric_ids: &[u32],
+) -> Result<Vec<(u32, T)>, PyBoundaryError> {
+    let mut strengths = Vec::with_capacity(unary_features.len());
+    let mut remaining = values;
+    for &feature in unary_features {
+        let (row, rest) = remaining
+            .split_at_checked(metric_ids.len())
+            .ok_or_else(|| {
+                PyBoundaryError::InvalidInput("unary screening metric row is missing".to_string())
+            })?;
+        remaining = rest;
+        let mut strength = if row.is_empty() {
+            T::ZERO
+        } else {
+            T::NEG_INFINITY
+        };
+        for (&metric_id, &value) in metric_ids.iter().zip(row) {
+            let candidate = T::metric_extremeness(metric_id, value);
+            if candidate > strength {
+                strength = candidate;
+            }
+        }
+        strengths.push((feature, strength));
+    }
+    Ok(strengths)
 }
 
 pub(crate) fn execute_continuous_state(
@@ -2826,6 +2821,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn unary_screening_uses_finite_lanes_then_a_stable_invalid_tail() {
+        let ids = [GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2];
+        let values = [
+            f32::NAN,
+            f32::INFINITY,
+            -0.5,
+            f32::NAN,
+            f32::NEG_INFINITY,
+            0.75,
+            0.0,
+            0.0,
+            f32::NAN,
+            f32::NAN,
+        ];
+        let features = [9, 7, 5, 3, 1];
+        let s = collect_unary_strengths(&values, &features, &ids).unwrap();
+        assert_eq!(
+            s,
+            [
+                (9, f32::NEG_INFINITY),
+                (7, 0.5),
+                (5, 0.75),
+                (3, 0.0),
+                (1, f32::NEG_INFINITY)
+            ]
+        );
+        assert_eq!(
+            PrecisionUnaryStrengths::F32(s).into_ranked_features(4),
+            [5, 7, 3, 9]
+        );
+        let wide = collect_unary_strengths(&values.map(f64::from), &features, &ids).unwrap();
+        assert_eq!(
+            PrecisionUnaryStrengths::F64(wide).into_ranked_features(5),
+            [5, 7, 3, 9, 1]
+        );
+        let tiny = f64::from(f32::MIN_POSITIVE) * f64::from(f32::MIN_POSITIVE);
+        let tail = collect_unary_strengths(
+            &[0.0, tiny, f64::NAN, f64::INFINITY],
+            &[5, 4, 3, 2],
+            &[GAFIME_METRIC_SPEARMAN],
+        )
+        .unwrap();
+        assert_eq!(
+            PrecisionUnaryStrengths::F64(tail).into_ranked_features(3),
+            [4, 5, 3]
+        );
+        assert!(collect_unary_strengths(&values[..9], &features, &ids).is_err());
     }
 
     #[test]

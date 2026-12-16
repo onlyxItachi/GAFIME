@@ -210,6 +210,79 @@ def test_adaptive_maxt_rescreens_higher_order_shortlist_per_permutation():
     assert permutation.p_values["pearson"] > cfg.permutation_p_threshold
 
 
+@pytest.mark.parametrize(
+    "precision, scale, overflow",
+    [
+        ("fp32", 1e20, True),
+        ("fp64", 1e200, True),
+        ("mixed", 1e20, False),
+        ("fp32", 8.0, False),
+        ("fp64", 8.0, False),
+    ],
+)
+def test_adaptive_maxt_nonfinite_screening_matches_direct_target_replay(
+    precision, scale, overflow
+):
+    # Independent signs A and B. With seed 7 the first shuffle of A is
+    # exactly A*B. The wide column has finite inputs even when its variance
+    # overflows the accumulation type. Preserve its raw result in the report.
+    a = [1, 1, -1, -1]
+    b = [1, -1, 1, -1]
+    target = _permutation_target(a, 7, 0)
+    assert target == [left * right for left, right in zip(a, b)]
+    x = [[scale * left, left, right] for left, right in zip(a, b)]
+    config = EngineConfig(
+        backend="core",
+        precision=precision,
+        metric_names=("pearson",),
+        num_repeats=1,
+        random_seed=7,
+        permutation_tests=1,
+        significance_top_n=4,
+        permutation_p_threshold=0.5,
+        budget=ComputeBudget(
+            max_comb_size=2,
+            max_combinations_per_k=3,
+            top_features_for_higher_k=2,
+            keep_in_vram=False,
+        ),
+    )
+    engine = GafimeEngine(config)
+
+    def check(report, replay):
+        assert report.backend.effective_precision == precision
+        scores = {r.combo: r.metrics["pearson"] for r in report.interactions}
+        (pair,) = (c for c in scores if len(c) == 2)
+        assert len(scores) == 4
+        if overflow:
+            assert np.isnan(scores[(0,)])
+            assert sorted(pair) == [1, 2]
+        else:
+            assert scores[(0,)] == scores[(1,)]
+            assert sorted(pair) == [0, 1]
+        assert scores[(1,)] == (0.0 if replay else 1.0)
+        assert scores[(2,)] == 0.0
+        assert scores[pair] == float(replay and overflow)
+        if replay:
+            return max(_extremeness("pearson", v) for v in scores.values())
+        return next(
+            r.p_values["pearson"] for r in report.permutations if r.combo == (1,)
+        )
+
+    p = check(engine.analyze(x, a), False)
+    maximum = check(engine.analyze(x, target), True)
+    assert p == (1 + int(maximum >= 1.0)) / 2
+    handle = engine.compile(x, a)
+    try:
+        assert check(handle.analyze(), False) == p
+        handle.update_target(target)
+        assert check(handle.analyze(), True) == maximum
+        handle.update_target(a)
+        assert check(handle.analyze(), False) == p
+    finally:
+        handle.close()
+
+
 def test_adaptive_maxt_replay_respects_effective_candidate_feature_count():
     rng = np.random.default_rng(73)
     X = rng.normal(size=(64, 100)).astype(np.float32)
