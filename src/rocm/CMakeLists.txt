@@ -326,18 +326,21 @@ if(GAFIME_ROCM_BUILD_BENCHMARKS)
     file(SHA256 "${GAFIME_ROCM_BENCHMARK_DIRECT_SOURCE}"
         GAFIME_ROCM_BENCHMARK_DIRECT_SOURCE_SHA256)
 
-    # The clean 8df product predates the current selected-row kernel spelling
-    # and the extra MI legacy-nonfinite argument.  Select the direct wrapper's
-    # declaration-compatible call surface from the product header while still
-    # compiling the exact product source translation unit.
+    # The clean 8df product predates the current selected-row spelling.
+    # Only intermediate products have a separate MI nonfinite policy argument.
+    # Bind the direct wrapper to the exact historical product header.
     file(READ "${GAFIME_ROCM_BENCHMARK_PRODUCT_HEADER}"
         GAFIME_ROCM_BENCHMARK_PRODUCT_HEADER_TEXT)
     string(FIND "${GAFIME_ROCM_BENCHMARK_PRODUCT_HEADER_TEXT}"
         "copy_selected_rows_kernel" GAFIME_ROCM_BENCHMARK_NEW_KERNEL_API_OFFSET)
-    if(GAFIME_ROCM_BENCHMARK_NEW_KERNEL_API_OFFSET GREATER -1)
+    string(FIND "${GAFIME_ROCM_BENCHMARK_PRODUCT_HEADER_TEXT}"
+        "legacy_nonfinite" GAFIME_ROCM_BENCHMARK_MI_POLICY_OFFSET)
+    if(GAFIME_ROCM_BENCHMARK_NEW_KERNEL_API_OFFSET EQUAL -1)
+        set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 1)
+    elseif(GAFIME_ROCM_BENCHMARK_MI_POLICY_OFFSET GREATER -1)
         set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 2)
     else()
-        set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 1)
+        set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 3)
     endif()
 
     set(GAFIME_ROCM_NATIVE_TIMING_SOURCE

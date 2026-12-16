@@ -1,6 +1,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -433,6 +434,74 @@ int run_fp64(
     return failed;
 }
 
+// At the first 8-bin shape all samples are normal or zero. The inverse
+// span overflows in StorageT, including fp32 storage on the mixed route.
+// Swapping the tiny span to y also moves the signal to a different column.
+template <typename StorageT, typename ScoreT>
+int run_fixed_mi_overflow(uint32_t profile) {
+    constexpr uint64_t rows = 512;
+    constexpr StorageT m = std::numeric_limits<StorageT>::min();
+    const auto route = route_for_profile(profile);
+    std::vector<StorageT> x(rows * kCols), y(rows), replacement(rows);
+    for (uint64_t i = 0; i < rows; ++i) {
+        y[i] = static_cast<StorageT>(i % 2);
+        x[i * kCols] = m * (1 + y[i]);
+        x[i * kCols + 1] = static_cast<StorageT>((i / 2) % 2);
+        replacement[i] = m * (1 + x[i * kCols + 1]);
+    }
+
+    ProtocolFixture fixture;
+    fixture.hint.vendor_hint = 8;
+    fixture.base.n_samples = rows;
+    fixture.base.flags |= GAFIME_LAUNCH_FLAG_MI_APPROX;
+    fixture.metrics[0] = GAFIME_METRIC_MUTUAL_INFO;
+    fixture.base.metric_ids.len = 1;
+    const auto protocol = fixture.precision(profile);
+    auto desc = matrix_desc(profile, route.storage_dtype);
+    desc.rows = rows;
+    desc.bytes = x.size() * sizeof(StorageT);
+    GafimeGpuMatrix matrix = nullptr;
+    if (require_status(matrix_alloc(0, &desc, &matrix), "mi_overflow_alloc")) {
+        return 1;
+    }
+    int failed = require_status(
+        matrix_upload(matrix, route.storage_dtype, x.data(), y.data(), rows, kCols),
+        "mi_overflow_upload");
+    auto check = [&](uint32_t signal, bool graph) {
+        if (failed) return;
+        std::conditional_t<std::is_same_v<ScoreT, float>, ResultF32, ResultF64> result;
+        result.table.metric_count = 1;
+        failed = require_status(
+            execute(matrix, &protocol, &result.table, route.result_dtype), "mi_overflow_execute");
+        if (failed) return;
+        // Two joint cells of 256 each versus four independent cells of 128.
+        const double expected = 1.0 - 1.0 / (2 * rows * std::log(2.0));
+        failed = require_true(
+            result.table.row_count == 2 && result.combos[0] == 0 && result.combos[1] == 1 &&
+            ((result.table.flags & GAFIME_RESULT_FLAG_GRAPH_REPLAYED) != 0) == graph &&
+            std::abs(result.values[signal] - expected) <= 8 * std::numeric_limits<ScoreT>::epsilon() &&
+            result.values[1 - signal] == 0,
+            "mi_overflow_score");
+        if (failed) {
+            std::fprintf(stderr, "profile=%u signal=%u graph=%d scores=%.17g,%.17g\n",
+                         profile, signal, int(graph), result.values[0], result.values[1]);
+        }
+    };
+    check(0, false);
+    fixture.base.flags |= GAFIME_LAUNCH_FLAG_GRAPH;
+    check(0, true);
+    check(0, true);
+    if (!failed) {
+        failed = require_status(
+            matrix_update_target(matrix, route.storage_dtype, replacement.data(), rows),
+            "mi_overflow_update");
+    }
+    check(1, true);
+    fixture.base.flags &= ~GAFIME_LAUNCH_FLAG_GRAPH;
+    check(1, false);
+    return require_status(matrix_free(matrix), "mi_overflow_free") || failed;
+}
+
 constexpr uint64_t kCacheRows = 128;
 constexpr uint32_t kCacheCols = 2;
 constexpr uint32_t kCacheCandidates = 2;
@@ -717,6 +786,15 @@ int main() {
     }
     if (!failed) {
         failed = run_spearman_target_rank_cache_lifecycle();
+    }
+    if (!failed) {
+        failed = run_fixed_mi_overflow<float, float>(GAFIME_PRECISION_FP32);
+    }
+    if (!failed) {
+        failed = run_fixed_mi_overflow<float, double>(GAFIME_PRECISION_MIXED);
+    }
+    if (!failed) {
+        failed = run_fixed_mi_overflow<double, double>(GAFIME_PRECISION_FP64);
     }
     return failed;
 }

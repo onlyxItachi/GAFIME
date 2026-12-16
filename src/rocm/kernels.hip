@@ -88,23 +88,6 @@ GAFIME_HIP_FORCEINLINE float finalize_r2(float pearson) {
     return fminf(fmaxf(pearson * pearson, 0.0f), 1.0f);
 }
 
-GAFIME_HIP_FORCEINLINE uint32_t fixed_mi_bin(
-    float value,
-    float minimum,
-    float inverse_span,
-    uint32_t bins
-) {
-    const float scaled = (value - minimum) * inverse_span;
-    if (isnan(scaled) || scaled <= 0.0f) {
-        return 0;
-    }
-    const uint32_t max_bin = bins - 1;
-    if (!isfinite(scaled) || scaled >= static_cast<float>(max_bin)) {
-        return max_bin;
-    }
-    return static_cast<uint32_t>(scaled);
-}
-
 struct MutualInfoProbabilityContext {
 #if GAFIME_GPU_MI_ACCUMULATION_FP64
     double total;
@@ -536,8 +519,8 @@ __global__ void score_mutual_info_chunk_kernel(
         if (!isfinite(x) || !isfinite(y)) {
             continue;
         }
-        const uint32_t bin_x = fixed_mi_bin(x, min_x, inv_x, bins);
-        const uint32_t bin_y = fixed_mi_bin(y, min_y, inv_y, bins);
+        const uint32_t bin_x = precision_kernel::precision_fixed_mi_bin(x, min_x, inv_x, bins);
+        const uint32_t bin_y = precision_kernel::precision_fixed_mi_bin(y, min_y, inv_y, bins);
         atomicAdd(&hist_x[bin_x], 1);
         atomicAdd(&hist_y[bin_y], 1);
         atomicAdd(&joint[bin_x * bins + bin_y], 1);
@@ -879,35 +862,6 @@ __global__ void interaction_diagnostics_kernel(
         overflow_row_counts[combo_row] = overflow_partials[0];
         flags[combo_row] = flag_partials[0];
     }
-}
-
-template <typename StorageT>
-GAFIME_HIP_FORCEINLINE uint32_t precision_fixed_mi_bin(
-    StorageT value,
-    StorageT minimum,
-    StorageT inverse_span,
-    uint32_t bins,
-    uint32_t legacy_nonfinite
-) {
-    // Histogram destinations remain integer and fixed-bin placement is
-    // pointwise arithmetic. StorageT therefore keeps mixed bin identity in
-    // f32; probability/logarithm/correction/final scoring use AccumT later.
-    const StorageT scaled = (value - minimum) * inverse_span;
-    if (!precision_isfinite(scaled)) {
-        // ABI 1.0 historically placed a positive overflow at the terminal
-        // bin. ABI 1.1 treats every nonfinite scaled coordinate as invalid.
-        return legacy_nonfinite != 0 && scaled > static_cast<StorageT>(0)
-            ? bins - 1
-            : 0;
-    }
-    if (scaled <= static_cast<StorageT>(0)) {
-        return 0;
-    }
-    const uint32_t max_bin = bins - 1;
-    if (scaled >= static_cast<StorageT>(max_bin)) {
-        return max_bin;
-    }
-    return static_cast<uint32_t>(scaled);
 }
 
 template <typename StorageT, typename AccumT>
@@ -1357,7 +1311,6 @@ __global__ void score_mutual_info_chunk_kernel_static(
     uint64_t combo_count,
     uint32_t metric_count,
     uint32_t metric_index,
-    uint32_t legacy_nonfinite,
     ResultT* metric_values
 ) {
     static_assert(Bins >= 2 && Bins <= kMaxMutualInfoBins);
@@ -1501,9 +1454,9 @@ __global__ void score_mutual_info_chunk_kernel_static(
         const StorageT y = target[row];
         if (precision_isfinite(x) && precision_isfinite(y)) {
             const uint32_t bin_x = precision_fixed_mi_bin<StorageT>(
-                x, min_x, inv_x, Bins, legacy_nonfinite);
+                x, min_x, inv_x, Bins);
             const uint32_t bin_y = precision_fixed_mi_bin<StorageT>(
-                y, min_y, inv_y, Bins, legacy_nonfinite);
+                y, min_y, inv_y, Bins);
             atomicAdd(&hist_x[bin_x], 1u);
             atomicAdd(&hist_y[bin_y], 1u);
             atomicAdd(&joint[bin_x * Bins + bin_y], 1u);
@@ -2098,7 +2051,7 @@ __global__ void copy_selected_rows_kernel(
     template __global__ void precision_kernel::score_mutual_info_chunk_kernel_static< \
         STORAGE, ACCUM, RESULT, ARITY, BINS>( \
             const STORAGE*, const STORAGE*, const ACCUM*, const uint32_t*, uint64_t, \
-            uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, RESULT*);
+            uint64_t, uint64_t, uint32_t, uint32_t, RESULT*);
 
 #define GAFIME_HIP_INSTANTIATE_PRECISION_MI_ARITY(STORAGE, ACCUM, RESULT, ARITY) \
     GAFIME_HIP_INSTANTIATE_PRECISION_MI_BIN(STORAGE, ACCUM, RESULT, ARITY, 2) \
