@@ -35,13 +35,16 @@ jobs:
           set -euo pipefail
           docker run --rm \
             --volume "$GITHUB_WORKSPACE:/workspace" \
-            --workdir /workspace \
+            --env GITHUB_SHA --workdir /workspace \
             "${{ matrix.image }}" \
             bash -lc '
               set -euo pipefail
               apt-get update -qq
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-                ca-certificates g++ python3-venv
+                ca-certificates g++ git python3-venv
+              # The gate records Git provenance. Only trust this runner-owned mount.
+              export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/workspace
+              test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
               python3 -m venv /tmp/sdk-tools
               export PATH="/tmp/sdk-tools/bin:$PATH"
               python -m pip install --only-binary=:all: --require-hashes \
@@ -55,6 +58,8 @@ jobs:
               cmake --build build/ci-cuda-native --parallel 2
               ctest --test-dir build/ci-cuda-native --show-only \
                 | grep gafime_cuda_precision_abi_smoke
+              ctest --test-dir build/ci-cuda-native --show-only \
+                | grep gafime_execution_gate_source_cuda
               ctest --test-dir build/ci-cuda-native --output-on-failure \
                 --exclude-regex '^gafime_cuda_precision_abi_smoke$'
             '
