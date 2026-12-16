@@ -20,6 +20,23 @@ fn count_width_boundary_and_direct_profile_rounding() {
     assert_eq!(above.to_f64().to_bits(), (above as f64).to_bits());
 }
 
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn first_wide_population_keeps_the_midpoint_below_the_bin_boundary() {
+    // With three distinct values and two bins, the middle tie spans
+    // positions 2^31 - 1 and 2^31. Its exact midpoint lies in bin zero.
+    let side = (1usize << 31) - 1;
+    let counts = [side, 2, side];
+    let rows = counts.iter().sum::<usize>();
+    let twice = counts[0] as u128 + (counts[0] + counts[1] - 1) as u128;
+    assert_eq!(rows, 1usize << 32);
+    assert_eq!(twice, (1u128 << 32) - 1);
+    assert_eq!(midpoint_bin(twice, 2, rows), 0);
+    // Reusing the f32 Spearman rank would incorrectly move the whole tie.
+    let rounded = <f32 as Reduction>::from_twice_rank(twice as u64);
+    assert_eq!((rounded * 2.0 / rows as f32) as usize, 1);
+}
+
 #[test]
 fn last_narrow_population_keeps_the_original_profile_arithmetic() {
     let third = u32::MAX / 3;
@@ -121,6 +138,52 @@ fn adaptive_wide_labels_preserve_matched_pairs_and_old_bits() {
             mutual_info_f64(&x64, &y64, requested).to_bits()
         );
     }
+}
+
+#[test]
+fn wide_fixed_matches_legacy_finite_pairs_and_f64_estimator() {
+    let mut scratch = FixedMiScratch::default();
+    let mut check = |x: &[f32], y: &[f32], requested: u32| {
+        let expected = crate::kernels::mutual_info_fixed(x, y, requested);
+        let mixed = mutual_info_fixed_mixed(x, y, requested) as f32;
+        assert_eq!(mixed.to_bits(), expected.to_bits());
+        let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, requested) as usize;
+        for group_rows in [1, 8, u32::MAX] {
+            let score = wide_f32(x, y, bins, &mut scratch, None, group_rows)
+                .map_or(0.0, |joint| corrected_mi_f64(&joint, bins, bins, true));
+            assert_eq!((score as f32).to_bits(), expected.to_bits());
+        }
+        expected
+    };
+
+    // Nine finite pairs give [[1, 6], [1, 1]]. Exclude the two unmatched
+    // extrema before computing either range, including in a SIMD tail.
+    let pairs = [
+        (-0.0, 0.0),
+        (0.0, 1.0),
+        (0.0, 1.0),
+        (f32::MAX, f32::INFINITY),
+        (0.0, 1.0),
+        (0.0, 1.0),
+        (0.0, 1.0),
+        (0.0, 1.0),
+        (1.0, -0.0),
+        (1.0, 1.0),
+        (f32::NAN, f32::MIN),
+    ];
+    let x = pairs.map(|(a, _)| a);
+    let y = pairs.map(|(_, b)| b);
+    let legacy = check(&x, &y, 0);
+    assert!(legacy > 0.0);
+    assert_ne!(legacy.to_bits(), mutual_info_fixed_f32(&x, &y, 0).to_bits());
+    let ladder: Vec<_> = (0..128).map(|i| (i % 37) as f32).collect();
+    let levels: Vec<_> = ladder.iter().map(|v| (v / 6.0).floor()).collect();
+    assert!(check(&ladder, &levels, 20) > 0.0);
+    check(&x.map(|v| v * f32::from_bits(1)), &y, u32::MAX);
+    check(&[f32::MIN, 0.0, f32::MAX], &[0.0, 1.0, 2.0], 8);
+    check(&x[..2], &y[..2], 2);
+    check(&x, &y[..2], 2);
+    check(&[f32::NAN], &[1.0], 2);
 }
 
 #[test]

@@ -921,7 +921,7 @@ fn adaptive_from_labels<C: MiCount, R: Reduction>(
     R::adaptive_mi(&joint, x_count, y_count)
 }
 
-fn wide_counts(rows: usize) -> bool {
+pub(super) fn wide_counts(rows: usize) -> bool {
     rows > u32::MAX as usize
 }
 
