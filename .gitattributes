@@ -4,3 +4,6 @@
 .github/scripts/*_rpms.sha256 text eol=lf
 .github/scripts/provision_gpu_rpms.sh text eol=lf
 .github/scripts/*_system_policy.json text eol=lf
+# Preserve the bytes bound by the installed Core timing receipts.
+tests/release_measure/time_core_significance.py text eol=lf
+docs/evidence/v1.1-core-resampling.jsonl text eol=lf
