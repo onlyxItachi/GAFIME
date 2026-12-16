@@ -824,10 +824,12 @@ fn evaluate_expanded_decision_path_f32(
         observed_paths,
         search,
     )?;
-    let signals = precision_continuous_signals_f32(&observed_matrix, selected_combos)?;
     let observed = precision_observed_f32(selected_observed)?;
     finish_precision_f32(
-        &signals,
+        &SelectedCombos {
+            matrix: &observed_matrix,
+            combos: selected_combos,
+        },
         target,
         &observed,
         candidate_ids,
@@ -870,10 +872,12 @@ fn evaluate_expanded_decision_path_mixed(
         observed_paths,
         search,
     )?;
-    let signals = precision_continuous_signals_f32(&observed_matrix, selected_combos)?;
     let observed = precision_observed_f64(selected_observed)?;
     finish_precision_mixed(
-        &signals,
+        &SelectedCombos {
+            matrix: &observed_matrix,
+            combos: selected_combos,
+        },
         target,
         &observed,
         candidate_ids,
@@ -915,10 +919,12 @@ fn evaluate_expanded_decision_path_f64(
         observed_paths,
         search,
     )?;
-    let signals = precision_continuous_signals_f64(&observed_matrix, selected_combos)?;
     let observed = precision_observed_f64(selected_observed)?;
     finish_precision_f64(
-        &signals,
+        &SelectedCombos {
+            matrix: &observed_matrix,
+            combos: selected_combos,
+        },
         target,
         &observed,
         candidate_ids,
@@ -1547,7 +1553,7 @@ fn evaluate_precision_decision_paths_f32(
     )?;
     let bootstrap = bootstrap_all_f32(
         PrecisionProfile::Fp32,
-        &signals,
+        signals.as_slice(),
         target,
         metrics,
         params,
@@ -1667,7 +1673,7 @@ fn evaluate_precision_decision_paths_mixed(
     )?;
     let bootstrap = bootstrap_all_f64_from_f32(
         PrecisionProfile::Mixed,
-        &signals,
+        signals.as_slice(),
         target,
         metrics,
         params,
@@ -1787,7 +1793,7 @@ fn evaluate_precision_decision_paths_f64(
     )?;
     let bootstrap = bootstrap_all_f64(
         PrecisionProfile::Fp64,
-        &signals,
+        signals.as_slice(),
         target,
         metrics,
         params,
@@ -2162,8 +2168,81 @@ fn score_all_f64_into<'a>(
     scores
 }
 
+/// Resolve a candidate once, before its serial repeat loop. Existing path and
+/// signal callers supply materialized slices. Continuous families have already
+/// validated the selected descriptors and own the observed metric values, so
+/// maxT needs no copy of those candidates' row data.
+trait BootstrapSignals<T>: Sync {
+    fn candidate_count(&self) -> usize;
+    fn signal<'a>(
+        &'a self,
+        candidate: usize,
+        interaction: &'a mut Vec<T>,
+    ) -> OrchestratorResult<&'a [T]>;
+}
+
+impl<T, S: AsRef<[T]> + Sync> BootstrapSignals<T> for [S] {
+    fn candidate_count(&self) -> usize {
+        self.len()
+    }
+
+    fn signal<'a>(&'a self, candidate: usize, _: &'a mut Vec<T>) -> OrchestratorResult<&'a [T]> {
+        Ok(self[candidate].as_ref())
+    }
+}
+
+struct SelectedCombos<'a> {
+    matrix: &'a CpuPrecisionMatrix,
+    combos: &'a [Vec<u32>],
+}
+
+impl BootstrapSignals<f32> for SelectedCombos<'_> {
+    fn candidate_count(&self) -> usize {
+        self.combos.len()
+    }
+
+    fn signal<'a>(
+        &'a self,
+        candidate: usize,
+        interaction: &'a mut Vec<f32>,
+    ) -> OrchestratorResult<&'a [f32]> {
+        let combo = &self.combos[candidate];
+        if let [feature] = combo.as_slice() {
+            return self.matrix.column_f32(*feature as usize).ok_or(
+                OrchestratorError::InvalidPlan("f32 precision matrix has non-f32 resident columns"),
+            );
+        }
+        build_precision_interaction_f32_into(self.matrix, combo, interaction)?;
+        Ok(interaction)
+    }
+}
+
+impl BootstrapSignals<f64> for SelectedCombos<'_> {
+    fn candidate_count(&self) -> usize {
+        self.combos.len()
+    }
+
+    fn signal<'a>(
+        &'a self,
+        candidate: usize,
+        interaction: &'a mut Vec<f64>,
+    ) -> OrchestratorResult<&'a [f64]> {
+        let combo = &self.combos[candidate];
+        if let [feature] = combo.as_slice() {
+            return self.matrix.column_f64(*feature as usize).ok_or(
+                OrchestratorError::InvalidPlan(
+                    "fp64 precision matrix has non-f64 resident columns",
+                ),
+            );
+        }
+        build_precision_interaction_f64_into(self.matrix, combo, interaction)?;
+        Ok(interaction)
+    }
+}
+
 struct BootstrapScratchF32 {
     indices: Vec<usize>,
+    interaction: Vec<f32>,
     signal: Vec<f32>,
     target: Vec<f32>,
     score: precision::PrecisionScoreScratch,
@@ -2174,6 +2253,7 @@ impl Default for BootstrapScratchF32 {
     fn default() -> Self {
         Self {
             indices: Vec::new(),
+            interaction: Vec::new(),
             signal: Vec::new(),
             target: Vec::new(),
             score: precision::PrecisionScoreScratch::new(PrecisionProfile::Fp32),
@@ -2184,6 +2264,7 @@ impl Default for BootstrapScratchF32 {
 
 struct BootstrapScratchMixed {
     indices: Vec<usize>,
+    interaction: Vec<f32>,
     signal: Vec<f32>,
     target: Vec<f32>,
     score: precision::PrecisionScoreScratch,
@@ -2194,6 +2275,7 @@ impl Default for BootstrapScratchMixed {
     fn default() -> Self {
         Self {
             indices: Vec::new(),
+            interaction: Vec::new(),
             signal: Vec::new(),
             target: Vec::new(),
             score: precision::PrecisionScoreScratch::new(PrecisionProfile::Mixed),
@@ -2204,6 +2286,7 @@ impl Default for BootstrapScratchMixed {
 
 struct BootstrapScratchF64 {
     indices: Vec<usize>,
+    interaction: Vec<f64>,
     signal: Vec<f64>,
     target: Vec<f64>,
     score: precision::PrecisionScoreScratch,
@@ -2214,6 +2297,7 @@ impl Default for BootstrapScratchF64 {
     fn default() -> Self {
         Self {
             indices: Vec::new(),
+            interaction: Vec::new(),
             signal: Vec::new(),
             target: Vec::new(),
             score: precision::PrecisionScoreScratch::new(PrecisionProfile::Fp64),
@@ -2270,39 +2354,39 @@ fn validate_bootstrap_candidates(
     Ok(())
 }
 
-fn bootstrap_all_f32<S: AsRef<[f32]> + Sync>(
+fn bootstrap_all_f32<S: BootstrapSignals<f32> + ?Sized>(
     profile: PrecisionProfile,
-    signals: &[S],
+    signals: &S,
     target: &[f32],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     candidate_ids: &[u64],
 ) -> OrchestratorResult<Vec<(Vec<f32>, Vec<f32>)>> {
-    validate_bootstrap_candidates(signals.len(), candidate_ids)?;
+    validate_bootstrap_candidates(signals.candidate_count(), candidate_ids)?;
     let repeats = params.num_repeats as usize;
     if repeats == 0 {
-        return Ok(signals
+        return Ok(candidate_ids
             .iter()
             .map(|_| (vec![f32::NAN; metrics.len()], vec![f32::NAN; metrics.len()]))
             .collect());
     }
-    signals
+    candidate_ids
         .par_iter()
         .enumerate()
         .map_init(
             BootstrapScratchF32::default,
-            |scratch, (candidate, signal)| {
+            |scratch, (candidate, &candidate_id)| {
                 prepare_bootstrap_buffer(&mut scratch.indices, target.len())?;
                 prepare_bootstrap_buffer(&mut scratch.signal, target.len())?;
                 prepare_bootstrap_buffer(&mut scratch.target, target.len())?;
                 prepare_bootstrap_samples(&mut scratch.samples, metrics.len(), repeats)?;
-                let signal = signal.as_ref();
+                let signal = signals.signal(candidate, &mut scratch.interaction)?;
                 for repeat in 0..repeats {
                     bootstrap_indices_into(
                         target.len(),
                         mix_seed(
                             params.random_seed,
-                            0xB007_57A9 ^ candidate_ids[candidate],
+                            0xB007_57A9 ^ candidate_id,
                             repeat as u64,
                         ),
                         &mut scratch.indices,
@@ -2333,39 +2417,39 @@ fn bootstrap_all_f32<S: AsRef<[f32]> + Sync>(
         .collect()
 }
 
-fn bootstrap_all_f64_from_f32<S: AsRef<[f32]> + Sync>(
+fn bootstrap_all_f64_from_f32<S: BootstrapSignals<f32> + ?Sized>(
     profile: PrecisionProfile,
-    signals: &[S],
+    signals: &S,
     target: &[f32],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     candidate_ids: &[u64],
 ) -> OrchestratorResult<Vec<(Vec<f64>, Vec<f64>)>> {
-    validate_bootstrap_candidates(signals.len(), candidate_ids)?;
+    validate_bootstrap_candidates(signals.candidate_count(), candidate_ids)?;
     let repeats = params.num_repeats as usize;
     if repeats == 0 {
-        return Ok(signals
+        return Ok(candidate_ids
             .iter()
             .map(|_| (vec![f64::NAN; metrics.len()], vec![f64::NAN; metrics.len()]))
             .collect());
     }
-    signals
+    candidate_ids
         .par_iter()
         .enumerate()
         .map_init(
             BootstrapScratchMixed::default,
-            |scratch, (candidate, signal)| {
+            |scratch, (candidate, &candidate_id)| {
                 prepare_bootstrap_buffer(&mut scratch.indices, target.len())?;
                 prepare_bootstrap_buffer(&mut scratch.signal, target.len())?;
                 prepare_bootstrap_buffer(&mut scratch.target, target.len())?;
                 prepare_bootstrap_samples(&mut scratch.samples, metrics.len(), repeats)?;
-                let signal = signal.as_ref();
+                let signal = signals.signal(candidate, &mut scratch.interaction)?;
                 for repeat in 0..repeats {
                     bootstrap_indices_into(
                         target.len(),
                         mix_seed(
                             params.random_seed,
-                            0xB007_57A9 ^ candidate_ids[candidate],
+                            0xB007_57A9 ^ candidate_id,
                             repeat as u64,
                         ),
                         &mut scratch.indices,
@@ -2396,39 +2480,39 @@ fn bootstrap_all_f64_from_f32<S: AsRef<[f32]> + Sync>(
         .collect()
 }
 
-fn bootstrap_all_f64<S: AsRef<[f64]> + Sync>(
+fn bootstrap_all_f64<S: BootstrapSignals<f64> + ?Sized>(
     profile: PrecisionProfile,
-    signals: &[S],
+    signals: &S,
     target: &[f64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     candidate_ids: &[u64],
 ) -> OrchestratorResult<Vec<(Vec<f64>, Vec<f64>)>> {
-    validate_bootstrap_candidates(signals.len(), candidate_ids)?;
+    validate_bootstrap_candidates(signals.candidate_count(), candidate_ids)?;
     let repeats = params.num_repeats as usize;
     if repeats == 0 {
-        return Ok(signals
+        return Ok(candidate_ids
             .iter()
             .map(|_| (vec![f64::NAN; metrics.len()], vec![f64::NAN; metrics.len()]))
             .collect());
     }
-    signals
+    candidate_ids
         .par_iter()
         .enumerate()
         .map_init(
             BootstrapScratchF64::default,
-            |scratch, (candidate, signal)| {
+            |scratch, (candidate, &candidate_id)| {
                 prepare_bootstrap_buffer(&mut scratch.indices, target.len())?;
                 prepare_bootstrap_buffer(&mut scratch.signal, target.len())?;
                 prepare_bootstrap_buffer(&mut scratch.target, target.len())?;
                 prepare_bootstrap_samples(&mut scratch.samples, metrics.len(), repeats)?;
-                let signal = signal.as_ref();
+                let signal = signals.signal(candidate, &mut scratch.interaction)?;
                 for repeat in 0..repeats {
                     bootstrap_indices_into(
                         target.len(),
                         mix_seed(
                             params.random_seed,
-                            0xB007_57A9 ^ candidate_ids[candidate],
+                            0xB007_57A9 ^ candidate_id,
                             repeat as u64,
                         ),
                         &mut scratch.indices,
@@ -3279,10 +3363,13 @@ pub fn evaluate_precision_with_null_family(
         &null_family,
         metrics,
     )?;
+    let signals = SelectedCombos {
+        matrix,
+        combos: selected_combos,
+    };
     match profile {
         PrecisionProfile::Fp32 => {
             let observed = precision_observed_f32(selected_observed)?;
-            let signals = precision_continuous_signals_f32(matrix, selected_combos)?;
             let target = matrix.target_f32().ok_or(OrchestratorError::InvalidPlan(
                 "fp32 significance matrix has non-f32 target",
             ))?;
@@ -3300,7 +3387,6 @@ pub fn evaluate_precision_with_null_family(
         }
         PrecisionProfile::Mixed => {
             let observed = precision_observed_f64(selected_observed)?;
-            let signals = precision_continuous_signals_f32(matrix, selected_combos)?;
             let target = matrix.target_f32().ok_or(OrchestratorError::InvalidPlan(
                 "mixed significance matrix has non-f32 target",
             ))?;
@@ -3318,7 +3404,6 @@ pub fn evaluate_precision_with_null_family(
         }
         PrecisionProfile::Fp64 => {
             let observed = precision_observed_f64(selected_observed)?;
-            let signals = precision_continuous_signals_f64(matrix, selected_combos)?;
             let target = matrix.target_f64().ok_or(OrchestratorError::InvalidPlan(
                 "fp64 significance matrix has non-f64 target",
             ))?;
@@ -3366,10 +3451,13 @@ pub fn evaluate_precision_with_adaptive_search(
         metrics,
     )?;
     validate_precision_adaptive_search(matrix, search)?;
+    let signals = SelectedCombos {
+        matrix,
+        combos: selected_combos,
+    };
     match profile {
         PrecisionProfile::Fp32 => {
             let observed = precision_observed_f32(selected_observed)?;
-            let signals = precision_continuous_signals_f32(matrix, selected_combos)?;
             let target = matrix.target_f32().ok_or(OrchestratorError::InvalidPlan(
                 "fp32 significance matrix has non-f32 target",
             ))?;
@@ -3385,7 +3473,6 @@ pub fn evaluate_precision_with_adaptive_search(
         }
         PrecisionProfile::Mixed => {
             let observed = precision_observed_f64(selected_observed)?;
-            let signals = precision_continuous_signals_f32(matrix, selected_combos)?;
             let target = matrix.target_f32().ok_or(OrchestratorError::InvalidPlan(
                 "mixed significance matrix has non-f32 target",
             ))?;
@@ -3403,7 +3490,6 @@ pub fn evaluate_precision_with_adaptive_search(
         }
         PrecisionProfile::Fp64 => {
             let observed = precision_observed_f64(selected_observed)?;
-            let signals = precision_continuous_signals_f64(matrix, selected_combos)?;
             let target = matrix.target_f64().ok_or(OrchestratorError::InvalidPlan(
                 "fp64 significance matrix has non-f64 target",
             ))?;
@@ -3442,6 +3528,8 @@ fn precision_observed_f64(observed: &[CpuPrecisionValues]) -> OrchestratorResult
         .collect()
 }
 
+// Retain eager materialization as the reference for worker-local bootstrap.
+#[cfg(test)]
 fn precision_continuous_signals_f32(
     matrix: &CpuPrecisionMatrix,
     combos: &[Vec<u32>],
@@ -3461,6 +3549,7 @@ fn precision_continuous_signals_f32(
         .collect()
 }
 
+#[cfg(test)]
 fn precision_continuous_signals_f64(
     matrix: &CpuPrecisionMatrix,
     combos: &[Vec<u32>],
@@ -3481,7 +3570,7 @@ fn precision_continuous_signals_f64(
 }
 
 fn finish_precision_f32(
-    signals: &[Vec<f32>],
+    signals: &impl BootstrapSignals<f32>,
     target: &[f32],
     observed: &[&[f32]],
     candidate_ids: &[u64],
@@ -3489,7 +3578,7 @@ fn finish_precision_f32(
     params: &SignificanceParams,
     maxima_for_permutation: impl Fn(&[f32]) -> OrchestratorResult<Vec<f32>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
-    if signals.is_empty() {
+    if observed.is_empty() {
         return Ok(Vec::new());
     }
     let exceedances = parallel_precision_exceedances_f32(
@@ -3540,7 +3629,7 @@ fn finish_precision_f32(
 }
 
 fn finish_precision_mixed(
-    signals: &[Vec<f32>],
+    signals: &impl BootstrapSignals<f32>,
     target: &[f32],
     observed: &[&[f64]],
     candidate_ids: &[u64],
@@ -3548,7 +3637,7 @@ fn finish_precision_mixed(
     params: &SignificanceParams,
     maxima_for_permutation: impl Fn(&[f32]) -> OrchestratorResult<Vec<f64>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
-    if signals.is_empty() {
+    if observed.is_empty() {
         return Ok(Vec::new());
     }
     let exceedances = parallel_precision_exceedances_f64(
@@ -3599,7 +3688,7 @@ fn finish_precision_mixed(
 }
 
 fn finish_precision_f64(
-    signals: &[Vec<f64>],
+    signals: &impl BootstrapSignals<f64>,
     target: &[f64],
     observed: &[&[f64]],
     candidate_ids: &[u64],
@@ -3607,7 +3696,7 @@ fn finish_precision_f64(
     params: &SignificanceParams,
     maxima_for_permutation: impl Fn(&[f64]) -> OrchestratorResult<Vec<f64>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
-    if signals.is_empty() {
+    if observed.is_empty() {
         return Ok(Vec::new());
     }
     let exceedances = parallel_precision_exceedances_f64(
@@ -5657,6 +5746,139 @@ mod tests {
     }
 
     #[test]
+    fn selected_bootstrap_borrows_unary_and_reuses_interaction_storage() {
+        fn check<T>(signals: &impl BootstrapSignals<T>, resident: &[T]) {
+            let mut scratch = Vec::new();
+            assert!(std::ptr::eq(
+                signals.signal(0, &mut scratch).unwrap(),
+                resident
+            ));
+            assert_eq!(scratch.capacity(), 0);
+            let buffer = signals.signal(1, &mut scratch).unwrap().as_ptr();
+            assert_eq!(scratch.len(), resident.len());
+            assert_eq!(signals.signal(2, &mut scratch).unwrap().as_ptr(), buffer);
+            assert!(std::ptr::eq(
+                signals.signal(0, &mut scratch).unwrap(),
+                resident
+            ));
+        }
+        let combos = [vec![1], vec![0, 1], vec![0, 1, 2]];
+        for profile in precision_profiles() {
+            let matrix = precision_parity_matrix(profile, 37, 3);
+            let selected = SelectedCombos {
+                matrix: &matrix,
+                combos: &combos,
+            };
+            match matrix.column(1) {
+                CpuPrecisionSlice::F32(x) => check(&selected, x),
+                CpuPrecisionSlice::F64(x) => check(&selected, x),
+            }
+        }
+    }
+
+    #[test]
+    fn permutation_only_uses_supplied_observations_without_resolving_signals() {
+        struct Unread;
+        impl<T> BootstrapSignals<T> for Unread {
+            fn candidate_count(&self) -> usize {
+                2
+            }
+
+            fn signal<'a>(&'a self, _: usize, _: &'a mut Vec<T>) -> OrchestratorResult<&'a [T]> {
+                panic!("permutation-only call requested a bootstrap signal");
+            }
+        }
+
+        let ids = [91, 7];
+        let metrics = [MetricKernel::Pearson];
+        for num_repeats in [0, 1] {
+            let params = SignificanceParams {
+                permutation_tests: 33,
+                num_repeats,
+                ..precision_parity_params()
+            };
+            let fp32 = finish_precision_f32(
+                &Unread,
+                &[0.0, 1.0],
+                &[&[-0.125], &[0.25]],
+                &ids,
+                &metrics,
+                &params,
+                |_| Ok(vec![0.125]),
+            )
+            .unwrap();
+            let mixed = finish_precision_mixed(
+                &Unread,
+                &[0.0, 1.0],
+                &[&[-0.125], &[0.25]],
+                &ids,
+                &metrics,
+                &params,
+                |_| Ok(vec![0.125]),
+            )
+            .unwrap();
+            let fp64 = finish_precision_f64(
+                &Unread,
+                &[0.0, 1.0],
+                &[&[-0.125], &[0.25]],
+                &ids,
+                &metrics,
+                &params,
+                |_| Ok(vec![0.125]),
+            )
+            .unwrap();
+            assert_precision_results_bit_equal(&mixed, &fp64, "no bootstrap");
+            // A negative exact tie is a hit. The larger threshold has only
+            // the pseudocount, including across the 32-permutation boundary.
+            for (j, (observed, p)) in [(-0.125, 1.0), (0.25, 1.0 / 34.0)].into_iter().enumerate() {
+                assert_eq!(fp32[j].candidate_id, ids[j]);
+                assert_eq!(fp64[j].candidate_id, ids[j]);
+                assert_eq!(fp32[j].pvalues, CpuPrecisionValues::F32(vec![p as f32]));
+                assert_eq!(fp64[j].pvalues, CpuPrecisionValues::F64(vec![p]));
+                assert_eq!(
+                    fp32[j].means,
+                    CpuPrecisionValues::F32(vec![observed as f32])
+                );
+                assert_eq!(fp64[j].means, CpuPrecisionValues::F64(vec![observed]));
+                assert_eq!(fp32[j].stds, CpuPrecisionValues::F32(vec![0.0]));
+                assert_eq!(fp64[j].stds, CpuPrecisionValues::F64(vec![0.0]));
+            }
+        }
+    }
+
+    #[test]
+    fn permutation_only_rejects_invalid_combos_before_resampling() {
+        let matrix = precision_parity_matrix(PrecisionProfile::Fp64, 19, 3);
+        let plan = precision_plan(19, 3, 1);
+        let params = SignificanceParams {
+            num_repeats: 1,
+            ..precision_parity_params()
+        };
+        for (combo, reason) in [
+            (vec![], "precision significance selected combo is empty"),
+            (
+                vec![3],
+                "precision significance selected combo exceeds matrix features",
+            ),
+            (
+                vec![0, 1],
+                "precision significance selected combo is absent from the null family",
+            ),
+        ] {
+            let result = evaluate_precision_with_null_family(
+                &matrix,
+                &[combo],
+                &[CpuPrecisionValues::F64(vec![0.5])],
+                &[99],
+                &plan,
+                &[MetricKernel::Pearson],
+                &params,
+            );
+            assert_eq!(result.unwrap_err(), OrchestratorError::InvalidPlan(reason));
+        }
+    }
+
+    #[test]
     fn candidate_parallel_bootstrap_matches_serial_repeat_order_bitwise() {
         const ROWS: usize = 19;
         const COLS: usize = 4;
@@ -5671,6 +5893,10 @@ mod tests {
 
         for profile in precision_profiles() {
             let matrix = precision_parity_matrix(profile, ROWS, COLS);
+            let selected = SelectedCombos {
+                matrix: &matrix,
+                combos: &combos,
+            };
             match profile {
                 PrecisionProfile::Fp32 => {
                     let signals = precision_continuous_signals_f32(&matrix, &combos).unwrap();
@@ -5682,11 +5908,21 @@ mod tests {
                         &params,
                         &candidate_ids,
                     );
+                    let materialized = bootstrap_all_f32(
+                        profile,
+                        signals.as_slice(),
+                        target,
+                        &metrics,
+                        &params,
+                        &candidate_ids,
+                    )
+                    .unwrap();
+                    assert_bootstrap_summary_f32_bits(&expected, &materialized);
                     let single = one_worker
                         .install(|| {
                             bootstrap_all_f32(
                                 profile,
-                                &signals,
+                                &selected,
                                 target,
                                 &metrics,
                                 &params,
@@ -5698,7 +5934,7 @@ mod tests {
                         .install(|| {
                             bootstrap_all_f32(
                                 profile,
-                                &signals,
+                                &selected,
                                 target,
                                 &metrics,
                                 &params,
@@ -5719,11 +5955,21 @@ mod tests {
                         &params,
                         &candidate_ids,
                     );
+                    let materialized = bootstrap_all_f64_from_f32(
+                        profile,
+                        signals.as_slice(),
+                        target,
+                        &metrics,
+                        &params,
+                        &candidate_ids,
+                    )
+                    .unwrap();
+                    assert_bootstrap_summary_f64_bits(&expected, &materialized);
                     let single = one_worker
                         .install(|| {
                             bootstrap_all_f64_from_f32(
                                 profile,
-                                &signals,
+                                &selected,
                                 target,
                                 &metrics,
                                 &params,
@@ -5735,7 +5981,7 @@ mod tests {
                         .install(|| {
                             bootstrap_all_f64_from_f32(
                                 profile,
-                                &signals,
+                                &selected,
                                 target,
                                 &metrics,
                                 &params,
@@ -5756,11 +6002,21 @@ mod tests {
                         &params,
                         &candidate_ids,
                     );
+                    let materialized = bootstrap_all_f64(
+                        profile,
+                        signals.as_slice(),
+                        target,
+                        &metrics,
+                        &params,
+                        &candidate_ids,
+                    )
+                    .unwrap();
+                    assert_bootstrap_summary_f64_bits(&expected, &materialized);
                     let single = one_worker
                         .install(|| {
                             bootstrap_all_f64(
                                 profile,
-                                &signals,
+                                &selected,
                                 target,
                                 &metrics,
                                 &params,
@@ -5772,7 +6028,7 @@ mod tests {
                         .install(|| {
                             bootstrap_all_f64(
                                 profile,
-                                &signals,
+                                &selected,
                                 target,
                                 &metrics,
                                 &params,
@@ -5788,7 +6044,7 @@ mod tests {
 
         let error = bootstrap_all_f32(
             PrecisionProfile::Fp32,
-            &[vec![1.0f32, 2.0]],
+            &[vec![1.0f32, 2.0]][..],
             &[1.0f32, 2.0],
             &metrics,
             &params,
