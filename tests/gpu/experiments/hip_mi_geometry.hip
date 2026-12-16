@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -31,6 +32,35 @@ struct Device {
     Device& operator=(const Device&) = delete;
     ~Device() { (void)hipFree(ptr); }
 };
+
+// MI scores alone cannot distinguish permutations of occupied bin IDs.
+// Check the production pointwise mapper before timing any kernels.
+template<class T>
+__global__ void extreme_labels(T m, T largest, unsigned* out) {
+    using gafime_rocm_v1::kernel::precision_kernel::precision_fixed_mi_bin;
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    const T value = m * (1 + (i & 1u));
+    const T wide = (i & 1u) ? largest : -largest;
+    out[3 * i] = precision_fixed_mi_bin(value, m, T(8) / m, 8);
+    out[3 * i + 1] = precision_fixed_mi_bin(value, m, T(8) / (4 * m), 8);
+    out[3 * i + 2] = precision_fixed_mi_bin(wide, -largest, T(8) / (largest + largest), 8);
+}
+
+template<class T>
+void check_extreme_labels() {
+    std::vector<unsigned> labels(3 * 512);
+    Device<unsigned> out(labels.size());
+    check(hipMemset(out.ptr, 0xff, labels.size() * sizeof(unsigned)));
+    hipLaunchKernelGGL(HIP_KERNEL_NAME(extreme_labels<T>), dim3(2), dim3(256), 0, nullptr,
+        std::numeric_limits<T>::min(), std::numeric_limits<T>::max(), out.ptr);
+    check(hipGetLastError());
+    check(hipMemcpy(labels.data(), out.ptr, labels.size() * sizeof(unsigned), hipMemcpyDeviceToHost));
+    for (unsigned i = 0; i < 512; ++i) {
+        if (labels[3 * i] != 7 * (i & 1u) || labels[3 * i + 1] != 2 * (i & 1u) ||
+            labels[3 * i + 2] != 0)
+            throw std::runtime_error("fixed MI endpoint bin mismatch");
+    }
+}
 
 struct Event {
     hipEvent_t event{};
@@ -122,7 +152,7 @@ void measure(const hipDeviceProp_t& prop) {
         hipLaunchKernelGGL(HIP_KERNEL_NAME((score_mutual_info_chunk_kernel_static<
             float, double, double, arity, bins>)), dim3(count), dim3(threads), 0, nullptr,
             dx.ptr, dy.ptr, centers.ptr, indices.ptr, uint64_t(rows), uint64_t(0),
-            uint64_t(count), 1u, 0u, 0u, result.ptr);
+            uint64_t(count), 1u, 0u, result.ptr);
         check(hipGetLastError());
     };
     check(hipMemset(result.ptr, 0xff, sizeof(double) * count));
@@ -164,6 +194,8 @@ int main() try {
     hipDeviceProp_t prop{};
     check(hipGetDevice(&device));
     check(hipGetDeviceProperties(&prop, device));
+    check_extreme_labels<float>();
+    check_extreme_labels<double>();
     std::puts("arch,units,wave_width,mask,rows,arity,bins,blocks,trial,lds_bytes,registers,active_blocks,max_abs_error,event_us,wall_us");
     measure<1, 48>(prop);
     measure<2, 48>(prop);

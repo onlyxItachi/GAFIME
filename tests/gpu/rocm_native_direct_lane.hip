@@ -9,7 +9,7 @@
 #include <limits>
 
 #ifndef GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API
-#define GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 2
+#define GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 3
 #endif
 
 namespace {
@@ -167,7 +167,7 @@ hipError_t launch_mutual_info_static(
         HIP_KERNEL_NAME((kernel::precision_kernel::score_mutual_info_chunk_kernel_static<
             StorageT, AccumT, ResultT, Arity, Bins>)),
         dim3(static_cast<unsigned int>(candidates)), dim3(kMiThreadsPerBlock), 0, stream,
-#if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 2
+#if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API == 2
         features, target, means, combos, rows, 0, candidates, 1, 0, 0, metric_values);
 #else
         features, target, means, combos, rows, 0, candidates, 1, 0, metric_values);
