@@ -1197,6 +1197,7 @@ def test_array_layout_and_custom_iteration_compatibility(precision):
 
     class IteratorWins(np.ndarray):
         def __iter__(self):
+            yield self[0]
             raise LookupError("the caller owns iteration")
 
     for src, target in [(x.view(IteratorWins), y), (x, y.view(IteratorWins))]:
