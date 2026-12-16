@@ -238,7 +238,12 @@ This order matters for long schedules. At `P = 33,554,432` and
 Converting the raw counts before adding one would give 0.5. At the maximum
 unsigned 32-bit schedule length, the corrected denominator is exactly
 `2^32` in all profiles. The correction leaves the shuffle, null family,
-comparison rule, and reported row order unchanged.
+comparison rule, observed shortlist and its default row order unchanged.
+Long schedules can change threshold decisions and explicitly p-value-ranked
+views. With 1,677,721 hits in 33,554,437 draws, applying the correction
+before FP32 conversion gives the nearest FP32 value to 0.05. Rounding
+first gives the next larger FP32 value. At 53,687,093 hits in
+1,073,741,824 draws the change goes in the opposite direction.
 
 ### Fixed-width mutual information
 
