@@ -34,13 +34,20 @@ chunk requests only metric-specific kernels such as mutual information or
 Spearman. This avoids a full wasted candidate sweep whose outputs would be
 overwritten by the metric-specific kernels.
 
-CUDA enables the unary stats fast path for non-permutation covariance launches.
-Target-only caching was too noisy for plain launches, but after feature stats
-were added the one-pass unary kernel showed a positive median result for both
-plain and graph launches. Permutation launches stay on the generic path because
-the target changes inside the backend permutation loop. ROCm enables the fast
-path for both plain and graph launches because the HIP payload showed a clear
-improvement in both modes.
+The original CUDA benchmark below used cached statistics for plain and
+graph covariance launches outside permutation replay. Current
+[typed CUDA dispatch](../src/cuda/precision_launcher.cu) also uses the
+unscaled finite unary kernel during fixed-family native permutations.
+The launcher shuffles the target and keeps its original mean and norm
+until restoration. Permutation changes row order, so recomputing a
+floating-point norm can yield different bits. The independent target-rank
+cache requires zero permutations.
+
+The original [ROCm fast path](../src/rocm/launcher.hip) remains in the
+legacy scorer. Typed FP64 scoring in the Rust-driven ROCm permutation
+loop recomputes the moments on each target. See the
+[FP64 tie replay](evidence/v1.1-permutation-pearson-oracle.md) for the
+scope and statistical consequences of these choices.
 
 If target finiteness changes on `gafime_gpu_matrix_update_target`, the backend
 invalidates the graph cache before the next launch. If target values change but
