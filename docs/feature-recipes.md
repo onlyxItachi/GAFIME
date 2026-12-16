@@ -67,6 +67,14 @@ binary64, then rounds fitted means to binary32 before pointwise execution.
 FP64 uses binary64 throughout. The scalar values exposed to Python preserve
 the native result width's value.
 
+For row input, a plain, aligned C-contiguous NumPy array at native
+storage precision (float32 for FP32 and mixed, float64 for FP64) can be
+copied directly into Rust-owned storage while the GIL is enabled. Features
+and targets qualify independently. Array subclasses, other layouts and dtype
+conversions retain the iterable path. Keep both inputs stable until capture
+finishes, including against native writers. Neither route borrows the
+original array for later scoring or updates.
+
 Domain checks run on the selected pointwise values. An input rounded to zero
 can make its inverse or a division invalid. Finite inputs outside the chosen
 storage range fail acquisition. Operation overflow rejects only the affected

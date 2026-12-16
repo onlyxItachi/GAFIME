@@ -649,23 +649,30 @@ fn copy_contiguous_pair<T: Element + Default>(
         .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
     validate_shape(rows, cols, features.item_count(), target.item_count())?;
 
-    // PyBuffer copies into initialized Rust-owned storage while Python stays
-    // attached. Neither foreign pointer survives this function. Layout and
-    // length were checked before allocation, and NumPy's writeable flag plays
-    // no part in the decision to copy.
-    let copy = |buffer: &PyBuffer<T>| -> PyResult<Vec<T>> {
-        let len = buffer.item_count();
-        let mut owned = Vec::new();
-        owned.try_reserve_exact(len).map_err(|error| {
-            PyMemoryError::new_err(format!(
-                "could not allocate numeric input snapshot: {error}"
-            ))
-        })?;
-        owned.resize(len, T::default());
-        buffer.copy_to_slice(py, &mut owned)?;
-        Ok(owned)
-    };
-    Ok((rows, cols, copy(&features)?, copy(&target)?))
+    Ok((
+        rows,
+        cols,
+        copy_float_buffer(py, &features)?,
+        copy_float_buffer(py, &target)?,
+    ))
+}
+
+// Copy while attached. No pointer into the exporter may cross a detach or
+// survive the call. GIL attachment cannot exclude unrelated native writers.
+fn copy_float_buffer<T: Element + Default>(
+    py: Python<'_>,
+    buffer: &PyBuffer<T>,
+) -> PyResult<Vec<T>> {
+    let len = buffer.item_count();
+    let mut owned = Vec::new();
+    owned.try_reserve_exact(len).map_err(|error| {
+        PyMemoryError::new_err(format!(
+            "could not allocate numeric input snapshot: {error}"
+        ))
+    })?;
+    owned.resize(len, T::default());
+    buffer.copy_to_slice(py, &mut owned)?;
+    Ok(owned)
 }
 
 /// Internal acquisition for stable CPU buffer exporters. Direct callers
@@ -940,6 +947,86 @@ pub(crate) fn acquire_rows_input(
     PyAcquiredNumericInput::new(config.precision, rows, cols, input)
 }
 
+/// No dependency on an installed NumPy. Look up its type only when already
+/// loaded. Subclasses (including masked arrays) and general buffer exporters
+/// can override iteration, so probing their buffers would change semantics.
+fn is_plain_ndarray(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let sys = value.py().import("sys")?.dict();
+    let Some(modules) = sys.get_item("modules")? else {
+        return Ok(false);
+    };
+    let Ok(modules) = modules.cast::<PyDict>() else {
+        return Ok(false);
+    };
+    let Some(numpy) = modules.get_item("numpy")? else {
+        return Ok(false);
+    };
+    let Ok(numpy) = numpy.cast::<PyModule>() else {
+        return Ok(false);
+    };
+    let Some(array) = numpy.dict().get_item("ndarray")? else {
+        return Ok(false);
+    };
+    if !value.get_type().is(&array) {
+        return Ok(false);
+    }
+    match sys.get_item("_is_gil_enabled")? {
+        Some(enabled) => enabled.call0()?.is_truthy(),
+        None => Ok(true),
+    }
+}
+
+/// Specialize only the copy. Unsupported dtype/layout or shape keeps the
+/// row reader and its conversion, validation and iterator behavior.
+fn recipe_array(
+    array: &Bound<'_, PyAny>,
+    profile: PrecisionProfile,
+    admit: impl FnOnce(&[usize]) -> PyResult<bool>,
+) -> PyResult<Option<NumericStorage>> {
+    if !is_plain_ndarray(array)? {
+        return Ok(None);
+    }
+    fn copy<T: Element + Default>(
+        array: &Bound<'_, PyAny>,
+        admit: impl FnOnce(&[usize]) -> PyResult<bool>,
+    ) -> PyResult<Option<Vec<T>>> {
+        let buffer = match PyBuffer::<T>::get(array) {
+            Ok(buffer) => buffer,
+            Err(error)
+                if error.is_instance_of::<PyBufferError>(array.py())
+                    || error.is_instance_of::<PyValueError>(array.py()) =>
+            {
+                return Ok(None)
+            }
+            Err(error) => return Err(error),
+        };
+        if !buffer.is_c_contiguous()
+            || !matches!(
+                buffer.format().to_bytes(),
+                [b'f' | b'd'] | [b'@', b'f' | b'd']
+            )
+            || !admit(buffer.shape())?
+        {
+            return Ok(None);
+        }
+        let expected = buffer
+            .shape()
+            .iter()
+            .try_fold(1usize, |n, &d| n.checked_mul(d));
+        if expected != Some(buffer.item_count()) {
+            return Err(PyValueError::new_err("inconsistent recipe input shape"));
+        }
+        Ok(Some(copy_float_buffer(array.py(), &buffer)?))
+    }
+
+    match profile {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            Ok(copy::<f32>(array, admit)?.map(NumericStorage::F32))
+        }
+        PrecisionProfile::Fp64 => Ok(copy::<f64>(array, admit)?.map(NumericStorage::F64)),
+    }
+}
+
 pub(crate) fn acquire_recipe_rows(
     py: Python<'_>,
     features: &Bound<'_, PyAny>,
@@ -948,9 +1035,34 @@ pub(crate) fn acquire_recipe_rows(
     profile: PrecisionProfile,
     row_budget: Option<(usize, &'static str)>,
 ) -> PyResult<(OwnedNumericInput, u64, u32)> {
-    let (features, rows, cols) = read_numeric_rows::<{ gafime_cpu::recipes::MAX_INPUT_VALUES }>(
-        py, features, profile, row_budget,
-    )?;
+    let native = recipe_array(features, profile, |shape| {
+        let [rows, cols] = *shape else {
+            return Ok(false);
+        };
+        if rows == 0 || cols == 0 || cols != expected_cols as usize {
+            return Ok(false);
+        }
+        // Preserve whichever limit the row reader would encounter first.
+        let max_rows = gafime_cpu::recipes::MAX_INPUT_VALUES / cols;
+        if let Some((_, reason)) =
+            row_budget.filter(|(limit, _)| rows > *limit && *limit <= max_rows)
+        {
+            return Err(PyValueError::new_err(reason));
+        }
+        if rows > max_rows {
+            return Err(PyValueError::new_err("recipe input value budget exceeded"));
+        }
+        Ok(true)
+    })?;
+    let (features, rows, cols) = match native {
+        Some(storage) => {
+            let rows = storage.len() / expected_cols as usize;
+            (storage, rows as u64, expected_cols)
+        }
+        None => read_numeric_rows::<{ gafime_cpu::recipes::MAX_INPUT_VALUES }>(
+            py, features, profile, row_budget,
+        )?,
+    };
     if cols != expected_cols {
         return Err(PyValueError::new_err(
             "recipe feature names must match the input width",
@@ -1017,6 +1129,9 @@ pub(crate) fn acquire_recipe_target(
 ) -> PyResult<NumericStorage> {
     let mut values = NumericStorage::empty(profile);
     if let Some(target) = target {
+        if let Some(storage) = recipe_array(target, profile, |shape| Ok(shape == [count]))? {
+            return Ok(storage);
+        }
         if target.is_instance_of::<PyString>() || target.is_instance_of::<PyBytes>() {
             return Err(PyValueError::new_err("y must be a numeric sequence"));
         }

@@ -1131,3 +1131,95 @@ def test_pull_generation_and_cross_thread_target_replacement():
         next(pending)
     with pytest.raises(RuntimeError, match="closed"):
         compiled.batches()
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_recipe_array_snapshots_preserve_row_semantics_and_lifetimes(precision):
+    dtype = np.float64 if precision == "fp64" else np.float32
+    X = np.asarray([[1, -0.0], [4, 1], [7, 3], [8, 5], [16, 6]], dtype=dtype)
+    y = np.asarray([1, 5, 7, -3, 2], dtype=dtype)
+    names = ["a", "b"]
+    recipes = [
+        FeatureRecipe((FeatureTerm("a", center=True),)),
+        FeatureRecipe((FeatureTerm("b"),)),
+        FeatureRecipe((FeatureTerm("b", "inverse"),)),
+    ]
+    metrics = ("pearson", "mutual_info", "spearman")
+    kwargs = dict(metrics=metrics, precision=precision)
+    expected = score_recipes(X.tolist(), y.tolist(), names, recipes, **kwargs)
+    assert score_recipes(X, y, names, recipes, **kwargs) == expected
+    # Preserve every signed zero and fitted mean through standalone application.
+    identity = FittedRecipe(recipes[1], (None,), precision=precision)
+    assert (
+        np.array(identity.apply(X, names), dtype=dtype).tobytes() == X[:, 1].tobytes()
+    )
+    update = y[::-1].copy()
+    changed = score_recipes(X.tolist(), update.tolist(), names, recipes, **kwargs)
+    with compile_recipes(X, y, names, recipes, **kwargs) as compiled:
+        X.fill(np.nan)
+        y.fill(np.nan)
+        assert compiled.analyze() == expected
+        with pytest.raises(ValueError, match="finite target"):
+            compiled.replace_target(y)
+        assert compiled.analyze() == expected
+        update.flags.writeable = False
+        compiled.replace_target(update)
+        update.flags.writeable = True
+        update.fill(np.inf)
+        assert compiled.analyze() == changed
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_array_layout_and_custom_iteration_compatibility(precision):
+    dtype = np.dtype("f8" if precision == "fp64" else "f4")
+    x = np.arange(16, dtype=dtype).reshape(8, 2)
+    y = np.arange(8, dtype=dtype)
+    names = ["a", "b"]
+    family = [FeatureRecipe((FeatureTerm("a", center=True),))]
+    raw = bytearray(x.nbytes + 1)
+    unaligned = np.frombuffer(raw, offset=1, dtype=dtype).reshape(x.shape)
+    unaligned[:] = x
+    opposite = dtype.newbyteorder("S")
+    x.flags.writeable = False
+    for src, target in [
+        (x, y),
+        (unaligned, y),
+        (x[::-1], y[::-1]),
+        (x.astype(opposite), y.astype(opposite)),
+        (np.asfortranarray(x), y),
+        (x.astype(np.int32), y.astype(np.int32)),
+    ]:
+        assert score_recipes(
+            src, target, names, family, precision=precision
+        ) == score_recipes(
+            src.tolist(), target.tolist(), names, family, precision=precision
+        )
+
+    class IteratorWins(np.ndarray):
+        def __iter__(self):
+            raise LookupError("the caller owns iteration")
+
+    for src, target in [(x.view(IteratorWins), y), (x, y.view(IteratorWins))]:
+        with pytest.raises(LookupError, match="caller owns"):
+            score_recipes(src, target, names, family, precision=precision)
+
+
+def test_dense_recipe_limits_precede_target_read_and_conversion_overflow():
+    class Unreadable:
+        def __iter__(self):
+            pytest.fail("target read before admission")
+
+    family = [FeatureRecipe((FeatureTerm("x"),))]
+    config = EngineConfig(
+        backend="core", precision="mixed", budget=ComputeBudget(max_comb_size=1)
+    )
+    X = np.arange(9, dtype=np.float32).reshape(9, 1)
+    with pytest.raises(ValueError, match="projection_bytes budget exceeded"):
+        compile_discovery(
+            X, Unreadable(), ["x"], family, config=config, projection_bytes=32
+        )
+    # The wider source must retain the checked conversion route.
+    wide = X.astype(np.float64)
+    wide[0, 0] = np.nextafter(float(np.finfo(np.float32).max), np.inf)
+    with pytest.raises(ValueError, match="outside fp32 range"):
+        score_recipes(wide, Unreadable(), ["x"], family, precision="mixed")
