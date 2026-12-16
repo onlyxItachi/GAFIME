@@ -5,6 +5,7 @@ unsupported backend). When the payload is present it executes on the AMD GPU
 (covered by the hardware e2e / gpu-sys parity test); when absent it must fail on
 the MISSING LIBRARY, which is the CI-observable proof that ROCm is first-class.
 """
+
 from __future__ import annotations
 
 import math
@@ -67,7 +68,9 @@ def test_fixed_mi_overflow_at_storage_precision(backend, precision, bins):
         pytest.skip("GAFIME_ROCM_V1_LIB is not configured")
     rows = 512
     m = math.ldexp(1.0, -1022 if precision == "fp64" else -126)
-    largest = sys.float_info.max if precision == "fp64" else float.fromhex("0x1.fffffep127")
+    largest = (
+        sys.float_info.max if precision == "fp64" else float.fromhex("0x1.fffffep127")
+    )
     y = [float(i % 2) for i in range(rows)]
     # The three-level feature has span 2m. At four bins its middle level is
     # distinct. At eight the inverse overflows and both positive deltas map
@@ -101,6 +104,23 @@ def test_fixed_mi_overflow_at_storage_precision(backend, precision, bins):
     tol = 1e-6 if precision == "fp32" else 2e-15
     assert scores[(0,)] == pytest.approx(1 - correction, abs=tol)
     assert scores[(1,)] == pytest.approx(1 - correction, abs=tol)
-    assert scores[(2,)] == pytest.approx(1 - (2 if bins == 4 else 1) * correction, abs=tol)
+    assert scores[(2,)] == pytest.approx(
+        1 - (2 if bins == 4 else 1) * correction, abs=tol
+    )
     # Overflow in the span itself gives zero scale and 0 or NaN coordinates.
     assert scores[(3,)] == 0.0
+
+    # Neither an unmatched predictor extreme nor an unmatched target extreme
+    # changes the finite population. Extrema and the denominator must both
+    # use the retained pairs. The 512 retained rows still select the same bin
+    # template, even though there are 514 input rows.
+    filtered = GafimeEngine(cfg).analyze(
+        [*features, [largest] * 4, [math.nan] * 4],
+        [*y, math.nan, largest],
+    )
+    assert filtered.backend.selected_backend == backend
+    assert filtered.backend.effective_precision == precision
+    retained = {
+        item.combo: item.metrics["mutual_info"] for item in filtered.interactions
+    }
+    assert retained == scores
