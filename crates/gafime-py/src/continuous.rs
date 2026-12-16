@@ -10,6 +10,7 @@ use gafime_cpu::{
 use gafime_gpu_sys::{GpuBackend, OwnedGpuMatrix};
 use gafime_orchestrator::config::EngineConfig;
 use gafime_orchestrator::{
+    continuous::continuous_matrix_device_footprint_bytes,
     continuous_staged_device_footprint_bytes,
     plan::combos::{
         legacy_higher_feature_order, legacy_higher_feature_order_f64, legacy_unary_feature_order,
@@ -734,8 +735,25 @@ fn preflight_screened_continuous_execution(
 ) -> Result<(), PyBoundaryError> {
     let planning_seed_words = config.effective_planning_seed_words();
     let candidate_cols = config.effective_feature_candidate_count(cols);
+    let budget_bytes = config.budget.vram_budget_mb.saturating_mul(1024 * 1024);
+    let check_footprint = |bytes| -> Result<(), PyBoundaryError> {
+        if bytes > budget_bytes {
+            return Err(OrchestratorError::Unsupported(
+                "continuous plan device footprint exceeds budget.vram_budget_mb",
+            )
+            .into());
+        }
+        Ok(())
+    };
     if candidate_cols == 0 {
-        return Ok(());
+        // An empty family needs no launches, but build_continuous_state
+        // still allocates the full resident matrix for the compiled handle.
+        return check_footprint(continuous_matrix_device_footprint_bytes(
+            config.backend_kind,
+            config.precision,
+            rows,
+            cols,
+        ));
     }
     let unary_features = legacy_unary_feature_order(
         candidate_cols,
@@ -794,13 +812,7 @@ fn preflight_screened_continuous_execution(
         false,
     )?;
     let staged_footprint = continuous_staged_device_footprint_bytes(&[&unary, &higher]);
-    let budget_bytes = config.budget.vram_budget_mb.saturating_mul(1024 * 1024);
-    if staged_footprint > budget_bytes {
-        return Err(OrchestratorError::Unsupported(
-            "continuous plan device footprint exceeds budget.vram_budget_mb",
-        )
-        .into());
-    }
+    check_footprint(staged_footprint)?;
     let result_capacity = unary
         .result_capacity()
         .saturating_add(higher.result_capacity());
@@ -2442,6 +2454,30 @@ mod tests {
         assert!(error
             .to_string()
             .contains("continuous plan device footprint exceeds budget.vram_budget_mb"));
+    }
+
+    #[test]
+    fn empty_gpu_family_still_admits_the_resident_matrix() {
+        for (backend_kind, cols) in [
+            (GAFIME_BACKEND_CUDA, 61),
+            (GAFIME_BACKEND_ROCM, 62),
+            (GAFIME_BACKEND_METAL, 62),
+        ] {
+            let mut config = EngineConfig {
+                backend_kind,
+                precision: PrecisionProfile::Fp32,
+                metric_ids: vec![GAFIME_METRIC_PEARSON],
+                ..EngineConfig::default()
+            };
+            config.budget.max_feature_candidate = 0;
+            config.budget.vram_budget_mb = 1;
+            // At 4096 rows each column and target takes 16 KiB. Include
+            // 32 KiB of CUDA ranks or 16 KiB of ROCm/Metal ranks. Means
+            // alone put the larger matrix just above the 1 MiB budget.
+            preflight_screened_continuous_execution(&config, 4_096, cols - 1).unwrap();
+            let err = preflight_screened_continuous_execution(&config, 4_096, cols).unwrap_err();
+            assert!(err.to_string().contains("budget.vram_budget_mb"));
+        }
     }
 
     #[test]
