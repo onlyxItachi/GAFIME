@@ -698,7 +698,9 @@ bool run_profile_identity_separation() {
     const std::vector<double> fp64_before(values64, values64 + 8);
     // Use immutable warm descriptors so an unrelated upload cannot mask a
     // missing dependency between pre-launch initialization and graph replay.
-    ok = ok && check(cudaLaunchHostFunc(nullptr, delay_default_stream, nullptr) == cudaSuccess,
+    ok = ok && check(std::isfinite(fp64_before[0]) && fp64_before[0] > 0.0,
+                     "identity fp64 reference correlation") &&
+        check(cudaLaunchHostFunc(nullptr, delay_default_stream, nullptr) == cudaSuccess,
                      "queue default-stream work") &&
         check(execute_f64(fp64, &fixture.precision, &result64) == GAFIME_STATUS_OK,
               "identity fp64 replay after queued work") &&

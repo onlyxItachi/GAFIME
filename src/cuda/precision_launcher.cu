@@ -150,6 +150,7 @@ struct PrecisionCudaMatrix {
     uint64_t permutation_target_capacity;
 
     cudaStream_t graph_stream;
+    cudaEvent_t graph_inputs_ready;
     cudaGraph_t graph;
     cudaGraphExec_t graph_exec;
     bool graph_valid;
@@ -1088,6 +1089,29 @@ int store_graph_shape(
     return GAFIME_STATUS_OUT_OF_MEMORY;
 }
 
+// cudaMemset of device memory can return to the host before the clear
+// completes. A nonblocking graph stream does not inherit the ordering of
+// that clear or the descriptor uploads on the default stream. Submit the
+// edge outside capture on both cold and warm launches. The matrix owns
+// one event and its execution gate serializes submissions.
+int order_graph_after_preparation(PrecisionCudaMatrix* matrix) {
+    if (matrix->graph_stream == nullptr) {
+        cudaStream_t stream = nullptr;
+        const int status = cuda_status(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+        if (status != GAFIME_STATUS_OK) return status;
+        matrix->graph_stream = stream;
+    }
+    if (matrix->graph_inputs_ready == nullptr) {
+        cudaEvent_t event = nullptr;
+        const int status = cuda_status(cudaEventCreateWithFlags(&event, cudaEventDisableTiming));
+        if (status != GAFIME_STATUS_OK) return status;
+        matrix->graph_inputs_ready = event;
+    }
+    const int status = cuda_status(cudaEventRecord(matrix->graph_inputs_ready, nullptr));
+    if (status != GAFIME_STATUS_OK) return status;
+    return cuda_status(cudaStreamWaitEvent(matrix->graph_stream, matrix->graph_inputs_ready, 0));
+}
+
 int execute_precision_score_kernels(
     PrecisionCudaMatrix* matrix, const GafimePrecisionLaunchProtocol* protocol,
     uint64_t metric_value_count, bool* graph_replayed
@@ -1100,10 +1124,8 @@ int execute_precision_score_kernels(
         status = launch_precision_score_kernels(matrix, base, nullptr);
         return status == GAFIME_STATUS_OK ? cuda_status(cudaDeviceSynchronize()) : status;
     }
-    if (matrix->graph_stream == nullptr) {
-        status = cuda_status(cudaStreamCreateWithFlags(&matrix->graph_stream, cudaStreamNonBlocking));
-        if (status != GAFIME_STATUS_OK) return status;
-    }
+    status = order_graph_after_preparation(matrix);
+    if (status != GAFIME_STATUS_OK) return status;
     if (!graph_shape_matches(matrix, protocol, metric_value_count, false)) {
         destroy_precision_graph(matrix);
         status = cuda_status(cudaStreamBeginCapture(
@@ -1691,10 +1713,6 @@ int execute_permutation_iteration(
         status = launch_precision_score_kernels(matrix, base, nullptr);
         return status == GAFIME_STATUS_OK ? cuda_status(cudaDeviceSynchronize()) : status;
     }
-    if (matrix->graph_stream == nullptr) {
-        const int status = cuda_status(cudaStreamCreateWithFlags(&matrix->graph_stream, cudaStreamNonBlocking));
-        if (status != GAFIME_STATUS_OK) return status;
-    }
     if (!graph_shape_matches(matrix, protocol, metric_value_count, true)) {
         destroy_precision_graph(matrix);
         int status = cuda_status(cudaStreamBeginCapture(
@@ -1826,8 +1844,14 @@ int permutation_precision(
     }
     if (status != GAFIME_STATUS_OK) return status;
 
-    begin_precision_target_mutation(matrix);
     const bool use_graph = (base->flags & GAFIME_LAUNCH_FLAG_GRAPH) != 0;
+    if (use_graph) {
+        // Prepare once before the first target copy. Subsequent draws already
+        // wait for both the graph and the maxT reduction in the previous draw.
+        status = order_graph_after_preparation(matrix);
+        if (status != GAFIME_STATUS_OK) return status;
+    }
+    begin_precision_target_mutation(matrix);
     for (uint32_t permutation = 0; permutation < base->permutations.permutation_count; ++permutation) {
         status = fill_permutation_target<Storage>(matrix, base, permutation);
         if (status != GAFIME_STATUS_OK) break;
@@ -2261,6 +2285,9 @@ void free_precision_matrix(PrecisionCudaMatrix* matrix) {
     ScopedCudaDevice device(matrix->device_id);
     destroy_precision_graph(matrix);
     if (matrix->graph_stream != nullptr) static_cast<void>(cudaStreamDestroy(matrix->graph_stream));
+    if (matrix->graph_inputs_ready != nullptr) {
+        static_cast<void>(cudaEventDestroy(matrix->graph_inputs_ready));
+    }
     static_cast<void>(cudaFree(matrix->features));
     static_cast<void>(cudaFree(matrix->target));
     static_cast<void>(cudaFree(matrix->column_means));
