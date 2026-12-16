@@ -1224,3 +1224,59 @@ def test_dense_recipe_limits_precede_target_read_and_conversion_overflow():
     wide[0, 0] = np.nextafter(float(np.finfo(np.float32).max), np.inf)
     with pytest.raises(ValueError, match="outside fp32 range"):
         score_recipes(wide, Unreadable(), ["x"], family, precision="mixed")
+
+
+@pytest.mark.parametrize(
+    ("precision", "source"),
+    [("mixed", "f8"), ("fp32", "f8"), ("fp64", "f4"), ("fp32", "f4"), ("fp64", "f8")],
+)
+def test_recipe_array_chunk_edges_and_export_lifetimes(precision, source):
+    import gc
+    import weakref
+
+    # Cross a chunk boundary inside a row, then again in the target.
+    X = (np.arange(8195 * 3, dtype=source) % 97).reshape(-1, 3).copy()
+    X[0, 0] = -0.0
+    X[2730, 2] = 1 + 2**-24
+    y = np.arange(8195, dtype=source) % 19
+    names = ["a", "b", "c"]
+    family = [FeatureRecipe((FeatureTerm(name),)) for name in names]
+    expected = score_recipes(X.tolist(), y.tolist(), names, family, precision=precision)
+    for index, recipe in enumerate(family):
+        out = FittedRecipe(recipe, (None,), precision=precision).apply(X, names)
+        dtype = "f8" if precision == "fp64" else "f4"
+        assert (
+            np.asarray(out, dtype=dtype).tobytes()
+            == X[:, index].astype(dtype).tobytes()
+        )
+
+    with compile_recipes(X, y, names, family, precision=precision) as resident:
+        old = [weakref.ref(a) for a in (X, y)]
+        del X, y
+        gc.collect()
+        assert all(ref() is None for ref in old)
+        assert resident.analyze() == expected
+        replacement = np.ones(8195, dtype=source)
+        replacement[8192] = np.nan
+        ref = weakref.ref(replacement)
+        with pytest.raises(ValueError, match="finite target"):
+            resident.replace_target(replacement)
+        del replacement
+        gc.collect()
+        assert ref() is None
+        assert resident.analyze() == expected
+
+
+def test_recipe_array_rejects_late_overflow_and_retains_first_error():
+    x = np.ones((8200, 1), dtype=np.float64)
+    y = np.arange(len(x), dtype=np.float64)
+    y[8192] = np.nextafter(float(np.finfo(np.float32).max), np.inf)
+    family = [FeatureRecipe((FeatureTerm("x"),))]
+    with pytest.raises(ValueError, match="y contains a value outside fp32 range"):
+        compile_recipes(x, y, ["x"], family, precision="mixed")
+    x[0, 0] = y[8192]
+    cfg = EngineConfig(
+        backend="core", precision="fp32", budget=ComputeBudget(max_comb_size=1)
+    )
+    with pytest.raises(ValueError, match="X contains a value outside fp32 range"):
+        compile_discovery(x, y, ["x"], family, config=cfg, projection_bytes=64)

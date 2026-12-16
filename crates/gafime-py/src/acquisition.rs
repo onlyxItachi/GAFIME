@@ -22,13 +22,13 @@ use blake2::{
 };
 use gafime_types::PrecisionProfile;
 use pyo3::{
-    buffer::{Element, PyBuffer},
+    buffer::{Element, PyBuffer, PyUntypedBuffer},
     exceptions::{
         PyBufferError, PyMemoryError, PyNotImplementedError, PyOverflowError, PyTypeError,
         PyValueError,
     },
     prelude::*,
-    types::{PyAny, PyBytes, PyCapsule, PyDict, PyString, PyTuple},
+    types::{PyAny, PyBytes, PyCapsule, PyDict, PyMemoryView, PySlice, PyString, PyTuple},
 };
 
 use crate::{
@@ -612,6 +612,10 @@ fn owned_input(
     }
 }
 
+fn native_float_format(format: &CStr) -> bool {
+    matches!(format.to_bytes(), [b'f' | b'd'] | [b'@', b'f' | b'd'])
+}
+
 fn copy_contiguous_pair<T: Element + Default>(
     features: &Bound<'_, PyAny>,
     target: &Bound<'_, PyAny>,
@@ -624,7 +628,7 @@ fn copy_contiguous_pair<T: Element + Default>(
     // A raw copy cannot convert an opposite-endian buffer.
     if ![features.format(), target.format()]
         .into_iter()
-        .all(|format| matches!(format.to_bytes(), [b'f' | b'd'] | [b'@', b'f' | b'd']))
+        .all(native_float_format)
     {
         return Err(PyBufferError::new_err(
             "X and y float buffers must use native byte order",
@@ -663,7 +667,12 @@ fn copy_float_buffer<T: Element + Default>(
     py: Python<'_>,
     buffer: &PyBuffer<T>,
 ) -> PyResult<Vec<T>> {
-    let len = buffer.item_count();
+    let mut owned = snapshot_storage(buffer.item_count())?;
+    buffer.copy_to_slice(py, &mut owned)?;
+    Ok(owned)
+}
+
+fn snapshot_storage<T: Default + Copy>(len: usize) -> PyResult<Vec<T>> {
     let mut owned = Vec::new();
     owned.try_reserve_exact(len).map_err(|error| {
         PyMemoryError::new_err(format!(
@@ -671,7 +680,6 @@ fn copy_float_buffer<T: Element + Default>(
         ))
     })?;
     owned.resize(len, T::default());
-    buffer.copy_to_slice(py, &mut owned)?;
     Ok(owned)
 }
 
@@ -976,54 +984,112 @@ fn is_plain_ndarray(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     }
 }
 
+// A contiguous view can be flattened without a second matrix. Stage at
+// most 64 KiB per conversion and use the row reader's checked narrowing.
+// The native source format and alignment are checked before either cast.
+fn convert_float_chunks<T: Element + Default, U: Default + Copy>(
+    view: &Bound<'_, PyMemoryView>,
+    len: usize,
+    format: &str,
+    cast: impl Fn(T) -> PyResult<U>,
+) -> PyResult<Vec<U>> {
+    let py = view.py();
+    let flat = view
+        .call_method1("cast", ("B",))?
+        .call_method1("cast", (format,))?;
+    let mut out = snapshot_storage(len)?;
+    let mut scratch = snapshot_storage::<T>(len.min(8192))?;
+    let mut start = 0;
+    for dst in out.chunks_mut(8192) {
+        let end = start + dst.len();
+        // A successful capture has a strictly positive size and is bounded
+        // by MAX_INPUT_VALUES. Slicing happens on the built-in memoryview.
+        let chunk = flat.get_item(PySlice::new(py, start as isize, end as isize, 1))?;
+        let src = &mut scratch[..dst.len()];
+        PyBuffer::<T>::get(&chunk)?.copy_to_slice(py, src)?;
+        for (to, &from) in dst.iter_mut().zip(src.iter()) {
+            *to = cast(from)?;
+        }
+        start = end;
+    }
+    Ok(out)
+}
+
 /// Specialize only the copy. Unsupported dtype/layout or shape keeps the
 /// row reader and its conversion, validation and iterator behavior.
 fn recipe_array(
     array: &Bound<'_, PyAny>,
     profile: PrecisionProfile,
-    admit: impl FnOnce(&[usize]) -> PyResult<bool>,
+    label: &str,
+    admit: impl FnOnce(&[usize]) -> bool,
 ) -> PyResult<Option<NumericStorage>> {
     if !is_plain_ndarray(array)? {
         return Ok(None);
     }
-    fn copy<T: Element + Default>(
-        array: &Bound<'_, PyAny>,
-        admit: impl FnOnce(&[usize]) -> PyResult<bool>,
-    ) -> PyResult<Option<Vec<T>>> {
-        let buffer = match PyBuffer::<T>::get(array) {
-            Ok(buffer) => buffer,
-            Err(error)
-                if error.is_instance_of::<PyBufferError>(array.py())
-                    || error.is_instance_of::<PyValueError>(array.py()) =>
-            {
-                return Ok(None)
-            }
-            Err(error) => return Err(error),
-        };
-        if !buffer.is_c_contiguous()
-            || !matches!(
-                buffer.format().to_bytes(),
-                [b'f' | b'd'] | [b'@', b'f' | b'd']
-            )
-            || !admit(buffer.shape())?
+    let view = match PyMemoryView::from(array) {
+        Ok(view) => view,
+        Err(error)
+            if error.is_instance_of::<PyBufferError>(array.py())
+                || error.is_instance_of::<PyValueError>(array.py()) =>
         {
-            return Ok(None);
+            return Ok(None)
         }
-        let expected = buffer
-            .shape()
-            .iter()
-            .try_fold(1usize, |n, &d| n.checked_mul(d));
-        if expected != Some(buffer.item_count()) {
-            return Err(PyValueError::new_err("inconsistent recipe input shape"));
-        }
-        Ok(Some(copy_float_buffer(array.py(), &buffer)?))
+        Err(error) => return Err(error),
+    };
+    let buffer = PyUntypedBuffer::get(&view)?;
+    if !buffer.is_c_contiguous() || !native_float_format(buffer.format()) {
+        return Ok(None);
     }
-
-    match profile {
-        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
-            Ok(copy::<f32>(array, admit)?.map(NumericStorage::F32))
+    let expected = buffer
+        .shape()
+        .iter()
+        .try_fold(1usize, |n, &d| n.checked_mul(d));
+    let len = buffer.item_count();
+    if expected != Some(len) {
+        return Err(PyValueError::new_err("inconsistent recipe input shape"));
+    }
+    let double = profile == PrecisionProfile::Fp64;
+    if !admit(buffer.shape()) {
+        return Ok(None);
+    }
+    match buffer.format().to_bytes().last() {
+        Some(b'f') => {
+            let Ok(src) = buffer.as_typed::<f32>() else {
+                return Ok(None);
+            };
+            if double {
+                Ok(Some(NumericStorage::F64(convert_float_chunks(
+                    &view,
+                    len,
+                    "f",
+                    |x: f32| Ok(f64::from(x)),
+                )?)))
+            } else {
+                Ok(Some(NumericStorage::F32(copy_float_buffer(
+                    array.py(),
+                    src,
+                )?)))
+            }
         }
-        PrecisionProfile::Fp64 => Ok(copy::<f64>(array, admit)?.map(NumericStorage::F64)),
+        Some(b'd') => {
+            let Ok(src) = buffer.as_typed::<f64>() else {
+                return Ok(None);
+            };
+            if double {
+                Ok(Some(NumericStorage::F64(copy_float_buffer(
+                    array.py(),
+                    src,
+                )?)))
+            } else {
+                Ok(Some(NumericStorage::F32(convert_float_chunks(
+                    &view,
+                    len,
+                    "d",
+                    |x| checked_f32(x, label),
+                )?)))
+            }
+        }
+        _ => Ok(None),
     }
 }
 
@@ -1035,24 +1101,18 @@ pub(crate) fn acquire_recipe_rows(
     profile: PrecisionProfile,
     row_budget: Option<(usize, &'static str)>,
 ) -> PyResult<(OwnedNumericInput, u64, u32)> {
-    let native = recipe_array(features, profile, |shape| {
+    let native = recipe_array(features, profile, "X", |shape| {
         let [rows, cols] = *shape else {
-            return Ok(false);
+            return false;
         };
         if rows == 0 || cols == 0 || cols != expected_cols as usize {
-            return Ok(false);
+            return false;
         }
-        // Preserve whichever limit the row reader would encounter first.
-        let max_rows = gafime_cpu::recipes::MAX_INPUT_VALUES / cols;
-        if let Some((_, reason)) =
-            row_budget.filter(|(limit, _)| rows > *limit && *limit <= max_rows)
-        {
-            return Err(PyValueError::new_err(reason));
-        }
-        if rows > max_rows {
-            return Err(PyValueError::new_err("recipe input value budget exceeded"));
-        }
-        Ok(true)
+        // Keep the original first failure for an over-budget input. A
+        // narrowing error may precede the first inadmissible row. Do not
+        // copy the matrix or inspect the target before validating admission.
+        rows <= gafime_cpu::recipes::MAX_INPUT_VALUES / cols
+            && row_budget.is_none_or(|(limit, _)| rows <= limit)
     })?;
     let (features, rows, cols) = match native {
         Some(storage) => {
@@ -1129,7 +1189,7 @@ pub(crate) fn acquire_recipe_target(
 ) -> PyResult<NumericStorage> {
     let mut values = NumericStorage::empty(profile);
     if let Some(target) = target {
-        if let Some(storage) = recipe_array(target, profile, |shape| Ok(shape == [count]))? {
+        if let Some(storage) = recipe_array(target, profile, "y", |shape| shape == [count])? {
             return Ok(storage);
         }
         if target.is_instance_of::<PyString>() || target.is_instance_of::<PyBytes>() {

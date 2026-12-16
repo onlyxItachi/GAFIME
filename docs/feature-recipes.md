@@ -70,8 +70,10 @@ the native result width's value.
 For row input, a plain, aligned C-contiguous NumPy array at native
 storage precision (float32 for FP32 and mixed, float64 for FP64) can be
 copied directly into Rust-owned storage while the GIL is enabled. Features
-and targets qualify independently. Array subclasses, other layouts and dtype
-conversions retain the iterable path. Keep both inputs stable until capture
+and targets qualify independently. Between native float32 and float64,
+a mismatched source width uses up to 64 KiB of staging space for checked
+conversion. Array subclasses, other dtypes and unsupported layouts retain
+the iterable path. Keep both inputs stable until capture
 finishes, including against native writers. Neither route borrows the
 original array for later scoring or updates.
 
