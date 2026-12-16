@@ -95,3 +95,200 @@ fn public_scores_match_original_bits_after_joint_filtering() {
         );
     }
 }
+
+#[test]
+fn integer_midpoint_precedes_rank_rounding_at_an_fp32_boundary() {
+    // Three ordered blocks of sizes 8_388_609, 2, 8_388_609. The middle
+    // block changes bin if its midpoint passes through the f32 rank lane.
+    let rows = 16_777_220;
+    let twice = 8_388_609 + 8_388_610;
+    let rounded = f32::from_twice_rank(twice) * 2.0;
+    assert_eq!(midpoint_bin(u128::from(twice), 2, rows), 0);
+    assert_eq!(midpoint_bin(rounded as u128, 2, rows), 1);
+    assert_eq!(f64::from_twice_rank(twice), 8_388_609.5);
+}
+
+#[test]
+fn repeated_metrics_share_one_ordering_and_one_pearson_per_candidate() {
+    use std::cell::Cell;
+    use MetricKernel::{MutualInfo, Pearson, Spearman, R2};
+    let pearson_calls = Cell::new(0);
+    let adaptive_calls = Cell::new(0);
+    let mut out = Vec::new();
+    score_metrics(
+        &[R2, MutualInfo, Spearman, MutualInfo, Pearson, Spearman],
+        false,
+        &mut out,
+        || {
+            pearson_calls.set(pearson_calls.get() + 1);
+            -0.5f32
+        },
+        || panic!("repeated the standalone Spearman sort"),
+        || panic!("used fixed-width MI for an adaptive request"),
+        |share| {
+            assert!(share);
+            adaptive_calls.set(adaptive_calls.get() + 1);
+            AdaptiveScores {
+                mi: 0.75,
+                spearman: Some(-1.0),
+            }
+        },
+    );
+    assert_eq!(out, [0.25, 0.75, -1.0, 0.75, -0.5, -1.0]);
+    assert_eq!(pearson_calls.get(), 1);
+    assert_eq!(adaptive_calls.get(), 1);
+}
+
+#[test]
+fn sharing_preserves_every_rank_and_label_in_original_row_order() {
+    let mut x = vec![-0.0, 1.0, 0.0, -0.0, f64::from_bits(1), -f64::from_bits(1)];
+    x.extend((0..401).map(|i| ((i * 19) % 17) as f64));
+    let ranks = rank_positions_twice(&x);
+    for bins in [2, 8, 16, 24, 96] {
+        let (labels, wide) = ranked_bins::<_, f64>(&x, bins);
+        let (other_labels, narrow) = ranked_bins::<_, f32>(&x, bins);
+        assert_eq!(labels, adaptive_bin_indices(&x, bins));
+        assert_eq!(labels, other_labels);
+        for (i, &position) in ranks.iter().enumerate() {
+            assert_eq!(narrow[i].to_bits(), (position as f32 * 0.5).to_bits());
+            assert_eq!(wide[i].to_bits(), (position as f64 * 0.5).to_bits());
+        }
+    }
+}
+
+fn score_bits(values: CpuPrecisionSlice<'_>) -> Vec<u64> {
+    match values {
+        CpuPrecisionSlice::F32(v) => v.iter().map(|n| u64::from(n.to_bits())).collect(),
+        CpuPrecisionSlice::F64(v) => v.iter().map(|n| n.to_bits()).collect(),
+    }
+}
+
+// Compute each metric independently without the joint schedule. MI uses
+// the label-only traversal and Spearman uses its stable rank position sort.
+fn standalone_bits(matrix: &CpuPrecisionMatrix, bins: u32, fixed: bool) -> Vec<u64> {
+    use CpuPrecisionSlice::{F32, F64};
+    match (matrix.profile(), matrix.column(0), matrix.target()) {
+        (PrecisionProfile::Fp32, F32(x), F32(y)) => {
+            let p = pearson_f32(x, y);
+            let mi = if fixed {
+                mutual_info_fixed_f32
+            } else {
+                mutual_info_f32
+            };
+            score_bits(F32(&[
+                p,
+                spearman_f32(x, y),
+                mi(x, y, bins),
+                finalize_r2_f32(p),
+            ]))
+        }
+        (PrecisionProfile::Mixed, F32(x), F32(y)) => {
+            let p = pearson_mixed(x, y);
+            let mi = if fixed {
+                mutual_info_fixed_mixed
+            } else {
+                mutual_info_mixed
+            };
+            score_bits(F64(&[
+                p,
+                spearman_mixed(x, y),
+                mi(x, y, bins),
+                crate::simd::finalize_r2_f64(p),
+            ]))
+        }
+        (PrecisionProfile::Fp64, F64(x), F64(y)) => {
+            let p = pearson_f64(x, y);
+            let mi = if fixed {
+                mutual_info_fixed_f64
+            } else {
+                mutual_info_f64
+            };
+            score_bits(F64(&[
+                p,
+                spearman_f64(x, y),
+                mi(x, y, bins),
+                crate::simd::finalize_r2_f64(p),
+            ]))
+        }
+        _ => panic!("incorrect resident profile"),
+    }
+}
+
+fn compare_schedules(matrix: &CpuPrecisionMatrix, scratch: &mut PrecisionScoreScratch) {
+    use MetricKernel::{MutualInfo, Pearson, Spearman, R2};
+    let all = [Pearson, Spearman, MutualInfo, R2];
+    let orders: &[&[usize]] = &[
+        &[0, 1, 2, 3],
+        &[2, 3, 1, 0],
+        &[2, 1, 2, 1],
+        &[1, 2],
+        &[0, 3],
+        &[1],
+        &[2],
+        &[],
+    ];
+    for (bins, fixed) in [(4, false), (u32::MAX, false), (8, true)] {
+        let reference = standalone_bits(matrix, bins, fixed);
+        for &indices in orders {
+            let metrics: Vec<_> = indices.iter().map(|&i| all[i]).collect();
+            let expected: Vec<_> = indices.iter().map(|&i| reference[i]).collect();
+            let resident =
+                score_precision_continuous_combo_into(matrix, &[0], &metrics, bins, fixed, scratch)
+                    .unwrap();
+            assert_eq!(score_bits(resident), expected, "{metrics:?}, fixed={fixed}");
+            let arbitrary = score_precision_signal_metrics_into(
+                matrix.profile(),
+                matrix.column(0),
+                matrix.target(),
+                &metrics,
+                bins,
+                fixed,
+                scratch,
+            )
+            .unwrap();
+            assert_eq!(
+                score_bits(arbitrary),
+                expected,
+                "{metrics:?}, fixed={fixed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ordered_score_vectors_match_standalone_metrics_across_replacements() {
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let mut scratch = PrecisionScoreScratch::new(profile);
+        let mut x: Vec<_> = (0..513).map(|i| ((i * 31) % 67) as f64).collect();
+        x[0] = -0.0;
+        x[2] = f64::from_bits(1.0f64.to_bits() + 1);
+        let y: Vec<_> = x.iter().map(|v| (v / 5.0).floor()).collect();
+        let mut matrix = CpuPrecisionMatrix::from_row_major_f64(
+            profile,
+            x.len() as u64,
+            1,
+            x.clone(),
+            y.clone(),
+        )
+        .unwrap();
+        compare_schedules(&matrix, &mut scratch);
+        assert!(matrix.replace_target_f64(vec![0.0]).is_err());
+        compare_schedules(&matrix, &mut scratch);
+        for new_target in [vec![0.0; x.len()], vec![f64::NAN; x.len()], x.clone()] {
+            matrix.replace_target_f64(new_target).unwrap();
+            compare_schedules(&matrix, &mut scratch);
+        }
+        let mut y = y;
+        x[3] = f64::NAN;
+        y[3] = 1e9;
+        x[17] = -1e9;
+        y[17] = f64::INFINITY;
+        let filtered =
+            CpuPrecisionMatrix::from_row_major_f64(profile, x.len() as u64, 1, x, y).unwrap();
+        compare_schedules(&filtered, &mut scratch);
+    }
+}
