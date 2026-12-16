@@ -295,8 +295,11 @@ recipe call returns an accepted signal to host storage in binary32 (FP32 or
 mixed) or binary64 (FP64). Rust compacts the accepted columns in declaration
 order, releases the temporary source matrix and uploads the compact matrix
 for ordinary scoring. The source matrix and single-signal device scratch
-are admitted against the configured VRAM budget before allocation. Scoring
-has a separate admission check. The existing declaration and row limits
+are admitted against the configured VRAM budget before allocation. This
+includes optional target ranks even for a Pearson-only request. ROCm
+attempts this allocation at 128 through 4,096 rows, with four bytes per
+row in FP32 and eight in mixed or FP64. Scoring has a separate admission
+check. The existing declaration and row limits
 still apply. This route incurs per-recipe synchronization and transfer costs.
 Repeated analysis, target replacement and supported CUDA/HIP graph replay
 reuse the projected matrix. The graph covers scoring only.

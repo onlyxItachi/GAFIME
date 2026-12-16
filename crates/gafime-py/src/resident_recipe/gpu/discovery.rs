@@ -139,6 +139,31 @@ mod tests {
     }
 
     #[test]
+    fn rocm_source_projection_budgets_the_optional_target_ranks_before_allocation() {
+        // At each boundary, the matrix and projection scratch would fit
+        // within 1 MiB if the optional rank vector were omitted.
+        for (precision, cols) in [
+            (PrecisionProfile::Fp32, 61),
+            (PrecisionProfile::Mixed, 60),
+            (PrecisionProfile::Fp64, 29),
+        ] {
+            let mut config = EngineConfig {
+                backend_kind: GAFIME_BACKEND_ROCM,
+                precision,
+                ..Default::default()
+            };
+            config.budget.vram_budget_mb = 1;
+            preflight(&config, 4_096, cols - 1).unwrap();
+            let error = preflight(&config, 4_096, cols).unwrap_err();
+            assert!(error.to_string().contains("budget.vram_budget_mb"));
+            // Just above the allocation window, the same width fits again.
+            preflight(&config, 4_097, cols).unwrap();
+            config.budget.vram_budget_mb = 0;
+            preflight(&config, 4_096, cols).unwrap();
+        }
+    }
+
+    #[test]
     fn unlimited_vram_does_not_disable_kernel_shape_checks() {
         let mut config = EngineConfig {
             backend_kind: GAFIME_BACKEND_CUDA,

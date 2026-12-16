@@ -1623,15 +1623,17 @@ pub fn continuous_matrix_device_footprint_bytes(
     } else {
         (24, 24)
     };
-    // CUDA attempts this bounded cache for every ABI 1.1 resident matrix,
-    // independent of the current metric selection. The cache is not allocated
-    // above the native ceiling. Count the attempted allocation conservatively
-    // before payload discovery; the exact native peak later reflects whether
-    // the optional allocation succeeded.
-    let spearman_rank_bytes = if backend_kind == GAFIME_BACKEND_CUDA && rows <= 4_096 {
-        rows.saturating_mul(U64_BYTES)
-    } else {
-        0
+    // Both ABI 1.1 allocators attempt the cache independently of metric
+    // selection. CUDA stores doubled u64 ranks, while HIP stores ranks in
+    // the accumulation type and does not reserve them below 128 rows.
+    // Charge the attempt before allocation. Native peak queries know
+    // whether the optional allocation actually succeeded.
+    let spearman_rank_bytes = match backend_kind {
+        GAFIME_BACKEND_CUDA if rows <= 4_096 => rows.saturating_mul(U64_BYTES),
+        GAFIME_BACKEND_ROCM if (128..=4_096).contains(&rows) => {
+            rows.saturating_mul(accumulation_bytes)
+        }
+        _ => 0,
     };
     base.saturating_add(target_stats_bytes)
         .saturating_add(u64::from(cols).saturating_mul(feature_stats_bytes))
@@ -3464,6 +3466,27 @@ mod tests {
             ),
             4_152
         );
+    }
+
+    #[test]
+    fn rocm_matrix_forecast_includes_optional_abi11_ranks_only_in_allocation_window() {
+        // Four columns, one target, four means, four feature stats and
+        // one target stats block. The extra vector is allocated on matrix
+        // construction, before the number of unary candidates is known.
+        for (profile, storage, accumulator, stats) in [
+            (PrecisionProfile::Fp32, 4, 4, 16),
+            (PrecisionProfile::Mixed, 4, 8, 24),
+            (PrecisionProfile::Fp64, 8, 8, 24),
+        ] {
+            for (rows, rank_rows) in [(127, 0), (128, 128), (4_096, 4_096), (4_097, 0)] {
+                let bytes = 5 * rows * storage + 4 * accumulator + 5 * stats;
+                assert_eq!(
+                    continuous_matrix_device_footprint_bytes(GAFIME_BACKEND_ROCM, profile, rows, 4),
+                    bytes + rank_rows * accumulator,
+                    "{profile:?}, rows={rows}"
+                );
+            }
+        }
     }
 
     #[test]
