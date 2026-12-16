@@ -21,6 +21,8 @@ use crate::precision::{
 };
 
 #[cfg(test)]
+mod adaptive_order_tests;
+#[cfg(test)]
 mod fixed_mi_preparation_probe;
 mod fixed_mi_stripes;
 #[cfg(test)]
@@ -630,14 +632,14 @@ fn adaptive_mi<T: PartialOrd + Copy, R: Default>(
         (x, y)
     };
     let bins = select_adaptive_mi_bins(x.len(), max_bins);
-    let (x_bins, x_count) = adaptive_bin_indices(x, bins, true);
-    let (y_bins, y_count) = adaptive_bin_indices(y, bins, true);
+    let (x_bins, x_count) = adaptive_bin_indices(x, bins);
+    let (y_bins, y_count) = adaptive_bin_indices(y, bins);
     if x_count < 2 || y_count < 2 {
         return R::default();
     }
     let mut joint = vec![0u32; x_count * y_count];
     for (&x_bin, &y_bin) in x_bins.iter().zip(&y_bins) {
-        joint[x_bin * y_count + y_bin] += 1;
+        joint[usize::from(x_bin) * y_count + usize::from(y_bin)] += 1;
     }
     correct(&joint, x_count, y_count, false)
 }
@@ -959,63 +961,58 @@ fn select_adaptive_mi_bins(n_samples: usize, max_bins: u32) -> u32 {
     best
 }
 
-fn adaptive_bin_indices<T: PartialOrd + PartialEq + Copy>(
-    values: &[T],
-    max_bins: u32,
-    exact_low_cardinality: bool,
-) -> (Vec<usize>, usize) {
+// Only the bin labels are narrow. Row offsets and histogram counts retain
+// their original widths, including when a caller supplies a larger ceiling.
+const MAX_ADAPTIVE_BINS: u32 = MI_TEMPLATE_BIN_LEVELS[MI_TEMPLATE_BIN_LEVELS.len() - 1];
+const _: () = assert!(MAX_ADAPTIVE_BINS <= u8::MAX as u32);
+
+fn adaptive_bin_indices<T: PartialOrd>(values: &[T], max_bins: u32) -> (Vec<u8>, usize) {
     let n = values.len();
-    let max_bins = max_bins.clamp(2, *MI_TEMPLATE_BIN_LEVELS.last().unwrap()) as usize;
+    let max_bins = max_bins.clamp(2, MAX_ADAPTIVE_BINS) as usize;
     if n == 0 {
         return (Vec::new(), 0);
     }
-    let mut unique = values.to_vec();
-    unique.sort_by(|left, right| left.partial_cmp(right).unwrap_or(Ordering::Equal));
-    unique.dedup_by(|left, right| *left == *right);
-    if unique.len() <= 1 {
-        return (vec![0; n], 1);
-    }
-    if exact_low_cardinality && unique.len() <= max_bins {
-        let bins = values
-            .iter()
-            .map(|value| {
-                unique
-                    .binary_search_by(|probe| probe.partial_cmp(value).unwrap_or(Ordering::Equal))
-                    .expect("unique values contain every input value")
-            })
-            .collect();
-        return (bins, unique.len());
-    }
-
-    let bins = max_bins.min(n);
+    // Inputs are finite by construction. Every row in an equal-valued
+    // block receives the same label, so sorting within ties is unnecessary.
+    // Numeric comparison keeps both signs of zero in the same block.
     let mut order = (0..n).collect::<Vec<_>>();
-    order.sort_by(|&left, &right| {
+    order.sort_unstable_by(|&left, &right| {
         values[left]
             .partial_cmp(&values[right])
             .unwrap_or(Ordering::Equal)
-            .then(left.cmp(&right))
     });
-    let mut out = vec![0usize; n];
+    let blocks = || order.chunk_by(|&a, &b| values[a] == values[b]);
+    let mut out = vec![0u8; n];
+    // Stop counting as soon as exact labels no longer fit. Reuse the same
+    // order for either exact labels or compacted mid-rank quantiles.
+    let distinct = blocks().take(max_bins + 1).count();
+    if distinct <= max_bins {
+        for (label, block) in blocks().enumerate() {
+            for &row in block {
+                out[row] = label as u8;
+            }
+        }
+        return (out, distinct);
+    }
+
+    let bins = max_bins.min(n);
     let mut block_start = 0usize;
     let mut previous_raw_bin = None;
-    let mut compact_bin = 0usize;
-    while block_start < n {
-        let mut block_end = block_start + 1;
-        while block_end < n && values[order[block_end]] == values[order[block_start]] {
-            block_end += 1;
-        }
+    let mut compact_bin = 0u8;
+    for block in blocks() {
+        let block_end = block_start + block.len();
         let midpoint_twice = block_start as u128 + (block_end - 1) as u128;
         let raw_bin = ((midpoint_twice * bins as u128) / (2 * n as u128)) as usize;
         if previous_raw_bin.is_some_and(|previous| previous != raw_bin) {
             compact_bin += 1;
         }
         previous_raw_bin = Some(raw_bin);
-        for position in block_start..block_end {
-            out[order[position]] = compact_bin;
+        for &row in block {
+            out[row] = compact_bin;
         }
         block_start = block_end;
     }
-    (out, compact_bin + 1)
+    (out, usize::from(compact_bin) + 1)
 }
 
 fn corrected_mi_f32(joint: &[u32], row_count: usize, col_count: usize, normalize: bool) -> f32 {
