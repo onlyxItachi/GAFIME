@@ -6,6 +6,7 @@
 //! after its f32 interaction vector has been materialized.
 
 use core::cmp::Ordering;
+use std::borrow::Cow;
 
 use gafime_orchestrator::{
     plan::combos::{
@@ -17,14 +18,19 @@ use gafime_types::{PrecisionProfile, GAFIME_BACKEND_CPU};
 
 use super::MetricKernel;
 use crate::precision::{
-    CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice, CpuPrecisionValues,
+    AdaptiveAxis, AdaptiveTarget, CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice,
+    CpuPrecisionValues,
 };
 
+#[cfg(test)]
+mod adaptive_order_tests;
 #[cfg(test)]
 mod fixed_mi_preparation_probe;
 mod fixed_mi_stripes;
 #[cfg(test)]
 mod resident_mi;
+#[cfg(test)]
+mod spearman_tests;
 #[cfg(test)]
 mod streamed_mi_oracle;
 
@@ -173,7 +179,8 @@ pub fn score_precision_continuous_combo_into<'a>(
     let mi = MiInput {
         bins: mi_bins,
         approximate: mi_approximate,
-        unary: (combo.len() == 1).then_some((matrix, combo[0] as usize)),
+        resident: Some(matrix),
+        unary_column: (combo.len() == 1).then_some(combo[0] as usize),
     };
     // Profile selection occurs once per candidate.  The individual calls only
     // contain the one permitted numeric type in their arithmetic loops.
@@ -289,6 +296,49 @@ pub(crate) fn score_precision_signal_metrics_into<'a>(
     mi_approximate: bool,
     scratch: &'a mut PrecisionScoreScratch,
 ) -> OrchestratorResult<CpuPrecisionSlice<'a>> {
+    let mi = MiInput {
+        bins: mi_bins,
+        approximate: mi_approximate,
+        resident: None,
+        unary_column: None,
+    };
+    score_signal_metrics_into(profile, signal, target, metrics, mi, scratch)
+}
+
+/// A transformed signal may still have the unmodified resident target.
+/// Bind the owner and the target here, never on the arbitrary-slice route.
+pub(crate) fn score_resident_signal_metrics_into<'a>(
+    matrix: &CpuPrecisionMatrix,
+    signal: CpuPrecisionSlice<'_>,
+    metrics: &[MetricKernel],
+    mi_bins: u32,
+    mi_approximate: bool,
+    scratch: &'a mut PrecisionScoreScratch,
+) -> OrchestratorResult<CpuPrecisionSlice<'a>> {
+    let mi = MiInput {
+        bins: mi_bins,
+        approximate: mi_approximate,
+        resident: Some(matrix),
+        unary_column: None,
+    };
+    score_signal_metrics_into(
+        matrix.profile(),
+        signal,
+        matrix.target(),
+        metrics,
+        mi,
+        scratch,
+    )
+}
+
+fn score_signal_metrics_into<'a>(
+    profile: PrecisionProfile,
+    signal: CpuPrecisionSlice<'_>,
+    target: CpuPrecisionSlice<'_>,
+    metrics: &[MetricKernel],
+    mi: MiInput<'_>,
+    scratch: &'a mut PrecisionScoreScratch,
+) -> OrchestratorResult<CpuPrecisionSlice<'a>> {
     scratch.ensure_profile(profile)?;
     let PrecisionScoreScratch {
         scores_f32,
@@ -296,11 +346,6 @@ pub(crate) fn score_precision_signal_metrics_into<'a>(
         fixed_mi,
         ..
     } = scratch;
-    let mi = MiInput {
-        bins: mi_bins,
-        approximate: mi_approximate,
-        unary: None,
-    };
     match (profile, signal, target) {
         (PrecisionProfile::Fp32, CpuPrecisionSlice::F32(x), CpuPrecisionSlice::F32(y)) => {
             score_f32(x, y, metrics, mi, scores_f32, fixed_mi);
@@ -372,13 +417,59 @@ fn build_interaction_f64(
     Ok(())
 }
 
-// Only a direct, unmodified resident column can reuse both ranges.
-// Permutations, resamples and interactions must establish their own bounds.
+// An unmodified resident column can reuse both ranges. Interactions
+// and fitted signals may reuse target order only after pair filtering.
 #[derive(Clone, Copy)]
 struct MiInput<'a> {
     bins: u32,
     approximate: bool,
-    unary: Option<(&'a CpuPrecisionMatrix, usize)>,
+    resident: Option<&'a CpuPrecisionMatrix>,
+    unary_column: Option<usize>,
+}
+
+impl<'a> MiInput<'a> {
+    fn unary(self) -> Option<(&'a CpuPrecisionMatrix, usize)> {
+        self.resident.zip(self.unary_column)
+    }
+}
+
+/// One schedule for all profiles. Force each shared calculation at its
+/// first requested metric and retain only the scalar results for this row.
+fn score_metrics<R: Reduction>(
+    metrics: &[MetricKernel],
+    approximate: bool,
+    out: &mut Vec<R>,
+    pearson: impl Fn() -> R,
+    spearman: impl Fn() -> R,
+    mut fixed_mi: impl FnMut() -> R,
+    adaptive: impl Fn(bool) -> AdaptiveScores<R>,
+) {
+    out.clear();
+    out.reserve(metrics.len());
+    let share = !approximate
+        && metrics.len() > 1
+        && metrics.contains(&MetricKernel::Spearman)
+        && metrics.contains(&MetricKernel::MutualInfo);
+    let mut cached_pearson = None;
+    let mut cached_adaptive = None;
+    let mut cached_spearman = None;
+    let mut ordered_scores = || *cached_adaptive.get_or_insert_with(|| adaptive(share));
+    for &metric in metrics {
+        let value = match metric {
+            MetricKernel::Pearson => *cached_pearson.get_or_insert_with(&pearson),
+            MetricKernel::R2 => R::r2(*cached_pearson.get_or_insert_with(&pearson)),
+            MetricKernel::Spearman => *cached_spearman.get_or_insert_with(|| {
+                if share {
+                    ordered_scores().spearman.unwrap_or_else(&spearman)
+                } else {
+                    spearman()
+                }
+            }),
+            MetricKernel::MutualInfo if approximate => fixed_mi(),
+            MetricKernel::MutualInfo => ordered_scores().mi,
+        };
+        out.push(value);
+    }
 }
 
 fn score_f32(
@@ -389,37 +480,35 @@ fn score_f32(
     out: &mut Vec<f32>,
     fixed_mi: &mut FixedMiScratch,
 ) {
-    out.clear();
-    out.reserve(metrics.len());
-    let mut cached_pearson = None;
-    for &metric in metrics {
-        let value = match metric {
-            MetricKernel::Pearson => {
-                *cached_pearson.get_or_insert_with(|| pearson_f32(signal, target))
-            }
-            MetricKernel::Spearman => spearman_f32(signal, target),
-            MetricKernel::MutualInfo => {
-                if mi.approximate {
-                    mutual_info_fixed_f32_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary)
-                } else {
-                    adaptive_mi(
-                        signal,
-                        target,
-                        mi.bins,
-                        mi.unary
-                            .and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col)),
-                        finite_pairs_f32,
-                        corrected_mi_f32,
-                    )
-                }
-            }
-            MetricKernel::R2 => {
-                let corr = *cached_pearson.get_or_insert_with(|| pearson_f32(signal, target));
-                finalize_r2_f32(corr)
-            }
-        };
-        out.push(value);
-    }
+    score_metrics(
+        metrics,
+        mi.approximate,
+        out,
+        || pearson_f32(signal, target),
+        || {
+            standalone_spearman(
+                signal,
+                target,
+                f32::is_finite,
+                finite_pairs_f32,
+                mi.resident,
+                mi.unary_column,
+            )
+        },
+        || mutual_info_fixed_f32_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary()),
+        |share| {
+            adaptive_scores(
+                signal,
+                target,
+                mi.bins,
+                mi.unary()
+                    .and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col)),
+                finite_pairs_f32,
+                share,
+                mi.resident,
+            )
+        },
+    )
 }
 
 fn score_mixed(
@@ -430,39 +519,35 @@ fn score_mixed(
     out: &mut Vec<f64>,
     fixed_mi: &mut FixedMiScratch,
 ) {
-    out.clear();
-    out.reserve(metrics.len());
-    let mut cached_pearson = None;
-    for &metric in metrics {
-        let value = match metric {
-            MetricKernel::Pearson => {
-                *cached_pearson.get_or_insert_with(|| pearson_mixed(signal, target))
-            }
-            MetricKernel::Spearman => spearman_mixed(signal, target),
-            MetricKernel::MutualInfo => {
-                if mi.approximate {
-                    mutual_info_fixed_mixed_with_scratch(
-                        signal, target, mi.bins, fixed_mi, mi.unary,
-                    )
-                } else {
-                    adaptive_mi(
-                        signal,
-                        target,
-                        mi.bins,
-                        mi.unary
-                            .and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col)),
-                        finite_pairs_f32,
-                        corrected_mi_f64,
-                    )
-                }
-            }
-            MetricKernel::R2 => {
-                let corr = *cached_pearson.get_or_insert_with(|| pearson_mixed(signal, target));
-                crate::simd::finalize_r2_f64(corr)
-            }
-        };
-        out.push(value);
-    }
+    score_metrics(
+        metrics,
+        mi.approximate,
+        out,
+        || pearson_mixed(signal, target),
+        || {
+            standalone_spearman(
+                signal,
+                target,
+                f32::is_finite,
+                finite_pairs_f32,
+                mi.resident,
+                mi.unary_column,
+            )
+        },
+        || mutual_info_fixed_mixed_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary()),
+        |share| {
+            adaptive_scores(
+                signal,
+                target,
+                mi.bins,
+                mi.unary()
+                    .and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col)),
+                finite_pairs_f32,
+                share,
+                mi.resident,
+            )
+        },
+    )
 }
 
 fn score_f64(
@@ -473,37 +558,35 @@ fn score_f64(
     out: &mut Vec<f64>,
     fixed_mi: &mut FixedMiScratch,
 ) {
-    out.clear();
-    out.reserve(metrics.len());
-    let mut cached_pearson = None;
-    for &metric in metrics {
-        let value = match metric {
-            MetricKernel::Pearson => {
-                *cached_pearson.get_or_insert_with(|| pearson_f64(signal, target))
-            }
-            MetricKernel::Spearman => spearman_f64(signal, target),
-            MetricKernel::MutualInfo => {
-                if mi.approximate {
-                    mutual_info_fixed_f64_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary)
-                } else {
-                    adaptive_mi(
-                        signal,
-                        target,
-                        mi.bins,
-                        mi.unary
-                            .and_then(|(matrix, col)| matrix.finite_unary_ranges_f64(col)),
-                        finite_pairs_f64,
-                        corrected_mi_f64,
-                    )
-                }
-            }
-            MetricKernel::R2 => {
-                let corr = *cached_pearson.get_or_insert_with(|| pearson_f64(signal, target));
-                crate::simd::finalize_r2_f64(corr)
-            }
-        };
-        out.push(value);
-    }
+    score_metrics(
+        metrics,
+        mi.approximate,
+        out,
+        || pearson_f64(signal, target),
+        || {
+            standalone_spearman(
+                signal,
+                target,
+                f64::is_finite,
+                finite_pairs_f64,
+                mi.resident,
+                mi.unary_column,
+            )
+        },
+        || mutual_info_fixed_f64_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary()),
+        |share| {
+            adaptive_scores(
+                signal,
+                target,
+                mi.bins,
+                mi.unary()
+                    .and_then(|(matrix, col)| matrix.finite_unary_ranges_f64(col)),
+                finite_pairs_f64,
+                share,
+                mi.resident,
+            )
+        },
+    )
 }
 
 fn finalize_r2_f32(correlation: f32) -> f32 {
@@ -538,108 +621,287 @@ pub fn pearson_f64(x: &[f64], y: &[f64]) -> f64 {
 }
 
 pub fn spearman_f32(x: &[f32], y: &[f32]) -> f32 {
-    let (x_values, y_values) = finite_pairs_f32(x, y);
-    if x_values.is_empty() {
-        return 0.0;
-    }
-    let x_positions = rank_positions_twice(&x_values);
-    let y_positions = rank_positions_twice(&y_values);
-    let x_ranks = x_positions
-        .into_iter()
-        .map(|position| position as f32 * 0.5)
-        .collect::<Vec<_>>();
-    let y_ranks = y_positions
-        .into_iter()
-        .map(|position| position as f32 * 0.5)
-        .collect::<Vec<_>>();
-    pearson_f32(&x_ranks, &y_ranks)
+    standalone_spearman(x, y, f32::is_finite, finite_pairs_f32, None, None)
 }
 
 pub fn spearman_mixed(x: &[f32], y: &[f32]) -> f64 {
-    let (x_values, y_values) = finite_pairs_f32(x, y);
-    if x_values.is_empty() {
-        return 0.0;
-    }
-    let x_positions = rank_positions_twice(&x_values);
-    let y_positions = rank_positions_twice(&y_values);
-    let x_ranks = x_positions
-        .into_iter()
-        .map(|position| position as f64 * 0.5)
-        .collect::<Vec<_>>();
-    let y_ranks = y_positions
-        .into_iter()
-        .map(|position| position as f64 * 0.5)
-        .collect::<Vec<_>>();
-    pearson_f64(&x_ranks, &y_ranks)
+    standalone_spearman(x, y, f32::is_finite, finite_pairs_f32, None, None)
 }
 
 pub fn spearman_f64(x: &[f64], y: &[f64]) -> f64 {
-    let (x_values, y_values) = finite_pairs_f64(x, y);
-    if x_values.is_empty() {
-        return 0.0;
+    standalone_spearman(x, y, f64::is_finite, finite_pairs_f64, None, None)
+}
+
+// Only callers bound to the matrix's own target may provide a resident owner.
+// A fitted signal or interaction still needs its own finite check.
+fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
+    x: &[T],
+    y: &[T],
+    finite: impl Fn(T) -> bool,
+    finite_pairs: impl FnOnce(&[T], &[T]) -> (Vec<T>, Vec<T>),
+    resident: Option<&CpuPrecisionMatrix>,
+    unary_column: Option<usize>,
+) -> R {
+    if x.len() != y.len() || x.is_empty() {
+        return R::default();
     }
-    let x_positions = rank_positions_twice(&x_values);
-    let y_positions = rank_positions_twice(&y_values);
-    let x_ranks = x_positions
-        .into_iter()
-        .map(|position| position as f64 * 0.5)
-        .collect::<Vec<_>>();
-    let y_ranks = y_positions
-        .into_iter()
-        .map(|position| position as f64 * 0.5)
-        .collect::<Vec<_>>();
-    pearson_f64(&x_ranks, &y_ranks)
+    let complete = match resident {
+        Some(matrix) => {
+            !matrix.target_has_nonfinite()
+                && match unary_column {
+                    Some(col) => !matrix.column_has_nonfinite(col),
+                    None => x.iter().copied().all(&finite),
+                }
+        }
+        None => x.iter().copied().all(&finite) && y.iter().copied().all(&finite),
+    };
+    let filtered;
+    let (x, y, cached) = if complete {
+        // Ranks are independent of the MI template. Never claim an empty
+        // target cache here, so an adaptive request can still publish labels.
+        let ranks = resident
+            .and_then(|matrix| matrix.adaptive_target().get())
+            .and_then(R::borrow_axis)
+            .map(|axis| axis.ranks.as_slice())
+            .filter(|ranks| ranks.len() == y.len());
+        (x, y, ranks)
+    } else {
+        filtered = finite_pairs(x, y);
+        if filtered.0.is_empty() {
+            return R::default();
+        }
+        (filtered.0.as_slice(), filtered.1.as_slice(), None)
+    };
+    let mut order = Vec::with_capacity(x.len());
+    let x_ranks = rank_axis::<_, R>(x, &mut order);
+    let y_ranks: Cow<'_, [R]> = match cached {
+        Some(ranks) => Cow::Borrowed(ranks),
+        None => Cow::Owned(rank_axis(y, &mut order)),
+    };
+    R::rank_correlation(&x_ranks, &y_ranks)
+}
+
+fn rank_axis<T: PartialOrd, R: Reduction>(values: &[T], order: &mut Vec<usize>) -> Vec<R> {
+    order.clear();
+    order.extend(0..values.len());
+    sort_finite_indices(values, order);
+    let mut ranks = vec![R::default(); values.len()];
+    let mut begin = 0usize;
+    for block in order.chunk_by(|&a, &b| values[a] == values[b]) {
+        let end = begin + block.len();
+        let twice = begin as u64 + (end - 1) as u64;
+        let rank = R::from_twice_rank(twice);
+        for &row in block {
+            ranks[row] = rank;
+        }
+        begin = end;
+    }
+    ranks
 }
 
 pub fn mutual_info_f32(x: &[f32], y: &[f32], max_bins: u32) -> f32 {
-    adaptive_mi(x, y, max_bins, None, finite_pairs_f32, corrected_mi_f32)
+    adaptive_scores(x, y, max_bins, None, finite_pairs_f32, false, None).mi
 }
 
 pub fn mutual_info_mixed(x: &[f32], y: &[f32], max_bins: u32) -> f64 {
-    adaptive_mi(x, y, max_bins, None, finite_pairs_f32, corrected_mi_f64)
+    adaptive_scores(x, y, max_bins, None, finite_pairs_f32, false, None).mi
 }
 
 pub fn mutual_info_f64(x: &[f64], y: &[f64], max_bins: u32) -> f64 {
-    adaptive_mi(x, y, max_bins, None, finite_pairs_f64, corrected_mi_f64)
+    adaptive_scores(x, y, max_bins, None, finite_pairs_f64, false, None).mi
+}
+
+/// Statistical work uses f64 for both mixed and fp64 inputs. In
+/// particular, mixed converts the exact rank directly to f64 here.
+trait Reduction: Copy + Default {
+    fn store_axis(axis: AdaptiveAxis<Self>) -> AdaptiveTarget;
+    fn borrow_axis(target: &AdaptiveTarget) -> Option<&AdaptiveAxis<Self>>;
+    fn from_twice_rank(position: u64) -> Self;
+    fn rank_correlation(x: &[Self], y: &[Self]) -> Self;
+    fn r2(correlation: Self) -> Self;
+    fn adaptive_mi(joint: &[u32], rows: usize, cols: usize) -> Self;
+}
+
+impl Reduction for f32 {
+    fn store_axis(axis: AdaptiveAxis<Self>) -> AdaptiveTarget {
+        AdaptiveTarget::F32(axis)
+    }
+
+    fn borrow_axis(target: &AdaptiveTarget) -> Option<&AdaptiveAxis<Self>> {
+        match target {
+            AdaptiveTarget::F32(axis) => Some(axis),
+            _ => None,
+        }
+    }
+
+    fn from_twice_rank(position: u64) -> Self {
+        position as f32 * 0.5
+    }
+
+    fn rank_correlation(x: &[Self], y: &[Self]) -> Self {
+        pearson_f32(x, y)
+    }
+
+    fn r2(correlation: Self) -> Self {
+        finalize_r2_f32(correlation)
+    }
+
+    fn adaptive_mi(joint: &[u32], rows: usize, cols: usize) -> Self {
+        corrected_mi_f32(joint, rows, cols, false)
+    }
+}
+
+impl Reduction for f64 {
+    fn store_axis(axis: AdaptiveAxis<Self>) -> AdaptiveTarget {
+        AdaptiveTarget::F64(axis)
+    }
+
+    fn borrow_axis(target: &AdaptiveTarget) -> Option<&AdaptiveAxis<Self>> {
+        match target {
+            AdaptiveTarget::F64(axis) => Some(axis),
+            _ => None,
+        }
+    }
+
+    fn from_twice_rank(position: u64) -> Self {
+        position as f64 * 0.5
+    }
+
+    fn rank_correlation(x: &[Self], y: &[Self]) -> Self {
+        pearson_f64(x, y)
+    }
+
+    fn r2(correlation: Self) -> Self {
+        crate::simd::finalize_r2_f64(correlation)
+    }
+
+    fn adaptive_mi(joint: &[u32], rows: usize, cols: usize) -> Self {
+        corrected_mi_f64(joint, rows, cols, false)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct AdaptiveScores<R> {
+    mi: R,
+    spearman: Option<R>,
+}
+
+// This bounds only retained vector payload per resident matrix. Larger
+// populations use the ordinary per-candidate temporaries without a row limit.
+const MAX_TARGET_ORDER_BYTES: usize = 16 * 1024 * 1024;
+
+fn fits_target_order<R: Reduction>(rows: usize, with_spearman: bool) -> bool {
+    let bytes = size_of::<u8>() + if with_spearman { size_of::<R>() } else { 0 };
+    rows <= MAX_TARGET_ORDER_BYTES / bytes
+}
+
+fn ordered_axis<T: PartialOrd, R: Reduction>(
+    values: &[T],
+    template: u32,
+    with_spearman: bool,
+) -> AdaptiveAxis<R> {
+    let ((labels, occupied), ranks) = if with_spearman {
+        ranked_bins(values, template)
+    } else {
+        (adaptive_bin_indices(values, template), Vec::new())
+    };
+    AdaptiveAxis {
+        template,
+        labels,
+        occupied,
+        ranks,
+    }
+}
+
+fn resident_target_order<'a, T: PartialOrd, R: Reduction>(
+    matrix: &'a CpuPrecisionMatrix,
+    paired_target: &[T],
+    template: u32,
+    with_spearman: bool,
+) -> Option<&'a AdaptiveAxis<R>> {
+    // Pair filtering preserves row order. Even one excluded row can change
+    // the target ranks and labels, including for an overflowed interaction.
+    if paired_target.len() as u64 != matrix.rows()
+        || matrix.target_has_nonfinite()
+        || !fits_target_order::<R>(paired_target.len(), with_spearman)
+    {
+        return None;
+    }
+    // Publish only the vectors this candidate needs. The initializer is a
+    // serial finite-data sort with no callbacks into scoring or Rayon. A
+    // panic leaves OnceLock uninitialized, so the next worker can retry.
+    let target = matrix
+        .adaptive_target()
+        .get_or_init(|| R::store_axis(ordered_axis(paired_target, template, with_spearman)));
+    let axis = R::borrow_axis(target)?;
+    // Never evict a live order or grow a map for other templates. An MI-only
+    // first request has no ranks, so a later joint request orders locally.
+    (axis.template == template && (!with_spearman || !axis.ranks.is_empty())).then_some(axis)
 }
 
 /// Resident ranges certify that the finite-pair population is the whole
 /// column and target. They can prove constancy but never define adaptive
 /// bin edges. Preserve the existing tie handling and precision-specific
 /// correction for both borrowed and filtered data.
-fn adaptive_mi<T: PartialOrd + Copy, R: Default>(
+fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     x: &[T],
     y: &[T],
     max_bins: u32,
     ranges: Option<[(T, T); 2]>,
     finite_pairs: impl FnOnce(&[T], &[T]) -> (Vec<T>, Vec<T>),
-    correct: impl FnOnce(&[u32], usize, usize, bool) -> R,
-) -> R {
+    with_spearman: bool,
+    resident: Option<&CpuPrecisionMatrix>,
+) -> AdaptiveScores<R> {
+    // When MI exits before ordering, leave Spearman to its usual scorer.
+    // Even a constant population must keep the profile's rank reduction.
     let filtered;
     let (x, y) = if let Some([(lo_x, hi_x), (lo_y, hi_y)]) = ranges {
         if x.len() <= 1 || lo_x == hi_x || lo_y == hi_y {
-            return R::default();
+            return AdaptiveScores::default();
         }
         (x, y)
     } else {
         filtered = finite_pairs(x, y);
         let (x, y) = (filtered.0.as_slice(), filtered.1.as_slice());
         if x.len() <= 1 || x.iter().all(|&v| v == x[0]) || y.iter().all(|&v| v == y[0]) {
-            return R::default();
+            return AdaptiveScores::default();
         }
         (x, y)
     };
     let bins = select_adaptive_mi_bins(x.len(), max_bins);
-    let (x_bins, x_count) = adaptive_bin_indices(x, bins, true);
-    let (y_bins, y_count) = adaptive_bin_indices(y, bins, true);
+    let mut scores = AdaptiveScores::default();
+    let x_order = ordered_axis::<_, R>(x, bins, with_spearman);
+    let cached =
+        resident.and_then(|matrix| resident_target_order::<_, R>(matrix, y, bins, with_spearman));
+    let (y_bins, y_count, y_ranks) = if let Some(axis) = cached {
+        (
+            Cow::Borrowed(axis.labels.as_slice()),
+            axis.occupied,
+            Cow::Borrowed(axis.ranks.as_slice()),
+        )
+    } else {
+        let axis = ordered_axis::<_, R>(y, bins, with_spearman);
+        (
+            Cow::Owned(axis.labels),
+            axis.occupied,
+            Cow::Owned(axis.ranks),
+        )
+    };
+    if with_spearman {
+        scores.spearman = Some(R::rank_correlation(&x_order.ranks, &y_ranks));
+    }
+    drop(x_order.ranks);
+    drop(y_ranks);
+    let x_count = x_order.occupied;
     if x_count < 2 || y_count < 2 {
-        return R::default();
+        return scores;
     }
     let mut joint = vec![0u32; x_count * y_count];
-    for (&x_bin, &y_bin) in x_bins.iter().zip(&y_bins) {
-        joint[x_bin * y_count + y_bin] += 1;
+    for (&x_bin, &y_bin) in x_order.labels.iter().zip(y_bins.iter()) {
+        joint[usize::from(x_bin) * y_count + usize::from(y_bin)] += 1;
     }
-    correct(&joint, x_count, y_count, false)
+    scores.mi = R::adaptive_mi(&joint, x_count, y_count);
+    scores
 }
 
 pub fn mutual_info_fixed_f32(x: &[f32], y: &[f32], bins: u32) -> f32 {
@@ -916,9 +1178,18 @@ fn fixed_pair_ranges_f64(
     [(min_x, max_x), (min_y, max_y)]
 }
 
-/// Return twice each average rank.  The rank position itself stays an exact
-/// integer (`u64`), including ties; only the covariance phase converts it to
-/// the selected reduction dtype.
+// Both users first filter nonfinite pairs. Every tied row gets the same
+// rank or label, including both zero signs. No row-index tie-break is needed.
+fn sort_finite_indices<T: PartialOrd>(values: &[T], order: &mut [usize]) {
+    order.sort_unstable_by(|&left, &right| {
+        values[left]
+            .partial_cmp(&values[right])
+            .unwrap_or(Ordering::Equal)
+    });
+}
+
+// Retain the original stable two-pass ranking as an independent test oracle.
+#[cfg(test)]
 fn rank_positions_twice<T: PartialOrd + PartialEq>(values: &[T]) -> Vec<u64> {
     let mut order = (0..values.len()).collect::<Vec<_>>();
     order.sort_by(|&left, &right| {
@@ -959,63 +1230,83 @@ fn select_adaptive_mi_bins(n_samples: usize, max_bins: u32) -> u32 {
     best
 }
 
-fn adaptive_bin_indices<T: PartialOrd + PartialEq + Copy>(
+// Only the bin labels are narrow. Row offsets and histogram counts retain
+// their original widths, including when a caller supplies a larger ceiling.
+const MAX_ADAPTIVE_BINS: u32 = MI_TEMPLATE_BIN_LEVELS[MI_TEMPLATE_BIN_LEVELS.len() - 1];
+const _: () = assert!(MAX_ADAPTIVE_BINS <= u8::MAX as u32);
+
+fn adaptive_bin_indices<T: PartialOrd>(values: &[T], max_bins: u32) -> (Vec<u8>, usize) {
+    assign_adaptive_bins(values, max_bins, |_, _| {})
+}
+
+fn ranked_bins<T: PartialOrd, R: Reduction>(
     values: &[T],
     max_bins: u32,
-    exact_low_cardinality: bool,
-) -> (Vec<usize>, usize) {
+) -> ((Vec<u8>, usize), Vec<R>) {
+    let mut ranks = vec![R::default(); values.len()];
+    let bins = assign_adaptive_bins(values, max_bins, |block, twice| {
+        let rank = R::from_twice_rank(twice);
+        for &row in block {
+            ranks[row] = rank;
+        }
+    });
+    (bins, ranks)
+}
+
+fn assign_adaptive_bins<T: PartialOrd>(
+    values: &[T],
+    max_bins: u32,
+    mut record_rank: impl FnMut(&[usize], u64),
+) -> (Vec<u8>, usize) {
     let n = values.len();
-    let max_bins = max_bins.clamp(2, *MI_TEMPLATE_BIN_LEVELS.last().unwrap()) as usize;
+    let max_bins = max_bins.clamp(2, MAX_ADAPTIVE_BINS) as usize;
     if n == 0 {
         return (Vec::new(), 0);
     }
-    let mut unique = values.to_vec();
-    unique.sort_by(|left, right| left.partial_cmp(right).unwrap_or(Ordering::Equal));
-    unique.dedup_by(|left, right| *left == *right);
-    if unique.len() <= 1 {
-        return (vec![0; n], 1);
-    }
-    if exact_low_cardinality && unique.len() <= max_bins {
-        let bins = values
-            .iter()
-            .map(|value| {
-                unique
-                    .binary_search_by(|probe| probe.partial_cmp(value).unwrap_or(Ordering::Equal))
-                    .expect("unique values contain every input value")
-            })
-            .collect();
-        return (bins, unique.len());
+    let mut order = (0..n).collect::<Vec<_>>();
+    sort_finite_indices(values, &mut order);
+    let blocks = || order.chunk_by(|&a, &b| values[a] == values[b]);
+    let mut out = vec![0u8; n];
+    // Stop counting as soon as exact labels no longer fit. Reuse the same
+    // order for either exact labels or compacted mid-rank quantiles.
+    let distinct = blocks().take(max_bins + 1).count();
+    let mut block_start = 0usize;
+    if distinct <= max_bins {
+        for (label, block) in blocks().enumerate() {
+            let block_end = block_start + block.len();
+            record_rank(block, block_start as u64 + (block_end - 1) as u64);
+            for &row in block {
+                out[row] = label as u8;
+            }
+            block_start = block_end;
+        }
+        return (out, distinct);
     }
 
     let bins = max_bins.min(n);
-    let mut order = (0..n).collect::<Vec<_>>();
-    order.sort_by(|&left, &right| {
-        values[left]
-            .partial_cmp(&values[right])
-            .unwrap_or(Ordering::Equal)
-            .then(left.cmp(&right))
-    });
-    let mut out = vec![0usize; n];
-    let mut block_start = 0usize;
     let mut previous_raw_bin = None;
-    let mut compact_bin = 0usize;
-    while block_start < n {
-        let mut block_end = block_start + 1;
-        while block_end < n && values[order[block_end]] == values[order[block_start]] {
-            block_end += 1;
-        }
+    let mut compact_bin = 0u8;
+    for block in blocks() {
+        let block_end = block_start + block.len();
         let midpoint_twice = block_start as u128 + (block_end - 1) as u128;
-        let raw_bin = ((midpoint_twice * bins as u128) / (2 * n as u128)) as usize;
+        // A row-index slice fits in isize bytes, so twice a position fits
+        // in u64. Compute MI from the integer midpoint before rank rounding.
+        let raw_bin = midpoint_bin(midpoint_twice, bins, n);
+        record_rank(block, midpoint_twice as u64);
         if previous_raw_bin.is_some_and(|previous| previous != raw_bin) {
             compact_bin += 1;
         }
         previous_raw_bin = Some(raw_bin);
-        for position in block_start..block_end {
-            out[order[position]] = compact_bin;
+        for &row in block {
+            out[row] = compact_bin;
         }
         block_start = block_end;
     }
-    (out, compact_bin + 1)
+    (out, usize::from(compact_bin) + 1)
+}
+
+fn midpoint_bin(midpoint_twice: u128, bins: usize, rows: usize) -> usize {
+    ((midpoint_twice * bins as u128) / (2 * rows as u128)) as usize
 }
 
 fn corrected_mi_f32(joint: &[u32], row_count: usize, col_count: usize, normalize: bool) -> f32 {

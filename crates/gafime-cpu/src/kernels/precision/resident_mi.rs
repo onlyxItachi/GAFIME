@@ -171,6 +171,187 @@ fn concurrent_first_use_matches_independent_known_counts() {
     }
 }
 
+// Compare with independent, owner-free single-metric calls. This also
+// exercises the ordinary materialization for any centered interaction.
+fn check_ordered(
+    matrix: &CpuPrecisionMatrix,
+    combo: &[u32],
+    metrics: &[MetricKernel],
+    bins: u32,
+) -> Vec<u64> {
+    let values = materialize_precision_combo(matrix, combo).unwrap();
+    let signal = match &values {
+        CpuPrecisionValues::F32(x) => CpuPrecisionSlice::F32(x),
+        CpuPrecisionValues::F64(x) => CpuPrecisionSlice::F64(x),
+    };
+    let actual = score_precision_continuous_combo(matrix, combo, metrics, bins, false).unwrap();
+    let bits: Vec<_> = match actual {
+        CpuPrecisionValues::F32(v) => v.iter().map(|s| u64::from(s.to_bits())).collect(),
+        CpuPrecisionValues::F64(v) => v.iter().map(|s| s.to_bits()).collect(),
+    };
+    let expected: Vec<_> = metrics
+        .iter()
+        .map(|&metric| {
+            match score_precision_signal(
+                matrix.profile(),
+                signal,
+                matrix.target(),
+                metric,
+                bins,
+                false,
+            )
+            .unwrap()
+            {
+                CpuPrecisionScalar::F32(s) => u64::from(s.to_bits()),
+                CpuPrecisionScalar::F64(s) => s.to_bits(),
+            }
+        })
+        .collect();
+    assert_eq!(bits, expected, "{combo:?}, {metrics:?}, bins={bins}");
+    bits
+}
+
+#[test]
+fn target_order_is_typed_cold_on_clone_and_scoped_to_an_accepted_target() {
+    use MetricKernel::{MutualInfo, Spearman};
+    for profile in PROFILES {
+        let mut matrix = fixture(profile, 513);
+        let metrics = &[Spearman, MutualInfo, Spearman];
+        let first = check_ordered(&matrix, &[0], metrics, 96);
+        let warm = matrix.adaptive_target().get().unwrap();
+        match (profile, warm) {
+            (PrecisionProfile::Fp32, AdaptiveTarget::F32(axis)) => {
+                assert_eq!(axis.ranks.len(), 513)
+            }
+            (PrecisionProfile::Mixed | PrecisionProfile::Fp64, AdaptiveTarget::F64(axis)) => {
+                assert_eq!(axis.ranks.len(), 513)
+            }
+            _ => panic!("wrong rank precision"),
+        }
+        let cold = matrix.clone();
+        assert_eq!(matrix, cold);
+        assert!(cold.adaptive_target().get().is_none());
+        assert!(matrix.replace_target_f64(vec![0.0]).is_err());
+        if profile == PrecisionProfile::Fp64 {
+            assert!(matrix.replace_target_f32(vec![1.0; 513]).is_err());
+            assert!(matrix
+                .replace_target_f64_checked(vec![f64::NAN; 513], true)
+                .is_err());
+        } else {
+            assert!(matrix
+                .replace_target_f64_checked(vec![1.0; 513], true)
+                .is_err());
+            assert!(matrix
+                .replace_target_f32_checked(vec![f32::NAN; 513], true)
+                .is_err());
+        }
+        assert!(matrix.adaptive_target().get().is_some());
+        assert_eq!(first, check_ordered(&matrix, &[0], metrics, 8));
+        let replacement = (0..513).map(|i| (i * 71 % 101) as f64 / 11.0).collect();
+        matrix.replace_target_f64(replacement).unwrap();
+        assert!(matrix.adaptive_target().get().is_none());
+        assert_ne!(first, check_ordered(&matrix, &[0], metrics, 96));
+        let original = (0..513).map(|i| (i * 17 % 127) as f64 / 13.0).collect();
+        matrix.replace_target_f64(original).unwrap();
+        assert!(matrix.adaptive_target().get().is_none());
+        assert_eq!(first, check_ordered(&matrix, &[0], metrics, 96));
+    }
+}
+
+#[test]
+fn target_order_checks_selected_template_and_rank_availability() {
+    use MetricKernel::{MutualInfo, Spearman};
+    let matrix = fixture(PrecisionProfile::Fp64, 512);
+    check_ordered(&matrix, &[0], &[MutualInfo], u32::MAX);
+    assert!(matrix.adaptive_target().get().is_some());
+    let target = matrix.target_f64().unwrap();
+    let cached = |bins, joint| resident_target_order::<_, f64>(&matrix, target, bins, joint);
+    let order = cached(8, false).unwrap();
+    assert_eq!(order.ranks.capacity(), 0);
+    assert_eq!(order.labels.len(), 512);
+    assert!(cached(4, false).is_none());
+    assert!(cached(8, true).is_none());
+    check_ordered(&matrix, &[1], &[MutualInfo], 4);
+    check_ordered(&matrix, &[0, 1], &[MutualInfo, Spearman], 8);
+    assert!(std::ptr::eq(order, cached(8, false).unwrap()));
+    assert_eq!(order.ranks.capacity(), 0);
+}
+
+#[test]
+fn target_order_requires_complete_pairs_including_after_interaction_overflow() {
+    use MetricKernel::{MutualInfo, Spearman};
+    let metrics = &[MutualInfo, Spearman];
+    for profile in PROFILES {
+        // A missing row here leaves the selected template unchanged.
+        let mut matrix = fixture(profile, 513);
+        check_ordered(&matrix, &[3], metrics, 96);
+        check_ordered(&matrix, &[2], metrics, 96);
+        check_ordered(&matrix, &[0], &[Spearman], 96);
+        score_precision_continuous_combo(&matrix, &[0], metrics, 96, true).unwrap();
+        assert!(matrix.adaptive_target().get().is_none());
+        check_ordered(&matrix, &[0, 1], metrics, 96);
+        assert!(matrix.adaptive_target().get().is_some());
+        check_ordered(&matrix, &[3], metrics, 96);
+        let mut target: Vec<_> = (0..513).map(|i| (i % 7) as f64).collect();
+        target[3] = f64::NAN;
+        matrix.replace_target_f64(target).unwrap();
+        check_ordered(&matrix, &[0], metrics, 96);
+        assert!(matrix.adaptive_target().get().is_none());
+
+        let huge = if profile == PrecisionProfile::Fp64 {
+            1e200
+        } else {
+            1e21
+        };
+        let mut x = vec![huge, huge, -huge, -huge];
+        x.extend((0..511).flat_map(|i| [(i % 17) as f64, (i % 7) as f64]));
+        let target = (0..513).map(|i| (i % 5) as f64).collect();
+        let overflow = CpuPrecisionMatrix::from_row_major_f64(profile, 513, 2, x, target).unwrap();
+        check_ordered(&overflow, &[0, 1], metrics, 4);
+        assert!(overflow.adaptive_target().get().is_none());
+        check_ordered(&overflow, &[0], metrics, 4);
+        assert!(overflow.adaptive_target().get().is_some());
+        check_ordered(&overflow, &[0, 1], metrics, 4);
+    }
+}
+
+#[test]
+fn competing_first_readers_share_only_a_compatible_target_order() {
+    use MetricKernel::{MutualInfo, Spearman};
+    for profile in PROFILES {
+        let matrix = fixture(profile, 2048);
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let matrix = &matrix;
+            let barrier = &barrier;
+            for (col, bins, joint) in [(0, 4, true), (1, 8, false), (1, 4, true), (0, 8, true)] {
+                scope.spawn(move || {
+                    let metrics: &[_] = if joint {
+                        &[Spearman, MutualInfo]
+                    } else {
+                        &[MutualInfo]
+                    };
+                    barrier.wait();
+                    check_ordered(matrix, &[col], metrics, bins);
+                });
+            }
+        });
+        assert!(matrix.adaptive_target().get().is_some());
+    }
+}
+
+#[test]
+fn retention_limit_uses_the_requested_rank_width_without_overflow() {
+    let cap = MAX_TARGET_ORDER_BYTES;
+    assert!(fits_target_order::<f64>(cap, false));
+    assert!(!fits_target_order::<f64>(cap + 1, false));
+    assert!(fits_target_order::<f32>(cap / 5, true));
+    assert!(!fits_target_order::<f32>(cap / 5 + 1, true));
+    assert!(fits_target_order::<f64>(cap / 9, true));
+    assert!(!fits_target_order::<f64>(cap / 9 + 1, true));
+    assert!(!fits_target_order::<f64>(usize::MAX, true));
+}
+
 #[test]
 #[ignore = "paired resident scoring measurement"]
 fn resident_mi_probe() {

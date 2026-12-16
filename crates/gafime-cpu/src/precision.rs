@@ -8,6 +8,7 @@
 //! remain integers everywhere in this module.
 
 use core::{ffi::c_void, marker::PhantomData, ops::Deref};
+use std::sync::OnceLock;
 
 use gafime_orchestrator::{MatrixHandle, OrchestratorError, OrchestratorResult};
 pub use gafime_types::PrecisionProfile;
@@ -208,13 +209,38 @@ impl<'a> CpuPrecisionSlice<'a> {
     }
 }
 
-// A derived target fact is shared by all scoring workers. It is populated
-// only by eligible unary MI and invalidated together with the target.
-// Cache temperature is not part of the matrix's value identity.
-#[derive(Clone, Debug, Default)]
-struct TargetRange<T>(std::sync::OnceLock<(T, T)>);
+/// Original row order, with ranks only when the caller also needed Spearman.
+/// The selected template and occupied label count can differ for tied data.
+#[derive(Debug)]
+pub(crate) struct AdaptiveAxis<R> {
+    pub(crate) template: u32,
+    pub(crate) labels: Vec<u8>,
+    pub(crate) occupied: usize,
+    pub(crate) ranks: Vec<R>,
+}
 
-impl<T> PartialEq for TargetRange<T> {
+#[derive(Debug)]
+pub(crate) enum AdaptiveTarget {
+    F32(AdaptiveAxis<f32>),
+    F64(AdaptiveAxis<f64>),
+}
+
+// Both facts have the lifetime of one immutable target generation. Exclusive
+// replacement discards them together. Cloning a matrix never copies a warm
+// order, and cache temperature is independent of matrix value identity.
+#[derive(Debug, Default)]
+struct TargetFacts<T> {
+    range: OnceLock<(T, T)>,
+    adaptive: OnceLock<AdaptiveTarget>,
+}
+
+impl<T: Default> Clone for TargetFacts<T> {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl<T> PartialEq for TargetFacts<T> {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
@@ -225,7 +251,7 @@ enum CpuMatrixStorage {
     F32 {
         columns: Vec<f32>,
         target: Vec<f32>,
-        target_range: TargetRange<f32>,
+        target_facts: TargetFacts<f32>,
         column_means: Vec<f32>,
         column_centered_abs_max: Vec<f32>,
         column_finite_ranges: Vec<[f32; 2]>,
@@ -235,7 +261,7 @@ enum CpuMatrixStorage {
     F64 {
         columns: Vec<f64>,
         target: Vec<f64>,
-        target_range: TargetRange<f64>,
+        target_facts: TargetFacts<f64>,
         column_means: Vec<f64>,
         column_centered_abs_max: Vec<f64>,
         column_finite_ranges: Vec<[f64; 2]>,
@@ -341,7 +367,7 @@ impl CpuPrecisionMatrix {
             storage: CpuMatrixStorage::F32 {
                 columns,
                 target,
-                target_range: TargetRange::default(),
+                target_facts: TargetFacts::default(),
                 column_means,
                 column_centered_abs_max,
                 column_finite_ranges,
@@ -395,7 +421,7 @@ impl CpuPrecisionMatrix {
             storage: CpuMatrixStorage::F64 {
                 columns,
                 target,
-                target_range: TargetRange::default(),
+                target_facts: TargetFacts::default(),
                 column_means,
                 column_centered_abs_max,
                 column_finite_ranges,
@@ -655,12 +681,19 @@ impl CpuPrecisionMatrix {
         }
     }
 
+    pub(crate) fn adaptive_target(&self) -> &OnceLock<AdaptiveTarget> {
+        match &self.storage {
+            CpuMatrixStorage::F32 { target_facts, .. } => &target_facts.adaptive,
+            CpuMatrixStorage::F64 { target_facts, .. } => &target_facts.adaptive,
+        }
+    }
+
     pub(crate) fn finite_unary_ranges_f64(&self, col: usize) -> Option<[(f64, f64); 2]> {
         let CpuMatrixStorage::F64 {
             column_finite_ranges,
             column_has_nonfinite,
             target,
-            target_range,
+            target_facts,
             target_has_nonfinite: false,
             ..
         } = &self.storage
@@ -671,7 +704,7 @@ impl CpuPrecisionMatrix {
             return None;
         }
         let [lo, hi] = column_finite_ranges[col];
-        let bounds = *target_range.0.get_or_init(|| {
+        let bounds = *target_facts.range.get_or_init(|| {
             target
                 .iter()
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), &v| {
@@ -686,7 +719,7 @@ impl CpuPrecisionMatrix {
             column_finite_ranges,
             column_has_nonfinite,
             target,
-            target_range,
+            target_facts,
             target_has_nonfinite: false,
             ..
         } = &self.storage
@@ -697,7 +730,7 @@ impl CpuPrecisionMatrix {
             return None;
         }
         let [lo, hi] = column_finite_ranges[col];
-        let bounds = *target_range.0.get_or_init(|| {
+        let bounds = *target_facts.range.get_or_init(|| {
             target
                 .iter()
                 .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), &v| {
@@ -726,7 +759,7 @@ impl CpuPrecisionMatrix {
         match &mut self.storage {
             CpuMatrixStorage::F32 {
                 target: current,
-                target_range,
+                target_facts,
                 target_has_nonfinite,
                 ..
             } => {
@@ -736,7 +769,7 @@ impl CpuPrecisionMatrix {
                         "recipe scoring requires a finite target",
                     ));
                 }
-                *target_range = TargetRange::default();
+                *target_facts = TargetFacts::default();
                 *target_has_nonfinite = nonfinite;
                 *current = target;
                 Ok(())
@@ -772,7 +805,7 @@ impl CpuPrecisionMatrix {
             }
             CpuMatrixStorage::F64 {
                 target: current,
-                target_range,
+                target_facts,
                 target_has_nonfinite,
                 ..
             } => {
@@ -782,7 +815,7 @@ impl CpuPrecisionMatrix {
                         "recipe scoring requires a finite target",
                     ));
                 }
-                *target_range = TargetRange::default();
+                *target_facts = TargetFacts::default();
                 *target_has_nonfinite = nonfinite;
                 *current = target;
                 Ok(())
