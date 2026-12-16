@@ -1,6 +1,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -575,6 +576,160 @@ void CUDART_CB delay_default_stream(void*) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
 }
 
+// A and B are the two high bits of the row index. The observed target
+// is A. Three null targets are the independent low bit, A itself and B.
+// For every metric the full-family maximum ties A twice, including once
+// through the hidden candidate B. The adjusted tails are 3/4 and 1.
+template <typename Value, bool Legacy>
+bool check_explicit_draws(GafimeGpuMatrix matrix, ProtocolFixture& fixture) {
+    constexpr bool single = std::is_same_v<Value, float>;
+    using Result = std::conditional_t<single, GafimeResultTable, GafimeResultTableF64>;
+    using Significance = std::conditional_t<
+        single, GafimePermutationSignificanceTable, GafimePermutationSignificanceTableF64>;
+    constexpr uint32_t dtype = single ? GAFIME_DTYPE_F32 : GAFIME_DTYPE_F64;
+    constexpr uint32_t rows = 8;
+    constexpr std::array<uint64_t, 3 * rows> valid{
+        0, 4, 1, 5, 2, 6, 3, 7,
+        0, 1, 2, 3, 4, 5, 6, 7,
+        0, 1, 4, 5, 2, 3, 6, 7,
+    };
+    auto invalid = valid;
+    invalid[2 * rows - 1] = rows;  // Fail on draw two, after a real target change.
+
+    std::array<Value, 8> values{};
+    uint32_t combos[2]{}, ranks[2]{}, families[2]{}, flags[2]{};
+    uint64_t ids[2]{};
+    Result result{};
+    init_result(&result, single ? kAbi10 : kAbi11, combos, values.data(), ranks, families, ids, flags);
+    const auto score = [&] {
+        fixture.base.rank = {};
+        fixture.base.permutations = {};
+        result.flags = 0;
+        result.row_count = 0;
+        values.fill(std::numeric_limits<Value>::quiet_NaN());
+        std::fill_n(ids, 2, UINT64_MAX);
+        int status;
+        if constexpr (Legacy) {
+            status = gafime_gpu_execute(matrix, &fixture.base, &result);
+        } else {
+            status = execute(matrix, &fixture.precision, &result, dtype);
+        }
+        const bool graph = (fixture.base.flags & GAFIME_LAUNCH_FLAG_GRAPH) != 0;
+        return check(status == GAFIME_STATUS_OK && result.row_count == 2 &&
+                     ids[0] == 0 && ids[1] == 1 && result_is_finite<Value>(result),
+                     "explicit permutation observed scores") &&
+            check(((result.flags & GAFIME_RESULT_FLAG_GRAPH_REPLAYED) != 0) == graph,
+                  "explicit permutation observed graph flag");
+    };
+    if (!score()) return false;
+    const auto observed = values;
+
+    const auto draw = [&](uint32_t top_k, const auto& offsets, int expected_status) {
+        const bool selected = top_k != 0;
+        fixture.base.permutations.permutation_count = 3;
+        fixture.base.permutations.target_offsets = {offsets.data(), offsets.size()};
+        fixture.base.rank.top_k = top_k;
+        fixture.base.rank.primary_metric = GAFIME_METRIC_PEARSON;
+        fixture.base.rank.descending = 1;
+        std::array<Value, 8> p_values;
+        p_values.fill(-1);
+        Significance sig{};
+        sig.abi_version = single ? kAbi10 : kAbi11;
+        sig.metric_count = 4;
+        sig.row_count = selected ? 1 : 2;
+        sig.candidate_ids = ids;
+        sig.observed_metric_values = observed.data();
+        sig.p_values = p_values.data();
+        int status;
+        if constexpr (Legacy) {
+            status = gafime_gpu_permutation_pvalues(matrix, &fixture.base, &sig);
+        } else {
+            status = permutation_pvalues(matrix, &fixture.precision, &sig, dtype);
+        }
+        if (!check(status == expected_status, "explicit permutation significance status")) return false;
+        if (status != GAFIME_STATUS_OK) {
+            return check(std::all_of(p_values.begin(), p_values.end(), [](Value v) { return v == -1; }),
+                         "invalid second draw must not commit p-values");
+        }
+        for (size_t metric = 0; metric < 4; ++metric) {
+            if (!check(p_values[metric] == Value(0.75) && p_values[4 + metric] == (selected ? -1 : 1),
+                       "explicit full-family maxT tails and output extent")) return false;
+        }
+        return true;
+    };
+    const auto restored = [&] {
+        return score() && check(values == observed, "explicit permutation must restore the target");
+    };
+    for (bool graph : {false, true}) {
+        fixture.base.flags = GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL |
+            (graph ? GAFIME_LAUNCH_FLAG_GRAPH : 0u);
+        if (!draw(0, valid, GAFIME_STATUS_OK)) return false;
+        if (graph && !check(cudaLaunchHostFunc(nullptr, delay_default_stream, nullptr) == cudaSuccess,
+                            "queue work before warm permutation replay")) return false;
+        for (uint32_t top_k : {1u, 0u}) {
+            if (!draw(top_k, valid, GAFIME_STATUS_OK) ||
+                !draw(top_k, invalid, GAFIME_STATUS_INVALID_ARGUMENT) || !restored() ||
+                !draw(top_k, valid, GAFIME_STATUS_OK) || !restored()) return false;
+        }
+    }
+    return true;
+}
+
+template <GafimePrecisionProfile Profile, bool Legacy = false>
+bool run_explicit_permutations() {
+    static_assert(!Legacy || Profile == GAFIME_PRECISION_FP32);
+    using Storage = std::conditional_t<Profile == GAFIME_PRECISION_FP64, double, float>;
+    using Value = std::conditional_t<Profile == GAFIME_PRECISION_FP32, float, double>;
+    constexpr uint32_t rows = 8, cols = 2;
+    Storage features[rows * cols]{}, target[rows]{};
+    for (uint32_t i = 0; i < rows; ++i) {
+        target[i] = features[cols * i] = (i >> 2) & 1u;
+        features[cols * i + 1] = (i >> 1) & 1u;
+    }
+    GafimeGpuMatrix matrix = nullptr;
+    int status;
+    if constexpr (Legacy) {
+        const GafimeMatrixDesc desc{
+            kAbi10, GAFIME_DTYPE_F32, GAFIME_MATRIX_ROW_MAJOR, 0, rows, cols, cols, sizeof(features)};
+        status = gafime_gpu_matrix_alloc(0, &desc, &matrix);
+        if (status == GAFIME_STATUS_OK) {
+            status = gafime_gpu_matrix_upload(matrix, features, target, rows, cols);
+        }
+    } else {
+        GafimePrecisionMatrixDesc desc{};
+        desc.abi_version = kAbi11;
+        desc.profile = Profile;
+        desc.dtype = route_for_profile(Profile).storage_dtype;
+        desc.layout = GAFIME_MATRIX_ROW_MAJOR;
+        desc.rows = rows;
+        desc.cols = desc.row_stride = cols;
+        desc.bytes = sizeof(features);
+        status = matrix_alloc(0, &desc, &matrix);
+        if (status == GAFIME_STATUS_OK) {
+            status = matrix_upload(matrix, desc.dtype, features, target, rows, cols);
+        }
+    }
+    ProtocolFixture fixture(rows, cols);
+    fixture.precision.profile = Profile;
+    fixture.base.flags = GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
+    fixture.base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 0x250004ull;
+    GafimeShapeHint hint{};
+    hint.vendor_hint = 2;
+    fixture.base.shape_hints = &hint;
+    fixture.base.shape_hint_count = 1;
+    const bool ok = check(status == GAFIME_STATUS_OK, "explicit permutation matrix setup") &&
+        check_explicit_draws<Value, Legacy>(matrix, fixture);
+    if constexpr (Legacy) {
+        gafime_gpu_matrix_free(matrix);
+    } else {
+        matrix_free(matrix);
+    }
+    if (!ok) {
+        std::fprintf(stderr, "explicit permutations profile=%u legacy=%d\n", unsigned(Profile), int(Legacy));
+    }
+    return ok;
+}
+
 bool run_profile_identity_separation() {
     // All three matrices deliberately receive the same logical inputs and the
     // exact same immutable descriptor generation.  Their profile components
@@ -696,6 +851,9 @@ bool run_profile_identity_separation() {
 
     const std::vector<double> mixed_before(values_mixed, values_mixed + 8);
     const std::vector<double> fp64_before(values64, values64 + 8);
+    result64.flags = 0;
+    result64.row_count = 0;
+    std::fill_n(values64, 8, std::numeric_limits<double>::quiet_NaN());
     // Use immutable warm descriptors so an unrelated upload cannot mask a
     // missing dependency between pre-launch initialization and graph replay.
     ok = ok && check(std::isfinite(fp64_before[0]) && fp64_before[0] > 0.0,
@@ -704,7 +862,7 @@ bool run_profile_identity_separation() {
                      "queue default-stream work") &&
         check(execute_f64(fp64, &fixture.precision, &result64) == GAFIME_STATUS_OK,
               "identity fp64 replay after queued work") &&
-        check((result64.flags & GAFIME_RESULT_FLAG_GRAPH_REPLAYED) != 0,
+        check(result64.row_count == 2 && (result64.flags & GAFIME_RESULT_FLAG_GRAPH_REPLAYED) != 0,
               "identity fp64 warm graph replay") &&
         check(std::equal(fp64_before.begin(), fp64_before.end(), values64),
               "graph follows initialization with a busy default stream");
@@ -938,7 +1096,11 @@ int main() {
             "CUDA advertises exact four-domain routes")) return 1;
     return run_fp32() && run_mixed() && run_fp64() && run_diagnostic_storage_width_contract() &&
             run_fp64_distinguishing_values() &&
-            run_profile_identity_separation() && run_family_and_arity_coverage()
+            run_profile_identity_separation() && run_family_and_arity_coverage() &&
+            run_explicit_permutations<GAFIME_PRECISION_FP32>() &&
+            run_explicit_permutations<GAFIME_PRECISION_MIXED>() &&
+            run_explicit_permutations<GAFIME_PRECISION_FP64>() &&
+            run_explicit_permutations<GAFIME_PRECISION_FP32, true>()
         ? 0
         : 1;
 }
