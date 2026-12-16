@@ -225,6 +225,25 @@ precision policy. Different profiles are not required to return identical
 numbers, but each must satisfy its declared arithmetic and stable candidate
 identity/order contract.
 
+### Fixed-width mutual information
+
+Core with `mi_approximate=True` and GPU fixed-width MI first exclude pairs
+with a nonfinite signal or target. For a nonconstant range, compute
+`scale = bins / (maximum - minimum)` and then `(value - minimum) * scale`
+in the profile's pointwise type. A retained pair still contributes one count
+if this coordinate overflows. NaN and nonpositive coordinates map to bin
+zero. Positive infinity and coordinates at least `bins - 1` map to the last
+bin. Truncate other positive coordinates toward zero.
+
+This corrects typed ROCm scoring for very small finite spans. Previously a
+positive infinite coordinate went to bin zero, which could erase a signal.
+For example, alternating the smallest positive normal value and twice that
+value across 512 rows against alternating zero and one gives two joint
+cells of 256 counts at eight bins. The corrected normalized score is
+`1 - 1 / (1024 * ln(2))` (about 0.99859). Recompute affected ROCm scores
+and dependent rankings or significance results when comparing revisions.
+ABI 1.0 placement and Core's adaptive estimator are unchanged.
+
 ### Direct Core mutual information
 
 `gafime.subfunctions.core_mutual_info(signal, target, *, rows, precision,
