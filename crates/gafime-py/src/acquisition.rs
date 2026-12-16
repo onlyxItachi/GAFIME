@@ -1036,7 +1036,14 @@ fn recipe_array(
         }
         Err(error) => return Err(error),
     };
-    let buffer = PyUntypedBuffer::get(&view)?;
+    // A zero-dimensional memoryview can legally export null shape and
+    // strides. PyO3 rejects that representation. Defer to row iteration
+    // to preserve the existing diagnostic for X and for target replacement.
+    let buffer = match PyUntypedBuffer::get(&view) {
+        Ok(buffer) => buffer,
+        Err(error) if error.is_instance_of::<PyBufferError>(array.py()) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     if !buffer.is_c_contiguous() || !native_float_format(buffer.format()) {
         return Ok(None);
     }

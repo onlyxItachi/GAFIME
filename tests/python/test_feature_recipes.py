@@ -1280,3 +1280,17 @@ def test_recipe_array_rejects_late_overflow_and_retains_first_error():
     )
     with pytest.raises(ValueError, match="X contains a value outside fp32 range"):
         compile_discovery(x, y, ["x"], family, config=cfg, projection_bytes=64)
+
+
+@pytest.mark.parametrize("value", [np.array(1.0), np.array(1), np.array("a")])
+def test_zero_dimensional_recipe_arrays_keep_iterator_errors(value):
+    family = [FeatureRecipe((FeatureTerm("x"),))]
+    with pytest.raises(ValueError, match="X must be an iterable numeric sequence"):
+        score_recipes(value, [1], ["x"], family)
+    with pytest.raises(TypeError, match="iteration over a 0-d array"):
+        score_recipes([[1]], value, ["x"], family)
+    with compile_recipes([[1], [2]], [1, 2], ["x"], family) as resident:
+        before = resident.analyze()
+        with pytest.raises(TypeError, match="iteration over a 0-d array"):
+            resident.replace_target(value)
+        assert resident.analyze() == before
