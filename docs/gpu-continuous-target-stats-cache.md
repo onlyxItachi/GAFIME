@@ -49,11 +49,12 @@ loop recomputes the moments on each target. See the
 [FP64 tie replay](evidence/v1.1-permutation-pearson-oracle.md) for the
 scope and statistical consequences of these choices.
 
-If target finiteness changes on `gafime_gpu_matrix_update_target`, the backend
-invalidates the graph cache before the next launch. If target values change but
-finiteness does not, the cached graph remains valid because kernels read the
-updated device target-stats object through a stable pointer. Full matrix upload
-invalidates graph caches because feature data and feature stats change together.
+The typed CUDA and ROCm launchers invalidate descriptors and the graph
+on every external target update, even when finiteness is unchanged.
+A stable target pointer alone cannot establish graph reuse. CUDA's
+internal permutation shuffles run inside the existing permutation
+operation and do not constitute external target updates. Full matrix
+upload also invalidates graph caches.
 
 ## Local Evidence
 

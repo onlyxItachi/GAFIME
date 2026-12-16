@@ -129,10 +129,14 @@ def verify(receipt, runner):
     if backend not in ("cuda", "rocm", "core"):
         raise ValueError("unexpected route")
     if backend != "core":
-        names.remove(f"libgafime_{backend}.so")
+        expected_lib = f"libgafime_{backend}.so"
+        if expected_lib not in names:
+            raise ValueError("missing backend library")
+        names.remove(expected_lib)
+    abi = "".join(data["python"].split(".")[:2])
     if (
         len(names) != 1
-        or not re.fullmatch(r"gafime_py\.cpython-\d+-x86_64-linux-gnu\.so", names.pop())
+        or names.pop() != f"gafime_py.cpython-{abi}-x86_64-linux-gnu.so"
         or not all(re.fullmatch("[a-f0-9]{64}", v) for v in data["libraries"].values())
     ):
         raise ValueError("missing installed objects")
@@ -148,6 +152,11 @@ def verify(receipt, runner):
             or any(type(value) is not bool for value in result["graphs"])
         ):
             raise ValueError("malformed fixture")
+        keys = {"rows", "draws", "graphs", "observed", "rotated"}
+        if draws == 25:
+            keys.add("prefix")
+        if set(result) != keys:
+            raise ValueError("missing or extra fields")
         expected.remove((n, draws))
         if result["graphs"] != ([False] if backend == "core" else [False, True]):
             raise ValueError("missing replay mode")
