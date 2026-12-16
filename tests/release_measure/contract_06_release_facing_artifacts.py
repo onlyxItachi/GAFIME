@@ -450,7 +450,8 @@ def _validate_release_docs() -> None:
     for token in (
         "Windows ARM64 uses an ARM64 Python 3.11",
         "workflow host while cibuildwheel",
-        "including CPython 3.10",
+        "CPython 3.11 through 3.15",
+        "provisions every target interpreter",
         "`pythonarm64` NuGet packages",
     ):
         _require(
@@ -641,11 +642,21 @@ def _validate_release_docs() -> None:
     windows_arm_public = publish_workflow.split(
         "\n  verify_public_windows_arm_core:\n", 1
     )[1].split("\n  verify_public_rocm_install:\n", 1)[0]
+    arm_targets = re.findall(
+        r'- python_version: "([0-9.]+)"\s+identifier: (cp[0-9]+-win_arm64)',
+        windows_arm_public,
+    )
+    _require(
+        sorted(arm_targets)
+        == sorted(
+            (minor, f"cp{minor.replace('.', '')}-win_arm64")
+            for minor in RELEASE_MANIFEST.supported_python
+        ),
+        "public Windows ARM64 interpreter pairings differ from the wheel matrix",
+    )
     for token in (
-        '"3.10"',
-        "cp310-win_arm64",
         'python-version: "3.11"',
-        "cibuildwheel==3.4.1",
+        "cibuildwheel==4.4.0",
         "provision_windows_arm64_python.py",
         "--venv ",
         "$env:TARGET_PYTHON",

@@ -81,7 +81,7 @@
 
 ## 3. Recommended gencode Flags
 
-### For CUDA 13.x (current CI: CUDA 13.3)
+### For CUDA 13.x (current CI: CUDA 13.5)
 
 ```python
 gencode_flags = [
@@ -129,7 +129,7 @@ gencode_flags = [
 
 ## 4. CUDA Toolkit Compatibility
 
-| Architecture | Minimum CUDA | GAFIME CI (13.3) | Notes |
+| Architecture | Minimum CUDA | GAFIME CI (13.5) | Notes |
 |---|---|---|---|
 | Turing (sm_75) | CUDA 10.0 | ✅ | Long-supported |
 | Ampere (sm_80/86) | CUDA 11.0 | ✅ | |
@@ -141,19 +141,16 @@ gencode_flags = [
 | Blackwell Consumer (sm_120) | CUDA 12.8 | ✅ | |
 | Blackwell Ultra (sm_103a) | CUDA 12.9 | ✅ | Likely; sm_103a may need 12.9+ |
 
-### Verdict: CUDA 13.3 is sufficient
+### Build targets and drivers
 
-CUDA 13.3 (currently used in CI) supports **all architectures** from Turing through Blackwell, including:
-- All standard SM targets (sm_75 through sm_120)
-- Architecture-specific targets (sm_90a, sm_100a) if needed
-- Family targets (sm_100f, sm_120f)
+The v1.1 CUDA 13.5.0 wheel contains CUBINs for SM75, SM80, SM86, SM89,
+SM90, SM100 and SM120 plus compute_120 PTX. Other compiler targets in the
+table do not imply GAFIME binary coverage or physical validation.
 
-CUDA 13.3 is ahead of the minimum for every target and matches the current
-development toolkit used for CUDA smoke tests and NCU profiling.
-
-### Minimum driver versions:
-- Blackwell consumer (RTX 50xx): Driver ≥ 566.03
-- Blackwell datacenter (B100/B200): Driver ≥ 560.x (datacenter branch)
+NVIDIA's [release notes](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-toolkit-release-notes/)
+give the CUDA 13.x minor compatibility floor as driver branch 580.
+Use a driver supporting the device and the actual toolkit features. In
+particular, [PTX JIT can require a newer driver](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html).
 
 ---
 

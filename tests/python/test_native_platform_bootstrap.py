@@ -18,10 +18,14 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _script() -> str:
-    workflow = (ROOT / ".github/workflows/native_platform_validation.yml").read_text()
-    metal = workflow.split("  metal_macos:\n", 1)[1].split("\n  arm_linux:", 1)[0]
-    step = metal.split("      - name: Install build tooling\n", 1)[1]
+def _script(workflow_name: str) -> str:
+    workflow = (ROOT / ".github/workflows" / workflow_name).read_text()
+    if workflow_name == "native_platform_validation.yml":
+        workflow = workflow.split("  metal_macos:\n", 1)[1]
+        workflow = workflow.split("\n  arm_linux:", 1)[0]
+    else:
+        workflow = workflow.split("  metal_lab:\n", 1)[1]
+    step = workflow.split("      - name: Install build tooling\n", 1)[1]
     step = step.split("      - name:", 1)[0]
     return textwrap.dedent(step.split("        run: |\n", 1)[1])
 
@@ -31,7 +35,15 @@ def _executable(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
-def _run(tmp_path: Path, *, home_rustup: bool, global_rustup: bool, fail: bool = False):
+def _run(
+    tmp_path: Path,
+    *,
+    home_rustup: bool,
+    global_rustup: bool,
+    fail: bool = False,
+    workflow_name: str = "native_platform_validation.yml",
+    rust_version: str = "1.100.1",
+):
     home = tmp_path / "home"
     home.mkdir()
     tools = tmp_path / "bin"
@@ -57,10 +69,11 @@ def _run(tmp_path: Path, *, home_rustup: bool, global_rustup: bool, fail: bool =
         shutil.copyfile(payload, target)
         target.chmod(0o755)
     result = subprocess.run(
-        [BASH, "-c", _script()],
+        [BASH, "-c", _script(workflow_name)],
         cwd=tmp_path,
         env={
             "HOME": str(home),
+            "RUST_VERSION": rust_version,
             "PATH": str(tools),
             "GITHUB_PATH": str(github_path),
             "CALL_LOG": str(log),
@@ -77,17 +90,33 @@ def _run(tmp_path: Path, *, home_rustup: bool, global_rustup: bool, fail: bool =
 @pytest.mark.parametrize(
     "home_rustup,global_rustup", [(True, False), (False, True), (False, False)]
 )
+@pytest.mark.parametrize(
+    "workflow_name,rust_version",
+    [
+        ("native_platform_validation.yml", "1.100.1"),
+        ("metal_macos26_lab.yml", "1.100.1"),
+        ("metal_macos26_lab.yml", "1.97.1"),
+    ],
+)
 def test_macos_bootstrap_requires_the_executable_it_will_invoke(
-    tmp_path: Path, home_rustup: bool, global_rustup: bool
+    tmp_path: Path,
+    home_rustup: bool,
+    global_rustup: bool,
+    workflow_name: str,
+    rust_version: str,
 ) -> None:
     result, calls, github_path, home = _run(
-        tmp_path, home_rustup=home_rustup, global_rustup=global_rustup
+        tmp_path,
+        home_rustup=home_rustup,
+        global_rustup=global_rustup,
+        workflow_name=workflow_name,
+        rust_version=rust_version,
     )
     assert result.returncode == 0, result.stderr
     assert ("installer" in calls) is not home_rustup
     assert "global" not in calls
-    assert "home:toolchain install 1.100.1 --profile minimal" in calls
-    assert "home:default 1.100.1" in calls
+    assert f"home:toolchain install {rust_version} --profile minimal" in calls
+    assert f"home:default {rust_version}" in calls
     assert github_path.read_text() == f"{home}/.cargo/bin\n"
 
 

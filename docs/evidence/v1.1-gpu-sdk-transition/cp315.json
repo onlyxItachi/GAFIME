@@ -1,0 +1,89 @@
+{
+  "artifacts_sha256": {
+    "gafime-1.0.0-cp315-cp315-manylinux_2_34_x86_64.whl": "1fbe4b81033ef6f19f986c31b3f7d479d3975b456e0f6df2a664509f97f914f1",
+    "gafime-1.0.0.tar.gz": "30c13653d8480c9a992a4122d89183c2d4ecf8130d7d372c9b8c6b7bb7419faa",
+    "gafime_cuda-1.0.0-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl": "3eefe174618e17e8987a5335dced34b2e96fc1a091326dc51a06471fff83787c",
+    "gafime_cuda-1.0.0.tar.gz": "dbf74db989933fa096fb2affce2c07af56f192ef41fbf05149e8e476581ddc62",
+    "gafime_rocm-1.0.0-cp315-cp315-linux_x86_64.whl": "b7918843a5e45a7199596ea019ac7a8f55f1492df2470ce82d56677396ccd8ee",
+    "gafime_rocm-1.0.0.tar.gz": "2cc150f7cd4ca3321bbef785292eb250b3d288882ebd2fa5f1a4bb3e5ae2b8f6"
+  },
+  "build_image": "quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e",
+  "combined_log_sha256": "99fbddb592a6d1c696dbfaeceece0d7c721fc52ea702bfab4f60fd137129bf2d",
+  "end_to_end": {
+    "counts": {
+      "arrow_dataload_cases": 90,
+      "backend_profile_cases": 9,
+      "cache_profile_entries": 9,
+      "compiled_analyses": 105,
+      "configured_arrow_dataload_cases": 81,
+      "covariance_nonfinite_cases": 2,
+      "cross_backend_comparisons": 36,
+      "csv_parsed_oracle_cases": 27,
+      "eager_analyses": 269,
+      "family_cases": 27,
+      "filtered_spearman_cases": 3,
+      "graph_profile_family_cases": 18,
+      "graph_replays": 58,
+      "mi_boundary_cases": 3,
+      "native_acquisition_calls": 81,
+      "numpy_ingest_cases": 90,
+      "overflow_ratio_cases": 6,
+      "permutation_reports": 317,
+      "stability_reports": 317,
+      "target_replacements": 27
+    },
+    "profiles": {
+      "core": [
+        "fp32",
+        "mixed",
+        "fp64"
+      ],
+      "cuda": [
+        "fp32",
+        "mixed",
+        "fp64"
+      ],
+      "rocm": [
+        "fp32",
+        "mixed",
+        "fp64"
+      ]
+    },
+    "status": "passed"
+  },
+  "payload_inputs_sha256": {
+    "cuda_13_5_rpms.sha256": "bb984f514af72a2d6aaae42ebcd72a448726e8f89f03b1976bfdff670e2d7bb7",
+    "provision_gpu_rpms.sh": "085f8d4f8407000a97053687eae433103a21097cfac6840de5dc49a202eeda66",
+    "rocm_10_2_0_rpms.sha256": "f76ab96fcd2fed615f6652e4b6b9aebde622ecbbfdbbdbc9a0f0484da9b8b3c5",
+    "rocm_10_2_0_system_policy.json": "11c3484ff219ebdd9b348a0b4ffee5c10af9de1c7914c9552fe02f2ed00fc996",
+    "stage_gpu_payload.py": "26a43eba11661cf4a1b6281f9218588f16d24a343debb5473a56ea1a33629dc8"
+  },
+  "runtime": {
+    "cuda": {
+      "loaded_libraries_sha256": {
+        "libcudart.so.13.5.37": "be114eaabb3f3251cf30b6e334be5e8c3cf1b12c0a11c17295a810dd83cc141a"
+      },
+      "native_sha256": "f59bff0b9cbf372babf9a2750ae085130933113e514ca5d95f9f54eceec3cc08",
+      "precision_evidence_sha256": "76095c234ab9c0f200a1062ef2c20ca633dc08872ea664ca5521ad3d0786fcf7",
+      "runtime_api_version": 13050,
+      "targets": 7
+    },
+    "rocm": {
+      "loaded_libraries_sha256": {
+        "libamdhip64.so.7.17.26434-0000000": "3eb7b537d2a45ca1337afd1e9fa3b9106789dc3070087ffb3e36ca5967609f99",
+        "libhsa-runtime64.so.1.21.0": "de65b5ad17fc9681c460e73e6c44f6643b7798a61a746a35cc5b88fd6ae0008d"
+      },
+      "native_sha256": "e69f3514767fbaf4dacf1f898d10abcb54d1aa72d463b8ce2d480b6c5d334431",
+      "precision_evidence_sha256": "efd5bcafd403269a2b0d48028986ed4a32635b8c5e5c3ec18e8ad76b16cb5b28",
+      "runtime_api_version": 71726434,
+      "targets": 13
+    }
+  },
+  "scope": "Local Linux x86_64 CPython 3.15.3. Core host wheel, full-target CUDA and ROCm system-runtime builds from the final 3.15.3 PyPA image. No publication.",
+  "source": "d5073233687e194955c73aa237573cbff858c407",
+  "source_tree": "addbaec7a2cf0fbf6873e39bf61bf82301f3be4f",
+  "test_log_sha256": {
+    "installed_python": "339ae2e50f03aa98a828003c163f418e44f19233d00af39bc3149d7953925d2e",
+    "release_and_tooling": "070a2207eba9422ccabab7137c37c972e72485efcf49146c1a54e3a5bfe07e41"
+  }
+}

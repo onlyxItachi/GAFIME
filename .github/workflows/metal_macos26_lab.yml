@@ -3,6 +3,10 @@ name: Metal macOS 26 Lab
 on:
   workflow_dispatch:
     inputs:
+      historical_rust:
+        description: 'Replay the Rust 1.97.1 compiler control instead of the development wheel compiler'
+        type: boolean
+        default: false
       runner_label:
         description: "macOS runner label. Use macos-26 by default; use macos-26-xlarge only when enabled for the repo."
         required: false
@@ -20,7 +24,7 @@ permissions:
   contents: read
 
 env:
-  RUST_VERSION: '1.97.1'
+  RUST_VERSION: ${{ inputs.historical_rust && '1.97.1' || '1.100.1' }}
 
 jobs:
   metal_lab:
@@ -128,12 +132,12 @@ jobs:
           set -euo pipefail
           python -m pip install --upgrade pip
           python -m pip install "cibuildwheel>=2.22.0"
-          if ! command -v rustup >/dev/null 2>&1; then
+          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
             curl https://sh.rustup.rs -sSf \
-              | sh -s -- -y --profile minimal --default-toolchain "${{ env.RUST_VERSION }}"
+              | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
           fi
-          "$HOME/.cargo/bin/rustup" toolchain install "${{ env.RUST_VERSION }}" --profile minimal
-          "$HOME/.cargo/bin/rustup" default "${{ env.RUST_VERSION }}"
+          "$HOME/.cargo/bin/rustup" toolchain install "$RUST_VERSION" --profile minimal
+          "$HOME/.cargo/bin/rustup" default "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Cache Rust

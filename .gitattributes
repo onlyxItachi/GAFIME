@@ -1,3 +1,6 @@
 # Frozen-bundle provenance binds this file's raw SHA-256 bytes.  Keep the
 # working-tree representation identical on every Git checkout platform.
 .github/release-artifacts.json text eol=lf
+.github/scripts/*_rpms.sha256 text eol=lf
+.github/scripts/provision_gpu_rpms.sh text eol=lf
+.github/scripts/*_system_policy.json text eol=lf

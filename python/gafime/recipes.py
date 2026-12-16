@@ -1,4 +1,4 @@
-"""Explicit tabular discovery and fitted feature recipes for native Core."""
+"""Native tabular feature recipes, fitted replay and ordinary discovery."""
 
 from __future__ import annotations
 
@@ -7,21 +7,25 @@ import math
 import struct
 from dataclasses import dataclass, field
 from itertools import combinations, islice, product
-from typing import TYPE_CHECKING, Iterable, Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Generator, Iterable, Literal, Protocol, TypeVar
 
 from ._precision import SUPPORTED_PRECISIONS, normalize_precision
+from .config import ComputeBudget, EngineConfig
 from .errors import V1UnsupportedError
 
 if TYPE_CHECKING:
+    from .compile.flags import CompileFlags
     from .v1_adapter import NativeCompiledGafime
 
 __all__ = [
     "CandidateScore",
+    "CompiledDiscovery",
     "CompiledRecipes",
     "FeatureRecipe",
     "FeatureTerm",
     "FittedRecipe",
     "RecipeAdmission",
+    "compile_discovery",
     "compile_recipes",
     "generate_recipes",
     "materialize_recipes",
@@ -30,6 +34,8 @@ __all__ = [
 
 _MAX_TERMS = 5
 _MAX_CANDIDATES = 1024
+_MAX_DISCOVERY_CANDIDATES = 100_000
+_MAX_PROJECTION_BYTES = 512 * 1024 * 1024
 _MAX_FEATURES = 100_000
 _MAX_NAME_LENGTH = 256
 _MAX_JSON_CHARACTERS = 32_768
@@ -62,6 +68,19 @@ _T = TypeVar("_T")
 
 class _ArrowStreamProvider(Protocol):
     def __arrow_c_stream__(self, requested_schema: object = None, /) -> object: ...
+
+
+class _CudaSignal(Protocol):
+    def __dlpack_device__(self) -> tuple[int, int]: ...
+
+    def __dlpack__(
+        self,
+        *,
+        stream: int | None = None,
+        max_version: tuple[int, int] | None = None,
+        dl_device: tuple[int, int] | None = None,
+        copy: bool | None = None,
+    ) -> object: ...
 
 
 def _bounded(values: Iterable[_T], limit: int, label: str) -> tuple[_T, ...]:
@@ -246,13 +265,7 @@ class FittedRecipe:
                 "recipe feature names must match the resident matrix width"
             )
         descriptor = self.recipe._descriptor(indices)
-        try:
-            return execute(descriptor, self.means)
-        except NotImplementedError as error:
-            raise V1UnsupportedError(str(error)) from error
-        except BaseException:
-            artifact._close_after_native_failure()
-            raise
+        return _execute_resident(artifact, execute, descriptor, self.means)
 
     def to_json(self) -> str:
         """Encode an executable versioned recipe, including its fitted state."""
@@ -330,6 +343,16 @@ class FittedRecipe:
             raise ValueError("invalid recipe JSON shape") from error
 
 
+def _execute_resident(artifact, execute, descriptor, means):
+    try:
+        return execute(descriptor, means)
+    except NotImplementedError as error:
+        raise V1UnsupportedError(str(error)) from error
+    except BaseException:
+        artifact._close_after_native_failure()
+        raise
+
+
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -364,12 +387,22 @@ def generate_recipes(
     independently. Unary candidates come first if enabled. The default generates
     the same unary and pair choices as before. Explicit declarations can use other
     term orders or repeat a column. Generated leaky ReLU uses a slope of 0.01.
+    Explicit max_candidates values up to 100,000 are for discovery with a
+    projection_bytes budget. Generation never truncates the declared family.
     """
-    if type(max_candidates) is not int or not 1 <= max_candidates <= _MAX_CANDIDATES:
-        raise ValueError("max_candidates must be from 1 to 1024")
+    if (
+        type(max_candidates) is not int
+        or not 1 <= max_candidates <= _MAX_DISCOVERY_CANDIDATES
+    ):
+        raise ValueError(
+            f"max_candidates must be from 1 to {_MAX_DISCOVERY_CANDIDATES}"
+        )
     if type(include_unary) is not bool:
         raise TypeError("include_unary must be a bool")
-    names = tuple(_indices(feature_names, _MAX_CANDIDATES + 1))
+    # Choosing all five features can yield just one recipe. Keep the
+    # historical input bound for smaller requests and widen only by opt-in.
+    name_limit = min(_MAX_FEATURES, max(_MAX_CANDIDATES, max_candidates) + 1)
+    names = tuple(_indices(feature_names, name_limit))
     transforms = _names(transforms, _TRANSFORMS, "transforms")
     combiners = _names(combiners, _COMBINERS, "combiners")
     output_transforms = _names(output_transforms, _TRANSFORMS, "output transforms")
@@ -480,6 +513,229 @@ def materialize_recipes(
     )
 
 
+@dataclass(frozen=True)
+class CompiledDiscovery:
+    """Ordinary compiled artifact and immutable recipe bindings for its columns.
+
+    For a row in an analysis or its significance tables, use `row.combo[0]`
+    to index `fitted` and `declaration_indices`. Rejections are pairs of
+    original declaration index and first invalid row. All indices start at zero.
+    `projection_backend` identifies the pointwise evaluator. Training means
+    always come from Core. The report identifies the scoring backend.
+    Closing the artifact leaves its returned reports and fitted recipes usable.
+    """
+
+    artifact: NativeCompiledGafime
+    fitted: tuple[FittedRecipe, ...]
+    declaration_indices: tuple[int, ...]
+    rejected: tuple[tuple[int, int], ...]
+    projection_backend: str = "core"
+
+    def iter_cuda_features(
+        self, indices: Iterable[int]
+    ) -> Generator[tuple[int, _CudaSignal], None, None]:
+        """Pull selected resident columns as experimental CUDA DLPack producers.
+
+        Supply nonempty, distinct compact indices such as row.combo[0].
+        Each pull yields (original declaration index, one-shot producer).
+        The CUDA scoring artifact must remain open on its owner thread for
+        each pull. Returned signals are independent of it and of one another.
+        Requires the opt-in Linux CUDA extension and matching export payload.
+        """
+        artifact = self.artifact
+        artifact._ensure_open()
+        handle = artifact.native_handle
+        if handle.selected_backend != "cuda":
+            raise V1UnsupportedError("feature delivery requires CUDA scoring")
+        export = getattr(handle, "_apply_local_cuda_recipe_dlpack", None)
+        if not callable(export):
+            raise V1UnsupportedError(
+                "CUDA feature delivery requires local-cuda-recipe-dlpack"
+            )
+        width = len(self.declaration_indices)
+        if width != handle.cols or width != len(self.fitted):
+            raise ValueError("discovery bindings do not match the projected width")
+        selected = _bounded(indices, width, "compact feature indices")
+        if not selected or any(
+            type(i) is not int or not 0 <= i < width for i in selected
+        ):
+            raise ValueError("expected nonempty, in-range compact feature indices")
+        if len(set(selected)) != len(selected):
+            raise ValueError("duplicate compact feature index")
+        # A caller-supplied iterator can close the artifact during validation.
+        artifact._ensure_open()
+        # Address the frozen projection directly. Resolving all names on
+        # every pull would cost O(selected columns * projected width).
+        identity = FeatureRecipe((FeatureTerm("signal"),))
+
+        def pull():
+            for index in selected:
+                artifact._ensure_open()
+                if artifact.native_handle is not handle:
+                    raise RuntimeError("discovery artifact changed during delivery")
+                descriptor = identity._descriptor({"signal": index})
+                yield (
+                    self.declaration_indices[index],
+                    _execute_resident(artifact, export, descriptor, (None,)),
+                )
+
+        return pull()
+
+    def __enter__(self) -> CompiledDiscovery:
+        self.artifact._ensure_open()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.artifact.close()
+
+
+def compile_discovery(
+    X: Iterable[Iterable[float]] | Iterable[_ArrowStreamProvider],
+    y: Iterable[float] | str,
+    feature_names: Iterable[str],
+    recipes: Iterable[FeatureRecipe],
+    *,
+    config: EngineConfig | None = None,
+    flags: CompileFlags | None = None,
+    input_format: Literal["rows", "paired_arrow"] = "rows",
+    projection: Literal["core", "backend"] = "core",
+    projection_bytes: int | None = None,
+) -> CompiledDiscovery:
+    """Fit mathematical features once and run ordinary unary discovery.
+
+    Supply explicit recipes or the output of `generate_recipes`. A custom
+    config must allow every declaration and set budget.max_comb_size=1.
+    Recipe arities from one to five are independent of this unary scoring
+    plan. The selected backend scores the projected matrix, including its
+    ordinary ranking, optional significance and target replacement lifecycle.
+    Use a context manager or explicitly close the returned artifact.
+
+    Core fits training means and evaluates the operators by default.
+    Experimental projection="backend" requires an explicit GPU backend and
+    a matching source build and payload. The device evaluates each recipe,
+    returns accepted signals to the host and receives the compact scoring
+    matrix. Core replay can differ in the final bits for device math functions.
+
+    By default at most 1,024 declarations and ten million candidate rows
+    are allowed. Set projection_bytes to bound the full typed matrix before
+    rejection (up to 512 MiB), permitting up to 100,000 declarations within
+    the scoring budget. This limit excludes source data and working storage.
+
+    With input_format="paired_arrow", X supplies ordered Arrow C Stream
+    providers with the declared features followed by the named target y.
+    """
+    from . import v1_adapter as adapter
+
+    if type(input_format) is not str or input_format not in ("rows", "paired_arrow"):
+        raise ValueError("input_format must be 'rows' or 'paired_arrow'")
+    if type(projection) is not str or projection not in ("core", "backend"):
+        raise ValueError("projection must be 'core' or 'backend'")
+    if config is None:
+        config = EngineConfig(budget=ComputeBudget(max_comb_size=1))
+    if not isinstance(config, EngineConfig):
+        raise TypeError("config must be an EngineConfig")
+    projection_backend = "core"
+    if projection == "backend":
+        projection_backend = str(config.backend).strip().lower()
+        if projection_backend == "hip":
+            projection_backend = "rocm"
+        if projection_backend not in ("cuda", "rocm", "metal"):
+            raise V1UnsupportedError(
+                "projection='backend' requires an explicit CUDA, ROCm or Metal backend"
+            )
+    if config.enable_decision_path_functions or config.enable_time_series_functions:
+        raise V1UnsupportedError("recipe discovery requires the continuous family")
+    payload = adapter._config_payload(config)
+    graph, export = adapter._compile_flag_values(flags)
+    adapter._validate_graph_request(config, graph)
+    payload["compile_flags"] = {"graph": graph, "export": export}
+    limit = _MAX_CANDIDATES
+    if projection_bytes is not None:
+        if (
+            type(projection_bytes) is not int
+            or not 1 <= projection_bytes <= _MAX_PROJECTION_BYTES
+        ):
+            raise ValueError(
+                "projection_bytes must be a positive integer at most 512 MiB"
+            )
+        limit = min(
+            _MAX_DISCOVERY_CANDIDATES, int(config.budget.max_combinations_per_k)
+        )
+        if limit <= 0:
+            raise ValueError("max_combinations_per_k must be positive")
+    names, declarations = _recipe_request(feature_names, recipes, limit)
+    descriptors = tuple(recipe._descriptor(names) for recipe in declarations)
+    arrow_names = None
+    if input_format == "paired_arrow":
+        _feature_name(y)
+        arrow_names = tuple(names)
+    boundary = adapter._load_boundary_for_backend(config.backend)
+    compile_native = getattr(boundary, "_compile_recipe_discovery", None)
+    if not callable(compile_native):
+        raise V1UnsupportedError("native boundary lacks recipe discovery")
+    try:
+        handle, metadata = compile_native(
+            payload,
+            X,
+            y,
+            len(names),
+            descriptors,
+            arrow_names,
+            projection == "backend",
+            projection_bytes=projection_bytes,
+        )
+    except NotImplementedError as error:
+        # Acquisition can propagate a caller's iterator error. Translate
+        # only explicit capability failures from the projection boundary.
+        if projection == "backend" and str(error).startswith(
+            (
+                "backend projection requires a local-resident-recipe-experiment build",
+                "backend projection unsupported: ",
+            )
+        ):
+            raise V1UnsupportedError(str(error)) from error
+        raise
+    if graph:
+        adapter._require_native_graph_activation(handle)
+    try:
+        if projection == "backend" and handle.selected_backend != projection_backend:
+            raise V1UnsupportedError("projection and scoring backends do not match")
+        fitted = []
+        indices = []
+        rejected = []
+        for index, (recipe, (means, row)) in enumerate(
+            zip(declarations, metadata, strict=True)
+        ):
+            if row is not None:
+                rejected.append((index, row))
+            else:
+                fitted.append(FittedRecipe(recipe, means, precision=config.precision))
+                indices.append(index)
+        if handle.cols != len(fitted):
+            raise RuntimeError("recipe bindings do not match projected width")
+        projector = (
+            "Core" if projection == "core" else f"Experimental {projection_backend}"
+        )
+        artifact = adapter.NativeCompiledGafime(
+            config=config,
+            feature_names=[f"recipe[{index}]" for index in indices],
+            native_handle=handle,
+            boundary_name=str(getattr(boundary, "BOUNDARY_NAME", "gafime-py")),
+            graph_requested=graph,
+            export=export,
+            warnings=[
+                f"{projector} projected {len(fitted)} recipes for continuous scoring. "
+                f"Rejected {len(rejected)} before ranking and significance."
+            ],
+        )
+        return CompiledDiscovery(
+            artifact, tuple(fitted), tuple(indices), tuple(rejected), projection_backend
+        )
+    except BaseException:
+        handle.close()
+        raise
+
+
 def score_recipes(
     X: Iterable[Iterable[float]],
     y: Iterable[float],
@@ -576,6 +832,31 @@ class CompiledRecipes:
         rows = self._native.analyze()
         return _collect_scores(rows, self._recipes, self._metrics, self._precision)
 
+    def batches(
+        self, limit: int = 16
+    ) -> Generator[tuple[CandidateScore, ...], None, None]:
+        """Pull ordered Core scores for the target current at this call.
+
+        A successful target replacement or close invalidates future pulls.
+        Close the generator to cancel the unrequested suffix. Already returned
+        scores remain owned. Each pull releases its work budget before yielding.
+        """
+        if type(limit) is not int or not 1 <= limit <= _MAX_CANDIDATES:
+            raise ValueError(f"limit must be an integer from 1 to {_MAX_CANDIDATES}")
+        native, recipes = self._native, self._recipes
+        metrics, precision = self._metrics, self._precision
+        generation = native.generation()
+
+        def pull():
+            first = 0
+            while first < len(recipes):
+                rows = native.batch(generation, first, limit)
+                end = first + len(rows)
+                yield _collect_scores(rows, recipes[first:end], metrics, precision)
+                first = end
+
+        return pull()
+
     def replace_target(self, y: Iterable[float]) -> None:
         """Own a new equal-length target without rebuilding feature storage."""
         self._native.replace_target(y)
@@ -593,13 +874,18 @@ class CompiledRecipes:
         self.close()
 
 
-def _score_request(feature_names, recipes, metrics, mi_bins):
+def _recipe_request(feature_names, recipes, limit=_MAX_CANDIDATES):
     indices = _indices(feature_names)
-    recipes = _bounded(recipes, _MAX_CANDIDATES, "recipes")
+    recipes = _bounded(recipes, limit, "recipes")
     if not recipes or any(type(r) is not FeatureRecipe for r in recipes):
         raise ValueError("expected at least one FeatureRecipe")
     if len(set(recipes)) != len(recipes):
         raise ValueError("duplicate recipe")
+    return indices, recipes
+
+
+def _score_request(feature_names, recipes, metrics, mi_bins):
+    indices, recipes = _recipe_request(feature_names, recipes)
     metrics = _names(metrics, _METRICS, "metrics")
     if type(mi_bins) is not int or not 2 <= mi_bins <= 96:
         raise ValueError("mi_bins must be an integer from 2 to 96")

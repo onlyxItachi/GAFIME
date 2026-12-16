@@ -2,7 +2,7 @@
 
 <!-- Generated from .github/release-artifacts.json; do not edit by hand. -->
 
-The standard package set contains **43 package artifacts**: **40 wheels** and **3 sdists**, derived from the manifest's per-CPython/platform matrix. The frozen bundle contains **45 files** after adding provenance and `SHA256SUMS`; `SHA256SUMS` covers **44 entries** (the packages plus provenance). Dedicated wheels are built and tested for CPython `3.10`, `3.11`, `3.12`, `3.13`, `3.14`; every declared platform covers this complete matrix. Python's Stable ABI is not used.
+The standard package set contains **43 package artifacts**: **40 wheels** and **3 sdists**, derived from the manifest's per-CPython/platform matrix. The frozen bundle contains **45 files** after adding provenance and `SHA256SUMS`; `SHA256SUMS` covers **44 entries** (the packages plus provenance). Dedicated wheels are built and tested for CPython `3.11`, `3.12`, `3.13`, `3.14`, `3.15`; every declared platform covers this complete matrix. Python's Stable ABI is not used.
 
 Every listed profile is compiled into each wheel of its distribution; profiles do not create additional distributions or wheel families.
 

@@ -498,7 +498,7 @@ def _self_test() -> None:
 
     with tempfile.TemporaryDirectory(prefix="gafime-pypi-collision-") as temp_dir:
         artifact_dir = Path(temp_dir)
-        wheel = artifact_dir / f"gafime-{version}-cp310-cp310-manylinux_2_28_x86_64.whl"
+        wheel = artifact_dir / f"gafime-{version}-cp311-cp311-manylinux_2_28_x86_64.whl"
         sdist = artifact_dir / f"gafime-{version}.tar.gz"
         wheel.write_bytes(b"wheel")
         sdist.write_bytes(b"sdist")
@@ -562,7 +562,7 @@ def _self_test() -> None:
         for prefix in PROJECT_PREFIXES:
             (all_projects / f"{prefix}-{version}.tar.gz").write_bytes(prefix.encode())
         raw_rocm_wheel = (
-            all_projects / f"gafime_rocm-{version}-cp310-cp310-linux_x86_64.whl"
+            all_projects / f"gafime_rocm-{version}-cp311-cp311-linux_x86_64.whl"
         )
         raw_rocm_wheel.write_bytes(b"GitHub Release only")
         requested_projects: set[str] = set()

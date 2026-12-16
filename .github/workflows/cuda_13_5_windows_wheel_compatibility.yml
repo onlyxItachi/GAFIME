@@ -95,6 +95,8 @@ jobs:
           python -m venv (Join-Path $root 'venv')
           $python = Join-Path $root 'venv\Scripts\python.exe'
           & $python -c 'import sys, sysconfig; assert sys.version_info[:2] == (3, 14) and sysconfig.get_platform() == "win-amd64" and not sysconfig.get_config_var("Py_GIL_DISABLED")'
+          # This historical compatibility probe pairs with the published v1.0.0 Core
+          # wheel below. Its immutable metadata requires Polars 1, unlike v1.1 builds.
           & $python -m pip install --only-binary=:all: 'setuptools==84.2.1' 'wheel==0.48.0' 'delvewheel==1.13.4' 'polars==1.44.2'
           & $python .github/scripts/stage_gpu_payload.py cuda $staged
           & $python -m pip wheel --no-deps --no-build-isolation --wheel-dir $raw $staged

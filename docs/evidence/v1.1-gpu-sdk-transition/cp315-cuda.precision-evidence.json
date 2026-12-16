@@ -1,0 +1,153 @@
+{
+  "backend": "cuda",
+  "native_sha256": "f59bff0b9cbf372babf9a2750ae085130933113e514ca5d95f9f54eceec3cc08",
+  "native_size": 17318920,
+  "schema_version": 1,
+  "targets": [
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "fp64": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "mixed": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        }
+      },
+      "target": "sm_100"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "fp64": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "mixed": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        }
+      },
+      "target": "sm_120"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "fp64": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "mixed": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        }
+      },
+      "target": "sm_75"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "fp64": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "mixed": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        }
+      },
+      "target": "sm_80"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "fp64": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "mixed": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        }
+      },
+      "target": "sm_86"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "fp64": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "mixed": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        }
+      },
+      "target": "sm_89"
+    },
+    {
+      "profiles": {
+        "fp32": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "fp64": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        },
+        "mixed": {
+          "continuous": 2,
+          "mi": 11,
+          "spearman": 3
+        }
+      },
+      "target": "sm_90"
+    }
+  ],
+  "wheel": {
+    "filename": "gafime_cuda-1.0.0-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+    "native_member": "gafime_cuda/libgafime_cuda.so",
+    "sha256": "3eefe174618e17e8987a5335dced34b2e96fc1a091326dc51a06471fff83787c"
+  }
+}

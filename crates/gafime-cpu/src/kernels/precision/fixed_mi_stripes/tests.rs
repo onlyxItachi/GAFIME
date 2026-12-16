@@ -52,13 +52,21 @@ fn fixed_mi_stripes_use_global_bounds_and_ignore_unpaired_extrema() {
     let mut compact = FixedMiScratch::default();
     let mut striped = FixedMiScratch::default();
     for bins in [2, 12, 96] {
-        assert!(fill_fixed_histogram_f32(&x, &y, bins, &mut compact, None));
+        assert!(fill_fixed_histogram_f32(
+            &x,
+            &y,
+            bins,
+            &mut compact,
+            None,
+            None
+        ));
         assert!(fill_fixed_histogram_f32(
             &x,
             &y,
             bins,
             &mut striped,
             for_rows(rows),
+            None,
         ));
         assert_counts(&striped, &compact);
         assert_eq!(striped.hist_x.iter().sum::<u32>(), rows as u32 - 6);
@@ -68,6 +76,7 @@ fn fixed_mi_stripes_use_global_bounds_and_ignore_unpaired_extrema() {
             &y64,
             bins,
             &mut compact,
+            None,
             None
         ));
         assert!(fill_fixed_histogram_f64(
@@ -76,6 +85,7 @@ fn fixed_mi_stripes_use_global_bounds_and_ignore_unpaired_extrema() {
             bins,
             &mut striped,
             for_rows(rows),
+            None,
         ));
         assert_counts(&striped, &compact);
         assert_eq!(striped.hist_x.iter().sum::<u32>(), rows as u32 - 6);
@@ -101,29 +111,40 @@ fn fixed_mi_stripes_accept_finite_borrowed_input_and_skip_invalid_domains() {
         &y[1..],
         64,
         &mut striped,
-        for_rows(rows)
+        for_rows(rows),
+        None
     ));
     assert!(!fill_fixed_histogram_f32(
         &x,
         &vec![-0.0; rows],
         64,
         &mut striped,
-        for_rows(rows)
+        for_rows(rows),
+        None
     ));
     assert!(!fill_fixed_histogram_f32(
         &x,
         &vec![f32::NAN; rows],
         64,
         &mut striped,
-        for_rows(rows)
+        for_rows(rows),
+        None
     ));
-    assert!(fill_fixed_histogram_f32(&x, &y, 64, &mut compact, None));
+    assert!(fill_fixed_histogram_f32(
+        &x,
+        &y,
+        64,
+        &mut compact,
+        None,
+        None
+    ));
     assert!(fill_fixed_histogram_f32(
         &x,
         &y,
         64,
         &mut striped,
-        for_rows(rows)
+        for_rows(rows),
+        None
     ));
     assert_counts(&striped, &compact);
     assert_eq!(striped.finite_f32_x.capacity(), 0);
@@ -205,7 +226,7 @@ fn fixed_mi_stripes_leaf_probe() {
     profile_pair(
         "fp32",
         |rows, pattern| make_fixture(rows, pattern, |a| a as f32),
-        fill_fixed_histogram_f32,
+        |x, y, bins, scratch, stripe| fill_fixed_histogram_f32(x, y, bins, scratch, stripe, None),
         |scratch| {
             u64::from(
                 corrected_mi_f32_with_marginals(
@@ -226,14 +247,14 @@ fn fixed_mi_stripes_leaf_probe() {
     profile_pair(
         "mixed",
         |rows, pattern| make_fixture(rows, pattern, |a| a as f32),
-        fill_fixed_histogram_f32,
+        |x, y, bins, scratch, stripe| fill_fixed_histogram_f32(x, y, bins, scratch, stripe, None),
         finalize_f64,
         |scratch| (scratch.finite_f32_x.capacity() + scratch.finite_f32_y.capacity()) * 4,
     );
     profile_pair(
         "fp64",
         |rows, pattern| make_fixture(rows, pattern, std::convert::identity),
-        fill_fixed_histogram_f64,
+        |x, y, bins, scratch, stripe| fill_fixed_histogram_f64(x, y, bins, scratch, stripe, None),
         finalize_f64,
         |scratch| (scratch.finite_f64_x.capacity() + scratch.finite_f64_y.capacity()) * 8,
     );

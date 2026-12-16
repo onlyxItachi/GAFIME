@@ -82,7 +82,7 @@ def detect_time_structure(file_path: str, target_col: str | None = None) -> dict
                 pass
 
         # Check string columns that might be dates
-        if not is_temporal and (dtype == pl.Utf8 or dtype == pl.String):
+        if not is_temporal and dtype == pl.String:
             try:
                 sample = col.drop_nulls().head(10)
                 parsed = sample.str.to_datetime(strict=False)
@@ -103,7 +103,7 @@ def detect_time_structure(file_path: str, target_col: str | None = None) -> dict
         ratio = n_unique / n_rows if n_rows > 0 else 1
 
         is_candidate = False
-        if col.dtype in (pl.Utf8, pl.String, pl.Categorical):
+        if col.dtype in (pl.String, pl.Categorical):
             if 2 <= n_unique <= n_rows * 0.5:
                 is_candidate = True
         elif col.dtype in (pl.Int32, pl.Int64, pl.UInt32, pl.UInt64):

@@ -47,7 +47,7 @@ qualifying repository changes.
 Core and payload distributions build dedicated CPython wheels for each
 supported minor version. Python's Stable ABI and `abi3` are not used.
 Windows ARM64 uses an ARM64 Python 3.11 workflow host while cibuildwheel
-provisions every target interpreter, including CPython 3.10, from the official
+provisions every target interpreter from the official
 `pythonarm64` NuGet packages.
 
 ### Payloads Included
@@ -70,16 +70,22 @@ payload package policy.
 
 To emulate the CI pipeline locally, ensure you have:
 
-1. CPython 3.10 through 3.14, matching the release wheel matrix
+1. CPython 3.11 through 3.15, matching the [wheel matrix](docs/releases/release-artifact-matrix.md)
 2. Rust 1.89+ (the MSRV; official release builds use exact Rust 1.100.1)
-3. `maturin`
-4. CUDA Toolkit 13.3 when building the CUDA payload locally
-5. ROCm/HIP toolchain when building the ROCm payload locally
+3. Maturin 1.16.0, matching the root PEP 517 build requirement
+4. CUDA Toolkit 13.5 when building the CUDA payload locally
+5. ROCm 10.2.0 HIP toolchain when building the ROCm payload locally
 
 ```bash
-python -m pip install maturin
-maturin build --release
+python -m pip install "maturin==1.16.0"
+maturin build --release --locked
 ```
+
+Core uses PyO3 0.30.1 with one extension per CPython ABI. Maturin sets
+[`PYO3_BUILD_EXTENSION_MODULE`](https://pyo3.rs/v0.30.1/building-and-distribution)
+during extension builds. Leave this variable unset for Rust tests that link
+the interpreter. Upstream interpreter support does not change the wheel
+matrix until GAFIME qualifies that interpreter separately.
 
 For editable local development:
 
@@ -115,7 +121,7 @@ ROCm/HIP payload build controls:
   only the approved ROCm/HIP C ABI payload and must not fall back silently.
 
 Release ROCm wheels are compiled inside the `manylinux_2_28` EL8 baseline with
-AMD's matching ROCm 7.2 repository. They retain the truthful raw
+AMD's signed ROCm 10.2.0 RPMs. They retain the truthful raw
 `linux_x86_64` tag, contain no ROCm userspace, and are attached to the GitHub
 Release. PyPI receives the buildable ROCm sdist. Do not repair or retag the
 wheel as manylinux. The exact system-runtime, ELF, and size contract is defined
@@ -139,6 +145,13 @@ at `$HOME/.cargo/bin/rustup`, which its later build steps use. A separate
 system/Homebrew `rustup` on `PATH` does not prove that this home-owned executable
 exists; a missing home installation must be bootstrapped before validation.
 
+For Linux x86-64 native SDK fixture builds, see the
+[host compiler checks and reproduction commands](docs/evidence/v1.1-native-build-tools.md).
+The CUDA source workflow installs CMake 4.5.1 and Ninja 1.13.2 from
+[hashed build-tool wheels](.github/scripts/linux-sdk-build-tools.txt).
+This applies to the CMake tests. The CUDA and ROCm package builders
+invoke their vendor compilers directly.
+
 ## Developer Docker Images
 
 Docker files in this repository are source-build development environments, not
@@ -149,14 +162,14 @@ docker compose run --build gafime-cuda-dev
 docker compose run --build gafime-core-smoke
 ```
 
-`gafime-cuda-dev` uses the CUDA 13.3 development image, installs the base
+`gafime-cuda-dev` uses the CUDA 13.5 development image, installs the base
 package from source, stages the local CUDA payload with
 `.github/scripts/stage_gpu_payload.py`, and installs that payload without
 fetching a published wheel. Set `INSTALL_CUDA_PAYLOAD=0` at build time if you
 only want the base package inside the CUDA toolchain image.
 
 CUDA payload translation units use C++20. The template-specialized kernels do
-not require C++23, and C++20 keeps the CUDA 13.3 payload build compatible with
+not require C++23, and C++20 keeps the CUDA 13.5 payload build compatible with
 both supported Linux host compilers and Visual Studio 2026 on Windows.
 
 Host-only C++ ABI validation fixtures use C++23, including sanitizer runs.
@@ -169,7 +182,7 @@ small Rust/PyO3 CPU smoke test.
 ## CUDA Architecture Strategy (SASS vs PTX)
 
 The distributed `gafime_cuda` backend uses `-cudart shared`. Linux payloads
-dynamically require `libcudart.so.13`. On Windows, CUDA 13.3 links NVIDIA's
+dynamically require `libcudart.so.13`. On Windows, CUDA 13.5 links NVIDIA's
 shared-runtime hybrid loader, which resolves the driver-provided
 `nvcudart_hybrid64.dll`. The wheels exclude all CUDA runtime libraries, so users
 must provide a compatible system CUDA 13 runtime. The full CUDA Toolkit is
@@ -261,21 +274,26 @@ maintainer approval.
 
 ### v1 CI Wheel Build Notes
 
-The GitHub wheel workflow targets CUDA Toolkit 13.3 for x86_64 Windows and
-x86_64 Linux GPU payload builds. Linux manylinux x86_64 builds install the CUDA
-compiler/runtime needed by the payload package from the SHA-256-pinned NVIDIA
-RPM list in `.github/scripts/cuda_13_3_rpms.sha256`. The CI provisioning helper
-checks the pinned signing key and package signatures before installing explicit
-local RPMs; it does not depend on mutable NVIDIA repository metadata. Ordinary
-OS dependency repositories remain enabled. ROCm payloads compile in the
-EL8-based `manylinux_2_28` image against the pinned ROCm 7.2.3 repository and
-retain their truthful, unrepaired `linux_x86_64` tag. Windows x64 CUDA builds
-install the CUDA compiler components and overlay NVIDIA's SHA-256-pinned
-`cuda_cudart` archive for build and installed-wheel testing. Independent Linux
-CUDA validators also provision NVIDIA's SHA-256-pinned `cuda_cudart` archive
-under the temporary runner directory. Runtime libraries are explicitly
-excluded from repaired wheels and frozen artifacts; users still provide the
-compatible system CUDA 13 runtime.
+These are the v1.1 development build inputs. For published v1.0.0 artifacts
+use the [corresponding build guide](https://github.com/onlyxItachi/GAFIME/blob/v1.0.0/BUILD.md).
+
+The GitHub wheel workflow targets CUDA Toolkit 13.5.0 on Linux and Windows
+x86_64. Native CI also runs the CUDA 13.3 lifecycle fixtures for compatibility.
+The Linux CUDA and ROCm builders use one digest-pinned AlmaLinux 8.10
+`manylinux_2_28` image. The [bootstrap](.github/scripts/provision_gpu_rpms.sh)
+checks every [NVIDIA](.github/scripts/cuda_13_5_rpms.sha256) or
+[AMD](.github/scripts/rocm_10_2_0_rpms.sha256) RPM against the checkout's
+SHA-256 manifest and vendor key before installing local packages. The
+image's OS repositories resolve host dependencies. Run this helper only
+inside the disposable CI container.
+
+Windows x64 uses VS 2026 with MSVC 14.52. Before building the workflow
+verifies the NVIDIA 13.5.0 redistribution manifest, each selected component
+archive, all three compiler and inspection tool versions and the host
+compiler seen by NVCC. The toolkit is local to the job. Independent Linux
+CUDA checks also pin NVIDIA's `cuda_cudart` 13.5.37 archive. GPU userspace
+libraries remain external to the distribution. See the
+[SDK validation record](docs/evidence/v1.1-gpu-sdk-transition.md) for scope.
 
 ARM distribution wheels are built by separate jobs:
 

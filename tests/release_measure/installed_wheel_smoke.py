@@ -432,11 +432,12 @@ def _assert_polars_package_profile(source_root: Path) -> None:
             f"Polars distribution/import mismatch: {version} != {polars.__version__}"
         )
     major, minor = map(int, version.split(".")[:2])
-    expected_major, minimum_minor = (1, 3) if sys.version_info < (3, 11) else (2, 2)
-    if major != expected_major or minor < minimum_minor:
+    if sys.version_info < (3, 11):
+        raise AssertionError("GAFIME requires Python >=3.11")
+    if major != 2 or minor < 2:
         raise AssertionError(
             f"Python {sys.version_info.major}.{sys.version_info.minor} resolved Polars {version}; "
-            f"expected >={expected_major}.{minimum_minor},<{expected_major + 1}"
+            "expected >=2.2,<3"
         )
     print(
         f"POLARS PACKAGE PROFILE: PASS python={sys.version_info.major}.{sys.version_info.minor} polars={version}"

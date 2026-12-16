@@ -23,6 +23,14 @@ on:
       - 'tests/gpu/experiments/metal_recipe_*'
       - 'tests/gpu/experiments/metal_resident_recipe_*'
       - 'tests/gpu/experiments/check_fitted_resident_recipe.py'
+      - 'tests/python/test_recipe_discovery.py'
+      - 'pyproject.toml'
+      - 'python/gafime/_payloads.py'
+      - 'crates/gafime-py/src/common.rs'
+      - 'crates/gafime-py/src/acquisition.rs'
+      - 'crates/gafime-py/src/continuous.rs'
+      - 'crates/gafime-orchestrator/src/continuous.rs'
+      - 'crates/gafime-cpu/src/precision.rs'
 
 permissions:
   contents: read
@@ -54,10 +62,19 @@ jobs:
           "$dir/recipe" "$dir/recipe.metallib"
 
   metal_resident:
-    name: Execute resident FP32 recipe through public Metal matrix ABI
-    runs-on: macos-26
+    name: Execute resident FP32 recipe through public Metal matrix ABI (Xcode ${{ matrix.xcode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            xcode: "26.6"
+          - runner: xcode-27
+            xcode: "27.2"
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
       RUST_TOOLCHAIN: "1.100.1"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -73,6 +90,9 @@ jobs:
           set -euo pipefail
           system_profiler SPHardwareDataType SPDisplaysDataType
           xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          xcrun --sdk macosx clang --version
+          xcrun --sdk macosx metal --version
           dir="$(mktemp -d "${RUNNER_TEMP}/metal-resident.XXXXXX")"
           cmake -S src/metal -B "$dir/opt-in" -DCMAKE_BUILD_TYPE=Release \
             -DGAFIME_METAL_BUILD_TESTS=ON -DGAFIME_METAL_LOCAL_RECIPE_APPLY=ON
@@ -88,7 +108,7 @@ jobs:
 
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           python -m venv "$dir/python"
-          "$dir/python/bin/python" -m pip install 'maturin==1.9.6'
+          "$dir/python/bin/python" -m pip install 'maturin==1.16.0'
           RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" CARGO_BUILD_JOBS=2 "$dir/python/bin/maturin" build \
             --release --locked --features local-resident-recipe-experiment \
             --interpreter "$dir/python/bin/python" --out "$dir/wheel"
@@ -99,3 +119,13 @@ jobs:
           GAFIME_METAL_V1_LIB="$dir/opt-in/libgafime_metal_v1.dylib" \
             GAFIME_METAL_V1_METALLIB="$dir/default/gafime_metal_v1.metallib" \
             "$dir/python/bin/python" tests/gpu/experiments/check_fitted_resident_recipe.py metal --missing-pipeline
+
+          # Exercise projection and scoring with the same installed opt-in build.
+          "$dir/python/bin/python" -m pip install 'pytest>=7' numpy pyarrow
+          GAFIME_TEST_INSTALLED_PACKAGE=1 \
+            GAFIME_TEST_RECIPE_DISCOVERY_BACKEND=metal \
+            GAFIME_TEST_RECIPE_DISCOVERY_PROJECTION=backend \
+            GAFIME_METAL_V1_LIB="$dir/opt-in/libgafime_metal_v1.dylib" \
+            GAFIME_METAL_V1_METALLIB="$dir/opt-in/gafime_metal_v1.metallib" \
+            "$dir/python/bin/python" -I -m pytest -v --tb=short --rootdir="$dir" \
+              tests/python/test_recipe_discovery.py

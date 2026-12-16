@@ -214,7 +214,7 @@ def _assert_rocm_build_policy(
             f"installed ROCm wheel policy is invalid: {wheel_policy!r}"
         )
     expected_path = (
-        source_root / ".github" / "scripts" / "rocm_7_2_3_system_policy.json"
+        source_root / ".github" / "scripts" / "rocm_10_2_0_system_policy.json"
     )
     expected = json.loads(expected_path.read_text(encoding="utf-8"))
     if policy != expected:
@@ -270,7 +270,22 @@ def _assert_linux_rocm_runtime(
         raise AssertionError(
             f"system ROCm payload resolved a wheel-private runtime: {runtime_lines[0]}"
         )
-    ctypes.CDLL(str(library), mode=getattr(os, "RTLD_LOCAL", 0))
+    handle = ctypes.CDLL(str(library), mode=getattr(os, "RTLD_LOCAL", 0))
+    # ROCm 7.2 and 10.2 have the same HIP SONAME. Resolve the API through
+    # the payload handle itself so a separately opened SDK cannot satisfy it.
+    _assert_hip_runtime_version(handle.hipRuntimeGetVersion)
+
+
+def _assert_hip_runtime_version(query: object) -> None:
+    query.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    query.restype = ctypes.c_int
+    version = ctypes.c_int()
+    status = query(ctypes.byref(version))
+    if status != 0 or version.value != 71726434:
+        raise AssertionError(
+            f"expected ROCm 10.2.0 HIP runtime 71726434, got {version.value} "
+            f"(status {status})"
+        )
 
 
 def _assert_payload_separation(backend: str, payload: dict[str, str]) -> None:

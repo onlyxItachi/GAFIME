@@ -21,8 +21,13 @@ retain their original source, artifact, hardware, harness and coverage.
 
 ## v1.1 Development
 
-The first v1.1 change concerns contract and governance reform. The source and
-package version identities remain `1.0.0` in this change. The
+The v1.1 development matrix covers CPython 3.11–3.15 and requires
+`polars>=2.2,<3`. Only standard GIL-enabled builds are in scope. For the
+published v1.0.0 matrix, including Python 3.10, see the
+[tagged manifest](https://github.com/onlyxItachi/GAFIME/blob/v1.0.0/.github/release-artifacts.json).
+
+Development builds still carry version `1.0.0`. Record the source commit
+and artifact digest to distinguish them from the published packages. The
 [post-Stable handoff](https://github.com/onlyxItachi/GAFIME/blob/d014207aa33f199c9eafed63a3a9c58277009fca/docs/evidence/v1.0.0-maintainer-handoff/POST-STABLE-V1.1.md)
 records separate future work, including mathematical capability restoration,
 the planner and data plane, and native execution.

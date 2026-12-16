@@ -58,10 +58,10 @@ must update the manifest, workflows and qualification together under the
 - Artifact counts come from the manifest's CPython/platform matrix and are not
   copied into workflow logic.
 
-Every declared platform builds and validates dedicated wheels for Python 3.10
-through 3.14. Windows ARM64 keeps ARM64 Python 3.11 as the workflow host and
-uses cibuildwheel's NuGet `pythonarm64` provisioner for each target interpreter,
-including CPython 3.10.
+Every declared platform builds and validates dedicated wheels for each
+CPython minor in the [wheel matrix](release-artifact-matrix.md). Windows ARM64
+keeps ARM64 Python 3.11 as the workflow host and uses cibuildwheel's NuGet
+`pythonarm64` provisioner for each target interpreter.
 
 Windows wheels use a closed, case-exact install layout covering the shipped
 Core modules, Core and CUDA binaries, and distribution metadata. The

@@ -4,6 +4,7 @@ project(gafime_rocm_v1 LANGUAGES CXX HIP)
 find_package(Threads REQUIRED)
 
 option(GAFIME_ROCM_LOCAL_RECIPE_APPLY "Enable the local ROCm resident recipe experiment" OFF)
+option(GAFIME_ROCM_LOCAL_RECIPE_UNARY "Specialize local FP32-storage square and softplus apply" OFF)
 option(GAFIME_ROCM_LOCAL_RECIPE_PEARSON "Enable local ROCm resident recipe Pearson scoring" OFF)
 option(GAFIME_ROCM_LOCAL_RECIPE_PEARSON_PARALLEL
     "Compare row-parallel ROCm resident recipe Pearson scoring" OFF)
@@ -53,6 +54,9 @@ set_target_properties(gafime_rocm_v1 PROPERTIES
 # same export contract.
 set(GAFIME_ROCM_V1_EXPORTS_MAP
     "${CMAKE_CURRENT_LIST_DIR}/gafime_rocm_exports.map")
+if(GAFIME_ROCM_LOCAL_RECIPE_UNARY AND NOT GAFIME_ROCM_LOCAL_RECIPE_APPLY)
+    message(FATAL_ERROR "Unary specialization requires the local recipe apply experiment")
+endif()
 if(GAFIME_ROCM_LOCAL_RECIPE_PEARSON AND NOT GAFIME_ROCM_LOCAL_RECIPE_APPLY)
     message(FATAL_ERROR "Local recipe Pearson scoring requires the resident recipe experiment")
 endif()
@@ -73,6 +77,10 @@ if(GAFIME_ROCM_LOCAL_RECIPE_APPLY)
         LANGUAGE HIP COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math;-fdenormal-fp-math=ieee,ieee")
     target_include_directories(gafime_rocm_v1 PRIVATE "${gafime_rocm_recipe_src}")
     target_compile_definitions(gafime_rocm_v1 PRIVATE GAFIME_ROCM_LOCAL_RECIPE_APPLY=1)
+    if(GAFIME_ROCM_LOCAL_RECIPE_UNARY)
+        set_property(SOURCE "${gafime_rocm_recipe_kernel}"
+            APPEND PROPERTY COMPILE_DEFINITIONS GAFIME_LOCAL_RECIPE_UNARY=1)
+    endif()
     set(gafime_local_recipe_symbols "    gafime_gpu_query_recipe_apply_v1;\n")
     if(GAFIME_ROCM_LOCAL_RECIPE_PEARSON)
         target_compile_definitions(gafime_rocm_v1 PRIVATE GAFIME_ROCM_LOCAL_RECIPE_PEARSON=1)

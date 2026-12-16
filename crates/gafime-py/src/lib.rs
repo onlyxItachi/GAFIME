@@ -78,6 +78,7 @@ fn gafime_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile_decision_path, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_decision_path, m)?)?;
     m.add_function(wrap_pyfunction!(recipes::_score_recipes, m)?)?;
+    m.add_function(wrap_pyfunction!(recipes::_compile_recipe_discovery, m)?)?;
     m.add_function(wrap_pyfunction!(recipes::_compile_recipes, m)?)?;
     m.add_function(wrap_pyfunction!(recipes::_apply_recipe, m)?)?;
     m.add_function(wrap_pyfunction!(recipes::_materialize_recipes, m)?)?;

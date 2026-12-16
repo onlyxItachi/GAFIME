@@ -23,17 +23,19 @@ use gafime_types::PrecisionProfile;
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyCapsule, PyFloat, PyFloatMethods, PyString, PyTuple},
+    types::{PyAny, PyCapsule, PyDict, PyFloat, PyFloatMethods, PyInt, PyString, PyTuple},
 };
 
 use crate::{
     acquisition::{
-        acquire_recipe_arrow, acquire_recipe_rows, acquire_recipe_target, NumericStorage,
+        acquire_recipe_arrow, acquire_recipe_rows, acquire_recipe_target,
+        read_paired_arrow_batches, NumericStorage,
     },
+    artifact::{compile_continuous_input, PyCompiledContinuousArtifact},
     common::{OwnedNumericInput, PyBoundaryError},
     continuous::cpu_matrix_from_input,
     py_api::export_arrow_array,
-    runtime::validate_precision_request,
+    runtime::{parse_engine_config, validate_precision_request},
 };
 
 type RecipeResult = (Vec<Option<f64>>, Vec<f64>, Option<usize>);
@@ -141,30 +143,194 @@ pub(crate) fn _score_recipes(
     Ok(into_python_scores(scores))
 }
 
+fn decode_recipes(
+    descriptors: &Bound<'_, PyTuple>,
+    max_candidates: usize,
+) -> PyResult<Vec<Recipe>> {
+    if descriptors.is_empty() || descriptors.len() > max_candidates {
+        return Err(PyValueError::new_err(
+            "invalid recipe scoring shape or bounds",
+        ));
+    }
+    descriptors
+        .iter()
+        .map(|value| decode(value.cast::<PyTuple>()?))
+        .collect()
+}
+
 fn decode_scoring(
     descriptors: &Bound<'_, PyTuple>,
     metrics: &Bound<'_, PyTuple>,
     mi_bins: u32,
 ) -> PyResult<(Vec<Recipe>, Vec<MetricKernel>)> {
-    if descriptors.is_empty()
-        || descriptors.len() > MAX_CANDIDATES
-        || metrics.is_empty()
-        || metrics.len() > 4
-        || !(2..=96).contains(&mi_bins)
-    {
+    if metrics.is_empty() || metrics.len() > 4 || !(2..=96).contains(&mi_bins) {
         return Err(PyValueError::new_err(
             "invalid recipe scoring shape or bounds",
         ));
     }
-    let descriptors = descriptors
-        .iter()
-        .map(|value| decode(value.cast::<PyTuple>()?))
-        .collect::<PyResult<Vec<_>>>()?;
+    let descriptors = decode_recipes(descriptors, MAX_CANDIDATES)?;
     let metrics = metrics
         .iter()
         .map(|name| parse_metric(name.extract()?))
         .collect::<PyResult<Vec<_>>>()?;
     Ok((descriptors, metrics))
+}
+
+type FitMetadata = (Vec<Option<f64>>, Option<usize>);
+
+#[pyfunction]
+#[pyo3(signature = (config, features, target, cols, descriptors, arrow_names, use_backend_projection, *, projection_bytes=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat private boundary keeps the projection choice explicit"
+)]
+pub(crate) fn _compile_recipe_discovery(
+    py: Python<'_>,
+    config: &Bound<'_, PyDict>,
+    features: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+    cols: u32,
+    descriptors: &Bound<'_, PyTuple>,
+    arrow_names: Option<&Bound<'_, PyTuple>>,
+    use_backend_projection: bool,
+    projection_bytes: Option<&Bound<'_, PyAny>>,
+) -> PyResult<(PyCompiledContinuousArtifact, Vec<FitMetadata>)> {
+    if use_backend_projection {
+        let backend = config
+            .get_item("backend")?
+            .map(|name| name.extract::<String>())
+            .transpose()?;
+        if !matches!(
+            backend
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "cuda" | "rocm" | "hip" | "metal"
+        ) {
+            return Err(PyValueError::new_err(
+                "backend projection requires explicit CUDA, ROCm or Metal",
+            ));
+        }
+        #[cfg(not(all(feature = "local-resident-recipe-experiment", any(target_os = "linux", target_os = "macos"))))]
+        return Err(pyo3::exceptions::PyNotImplementedError::new_err(
+            "backend projection requires a local-resident-recipe-experiment build on Linux or macOS",
+        ));
+    }
+    let config = parse_engine_config(config)?;
+    let profile = config.precision;
+    let budget = match projection_bytes {
+        Some(value) => recipes::DiscoveryBudget::new(value.cast_exact::<PyInt>()?.extract()?)
+            .map_err(PyBoundaryError::from)?,
+        None => recipes::DiscoveryBudget::default(),
+    };
+    let (max_rows, reason) = budget
+        .row_limit(profile, cols, descriptors.len())
+        .map_err(PyBoundaryError::from)?;
+    let count = descriptors.len() as u32; // validated against budget.max_candidates()
+    if config.budget.max_comb_size != 1
+        || config.effective_feature_candidate_count(count) != count
+        || config.budget.max_combinations_per_k < u64::from(count)
+    {
+        return Err(PyValueError::new_err(
+            "recipe discovery requires max_comb_size=1 and a budget covering every recipe",
+        ));
+    }
+    let recipes = decode_recipes(descriptors, budget.max_candidates())?;
+    let (input, rows, cols) = if let Some(names) = arrow_names {
+        if cols == 0 || names.len() != cols as usize {
+            return Err(PyValueError::new_err(
+                "recipe feature names must match the input width",
+            ));
+        }
+        let mut columns: Vec<String> = names.extract()?;
+        columns.push(target.extract()?);
+        read_paired_arrow_batches(profile, features, &columns, |rows, batch| {
+            let total = rows
+                .checked_add(batch)
+                .ok_or_else(|| PyValueError::new_err("recipe row count overflow"))?;
+            if total > max_rows {
+                return Err(PyValueError::new_err(reason));
+            }
+            Ok(())
+        })?
+    } else {
+        acquire_recipe_rows(
+            py,
+            features,
+            Some(target),
+            cols,
+            profile,
+            Some((max_rows, reason)),
+        )?
+    };
+    let no_valid_recipes = || {
+        PyValueError::new_err(
+            "no valid recipes for discovery (domain or overflow error in every candidate)",
+        )
+    };
+    // Core already evaluates a whole column at a time. Keep that layout
+    // through ordinary compilation, with no scatter or second full matrix.
+    if !use_backend_projection && config.backend_kind == gafime_types::GAFIME_BACKEND_CPU {
+        let resident = py
+            .detach(|| -> Result<_, PyBoundaryError> {
+                let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
+                Ok(recipes::project_resident_discovery(
+                    matrix, &recipes, budget,
+                )?)
+            })?
+            .ok_or_else(no_valid_recipes)?;
+        let handle = crate::artifact::compile_resident_discovery(config, resident.matrix)?;
+        return Ok((handle, fit_metadata(resident.fits)));
+    }
+    // detach releases the interpreter on this same OS thread. The temporary
+    // source matrix is gone before compiling the compact scoring matrix.
+    let projection = py.detach(|| -> PyResult<_> {
+        #[cfg(all(
+            feature = "local-resident-recipe-experiment",
+            any(target_os = "linux", target_os = "macos")
+        ))]
+        if use_backend_projection {
+            return crate::resident_recipe::project_discovery(
+                &config, rows, cols, input, &recipes, budget,
+            );
+        }
+        let matrix = cpu_matrix_from_input(profile, rows, cols, input)?;
+        Ok(
+            recipes::project_discovery_with_budget(matrix, &recipes, budget)
+                .map_err(PyBoundaryError::from)?,
+        )
+    })?;
+    let width = projection.fits.iter().filter(|fit| fit.is_ok()).count() as u32;
+    if width == 0 {
+        return Err(no_valid_recipes());
+    }
+    let input = match (projection.features, projection.target) {
+        (CpuPrecisionValues::F32(x), CpuPrecisionValues::F32(y)) => {
+            OwnedNumericInput::from_f32(profile, x, y)?
+        }
+        (CpuPrecisionValues::F64(x), CpuPrecisionValues::F64(y)) => {
+            OwnedNumericInput::from_f64(profile, x, y)?
+        }
+        _ => {
+            return Err(PyRuntimeError::new_err(
+                "recipe projection precision mismatch",
+            ))
+        }
+    };
+    // Keep backend compilation and device resources on the artifact's owner thread.
+    let handle = compile_continuous_input(config, rows, width, input)?;
+    Ok((handle, fit_metadata(projection.fits)))
+}
+
+fn fit_metadata(fits: Vec<recipes::RecipeFit>) -> Vec<FitMetadata> {
+    fits.into_iter()
+        .map(|fit| match fit {
+            Ok(means) => (means, None),
+            Err(row) => (Vec::new(), Some(row)),
+        })
+        .collect()
 }
 
 fn acquire_scoring_input(
@@ -188,11 +354,16 @@ fn acquire_scoring_input(
     )
 }
 
+struct RecipeSession {
+    compiled: CompiledRecipes,
+    generation: usize,
+}
+
 #[pyclass(name = "_CompiledRecipes", frozen)]
 pub(crate) struct PyCompiledRecipes {
     // The guarded state owns only Send Core buffers. Python callbacks and
     // conversion run outside the lock. Each operation has one native owner.
-    state: Mutex<Option<CompiledRecipes>>,
+    state: Mutex<Option<RecipeSession>>,
     profile: PrecisionProfile,
     rows: usize,
     candidate_rows: usize,
@@ -272,7 +443,7 @@ impl PyRecipeAdmission {
 }
 
 impl PyCompiledRecipes {
-    fn try_state(&self) -> PyResult<MutexGuard<'_, Option<CompiledRecipes>>> {
+    fn try_state(&self) -> PyResult<MutexGuard<'_, Option<RecipeSession>>> {
         self.state.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => {
                 PyRuntimeError::new_err("compiled recipe operation is busy")
@@ -282,9 +453,20 @@ impl PyCompiledRecipes {
             }
         })
     }
+
+    fn reserve(&self, work: usize) -> PyResult<Option<RecipeWorkPermit<'_>>> {
+        self.admission
+            .as_ref()
+            .map(|budget| {
+                budget.try_reserve(work).ok_or_else(|| {
+                    PyRuntimeError::new_err("shared recipe admission budget is busy")
+                })
+            })
+            .transpose()
+    }
 }
 
-fn require_open(state: &mut Option<CompiledRecipes>) -> PyResult<&mut CompiledRecipes> {
+fn require_open(state: &mut Option<RecipeSession>) -> PyResult<&mut RecipeSession> {
     state
         .as_mut()
         .ok_or_else(|| PyRuntimeError::new_err("compiled recipes are closed"))
@@ -300,19 +482,45 @@ impl PyCompiledRecipes {
     fn analyze(&self, py: Python<'_>) -> PyResult<Vec<RecipeResult>> {
         let scores = py.detach(|| -> PyResult<_> {
             let mut state = self.try_state()?;
-            let compiled = require_open(&mut state)?;
-            let _permit = self
-                .admission
-                .as_ref()
-                .map(|budget| {
-                    budget.try_reserve(self.candidate_rows).ok_or_else(|| {
-                        PyRuntimeError::new_err("shared recipe admission budget is busy")
-                    })
-                })
-                .transpose()?;
-            compiled
+            let session = require_open(&mut state)?;
+            let _permit = self.reserve(self.candidate_rows)?;
+            session
+                .compiled
                 .analyze()
                 .map_err(|error| PyBoundaryError::from(error).into())
+        })?;
+        Ok(into_python_scores(scores))
+    }
+
+    fn generation(&self) -> PyResult<usize> {
+        let mut state = self.try_state()?;
+        Ok(require_open(&mut state)?.generation)
+    }
+
+    fn batch(
+        &self,
+        py: Python<'_>,
+        generation: usize,
+        first: usize,
+        limit: usize,
+    ) -> PyResult<Vec<RecipeResult>> {
+        let scores = py.detach(|| -> PyResult<_> {
+            let mut state = self.try_state()?;
+            let session = require_open(&mut state)?;
+            if session.generation != generation {
+                return Err(PyRuntimeError::new_err(
+                    "compiled recipe target changed during iteration",
+                ));
+            }
+            // Reserve the requested prefix only. The product cannot exceed
+            // the already validated candidate_rows of this compilation.
+            let remaining = (self.candidate_rows / self.rows).saturating_sub(first);
+            let _permit = self.reserve(limit.min(remaining) * self.rows)?;
+            Ok(session
+                .compiled
+                .batch_at(first, limit)
+                .map_err(PyBoundaryError::from)?
+                .results)
         })?;
         Ok(into_python_scores(scores))
     }
@@ -325,12 +533,17 @@ impl PyCompiledRecipes {
         let input = acquire_recipe_target(py, Some(target), self.rows, self.profile)?;
         py.detach(|| -> PyResult<()> {
             let mut state = self.try_state()?;
-            let compiled = require_open(&mut state)?;
+            let session = require_open(&mut state)?;
+            let next = session.generation.checked_add(1).ok_or_else(|| {
+                PyRuntimeError::new_err("compiled recipe target generation exhausted")
+            })?;
             match input {
-                NumericStorage::F32(target) => compiled.replace_target_f32(target),
-                NumericStorage::F64(target) => compiled.replace_target_f64(target),
+                NumericStorage::F32(target) => session.compiled.replace_target_f32(target),
+                NumericStorage::F64(target) => session.compiled.replace_target_f64(target),
             }
-            .map_err(|error| PyBoundaryError::from(error).into())
+            .map_err(PyBoundaryError::from)?;
+            session.generation = next;
+            Ok(())
         })
     }
 
@@ -380,7 +593,10 @@ pub(crate) fn _compile_recipes(
         CompiledRecipes::new(matrix, descriptors, metrics, mi_bins).map_err(PyBoundaryError::from)
     })?;
     Ok(PyCompiledRecipes {
-        state: Mutex::new(Some(state)),
+        state: Mutex::new(Some(RecipeSession {
+            compiled: state,
+            generation: 0,
+        })),
         profile,
         rows: declared_rows,
         candidate_rows,

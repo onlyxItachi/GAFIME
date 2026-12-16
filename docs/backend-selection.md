@@ -48,12 +48,13 @@ python -m pip install gafime gafime-cuda
 ```
 
 The CUDA wheel contains only GAFIME binaries. It dynamically resolves
-`libcudart.so.13` on Linux. On Windows, CUDA 13.3 links NVIDIA's shared-runtime
+`libcudart.so.13` on Linux. On Windows, CUDA 13.5 links NVIDIA's shared-runtime
 hybrid loader, which resolves the driver-provided `nvcudart_hybrid64.dll`. The
 wheel does not vendor either runtime library.
 
-AMD ROCm/HIP source install on Linux x86_64 with a compatible ROCm 7.2.x
-development toolchain:
+For v1.1 development use the ROCm 10.2.0 toolchain and source from this
+checkout. The following install command selects the published release.
+For v1.0.0 use the [7.2.x prerequisites](https://github.com/onlyxItachi/GAFIME/blob/v1.0.0/docs/rocm-wheel-policy.md).
 
 ```bash
 python -m pip install gafime gafime-rocm
@@ -120,9 +121,9 @@ Release-candidate artifact checks must confirm:
 - no RT/OptiX source or output enters any distribution or release artifact.
 
 ROCm artifacts compile inside the EL8-based `manylinux_2_28` image using AMD's
-pinned ROCm 7.2.3 repository. The standard wheel is not repaired by
+pinned ROCm 10.2.0 EL8 packages. The standard wheel is not repaired by
 `auditwheel`: it retains a raw `linux_x86_64` tag, has no RPATH/RUNPATH, and
-requires one coherent host ROCm 7.2.x runtime. The GitHub Release carries that
+requires one coherent host ROCm 10.2.0 runtime. The GitHub Release carries that
 wheel; the ROCm PyPI lane carries only its source distribution. See
 [rocm-wheel-policy.md](rocm-wheel-policy.md) for the exact ELF, size, runtime,
 and diagnostics contract.

@@ -1,0 +1,79 @@
+{
+  "artifacts_sha256": {
+    "gafime-1.0.0-cp314-cp314-manylinux_2_34_x86_64.whl": "3891bbc10b4a7268d9599d17a500d6e7e4053836263c83a82ebbe84b75f12311",
+    "gafime_cuda-1.0.0-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl": "c588e47de719bd70c7153805dc2d77a1336b8079ea98e50bcfb9d6fe1663f796",
+    "gafime_cuda-1.0.0.tar.gz": "48363228f84fc165e7a5c17488fe45a0777e0a0dd835633cf0474b3964ec2bec",
+    "gafime_rocm-1.0.0-cp314-cp314-linux_x86_64.whl": "7d6814b97526df04d81e9a970814c5fb2ef7f9551908fa3454f05810d764a065",
+    "gafime_rocm-1.0.0.tar.gz": "80ff27ca4ce8e60fcae91b9dda0d4c91fef79550e2f5c50fee3b31eea58d9546"
+  },
+  "base": "782d0cc65cca92a9f9ecc513cf46b999080df042",
+  "build_image": "quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e",
+  "combined_log_sha256": "95bfdcba4c230cb13fb0d57c558f6314cd15000e6bc198e3d1872ccb67f5a8ad",
+  "core_build_commit": "615e5f2c3227cadd593dc5c40416df9517c8a008",
+  "payload_inputs_sha256": {
+    "cuda_13_5_rpms.sha256": "bb984f514af72a2d6aaae42ebcd72a448726e8f89f03b1976bfdff670e2d7bb7",
+    "rocm_10_2_0_rpms.sha256": "f76ab96fcd2fed615f6652e4b6b9aebde622ecbbfdbbdbc9a0f0484da9b8b3c5",
+    "rocm_10_2_0_system_policy.json": "11c3484ff219ebdd9b348a0b4ffee5c10af9de1c7914c9552fe02f2ed00fc996",
+    "stage_gpu_payload.py": "9b1799cb8d035bbbc03e7557a8d4495534d48bebb85ba11f2130ad9d593b5121"
+  },
+  "precision": {
+    "counts": {
+      "arrow_dataload_cases": 90,
+      "backend_profile_cases": 9,
+      "cache_profile_entries": 9,
+      "compiled_analyses": 105,
+      "configured_arrow_dataload_cases": 81,
+      "covariance_nonfinite_cases": 2,
+      "cross_backend_comparisons": 36,
+      "csv_parsed_oracle_cases": 27,
+      "eager_analyses": 269,
+      "family_cases": 27,
+      "filtered_spearman_cases": 3,
+      "graph_profile_family_cases": 18,
+      "graph_replays": 58,
+      "mi_boundary_cases": 3,
+      "native_acquisition_calls": 81,
+      "numpy_ingest_cases": 90,
+      "overflow_ratio_cases": 6,
+      "permutation_reports": 317,
+      "stability_reports": 317,
+      "target_replacements": 27
+    },
+    "profiles": {
+      "core": [
+        "fp32",
+        "mixed",
+        "fp64"
+      ],
+      "cuda": [
+        "fp32",
+        "mixed",
+        "fp64"
+      ],
+      "rocm": [
+        "fp32",
+        "mixed",
+        "fp64"
+      ]
+    },
+    "status": "passed"
+  },
+  "runtime_probes": {
+    "cuda": {
+      "loaded_libraries_sha256": {
+        "libcudart.so.13.5.37": "be114eaabb3f3251cf30b6e334be5e8c3cf1b12c0a11c17295a810dd83cc141a"
+      },
+      "native_sha256": "ebfeae03268a1845a1a9475c5e0181d00f061260d7dcb074e5590650531a2452",
+      "runtime_api_version": 13050
+    },
+    "rocm": {
+      "loaded_libraries_sha256": {
+        "libamdhip64.so.7.17.26434-0000000": "3eb7b537d2a45ca1337afd1e9fa3b9106789dc3070087ffb3e36ca5967609f99",
+        "libhsa-runtime64.so.1.21.0": "de65b5ad17fc9681c460e73e6c44f6643b7798a61a746a35cc5b88fd6ae0008d"
+      },
+      "native_sha256": "894cf91a61aa17469c28267bc7b27bbaf5e0ae253a0a552c760acbf43beefea4",
+      "runtime_api_version": 71726434
+    }
+  },
+  "scope": "local development CP314 installed payloads, Linux x86_64, not published"
+}

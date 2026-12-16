@@ -26,9 +26,9 @@ converted there. For fp32 and mixed precision, acquisition checks finite
 overflow before narrowing. No Python row/scalar collection or full-buffer
 Python byte serialization is used on this numeric path.
 
-For a single local CSV, Parquet or Arrow IPC file with default reader options
-and an available ordered Polars batch API, the loader can scan one joint projection
-of primitive feature columns followed by the target. The CSV route requires
+For a single local CSV, Parquet or Arrow IPC file with default reader options,
+the loader can use Polars `collect_batches` to scan one ordered projection of
+primitive feature columns followed by the target. The CSV route requires
 the full schema so that errors in other fields remain visible to the eager
 reader when the caller selects a subset. Arrow IPC files support literal column
 projection for `.ipc`, `.arrow` and `.feather`. The loader requests about 2 MiB
@@ -47,7 +47,7 @@ owned buffers grow as rows arrive, since this route does not run a separate
 row-count query.
 
 The eager loader remains available for explicit reader options, other file
-formats, unsupported schemas, and unavailable ordered or paired APIs. Numeric
+formats, unsupported schemas, and an unavailable paired native API. Numeric
 features and targets can still arrive through separate streams from the same
 eager frame. Their batch boundaries may differ, and Rust validates their
 total row counts before execution.
@@ -202,12 +202,13 @@ features and target together in one projection. The legacy `stream` and
 `stream_with_target` methods convert these batches to Python lists at the
 streamer's selected precision.
 
-When Polars exposes the ordered batch API, a file traversal starts one streaming
-projection and does not run a separate total-row query. Older Polars versions
-retain the counted slice fallback. Oversized provider frames are sliced, and
+Each nonempty column selection uses one ordered Polars `collect_batches` query
+without a separate row count. If no features are selected and the target is
+omitted, the streamer counts rows and yields one empty frame per source batch.
+Oversized provider frames are sliced, and
 fragments spanning a public batch are joined without a forced rechunk.
-Closing the iterator drops the Polars
-receiver for a short traversal. Polars controls parsing, buffering and
+Closing the iterator releases the Polars receiver on a short traversal.
+Polars controls parsing, buffering and
 prefetch. The row limit bounds the yielded frame size. It cannot bound
 Polars' total parser memory or give an atomic snapshot of a file being
 rewritten. A consumer determines how to use the batches. A series of
@@ -216,9 +217,8 @@ independent analyses on those batches does not produce global statistics.
 Frame handoff avoids Python row materialization. Further precision conversion,
 native resident ownership or layout conversion can still copy data.
 `dataload` uses the same ordered batch capability for compatible inputs and
-performs full-config analysis from one owned acquisition. The ordered batch
-API is selected by capability independently of the
-[package's Polars ranges](contract.md#runtime-interoperability-and-execution).
+performs full-config analysis from one owned acquisition. Both paths use the
+[Polars 2 dependency](contract.md#runtime-interoperability-and-execution).
 Further Polars ingestion work is tracked in [issue #87](https://github.com/onlyxItachi/GAFIME/issues/87).
 
 ## Focused evidence and remaining gates
@@ -237,8 +237,8 @@ to reject any Python row materialization or byte transport, compares complete
 candidate/metric/significance content with independent NumPy acquisition, and
 checks profile-typed digests, chunks, bounded compatibility and cache invalidation.
 The cost/acceptance plan is in [RC3 ingestion hardening](rc3-ingestion-hardening.md).
-`tests/python/test_ordered_streamer.py` exercises ordered acquisition and
-fallback on CSV, Parquet and Arrow IPC, including literal names, batch bounds, and
+`tests/python/test_ordered_streamer.py` exercises ordered acquisition
+on CSV, Parquet and Arrow IPC, including literal names, batch bounds, and
 releasing the iterator on a short read or parser failure.
 
 Run native cases with `GAFIME_TEST_INSTALLED_PACKAGE=1` from outside the checkout

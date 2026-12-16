@@ -317,9 +317,10 @@ their native locking path and must not pay this compatibility mutex.
 Arrow C Data / Arrow C Stream provides tabular integration.
 Polars is the external tabular layer for ingest and manipulation. GAFIME owns
 compute memory after [checked ingest](ingest-validation.md) and exports compact
-result tables over Arrow. The v1.1 package metadata selects `polars>=1.3,<2`
-on Python 3.10 and `polars>=2.2,<3` on Python 3.11 and newer. Polars 2.2
-requires Python 3.11 and provides binary runtimes for the GAFIME wheel platforms.
+result tables over Arrow. The v1.1 package requires Python 3.11 or newer and
+`polars>=2.2,<3` on every platform. The [wheel matrix](releases/release-artifact-matrix.md)
+lists the supported CPython minors. A minimum version alone does not qualify
+a newer interpreter for distribution.
 [Issue #87](https://github.com/onlyxItachi/GAFIME/issues/87) tracks subsequent
 ingestion work. Completed native reports also support a detached
 [host metric snapshot](eager-resident-compiled-execution.md#host-metric-snapshots)

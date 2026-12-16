@@ -261,13 +261,14 @@ GafimeLocalRecipeResultV1 apply_local_recipe_cuda(
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT
 struct CudaRecipeDeviceAllocation {
     uint32_t device_id;
-    float* signal;
+    void* signal;
 };
 
+template <typename View>
 GafimeLocalRecipeResultV1 export_local_recipe_cuda(
     GafimeGpuMatrix matrix_handle,
     const GafimeLocalRecipeRequestV1* request,
-    GafimeLocalCudaRecipeDeviceViewV1* output
+    View* output
 ) noexcept {
     constexpr uint32_t no_row = GAFIME_LOCAL_RECIPE_NO_ROW;
     if (output == nullptr || !gafime_gpu_abi::naturally_aligned(output)) {
@@ -281,12 +282,19 @@ GafimeLocalRecipeResultV1 export_local_recipe_cuda(
         matrix->rows == 0 || matrix->rows > std::numeric_limits<uint32_t>::max()) {
         return {GAFIME_STATUS_INVALID_ARGUMENT, no_row};
     }
-    if (matrix->profile != GAFIME_PRECISION_FP32) {
-        return {GAFIME_STATUS_UNSUPPORTED_BACKEND, no_row};
+    uint32_t dtype = 0;  // Reserved in the FP32-only v1 view.
+    if constexpr (std::is_same_v<View, GafimeLocalCudaRecipeDeviceViewV1>) {
+        if (matrix->profile != GAFIME_PRECISION_FP32) {
+            return {GAFIME_STATUS_UNSUPPORTED_BACKEND, no_row};
+        }
+    } else {
+        static_assert(std::is_same_v<View, GafimeLocalCudaRecipeDeviceViewV2>);
+        dtype = gafime_gpu_abi::numeric_route(matrix->profile).pointwise_dtype;
+        if (dtype == 0) return {GAFIME_STATUS_UNSUPPORTED_BACKEND, no_row};
     }
     GafimeLocalRecipeRequestV1 snapshot{};
     const int status = recipe_experiment::snapshot_local_request(
-        request, GAFIME_PRECISION_FP32, snapshot);
+        request, matrix->profile, snapshot);
     if (status != GAFIME_STATUS_OK) return {status, no_row};
 
     const ScopedCudaDevice device(matrix->device_id);
@@ -298,7 +306,7 @@ GafimeLocalRecipeResultV1 export_local_recipe_cuda(
         matrix->features, static_cast<uint32_t>(matrix->rows), matrix->cols,
         snapshot, allocation->signal);
     if (result.status != GAFIME_STATUS_OK || result.invalid_row != no_row) return result;
-    *output = {allocation.get(), allocation->signal, matrix->rows, matrix->device_id, 0};
+    *output = {allocation.get(), allocation->signal, matrix->rows, matrix->device_id, dtype};
     static_cast<void>(allocation.release());
     return result;
 }
@@ -3084,6 +3092,19 @@ GAFIME_GPU_API const GafimeLocalCudaRecipeExportApiV1* gafime_gpu_query_recipe_d
     static const GafimeLocalCudaRecipeExportApiV1 api{
         GAFIME_LOCAL_CUDA_RECIPE_DEVICE_EXPORT_V1, sizeof(GafimeLocalCudaRecipeExportApiV1),
         sizeof(GafimeLocalCudaRecipeDeviceViewV1), GAFIME_PRECISION_PROFILE_MASK_FP32,
+        export_local_recipe_cuda, release_local_recipe_cuda,
+    };
+    return version == api.version && api_size == api.struct_size ? &api : nullptr;
+}
+
+GAFIME_GPU_API const GafimeLocalCudaRecipeExportApiV2* gafime_gpu_query_recipe_device_export_v2(
+    uint32_t version, uint32_t api_size
+) {
+    static const GafimeLocalCudaRecipeExportApiV2 api{
+        GAFIME_LOCAL_CUDA_RECIPE_DEVICE_EXPORT_V2, sizeof(GafimeLocalCudaRecipeExportApiV2),
+        sizeof(GafimeLocalCudaRecipeDeviceViewV2),
+        GAFIME_PRECISION_PROFILE_MASK_FP32 | GAFIME_PRECISION_PROFILE_MASK_MIXED |
+            GAFIME_PRECISION_PROFILE_MASK_FP64,
         export_local_recipe_cuda, release_local_recipe_cuda,
     };
     return version == api.version && api_size == api.struct_size ? &api : nullptr;

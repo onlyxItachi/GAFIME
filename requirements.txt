@@ -1,2 +1,1 @@
-polars>=1.3,<2; python_full_version < '3.11'
-polars>=2.2,<3; python_full_version >= '3.11'
+polars>=2.2,<3

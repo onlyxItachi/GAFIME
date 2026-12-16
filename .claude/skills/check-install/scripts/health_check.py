@@ -6,6 +6,7 @@ import importlib.metadata as metadata
 import json
 import platform
 import sys
+import sysconfig
 import tempfile
 from pathlib import Path
 
@@ -48,19 +49,28 @@ def _validate_distribution_versions(
 
 
 def _validate_python_version(
-    version_info: tuple[int, ...], *, implementation: str = "CPython"
+    version_info: tuple[int, ...],
+    *,
+    implementation: str = "CPython",
+    releaselevel: str = "final",
+    gil_disabled: bool = False,
 ) -> str:
-    """Require a CPython minor covered by the current v1 release matrix."""
+    """Require a CPython minor covered by the v1.1 development matrix."""
 
     if implementation != "CPython":
-        raise RuntimeError(f"GAFIME v1 supports CPython only; found {implementation}")
+        raise RuntimeError(f"GAFIME v1.1 supports CPython only; found {implementation}")
     major_minor = tuple(version_info[:2])
-    if major_minor not in {(3, minor) for minor in range(10, 15)}:
+    if major_minor not in {(3, minor) for minor in range(11, 16)}:
         raise RuntimeError(
-            "GAFIME v1 supports CPython 3.10 through 3.14; "
+            "GAFIME v1.1 supports CPython 3.11 through 3.15; "
             f"found {major_minor[0]}.{major_minor[1]}"
         )
-    return f"{major_minor[0]}.{major_minor[1]} (release-tested 3.10-3.14)"
+    if releaselevel != "final" or gil_disabled:
+        raise RuntimeError(
+            "The wheel matrix requires final, standard GIL-enabled CPython builds"
+        )
+    version = ".".join(map(str, version_info[:3]))
+    return f"{version} (v1.1 wheel matrix 3.11-3.15)"
 
 
 def main() -> int:
@@ -75,10 +85,12 @@ def main() -> int:
             checks.append((name, status, f"{type(exc).__name__}: {exc}"))
 
     def python_version() -> str:
-        _validate_python_version(
-            sys.version_info, implementation=platform.python_implementation()
+        return _validate_python_version(
+            sys.version_info[:3],
+            implementation=platform.python_implementation(),
+            releaselevel=sys.version_info.releaselevel,
+            gil_disabled=bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
         )
-        return f"{platform.python_version()} (release-tested 3.10-3.14)"
 
     check("Python", python_version)
     check(

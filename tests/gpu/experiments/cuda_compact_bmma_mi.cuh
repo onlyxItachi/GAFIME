@@ -6,7 +6,15 @@ constexpr unsigned kTileWords = kTileRows / kWarp;
 constexpr unsigned kPackedWords = kCompactBins * kTileWords;
 constexpr unsigned kPresenceWords = kCompactBins / kWarp;
 
-enum class CompactMode { scalar, binary };
+enum class CompactMode { scalar, binary, swizzled_bmma, swizzled_popc, striped, grouped };
+constexpr std::array kCompactModes{
+    CompactMode::scalar, CompactMode::binary, CompactMode::swizzled_bmma,
+    CompactMode::swizzled_popc, CompactMode::striped, CompactMode::grouped
+};
+
+constexpr bool needs_bmma(CompactMode mode) {
+    return mode == CompactMode::binary || mode == CompactMode::swizzled_bmma;
+}
 
 Shape admit_compact_shape(Shape shape) {
     require(shape.rows > 0 && shape.rows <= kMaxRows &&
@@ -124,6 +132,7 @@ class CompactTarget {
     }
 
     const Storage* values() const { return target_.get(); }
+    const Range<Storage>* range() const { return range_.get(); }
     unsigned rows() const { return rows_; }
     bool ready() const { return ready_; }
     const unsigned* masks() const { return masks_.get(); }
@@ -147,6 +156,27 @@ class CompactTarget {
     bool attempted_ = false;
     bool ready_ = false;
 };
+
+// The immutable acquisition checked every feature. The admitted target
+// has no missing rows either, so all candidates see its prepared extrema.
+// Keep the paired histogram range without rereading the target per column.
+template <typename Storage>
+__global__ void compact_feature_ranges(const Storage* x, const Range<Storage>* target,
+                                       unsigned rows, Range<Storage>* partials) {
+    x += size_t(blockIdx.y) * rows;
+    auto range = empty_range<Storage>();
+    range.min_y = target->min_y;
+    range.max_y = target->max_y;
+    for (unsigned row = blockIdx.x * blockDim.x + threadIdx.x; row < rows;
+         row += gridDim.x * blockDim.x) {
+        const Storage value = x[row];
+        range.min_x = min(range.min_x, value);
+        range.max_x = max(range.max_x, value);
+        ++range.count;
+    }
+    range = block_range(range);
+    if (threadIdx.x == 0) partials[blockIdx.y * gridDim.x + blockIdx.x] = range;
+}
 
 template <typename Storage>
 __global__ void compact_scalar(const Storage* x, unsigned rows, const Range<Storage>* ranges,
@@ -173,10 +203,20 @@ __global__ void compact_scalar(const Storage* x, unsigned rows, const Range<Stor
     }
 }
 
-template <typename Storage>
-__global__ void compact_bmma(const Storage* x, unsigned rows, const Range<Storage>* ranges,
+// Keep the 32 words of a membership row together. In each octet of bins,
+// the eight groups select disjoint four-bank subsets for the MMA fragment.
+// XOR also spreads a warp's writes for a fixed word over all 32 banks.
+template <bool Swizzle>
+__device__ unsigned packed_offset(unsigned bin, unsigned word) {
+    static_assert(kTileWords == 32);
+    if constexpr (Swizzle) word ^= ((bin & 7U) << 2) | ((bin >> 3) & 3U);
+    return bin * kTileWords + word;
+}
+
+template <CompactMode Mode, typename Storage>
+__global__ void compact_packed(const Storage* x, unsigned rows, const Range<Storage>* ranges,
     const unsigned* target, unsigned words, unsigned long long* joint) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    constexpr bool swizzle = Mode != CompactMode::binary;
     const unsigned candidate = blockIdx.y;
     const auto range = ranges[candidate];
     if (range.count != rows || !admits_histogram(range)) return;
@@ -197,11 +237,30 @@ __global__ void compact_bmma(const Storage* x, unsigned rows, const Range<Storag
             ? fixed_bin<kCompactBins>(x[first + local_row], range.min_x, inverse) : kCompactBins;
         const auto matches = __match_any_sync(0xffffffffU, bin);
         if (bin < kCompactBins && lane == static_cast<unsigned>(__ffs(matches) - 1)) {
-            packed[bin * kTileWords + word] = matches;
+            packed[packed_offset<swizzle>(bin, word)] = matches;
         }
     }
     __syncthreads();
 
+    if constexpr (Mode == CompactMode::swizzled_popc) {
+        // Identical packing and geometry, replace the padded contraction
+        // by direct intersections. Only the low mask is needed on input.
+        const unsigned bin = threadIdx.x;
+        if (bin < kCompactBins) {
+            unsigned count_lo = 0, count_hi = 0;
+            for (unsigned word = 0; word < active_words; ++word) {
+                const unsigned bits = packed[packed_offset<swizzle>(bin, word)];
+                const unsigned low = target[first / kWarp + word];
+                count_lo += __popc(bits & low);
+                count_hi += __popc(bits & ~low);
+            }
+            // Invalid tail lanes have no membership bits in either count.
+            if (count_lo) atomicAdd(joint + bin * kTargetBins, static_cast<unsigned long long>(count_lo));
+            if (count_hi) atomicAdd(joint + bin * kTargetBins + 1, static_cast<unsigned long long>(count_hi));
+        }
+        return;
+    }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     constexpr unsigned kMmaBins = 8;
     constexpr unsigned kMmaWords = 4;
     const unsigned group = lane / 4, member = lane % 4;
@@ -209,7 +268,7 @@ __global__ void compact_bmma(const Storage* x, unsigned rows, const Range<Storag
         const unsigned x_bin = tile * kMmaBins + group;
         int count_lo = 0, count_hi = 0;
         for (unsigned word = 0; word < active_words; word += kMmaWords) {
-            const unsigned a = packed[x_bin * kTileWords + word + member];
+            const unsigned a = packed[packed_offset<swizzle>(x_bin, word + member)];
             const unsigned target_word = first / kWarp + word + member;
             const unsigned b = group < kTargetBins && target_word < words
                 ? target[group * words + target_word] : 0U;
@@ -225,13 +284,58 @@ __global__ void compact_bmma(const Storage* x, unsigned rows, const Range<Storag
         }
     }
 #else
-    (void)x;
-    (void)rows;
-    (void)ranges;
-    (void)target;
     (void)words;
-    (void)joint;
 #endif
+}
+
+// One private counter per warp and feature bin. Pack the two target
+// classes in the low and high halves. Even if every row in the stripe
+// maps to one bin and class, no carry can cross the 16-bit boundary.
+constexpr unsigned kStripeRows = 8192;
+static_assert(kStripeRows < 65536 && kStripeRows % kThreads == 0);
+static_assert(kThreads >= kCompactBins && kThreads % kWarp == 0 && kTargetBins == 2);
+
+template <bool Grouped, typename Storage>
+__global__ void compact_striped(const Storage* x, unsigned rows, const Range<Storage>* ranges,
+                                const unsigned* target, unsigned long long* joint) {
+    const unsigned candidate = blockIdx.y;
+    const auto range = ranges[candidate];
+    if (range.count != rows || !admits_histogram(range)) return;
+    x += size_t(candidate) * rows;
+    joint += candidate * kCompactBins * kTargetBins;
+    constexpr unsigned warps = kThreads / kWarp;
+    __shared__ unsigned counters[warps * kCompactBins];
+    const unsigned warp = threadIdx.x / kWarp, lane = threadIdx.x % kWarp;
+    auto* counts = counters + warp * kCompactBins;
+    for (unsigned bin = lane; bin < kCompactBins; bin += kWarp) counts[bin] = 0;
+    __syncwarp();
+
+    const Storage inverse = Storage(kCompactBins) / (range.max_x - range.min_x);
+    const unsigned first = blockIdx.x * kStripeRows;
+    const unsigned end = min(rows, first + kStripeRows);
+    for (unsigned base = first + warp * kWarp; base < end; base += kThreads) {
+        const unsigned row = base + lane;
+        const unsigned low = target[base / kWarp];
+        if constexpr (Grouped) {
+            const unsigned bin = row < end
+                ? fixed_bin<kCompactBins>(x[row], range.min_x, inverse) : kCompactBins;
+            const unsigned peers = __match_any_sync(0xffffffffU, bin);
+            if (bin < kCompactBins && lane == static_cast<unsigned>(__ffs(peers) - 1)) {
+                atomicAdd(counts + bin, __popc(peers & low) | (unsigned(__popc(peers & ~low)) << 16));
+            }
+        } else if (row < end) {
+            const unsigned bin = fixed_bin<kCompactBins>(x[row], range.min_x, inverse);
+            atomicAdd(counts + bin, (low & (1U << lane)) ? 1U : 65536U);
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x < kCompactBins) {
+        unsigned pair = 0;
+        for (unsigned w = 0; w < warps; ++w) pair += counters[w * kCompactBins + threadIdx.x];
+        auto* cell = joint + threadIdx.x * kTargetBins;
+        if (pair & 65535U) atomicAdd(cell, static_cast<unsigned long long>(pair & 65535U));
+        if (pair >> 16) atomicAdd(cell + 1, static_cast<unsigned long long>(pair >> 16));
+    }
 }
 
 __global__ void expand_compact(const unsigned long long* compact, unsigned low, unsigned high,
@@ -290,24 +394,20 @@ class CompactMi {
     bool bmma_available() const { return bmma_; }
 
     void enqueue(CompactMode mode, const CompactFeatures<Storage>& x, const CompactTarget<Storage>& y,
-                 Result* output, cudaStream_t stream) {
-        require(can_score(x, y) && (mode != CompactMode::binary || bmma_), "compact MI not admitted");
+                 Result* output, cudaStream_t stream, bool reuse_target = false) {
+        require(can_score(x, y) && (!needs_bmma(mode) || bmma_), "compact MI not admitted");
         const auto [rows, candidates, shards] = shape_;
         const dim3 shard_grid(shards, candidates);
-        shard_ranges<<<shard_grid, kThreads, 0, stream>>>(x.values(), y.values(), rows, partial_.get());
+        if (reuse_target) {
+            compact_feature_ranges<<<shard_grid, kThreads, 0, stream>>>(
+                x.values(), y.range(), rows, partial_.get());
+        } else {
+            shard_ranges<<<shard_grid, kThreads, 0, stream>>>(x.values(), y.values(), rows, partial_.get());
+        }
         checked(cudaGetLastError(), "compact feature ranges");
         global_ranges<<<candidates, kThreads, 0, stream>>>(partial_.get(), shards, range_.get());
         checked(cudaGetLastError(), "compact paired ranges");
-        checked(cudaMemsetAsync(compact_.get(), 0, compact_.bytes(), stream), "reset compact joint");
-        const dim3 tile_grid((rows + kTileRows - 1) / kTileRows, candidates);
-        if (mode == CompactMode::binary) {
-            compact_bmma<<<tile_grid, kThreads, 0, stream>>>(
-                x.values(), rows, range_.get(), y.masks(), y.words(), compact_.get());
-        } else {
-            compact_scalar<<<tile_grid, kThreads, 0, stream>>>(
-                x.values(), rows, range_.get(), y.masks(), compact_.get());
-        }
-        checked(cudaGetLastError(), "compact joint histogram");
+        count(mode, x, y, stream);
         const dim3 expand_grid((kCompactBins * kCompactBins + kThreads - 1) / kThreads, candidates);
         expand_compact<<<expand_grid, kThreads, 0, stream>>>(compact_.get(), y.low(), y.high(), joint_.get());
         checked(cudaGetLastError(), "restore exact full histogram layout");
@@ -315,6 +415,48 @@ class CompactMi {
         checked(cudaGetLastError(), "global MI estimator");
     }
 
+  private:
+    friend void benchmark_compact_routes(Shape shape, bool skew, bool reverse);
+
+    // For stage timings only. The immediately preceding enqueue must have
+    // established the pair-global ranges on this same immutable input.
+    void count(CompactMode mode, const CompactFeatures<Storage>& x, const CompactTarget<Storage>& y,
+               cudaStream_t stream) {
+        require(can_score(x, y) && (!needs_bmma(mode) || bmma_), "compact MI not admitted");
+        const auto rows = shape_.rows;
+        checked(cudaMemsetAsync(compact_.get(), 0, compact_.bytes(), stream), "reset compact joint");
+        const dim3 tile_grid((rows + kTileRows - 1) / kTileRows, shape_.candidates);
+        const dim3 stripes((rows + kStripeRows - 1) / kStripeRows, shape_.candidates);
+        switch (mode) {
+        case CompactMode::scalar:
+            compact_scalar<<<tile_grid, kThreads, 0, stream>>>(
+                x.values(), rows, range_.get(), y.masks(), compact_.get());
+            break;
+        case CompactMode::binary:
+            compact_packed<CompactMode::binary><<<tile_grid, kThreads, 0, stream>>>(
+                x.values(), rows, range_.get(), y.masks(), y.words(), compact_.get());
+            break;
+        case CompactMode::swizzled_bmma:
+            compact_packed<CompactMode::swizzled_bmma><<<tile_grid, kThreads, 0, stream>>>(
+                x.values(), rows, range_.get(), y.masks(), y.words(), compact_.get());
+            break;
+        case CompactMode::swizzled_popc:
+            compact_packed<CompactMode::swizzled_popc><<<tile_grid, kThreads, 0, stream>>>(
+                x.values(), rows, range_.get(), y.masks(), y.words(), compact_.get());
+            break;
+        case CompactMode::striped:
+            compact_striped<false><<<stripes, kThreads, 0, stream>>>(
+                x.values(), rows, range_.get(), y.masks(), compact_.get());
+            break;
+        case CompactMode::grouped:
+            compact_striped<true><<<stripes, kThreads, 0, stream>>>(
+                x.values(), rows, range_.get(), y.masks(), compact_.get());
+            break;
+        }
+        checked(cudaGetLastError(), "compact joint histogram");
+    }
+
+  public:
     void read_joint(unsigned candidate, std::array<uint64_t, kCompactBins * kCompactBins>& joint) {
         require(candidate < shape_.candidates, "candidate outside compact result shape");
         checked(cudaMemcpy(joint.data(), joint_.get() + size_t(candidate) * kCompactBins * kCompactBins,
@@ -334,7 +476,8 @@ class CompactMi {
     DeviceArray<uint64_t> joint_{size_t(shape_.candidates) * kCompactBins * kCompactBins};
 };
 
-enum class CompactFixture { binary, dense, nonfinite_feature, nonfinite_target, constant_target };
+enum class CompactFixture { binary, dense, nonfinite_feature, nonfinite_target, constant_target,
+                            skew, extremes, subnormal };
 
 template <typename T>
 std::vector<T> make_mi_features(Shape shape) {
@@ -359,7 +502,8 @@ std::vector<T> make_mi_target(Shape shape, const std::vector<T>& features) {
 
 template <typename Storage, typename Result>
 void check_compact(CompactFixture fixture, unsigned profile) {
-    static constexpr Shape shape{4099, 3, 8};
+    constexpr unsigned candidates = 3;
+    const Shape shape{fixture == CompactFixture::skew ? 2 * kStripeRows + 1 : 4099, candidates, 8};
     auto x = make_mi_features<Storage>(shape);
     auto y = make_mi_target(shape, x);
     std::fill(x.end() - shape.rows, x.end(), Storage(0.25));
@@ -367,6 +511,20 @@ void check_compact(CompactFixture fixture, unsigned profile) {
     if (fixture == CompactFixture::nonfinite_feature) x[shape.rows + 29] = Storage(NAN);
     if (fixture == CompactFixture::nonfinite_target) y[34] = Storage(INFINITY);
     if (fixture == CompactFixture::constant_target) std::fill(y.begin(), y.end(), Storage(1));
+
+    if (fixture == CompactFixture::skew) {
+        std::fill_n(x.begin(), shape.rows, Storage(1));
+        std::fill(y.begin(), y.end(), Storage(1));
+        x[shape.rows - 1] = y.back() = Storage(0);
+    }
+    if (fixture == CompactFixture::extremes) {
+        x[0] = std::numeric_limits<Storage>::max();
+        x[1] = -x[0];
+    }
+    if (fixture == CompactFixture::subnormal) {
+        std::fill_n(x.begin(), shape.rows, Storage(0));
+        x[0] = std::numeric_limits<Storage>::denorm_min();
+    }
 
     CompactFeatures<Storage> features(shape, x.size());
     CompactTarget<Storage> target(shape.rows);
@@ -378,51 +536,61 @@ void check_compact(CompactFixture fixture, unsigned profile) {
     target.acquire(y, stream.stream);
     static_cast<void>(target.prepare(stream.stream));
     const bool ready = pipeline.can_score(features, target);
-    require(ready == (fixture == CompactFixture::binary), "compact path admitted wrong histogram shape");
+    const bool eligible = fixture == CompactFixture::binary || fixture == CompactFixture::skew ||
+                          fixture == CompactFixture::extremes || fixture == CompactFixture::subnormal;
+    require(ready == eligible, "compact path admitted wrong histogram shape");
 
-    if (ready && !pipeline.bmma_available()) {
+    for (const auto mode : {CompactMode::binary, CompactMode::swizzled_bmma}) {
+        if (!ready || pipeline.bmma_available()) continue;
         bool refused = false;
         try {
-            pipeline.enqueue(CompactMode::binary, features, target, output.get(), stream.stream);
+            pipeline.enqueue(mode, features, target, output.get(), stream.stream);
         } catch (const std::runtime_error& error) {
             refused = std::string_view(error.what()) == "compact MI not admitted";
         }
         require(refused, "unsupported loaded image accepted explicit BMMA");
     }
 
-    std::array<Result, shape.candidates> scalar_scores{}, binary_scores{};
-    const auto run = [&](CompactMode mode, std::array<Result, shape.candidates>& scores) {
-        const bool use_compact = ready && (mode == CompactMode::scalar || pipeline.bmma_available());
-        if (use_compact) pipeline.enqueue(mode, features, target, output.get(), stream.stream);
-        else ordinary.enqueue(features.values(), target.values(), output.get(), stream.stream);
-        checked(cudaStreamSynchronize(stream.stream), "complete compact MI fixture");
-        checked(cudaMemcpy(scores.data(), output.get(), output.bytes(), cudaMemcpyDeviceToHost),
-                "read compact MI fixture scores");
-        for (unsigned col = 0; col < shape.candidates; ++col) {
-            const auto first = x.begin() + size_t(col) * shape.rows;
-            const std::vector<Storage> signal(first, first + shape.rows);
-            Range<Storage> range{};
-            const auto expected = host_histogram<kCompactBins>(signal, y, range);
-            Measurements<kCompactBins, Storage, Result> observed;
-            if (use_compact) pipeline.read_joint(col, observed.joint);
-            else ordinary.read_pair(col, observed);
-            require(observed.joint == expected, "computed histogram differs from full host histogram");
-            const Result expected_score = native_score<kCompactBins, Storage, Result>(signal, y, profile);
-            const Result tolerance = std::is_same_v<Result, float> ? Result(2e-6) : Result(2e-13);
-            require(std::isfinite(scores[col]) && std::abs(scores[col] - expected_score) <= tolerance,
-                    "full compact score differs from ordinary native ABI");
+    using Joint = std::array<uint64_t, kCompactBins * kCompactBins>;
+    std::vector<Joint> expected(candidates);
+    std::array<Result, candidates> references{}, scalar_scores{}, scores{};
+    for (unsigned col = 0; col < candidates; ++col) {
+        const auto first = x.begin() + size_t(col) * shape.rows;
+        const std::vector<Storage> signal(first, first + shape.rows);
+        Range<Storage> range{};
+        expected[col] = host_histogram<kCompactBins>(signal, y, range);
+        references[col] = native_score<kCompactBins, Storage, Result>(signal, y, profile);
+    }
+    for (const bool reuse : {false, true}) {
+        for (const auto mode : kCompactModes) {
+            const bool use_compact = ready && (!needs_bmma(mode) || pipeline.bmma_available());
+            if (use_compact) pipeline.enqueue(mode, features, target, output.get(), stream.stream, reuse);
+            else ordinary.enqueue(features.values(), target.values(), output.get(), stream.stream);
+            checked(cudaStreamSynchronize(stream.stream), "complete compact MI fixture");
+            checked(cudaMemcpy(scores.data(), output.get(), output.bytes(), cudaMemcpyDeviceToHost),
+                    "read compact MI fixture scores");
+            for (unsigned col = 0; col < shape.candidates; ++col) {
+                Measurements<kCompactBins, Storage, Result> observed;
+                if (use_compact) pipeline.read_joint(col, observed.joint);
+                else ordinary.read_pair(col, observed);
+                require(observed.joint == expected[col], "computed histogram differs from full host histogram");
+                const Result expected_score = references[col];
+                const Result tolerance = std::is_same_v<Result, float> ? Result(2e-6) : Result(2e-13);
+                require(std::isfinite(scores[col]) && std::abs(scores[col] - expected_score) <= tolerance,
+                        "full compact score differs from ordinary native ABI");
+            }
+            if (!reuse && mode == CompactMode::scalar) scalar_scores = scores;
+            else require(scalar_scores == scores, "compact paths do not match");
         }
-    };
-    run(CompactMode::scalar, scalar_scores);
-    run(CompactMode::binary, binary_scores);
-    require(scalar_scores == binary_scores, "compact paths do not match");
+    }
     std::printf("profile=%u,fixture=%u,compact=%u,bmma=%u,pass\n", profile, unsigned(fixture), ready,
                 ready && pipeline.bmma_available());
 }
 
 void compact_correctness() {
     for (const auto fixture : {CompactFixture::binary, CompactFixture::dense, CompactFixture::nonfinite_feature,
-                               CompactFixture::nonfinite_target, CompactFixture::constant_target}) {
+                               CompactFixture::nonfinite_target, CompactFixture::constant_target,
+                               CompactFixture::skew, CompactFixture::extremes, CompactFixture::subnormal}) {
         check_compact<float, float>(fixture, GAFIME_PRECISION_FP32);
         check_compact<float, double>(fixture, GAFIME_PRECISION_MIXED);
         check_compact<double, double>(fixture, GAFIME_PRECISION_FP64);

@@ -1,0 +1,3 @@
+# Linux x86-64 SDK checks only. Install with --only-binary=:all: --require-hashes.
+cmake==4.5.1 --hash=sha256:05f9049726eea26e73392069898c454035e0e27b81a0b17bbaab92250e38fe08
+ninja==1.13.2 --hash=sha256:65a24341b5ac09fcadcc37082660be40a94174e51a937fabf6e2cae26225fa2c

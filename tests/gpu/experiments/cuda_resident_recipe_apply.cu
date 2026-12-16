@@ -91,7 +91,34 @@ struct Scratch {
     }
 };
 
-template <typename T, typename Consumer>
+template <bool Apply, typename T>
+void launch_materialize(const T* features, uint32_t rows, const Descriptor<T>& descriptor,
+                        const Scratch<T>& scratch) {
+    const auto blocks = (rows + kBlock - 1) / kBlock;
+#ifdef GAFIME_LOCAL_RECIPE_UNARY
+    // Match the *validated* host declaration. FP32 and mixed share float
+    // storage. Pearson and device export retain the generic kernel.
+    if constexpr (Apply && std::is_same_v<T, float>) {
+        if (descriptor.terms == 1 && descriptor.output.kind == Transform::identity) {
+            const auto op = descriptor.input[0].operation.kind;
+            if (op == Transform::square) {
+                materialize<T, UnaryKernel::square><<<blocks, kBlock, 0, scratch.stream>>>(
+                    features, rows, scratch.descriptor, scratch.signal, scratch.invalid_row);
+                return;
+            }
+            if (op == Transform::softplus) {
+                materialize<T, UnaryKernel::softplus><<<blocks, kBlock, 0, scratch.stream>>>(
+                    features, rows, scratch.descriptor, scratch.signal, scratch.invalid_row);
+                return;
+            }
+        }
+    }
+#endif
+    materialize<<<blocks, kBlock, 0, scratch.stream>>>(
+        features, rows, scratch.descriptor, scratch.signal, scratch.invalid_row);
+}
+
+template <bool Apply = false, typename T, typename Consumer>
 GafimeLocalRecipeResultV1 consume_recipe_typed(
     const T* features, uint32_t rows, uint32_t cols,
     const GafimeLocalRecipeRequestV1& wire, const Consumer& consume
@@ -114,8 +141,7 @@ GafimeLocalRecipeResultV1 consume_recipe_typed(
     if (status != GPU(Success)) return gpu_error(status);
     status = GPU(MemsetAsync)(scratch.invalid_row, 0xff, sizeof(first_invalid), scratch.stream);
     if (status != GPU(Success)) return gpu_error(status);
-    materialize<<<(rows + kBlock - 1) / kBlock, kBlock, 0, scratch.stream>>>(
-        features, rows, scratch.descriptor, scratch.signal, scratch.invalid_row);
+    launch_materialize<Apply>(features, rows, descriptor, scratch);
     status = GPU(GetLastError)();
     if (status != GPU(Success)) return gpu_error(status);
     status = GPU(MemcpyAsync)(&first_invalid, scratch.invalid_row, sizeof(first_invalid),
@@ -128,7 +154,7 @@ GafimeLocalRecipeResultV1 consume_recipe_typed(
     return consume(scratch.signal, bytes, scratch.stream);
 }
 
-template <typename Consumer>
+template <bool Apply = false, typename Consumer>
 GafimeLocalRecipeResultV1 consume_recipe(
     const void* features, uint32_t rows, uint32_t cols,
     const GafimeLocalRecipeRequestV1& wire, const Consumer& consume
@@ -137,7 +163,7 @@ GafimeLocalRecipeResultV1 consume_recipe(
         return consume_recipe_typed(static_cast<const double*>(features), rows, cols, wire, consume);
     }
     if (wire.profile == GAFIME_PRECISION_FP32 || wire.profile == GAFIME_PRECISION_MIXED) {
-        return consume_recipe_typed(static_cast<const float*>(features), rows, cols, wire, consume);
+        return consume_recipe_typed<Apply>(static_cast<const float*>(features), rows, cols, wire, consume);
     }
     return {GAFIME_STATUS_UNSUPPORTED_BACKEND, kNoRow};
 } catch (const std::invalid_argument&) {
@@ -154,7 +180,7 @@ GafimeLocalRecipeResultV1 APPLY_RECIPE(
     const void* features, uint32_t rows, uint32_t cols,
     const GafimeLocalRecipeRequestV1& wire, void* host_output
 ) noexcept {
-    return consume_recipe(features, rows, cols, wire,
+    return consume_recipe<true>(features, rows, cols, wire,
         [host_output](const void* signal, size_t bytes, GPU(Stream_t) stream) {
             auto status = GPU(MemcpyAsync)(host_output, signal, bytes, GPU(MemcpyDeviceToHost), stream);
             if (status != GPU(Success)) return gpu_error(status);
@@ -167,22 +193,13 @@ GafimeLocalRecipeResultV1 APPLY_RECIPE(
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT
 GafimeLocalRecipeResultV1 export_cuda_recipe_signal(
     const void* features, uint32_t rows, uint32_t cols,
-    const GafimeLocalRecipeRequestV1& wire, float*& device_output
-) noexcept try {
-    if (wire.profile != GAFIME_PRECISION_FP32) {
-        return {GAFIME_STATUS_UNSUPPORTED_BACKEND, kNoRow};
-    }
-    return consume_recipe_typed(static_cast<const float*>(features), rows, cols, wire,
-        [&device_output](float*& signal, size_t, cudaStream_t) noexcept {
+    const GafimeLocalRecipeRequestV1& wire, void*& device_output
+) noexcept {
+    return consume_recipe(features, rows, cols, wire,
+        [&device_output](auto*& signal, size_t, cudaStream_t) noexcept {
             device_output = std::exchange(signal, nullptr);
             return GafimeLocalRecipeResultV1{GAFIME_STATUS_OK, kNoRow};
         });
-} catch (const std::invalid_argument&) {
-    return {GAFIME_STATUS_INVALID_ARGUMENT, kNoRow};
-} catch (const std::bad_alloc&) {
-    return {GAFIME_STATUS_OUT_OF_MEMORY, kNoRow};
-} catch (...) {
-    return {GAFIME_STATUS_DEVICE_ERROR, kNoRow};
 }
 #endif
 

@@ -13,7 +13,7 @@ import re
 import subprocess
 
 
-CIBUILDWHEEL_VERSION = "3.4.1"
+CIBUILDWHEEL_VERSION = "4.4.0"
 IDENTIFIER_PATTERN = re.compile(r"cp(?P<major>[0-9])(?P<minor>[0-9]{1,2})-win_arm64")
 
 
@@ -54,7 +54,7 @@ def resolve_configuration(identifier: str):
             f"{identifier} resolved to unexpected NuGet package {nuget_args[0]!r}"
         )
     expected_minor = f"{match.group('major')}.{match.group('minor')}"
-    if not configuration.version.startswith(f"{expected_minor}."):
+    if not re.fullmatch(rf"{re.escape(expected_minor)}\.[0-9]+", configuration.version):
         raise ValueError(
             f"{identifier} resolved to unexpected Python {configuration.version}"
         )
@@ -81,7 +81,6 @@ def provision(configuration, venv_path: Path) -> Path:
         use_uv=False,
     )
     target_python = venv_path / "Scripts" / "python.exe"
-    expected_minor = ".".join(configuration.version.split(".")[:2])
     subprocess.run(
         [
             str(target_python),
@@ -89,11 +88,14 @@ def provision(configuration, venv_path: Path) -> Path:
             (
                 "import platform, struct, sys; "
                 "expected=tuple(map(int, sys.argv[1].split('.'))); "
-                "assert sys.version_info[:2] == expected; "
+                "assert sys.version_info[:3] == expected; "
+                "assert sys.version_info.releaselevel == 'final'; "
+                "import sysconfig; "
+                "assert not sysconfig.get_config_var('Py_GIL_DISABLED'); "
                 "assert struct.calcsize('P') == 8; "
                 "assert platform.machine().lower() in {'arm64', 'aarch64'}"
             ),
-            expected_minor,
+            configuration.version,
         ],
         check=True,
     )

@@ -232,20 +232,20 @@ content check with unsafe object-identity caching.
 
 ## CUDA and Windows Language Policy
 
-CUDA 13.3 supports Visual Studio 2026 / MSVC 195x as a Windows host toolchain,
+CUDA 13.5 supports Visual Studio 2026 / MSVC 195x as a Windows host toolchain,
 but NVIDIA's Windows table lists CUDA dialects only through C++20 and the CUDA
 C++23 language table marks Microsoft Visual Studio unsupported. The repository
 therefore keeps CUDA at C++20, including the wheel staging script and OptiX PTX
 build. ROCm and Metal remain C++23 where their toolchains support it.
 
-Visual Studio 2026 and MSVC 14.51 improve host C++23 support, but that does not
+Visual Studio 2026 and MSVC 14.52 improve host C++23 support, but that does not
 override NVIDIA's CUDA-host combination matrix. Windows CUDA CI should move to
 C++23 only after NVIDIA documents that combination as supported and the native
 payload plus standalone ABI smoke pass on the actual toolchain.
 
 References:
 
-- [CUDA 13.3 Windows compiler support](https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/)
+- [CUDA 13.5 Windows compiler support](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-installation-guide-microsoft-windows/)
 - [CUDA C++ language support](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-support.html)
-- [CUDA 13.3 release notes](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/)
+- [CUDA 13.5 release notes](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-toolkit-release-notes/)
 - [Visual Studio 2026 release notes](https://learn.microsoft.com/en-us/visualstudio/releases/2026/release-notes)

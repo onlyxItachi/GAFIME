@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import json
 from pathlib import Path
 import sys
@@ -128,3 +129,20 @@ def test_rocm_system_wheel_pthread_does_not_allow_vendoring(
 
     with pytest.raises(AssertionError, match="vendored ROCm userspace"):
         artifact_gate._assert_rocm_system_wheel(artifact, ROOT)
+
+
+@pytest.mark.parametrize(
+    "status,version", [(0, 71726434), (0, 70253211), (1, 71726434)]
+)
+def test_system_hip_runtime_identity_is_checked_beyond_soname(status, version):
+    import installed_payload_smoke as smoke
+
+    def query(output):
+        ctypes.cast(output, ctypes.POINTER(ctypes.c_int))[0] = version
+        return status
+
+    if status == 0 and version == 71726434:
+        smoke._assert_hip_runtime_version(query)
+    else:
+        with pytest.raises(AssertionError, match="HIP runtime"):
+            smoke._assert_hip_runtime_version(query)

@@ -234,7 +234,11 @@ __device__ bool evaluate(const T* resident, std::uint32_t rows, std::uint32_t ro
 // One block handles a row interval of one recipe. Status is initialized to
 // kNoRow on this stream. The candidate's entire signal is usable only with
 // that status after the kernel. The per-block reduction bounds contention.
-template <typename T>
+// The default always interprets the full descriptor. The two fixed variants
+// are instantiated only by the opt-in resident apply launcher.
+enum class UnaryKernel { generic, square, softplus };
+
+template <typename T, UnaryKernel Kernel = UnaryKernel::generic>
 __global__ void materialize(const T* resident, std::uint32_t rows,
                             const Descriptor<T>* descriptors, T* output,
                             std::uint32_t* invalid_rows) {
@@ -246,7 +250,17 @@ __global__ void materialize(const T* resident, std::uint32_t rows,
     const std::uint32_t row = blockIdx.x * blockDim.x + threadIdx.x;
     if (row < rows) {
         T value;
-        const bool valid = evaluate(resident, rows, row, descriptors[recipe], value);
+        bool valid;
+        if constexpr (Kernel == UnaryKernel::generic) {
+            valid = evaluate(resident, rows, row, descriptors[recipe], value);
+        } else {
+            static_assert(std::is_same_v<T, float>);
+            // read_term performs the original centering and finite checks.
+            // Identity output adds no operation after a valid transform.
+            auto term = descriptors[recipe].input[0];
+            term.operation = {Kernel == UnaryKernel::square ? Transform::square : Transform::softplus, T(0)};
+            valid = read_term(resident, rows, row, term, value);
+        }
         output[static_cast<std::size_t>(recipe) * rows + row] = valid ? value : T(0);
         if (!valid) atomicMin(&first_invalid, row);
     }

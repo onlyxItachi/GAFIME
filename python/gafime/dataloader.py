@@ -4,8 +4,7 @@
 preserves the source numeric dtype until ingest, and runs the engine. Polars is
 the *external* loader; GAFIME still owns all compute memory internally. The
 Polars import is lazy so importing this module never requires Polars. Package
-metadata selects Polars 1.3+ on Python 3.10 and Polars 2.2+ on Python 3.11 and
-newer, within the applicable major version.
+metadata requires Polars >=2.2,<3.
 
 Arrow transfers the source values to checked Rust acquisition independently of
 the requested execution configuration. GAFIME owns the selected-profile numeric
@@ -82,8 +81,6 @@ def _load_paired_file(
     target: str,
     features: Sequence[str] | None,
 ) -> DiagnosticReport | None:
-    import polars as pl
-
     from .io import GafimeStreamer
     from .v1_adapter import (
         _analyze_prepared_frame_acquisition,
@@ -92,10 +89,6 @@ def _load_paired_file(
         _prepare_paired_frames_with_native_acquisition,
     )
 
-    if not callable(getattr(pl.LazyFrame, "collect_batches", None)) or not callable(
-        getattr(pl.DataFrame, "__arrow_c_stream__", None)
-    ):
-        return None
     boundary = _load_boundary_for_backend(config.backend)
     if not callable(getattr(boundary, "_acquire_paired_arrow_batches", None)):
         return None
@@ -114,8 +107,6 @@ def _load_paired_file(
     query = streamer._project_columns(columns)
     batch_values = _CSV_ARROW_BATCH_VALUES if is_csv else _ARROW_BATCH_VALUES
     batches = streamer._ordered_batches(query, max(1, batch_values // len(columns)))
-    if batches is None:
-        return None
     with closing(batches):
         prepared = _prepare_paired_frames_with_native_acquisition(
             config, boundary, batches, columns, dtypes

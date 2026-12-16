@@ -91,9 +91,8 @@ library `array('f')` values for `fp32` and `array('d')` values for `mixed` and
 `fp64`. Decision-path threshold vectors follow the pointwise domain instead:
 they are `array('f')` for `fp32` and `mixed`, and `array('d')` for `fp64`;
 decision-path gains follow the result domain. This preserves a dtype-bearing
-boundary without adding NumPy as a mandatory runtime dependency, which would
-break the CPython 3.10 Windows ARM64 distribution matrix. A Python scalar has no
-binary32 type, so indexed scalar presentation carries the exact already-finalized
+boundary without adding NumPy as a mandatory runtime dependency. A Python scalar
+has no binary32 type, so indexed scalar presentation carries the exact finalized
 fp32 bit pattern in a Python `float`. Host-side fp32 significance comparisons
 quantize their configured thresholds to the same fp32 lane before comparing;
 presentation widening therefore adds no arithmetic precision, and

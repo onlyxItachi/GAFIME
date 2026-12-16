@@ -148,6 +148,7 @@ def test_staged_payload_metadata_uses_exact_current_core_version(
         (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
     assert project["name"] == f"gafime-{kind}"
+    assert project["requires-python"] == ">=3.11"
     assert project["version"] == release.pep440
     assert project["dependencies"] == [f"gafime=={release.pep440}"]
     package = tmp_path / f"gafime_{kind}" / "__init__.py"
@@ -245,9 +246,9 @@ def test_semver_tag_selects_only_mapped_pep440_artifacts(
 
 
 def test_collision_selection_accepts_only_canonical_wheel_build_tags() -> None:
-    standard = Path("gafime-1.0.0b2-cp310-cp310-manylinux_2_28_x86_64.whl")
-    recovery = Path("gafime-1.0.0b2-1repair-cp310-cp310-manylinux_2_28_x86_64.whl")
-    malformed = Path("gafime-1.0.0b2-repair-cp310-cp310-manylinux_2_28_x86_64.whl")
+    standard = Path("gafime-1.0.0b2-cp311-cp311-manylinux_2_28_x86_64.whl")
+    recovery = Path("gafime-1.0.0b2-1repair-cp311-cp311-manylinux_2_28_x86_64.whl")
+    malformed = Path("gafime-1.0.0b2-repair-cp311-cp311-manylinux_2_28_x86_64.whl")
 
     assert collision._artifact_project(standard, "1.0.0b2") == "gafime"
     assert collision._artifact_project(recovery, "1.0.0b2") == "gafime"

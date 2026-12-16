@@ -261,7 +261,7 @@ impl RecordBatchReader for AcquisitionStreamReader {
 }
 
 pub(crate) fn import_stream(obj: &Bound<'_, PyAny>) -> PyResult<AcquisitionStreamReader> {
-    // Older supported Polars exporters require this argument positionally;
+    // Arrow producers may require this argument positionally;
     // None requests the producer's native schema without dtype negotiation.
     let capsule = obj.call_method1("__arrow_c_stream__", (obj.py().None(),))?;
     let cap: Bound<'_, PyCapsule> = capsule.extract()?;
@@ -620,8 +620,8 @@ fn copy_contiguous_pair<T: Element + Default>(
     let features = PyBuffer::<T>::get(features)?;
     let target = PyBuffer::<T>::get(target)?;
     // PyBuffer checks element type, width and alignment. Restrict acquisition
-    // to the canonical native byte formats explicitly: PyO3 0.27.2 can accept
-    // an explicit opposite-endian prefix, which raw copying would misread.
+    // to canonical native byte formats independently of the binding version.
+    // A raw copy cannot convert an opposite-endian buffer.
     if ![features.format(), target.format()]
         .into_iter()
         .all(|format| matches!(format.to_bytes(), [b'f' | b'd'] | [b'@', b'f' | b'd']))
@@ -733,6 +733,19 @@ pub(crate) fn acquire_paired_arrow_batches(
     columns: Vec<String>,
 ) -> PyResult<PyAcquiredNumericInput> {
     let config = parse_engine_config(config)?;
+    let (input, rows, width) =
+        read_paired_arrow_batches(config.precision, providers, &columns, |_, _| Ok(()))?;
+    PyAcquiredNumericInput::new(config.precision, rows, width, input)
+}
+
+/// Keep the schema, paired snapshot and release protocol shared. Callers can
+/// bound cumulative batches before conversion using their own work budget.
+pub(crate) fn read_paired_arrow_batches(
+    profile: PrecisionProfile,
+    providers: &Bound<'_, PyAny>,
+    columns: &[String],
+    admit_batch: impl Fn(usize, usize) -> PyResult<()>,
+) -> PyResult<(OwnedNumericInput, u64, u32)> {
     if columns.len() < 2 || columns.iter().collect::<HashSet<_>>().len() != columns.len() {
         return Err(PyValueError::new_err(
             "paired Arrow input requires unique features followed by one target column",
@@ -741,8 +754,8 @@ pub(crate) fn acquire_paired_arrow_batches(
     let cols = columns.len() - 1;
     let width = u32::try_from(cols)
         .map_err(|_| PyValueError::new_err("X feature count exceeds supported range"))?;
-    let mut features = NumericStorage::empty(config.precision);
-    let mut target = NumericStorage::empty(config.precision);
+    let mut features = NumericStorage::empty(profile);
+    let mut target = NumericStorage::empty(profile);
     let mut rows = 0;
     let mut initial_schema: Option<SchemaRef> = None;
 
@@ -754,7 +767,7 @@ pub(crate) fn acquire_paired_arrow_batches(
         if fields.len() != columns.len()
             || fields
                 .iter()
-                .zip(&columns)
+                .zip(columns)
                 .any(|(field, name)| field.name() != name)
         {
             return Err(PyValueError::new_err("paired Arrow column layout changed"));
@@ -779,6 +792,7 @@ pub(crate) fn acquire_paired_arrow_batches(
                     "paired Arrow batch column count changed",
                 ));
             }
+            admit_batch(rows, batch.num_rows())?;
             let (feature_columns, target_column) = batch.columns().split_at(cols);
             let feature_rows =
                 append_columns(&mut features, feature_columns, batch.num_rows(), rows, "X")?;
@@ -791,8 +805,8 @@ pub(crate) fn acquire_paired_arrow_batches(
 
     let rows = u64::try_from(rows)
         .map_err(|_| PyValueError::new_err("X row count exceeds supported range"))?;
-    let input = owned_input(config.precision, features, target)?;
-    PyAcquiredNumericInput::new(config.precision, rows, width, input)
+    let input = owned_input(profile, features, target)?;
+    Ok((input, rows, width))
 }
 
 fn compatibility_float(

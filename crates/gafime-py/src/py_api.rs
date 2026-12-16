@@ -1,5 +1,3 @@
-use std::ffi::CString;
-
 use arrow::array::{Array, ArrayData, Float32Array, Float64Array, StructArray};
 use gafime_cpu::precision::CpuPrecisionValues;
 use gafime_types::PrecisionProfile;
@@ -443,9 +441,9 @@ impl PyContinuousReport {
         Ok(Some(out))
     }
 
-    /// Arrow PyCapsule Interface (Polars 1.x >= 1.3, pyarrow, etc. consume this
-    /// zero-copy). Returns the (schema, array) capsule pair; arrow-rs owns the
-    /// FFI release callbacks, so there is no hand-rolled unsafe lifetime logic.
+    /// Arrow PyCapsule Interface for consumers such as Polars 2 and PyArrow.
+    /// Returns the (schema, array) capsule pair. Arrow-rs owns the FFI release
+    /// callbacks.
     #[pyo3(signature = (requested_schema=None))]
     fn __arrow_c_array__<'py>(
         &self,
@@ -464,10 +462,8 @@ pub(crate) fn export_arrow_array<'py>(
 ) -> PyResult<(Bound<'py, PyCapsule>, Bound<'py, PyCapsule>)> {
     let (ffi_array, ffi_schema) = arrow::ffi::to_ffi(data)
         .map_err(|err| PyValueError::new_err(format!("arrow ffi export failed: {err}")))?;
-    let schema_name = CString::new("arrow_schema").expect("static capsule name");
-    let array_name = CString::new("arrow_array").expect("static capsule name");
-    let schema_capsule = PyCapsule::new(py, ffi_schema, Some(schema_name))?;
-    let array_capsule = PyCapsule::new(py, ffi_array, Some(array_name))?;
+    let schema_capsule = PyCapsule::new_with_value(py, ffi_schema, c"arrow_schema")?;
+    let array_capsule = PyCapsule::new_with_value(py, ffi_array, c"arrow_array")?;
     Ok((schema_capsule, array_capsule))
 }
 
@@ -708,10 +704,10 @@ mod tests {
                     Ok(batch.clone())
                 });
                 let source = RecordBatchIterator::new(batches, schema);
-                let capsule = PyCapsule::new(
+                let capsule = PyCapsule::new_with_value(
                     py,
                     FFI_ArrowArrayStream::new(Box::new(source)),
-                    Some(CString::new("arrow_array_stream").unwrap()),
+                    c"arrow_array_stream",
                 )
                 .unwrap();
                 let scope = PyDict::new(py);

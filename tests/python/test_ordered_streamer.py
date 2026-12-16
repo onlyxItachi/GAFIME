@@ -70,9 +70,7 @@ def test_supported_ordered_api_uses_one_scan_and_no_row_count(
     file_rows, polars, monkeypatch
 ):
     path, source = file_rows
-    collect = getattr(polars.LazyFrame, "collect_batches", None)
-    if collect is None:
-        pytest.skip("installed Polars has no ordered batch API")
+    collect = polars.LazyFrame.collect_batches
     calls = []
 
     @wraps(collect)
@@ -100,33 +98,25 @@ def test_supported_ordered_api_uses_one_scan_and_no_row_count(
 
 
 @pytest.mark.parametrize("partial_api", [False, True])
-def test_unavailable_ordered_api_uses_bounded_slices(
+def test_incompatible_ordered_api_never_restarts_with_slices(
     file_rows, polars, monkeypatch, partial_api
 ):
-    path, source = file_rows
-    calls = []
-    slice_frame = polars.LazyFrame.slice
+    path, _ = file_rows
 
-    def counted(frame, offset, length):
-        calls.append((offset, length))
-        return slice_frame(frame, offset, length)
+    def forbidden(*args, **kwargs):
+        pytest.fail("incompatible API triggered a second query")
 
     def incomplete(frame, *, chunk_size):
         pytest.fail("incompatible ordered API was called")
 
     monkeypatch.setattr(
-        polars.LazyFrame,
-        "collect_batches",
-        incomplete if partial_api else None,
-        raising=False,
+        polars.LazyFrame, "collect_batches", incomplete if partial_api else None
     )
-    monkeypatch.setattr(polars.LazyFrame, "slice", counted)
+    monkeypatch.setattr(polars.LazyFrame, "slice", forbidden)
+    monkeypatch.setattr(GafimeStreamer, "total_rows", property(forbidden))
     streamer = GafimeStreamer(path, target_cols=["*"], y_col="target")
-    frames = list(streamer.stream_frames(3, include_target=True))
-    assert [frame.height for frame in frames] == [3, 3, 1]
-    assert polars.concat(frames).equals(source[["*", "target"]])
-    assert calls == [(0, 3), (3, 3), (6, 1)]
-    assert streamer._total_rows == 7
+    with pytest.raises(TypeError):
+        next(streamer.stream_frames(3, include_target=True))
 
 
 @pytest.mark.parametrize("failure", [None, "parser error"])

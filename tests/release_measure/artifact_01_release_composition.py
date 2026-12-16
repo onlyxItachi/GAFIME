@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from typing import BinaryIO, Iterable, Iterator
 import unicodedata
 import zipfile
@@ -35,26 +36,32 @@ from release_manifest import (  # noqa: E402
 )
 from release_version import ReleaseVersion, validate_project_versions  # noqa: E402
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
-
 
 RELEASE_MANIFEST = load_release_manifest(ROOT)
+CORE_BUILDER = "maturin==1.16.0"
 LICENSE_EXPRESSION = "Apache-2.0"
-ROCM_SYSTEM_POLICY = ROOT / ".github" / "scripts" / "rocm_7_2_3_system_policy.json"
-ROCM_MANYLINUX_IMAGE = (
+ROCM_SYSTEM_POLICY = ROOT / ".github" / "scripts" / "rocm_10_2_0_system_policy.json"
+GPU_MANYLINUX_IMAGE = (
     "quay.io/pypa/manylinux_2_28_x86_64@sha256:"
-    "a61875a2f84cab7df8de222ff12cabc08ff86eb4ad402ac90ba7bdaed9600cca"
+    "a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e"
 )
-ROCM_REPOSITORY = "https://repo.radeon.com/rocm/el8/7.2.3/main"
-ROCM_GPG_KEY_URL = "https://repo.radeon.com/rocm/rocm.gpg.key"
-ROCM_GPG_KEY_SHA256 = "2de99e2354646a90d9903e2a669fc4e36b02c1bbff7075c481e12d7edab2c88b"
+CUDA_RPM_MANIFEST_SHA256 = (
+    "bb984f514af72a2d6aaae42ebcd72a448726e8f89f03b1976bfdff670e2d7bb7"
+)
+ROCM_RPM_MANIFEST_SHA256 = (
+    "f76ab96fcd2fed615f6652e4b6b9aebde622ecbbfdbbdbc9a0f0484da9b8b3c5"
+)
+ROCM_REPOSITORY = "https://stable.repo.amd.com/rocm/core/packages/rhel8/x86_64"
+ROCM_GPG_KEY_URL = "https://stable.repo.amd.com/rocm/gpg/packages.gpg"
+ROCM_GPG_KEY_SHA256 = "090a4bf906822c5eb450ae8024b728b9281f2fccb0304641eb75018e4ec6a6dd"
 ROCM_BUILD_PACKAGES = (
-    "hip-devel7.2.3-7.2.53211.70203-90.el8.x86_64",
-    "rocm-device-libs7.2.3-1.0.0.70203-90.el8.x86_64",
-    "libstdc++-devel-8.5.0-28.el8_10.alma.1.x86_64",
+    "amdrocm-base10.2-10.2.0-2.x86_64",
+    "amdrocm-llvm-devel10.2-10.2.0-2.x86_64",
+    "amdrocm-llvm10.2-10.2.0-2.x86_64",
+    "amdrocm-runtime-devel10.2-10.2.0-2.x86_64",
+    "amdrocm-runtime10.2-10.2.0-2.x86_64",
+    "amdrocm-sysdeps10.2-10.2.0-2.x86_64",
+    "libstdc++-devel-8.5.0-31.el8_10.alma.1.x86_64",
 )
 # These verifier-local ceilings bound archive inspection before a distribution
 # specific policy or archive member is trusted. The original frozen candidate's
@@ -128,10 +135,6 @@ _TAR_ALLOWED_PAX_KEYS = frozenset(
     }
 )
 CANONICAL_PRECISION_PROFILES = ("fp32", "mixed", "fp64")
-POLARS_PROFILE_SPECIFIERS = {
-    "<": frozenset({">=1.3", "<2"}),
-    ">=": frozenset({">=2.2", "<3"}),
-}
 REQUIRED_PRECISION_ABI_IDENTITIES = (
     b"gafime_gpu_numeric_routes_v2",
     b"gafime_gpu_matrix_alloc_v2",
@@ -366,38 +369,20 @@ def _require(condition: bool, message: str) -> None:
 
 
 def _assert_polars_package_profiles(requirements: Iterable[str], context: str) -> None:
-    """Require exactly one disjoint Polars profile on either side of Python 3.11."""
-    profiles: dict[str, frozenset[str]] = {}
+    """Core requires one unconditional Polars dependency for every supported Python."""
+    profiles = []
     for requirement in requirements:
-        core, _, marker = requirement.partition(";")
-        core = core.strip()
-        if not re.match(r"(?i)^polars(?=\s|[<>=!~@\[(]|$)", core):
+        core = requirement.strip()
+        if not re.match(r"(?i)^polars(?=\s|[<>=!~@\[(;]|$)", core):
             continue
-        match = re.fullmatch(
-            r"(?i)polars(?:\s*\(([^)]*)\)|\s*((?:[<>=!~].*)?))",
-            core,
-        )
-        marker_match = re.fullmatch(
-            r"""python_full_version\s*(<|>=)\s*(['"])3\.11\2""", marker.strip()
-        )
-        _require(
-            match is not None and marker_match is not None,
-            f"{context} has an invalid Polars package profile: {requirement!r}",
-        )
-        operator = marker_match.group(1)
-        _require(
-            operator not in profiles,
-            f"{context} repeats a Polars package profile: {requirement!r}",
-        )
-        profiles[operator] = frozenset(
-            re.sub(r"\s+", "", specifier)
-            for specifier in (match.group(1) or match.group(2) or "").split(",")
-            if specifier.strip()
-        )
+        specifiers = core[len("polars") :].strip()
+        if specifiers.startswith("(") and specifiers.endswith(")"):
+            specifiers = specifiers[1:-1]
+        profiles.append(sorted(part.strip() for part in specifiers.split(",", 2)))
     _require(
-        profiles == POLARS_PROFILE_SPECIFIERS,
-        f"{context} Polars package profiles must be >=1.3,<2 before Python 3.11 "
-        f"and >=2.2,<3 on newer Python; found {profiles}",
+        profiles == [["<3", ">=2.2"]],
+        f"{context} Polars package profile must be exactly one unmarked "
+        f"polars>=2.2,<3 dependency, found {profiles}",
     )
 
 
@@ -511,7 +496,7 @@ def _assert_wheel_metadata_admission(path: Path, stream: BinaryIO) -> None:
     # reads at most the standard EOCD tail plus fixed ZIP64 control records, but
     # does not construct central-directory entries. This verifier supports the
     # classic end record used by every retained wheel; rejecting archive-level
-    # ZIP64 keeps the location calculation identical on CPython 3.10 through
+    # ZIP64 keeps the location calculation identical on CPython 3.11 through
     # 3.14, whose private ZIP64 location handling differs.
     end_record = zipfile._EndRecData(stream)
     _require(end_record is not None, f"{path.name} has no ZIP end record")
@@ -2078,6 +2063,11 @@ def _assert_common_metadata(artifact: Artifact, version: str) -> None:
         f"{artifact.path.name} metadata version {artifact.version!r} != {version!r}",
     )
     _assert_license(artifact)
+    minimum = f">={RELEASE_MANIFEST.supported_python[0]}"
+    _require(
+        artifact.metadata.get_all("Requires-Python", []) == [minimum],
+        f"{artifact.path.name} must declare Requires-Python: {minimum} exactly once",
+    )
     raw_requirements = artifact.metadata.get_all("Requires-Dist", [])
     requirements = {
         requirement.split(";", 1)[0].strip() for requirement in raw_requirements
@@ -2416,7 +2406,7 @@ def _assert_cuda_system_wheel(artifact: Artifact) -> None:
                 loader_identities = (b"nvcuda.dll", b"nvcudart_hybrid64.dll")
                 _require(
                     all(identity in binary for identity in loader_identities),
-                    f"{artifact.path.name} must retain the CUDA 13.3 system "
+                    f"{artifact.path.name} must retain the CUDA 13.5 system "
                     "hybrid-loader identities nvcuda.dll and "
                     "nvcudart_hybrid64.dll; direct PE dependencies were: "
                     f"{result.stdout.strip()}",
@@ -2431,7 +2421,7 @@ def _load_rocm_system_policy(root: Path) -> dict[str, object]:
         and policy.get("backend") == "rocm"
         and policy.get("distribution_identity") == "gafime-rocm"
         and policy.get("wheel_policy") == "system"
-        and policy.get("rocm_version") == "7.2.3"
+        and policy.get("rocm_version") == "10.2.0"
         and policy.get("platform_tag") == "linux_x86_64"
         and policy.get("glibc_minimum") == "2.28"
         and policy.get("userspace_bundled") is False
@@ -2445,11 +2435,12 @@ def _load_rocm_system_policy(root: Path) -> dict[str, object]:
         "checked-in ROCm system-wheel precision profile contract is invalid",
     )
     expected_build_inputs = {
-        "image": ROCM_MANYLINUX_IMAGE,
+        "image": GPU_MANYLINUX_IMAGE,
         "packages": list(ROCM_BUILD_PACKAGES),
         "rocm_gpg_key_sha256": ROCM_GPG_KEY_SHA256,
         "rocm_gpg_key_url": ROCM_GPG_KEY_URL,
         "rocm_repository": ROCM_REPOSITORY,
+        "rocm_rpm_manifest_sha256": ROCM_RPM_MANIFEST_SHA256,
     }
     _require(
         policy.get("build_inputs") == expected_build_inputs,
@@ -2460,7 +2451,7 @@ def _load_rocm_system_policy(root: Path) -> dict[str, object]:
         isinstance(external_runtime, dict)
         and external_runtime.get("required_sonames") == ["libamdhip64.so.7"]
         and isinstance(external_runtime.get("requirement"), str)
-        and bool(external_runtime["requirement"])
+        and "ROCm 10.2.0" in external_runtime["requirement"]
         and "system dynamic loader only"
         in str(external_runtime.get("search_policy", "")),
         "checked-in ROCm system runtime prerequisite is invalid",
@@ -3092,6 +3083,15 @@ def _assert_polars_profile_jobs(
 def _assert_release_manifest_pyproject(
     project: dict[str, object], version: str
 ) -> None:
+    _require(
+        project["build-system"].get("build-backend") == "maturin"
+        and project["build-system"].get("requires") == [CORE_BUILDER],
+        f"Core PEP 517 builds must use {CORE_BUILDER}",
+    )
+    _require(
+        not project["tool"]["maturin"].get("features"),
+        "Core release builds must leave extension linkage to Maturin and avoid opt-in features",
+    )
     project_metadata = project["project"]
     _assert_polars_package_profiles(
         project_metadata["dependencies"], "pyproject.toml project dependencies"
@@ -3263,63 +3263,80 @@ def _assert_release_manifest_documentation(root: Path) -> None:
     )
 
 
-def _assert_cuda_ci_bootstrap(root: Path) -> None:
+def _assert_gpu_ci_bootstrap(root: Path) -> None:
     scripts = root / ".github" / "scripts"
-    helper = (scripts / "provision_cuda_13_3_rpms.sh").read_text(encoding="utf-8")
-    entries = [
-        line.split()
-        for line in (scripts / "cuda_13_3_rpms.sha256").read_text(
-            encoding="utf-8"
-        ).splitlines()
-    ]
-    expected = {
-        "cccl-13-3-13.3.3.4.1-1.x86_64.rpm",
-        "cuda-crt-13-3-13.3.73-1.x86_64.rpm",
-        "cuda-cudart-13-3-13.3.29-1.x86_64.rpm",
-        "cuda-cudart-devel-13-3-13.3.29-1.x86_64.rpm",
-        "cuda-culibos-devel-13-3-13.3.33-1.x86_64.rpm",
-        "cuda-cuobjdump-13-3-13.3.73-1.x86_64.rpm",
-        "cuda-nvcc-13-3-13.3.73-1.x86_64.rpm",
-        "cuda-nvdisasm-13-3-13.3.73-1.x86_64.rpm",
-        "cuda-toolkit-13-3-config-common-13.3.29-1.noarch.rpm",
-        "cuda-toolkit-13-config-common-13.3.29-1.noarch.rpm",
-        "cuda-toolkit-config-common-13.3.29-1.noarch.rpm",
-        "libnvptxcompiler-13-3-13.3.73-1.x86_64.rpm",
-        "libnvvm-13-3-13.3.73-1.x86_64.rpm",
-    }
-    _require(
-        len(entries) == len(expected)
-        and all(
-            len(entry) == 2 and re.fullmatch(r"[0-9a-f]{64}", entry[0])
-            for entry in entries
+    helper = (scripts / "provision_gpu_rpms.sh").read_text(encoding="utf-8")
+    for manifest, digest, count in (
+        ("cuda_13_5_rpms.sha256", CUDA_RPM_MANIFEST_SHA256, 13),
+        ("rocm_10_2_0_rpms.sha256", ROCM_RPM_MANIFEST_SHA256, 6),
+    ):
+        raw = (scripts / manifest).read_bytes()
+        entries = [line.split() for line in raw.decode("ascii").splitlines()]
+        _require(
+            hashlib.sha256(raw).hexdigest() == digest
+            and len(entries) == count
+            and all(
+                len(entry) == 2 and re.fullmatch(r"[0-9a-f]{64}", entry[0])
+                and entry[1] in helper for entry in entries
+            )
+            and manifest in helper,
+            f"GPU bootstrap must pin the complete {count}-RPM closure for {manifest}",
         )
-        and {entry[1] for entry in entries} == expected
-        and all(name in helper for name in expected),
-        "CUDA bootstrap must pin the complete 13-RPM compiler and inspection-tool closure",
-    )
     for required in (
         "https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64",
         "27e46a2d43e125859fb8a62c3b75bf798aeb95fa6f7d9bf790c1167ed9a0b39c",
-        "cuda_13_3_rpms.sha256",
+        "signer=d42d0685",
+        ROCM_REPOSITORY,
+        ROCM_GPG_KEY_URL,
+        ROCM_GPG_KEY_SHA256,
+        "signer=6c5bb456",
+        *ROCM_BUILD_PACKAGES,
         "sha256sum --check --strict",
         "rpm --checksig --verbose",
-        "Signature, key ID d42d0685: OK$",
-        "--disablerepo='cuda*' --setopt=localpkg_gpgcheck=1",
-        'install -y "${cuda_rpm_paths[@]}"',
+        "Signature, key ID $signer: OK$",
+        "--disablerepo='cuda*' --disablerepo='rocm*' --setopt=localpkg_gpgcheck=1",
+        'install -y "${rpm_paths[@]}" "${os_packages[@]}"',
         "bin/cuobjdump bin/nvdisasm",
         "nvvm/bin/cicc",
+        "lib/llvm/bin/{clang++,llvm-objcopy,clang-offload-bundler,llvm-readelf}",
+        "lib/libamdhip64.so.7 lib/libhsa-runtime64.so.1",
     ):
         _require(
             required in helper,
-            f"CUDA bootstrap lost verified provisioning: {required}",
+            f"GPU bootstrap lost verified provisioning: {required}",
         )
     for forbidden in (
         "cuda-rhel8.repo", "--nogpgcheck", "--nodeps", "--disablerepo='*'"
     ):
         _require(
             forbidden not in helper,
-            f"CUDA bootstrap contains forbidden bypass: {forbidden}",
+            f"GPU bootstrap contains forbidden bypass: {forbidden}",
         )
+
+
+def _assert_linux_gpu_runtime_inputs(workflow: str, rocm_job: str) -> None:
+    _require(
+        "CUDA_CUDART_VERSION: '13.5.37'" in workflow
+        and (
+            "CUDA_CUDART_LINUX_URL: "
+            "'https://developer.download.nvidia.com/compute/cuda/redist/"
+            "cuda_cudart/linux-x86_64/"
+            "cuda_cudart-linux-x86_64-13.5.37-archive.tar.xz'"
+        ) in workflow
+        and (
+            "CUDA_CUDART_LINUX_SHA256: "
+            "'26ca1b8963ce1b73e0e77113c711730545cacaaee7233c0526477d96d4c621fe'"
+        ) in workflow,
+        "Linux CUDA verification must pin the CUDA 13.5.37 runtime archive",
+    )
+    validator = _workflow_job_block(workflow, rocm_job)
+    _require(
+        f"GPU_WHEEL_BUILDER_IMAGE: '{GPU_MANYLINUX_IMAGE}'" in workflow
+        and '"$GPU_WHEEL_BUILDER_IMAGE"' in validator
+        and "bash /project/.github/scripts/provision_gpu_rpms.sh rocm" in validator
+        and "export LD_LIBRARY_PATH=/opt/rocm/core-10.2/lib" in validator,
+        "Linux ROCm verification must use the pinned builder and ROCm 10.2 runtime",
+    )
 
 
 def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
@@ -3360,36 +3377,40 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
         and "cudart_static.lib" not in workflow,
         "CUDA wheel repair must preserve the system-runtime boundary",
     )
+    _assert_linux_gpu_runtime_inputs(workflow, "validate_rocm_payload_wheels")
+    cuda_build = _workflow_job_block(workflow, "build_cuda_payload_wheels")
+    rocm_build = _workflow_job_block(workflow, "build_rocm_linux_payload_wheels")
+    for backend, builder in (("cuda", cuda_build), ("rocm", rocm_build)):
+        _require(
+            "CIBW_MANYLINUX_X86_64_IMAGE: ${{ env.GPU_WHEEL_BUILDER_IMAGE }}" in builder
+            and f'bash "{{project}}/.github/scripts/provision_gpu_rpms.sh" {backend}'
+            in builder,
+            f"{backend} build must use the pinned Linux SDK image and bootstrap",
+        )
+    provision = (
+        root / ".github" / "scripts" / "provision_cuda_13_5_windows.py"
+    ).read_text(encoding="utf-8")
     _require(
-        "CUDA_CUDART_VERSION: '13.3.29'" in workflow
+        'MANIFEST = "redistrib_13.5.0.json"' in provision
         and (
-            "CUDA_CUDART_LINUX_URL: "
-            "'https://developer.download.nvidia.com/compute/cuda/redist/"
-            "cuda_cudart/linux-x86_64/"
-            "cuda_cudart-linux-x86_64-13.3.29-archive.tar.xz'"
-        )
-        in workflow
-        and (
-            "CUDA_CUDART_LINUX_SHA256: "
-            "'1e59c4888267d27ba1a9bd0f3669a6439db1334a96e754cd9013c7c73e18dc9d'"
-        )
-        in workflow
-        and (
-            "CUDA_CUDART_WINDOWS_URL: "
-            "'https://developer.download.nvidia.com/compute/cuda/redist/"
-            "cuda_cudart/windows-x86_64/"
-            "cuda_cudart-windows-x86_64-13.3.29-archive.zip'"
-        )
-        in workflow
-        and (
-            "CUDA_CUDART_WINDOWS_SHA256: "
-            "'1feb7dd266813ffe8dbc24e115183a5ac35a4795c8d34aca0df85ab616b64d9c'"
-        )
-        in workflow
-        and "Get-FileHash -Algorithm SHA256" in workflow
-        and 'Copy-Item -Path $runtimeDll -Destination "$cudaRoot\\bin\\cudart64_13.dll"'  # noqa: E501
-        in workflow,
-        "Windows CUDA builds must use the pinned, verified NVIDIA runtime archive",
+            'MANIFEST_SHA256 = '
+            '"401529e951b845788177f999c0756c520c4d0db1cd4cd05c0a295e331884b596"'
+        ) in provision
+        and "hashlib.sha256(raw).hexdigest() != MANIFEST_SHA256" in provision
+        and 'hashlib.file_digest(source, "sha256").hexdigest()' in provision
+        and "if actual != sha256:" in provision
+        and '"cuda_cudart"' in provision
+        and '"bin/x64/cudart64_13.dll"' in provision
+        and '"lib/x64/cudart.lib"' in provision
+        and '"bin/cuobjdump.exe", "bin/nvdisasm.exe"' in provision
+        and "python .github/scripts/provision_cuda_13_5_windows.py" in cuda_build
+        and "--with-inspection-tools" in cuda_build
+        and "toolset: '14.52'" in cuda_build
+        and "_MSC_VER != 1952" in cuda_build
+        and "--preprocess $probe" in cuda_build
+        and r"\bV13\.5\.37\b" in cuda_build
+        and "network_installers" not in cuda_build,
+        "Windows CUDA builds must verify the pinned archive set and host compiler",
     )
     cuda_validator = _workflow_job_block(workflow, "validate_cuda_payload_wheels")
     _require(
@@ -3403,23 +3424,14 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
         "without modifying wheel artifacts",
     )
     _require(
-        '"cudart_$componentVersion"' not in workflow,
-        "the Windows network installer must not provide an unpinned CUDA runtime",
+        "command -v nvdisasm" in cuda_build
+        and "where.exe nvdisasm.exe" in cuda_build
+        and "GAFIME_ROCM_ARCHS=linux-release" in rocm_build
+        and "ROCM_PATH=/opt/rocm/core-10.2" in rocm_build
+        and "GAFIME_ROCM_WHEEL_POLICY=system" in rocm_build,
+        "GPU builds must retain cross-platform machine-code and system-runtime checks",
     )
-    _require(
-        "components-nvcc-crt-nvvm-cuobjdump-nvdisasm-v1" in workflow
-        and '"cuobjdump_$componentVersion"' in workflow
-        and '"nvdisasm_$componentVersion"' in workflow
-        and '"$cudaRoot\\bin\\cuobjdump.exe"' in workflow
-        and '"$cudaRoot\\bin\\nvdisasm.exe"' in workflow
-        and 'bash "{project}/.github/scripts/provision_cuda_13_3_rpms.sh"' in workflow
-        and "command -v nvdisasm" in workflow
-        and "where.exe nvdisasm.exe" in workflow,
-        "the CUDA toolkit component manifest, immutable Windows cache key, and "
-        "strict cross-platform preflights must cover the complete toolchain used "
-        "for machine-code evidence",
-    )
-    _assert_cuda_ci_bootstrap(root)
+    _assert_gpu_ci_bootstrap(root)
     validator_conditions = {
         "validate_wheels": (
             "needs.build_wheels.result == 'success' && "
@@ -3446,9 +3458,9 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
     windows_arm_builder = _workflow_job_block(workflow, "build_arm_windows_wheels")
     _require(
         "python-version: '3.11'" in windows_arm_builder
-        and "cibuildwheel==3.4.1" in windows_arm_builder
+        and "cibuildwheel==4.4.0" in windows_arm_builder
         and "provision_windows_arm64_python.py" in windows_arm_builder
-        and "--identifier cp310-win_arm64" in windows_arm_builder
+        and "--identifier cp311-win_arm64" in windows_arm_builder
         and "CIBW_BUILD: ${{ env.CIBW_BUILD }}" in windows_arm_builder
         and "CIBW_TEST_COMMAND:" in windows_arm_builder,
         "Windows ARM64 must build and test the full CPython matrix through "
@@ -3464,7 +3476,7 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
         )
     _require(
         'python-version: "3.11"' in windows_arm_validator
-        and "cibuildwheel==3.4.1" in windows_arm_validator
+        and "cibuildwheel==4.4.0" in windows_arm_validator
         and "provision_windows_arm64_python.py" in windows_arm_validator
         and "--venv " in windows_arm_validator
         and "$env:TARGET_PYTHON" in windows_arm_validator,
@@ -3486,6 +3498,13 @@ def _assert_build_workflow(workflow: str, root: Path = ROOT) -> None:
         "fresh wheel",
     )
     rocm_validator = _workflow_job_block(workflow, "validate_rocm_payload_wheels")
+    rocm_tags = " ".join(
+        python_tag(version) for version in RELEASE_MANIFEST.supported_python
+    )
+    _require(
+        f"for python_tag in {rocm_tags}; do" in rocm_validator,
+        "ROCm install loop must execute the manifest CPython matrix",
+    )
     _require(
         'python_abi_tag="${python_tag}-${python_tag}"' in rocm_validator
         and 'python="/opt/python/${python_abi_tag}/bin/python"' in rocm_validator
@@ -3740,7 +3759,7 @@ def _assert_publish_workflow(workflow: str) -> None:
         )
     _require(
         'python-version: "3.11"' in public_windows_arm
-        and "cibuildwheel==3.4.1" in public_windows_arm
+        and "cibuildwheel==4.4.0" in public_windows_arm
         and "provision_windows_arm64_python.py" in public_windows_arm
         and "--venv " in public_windows_arm
         and "$env:TARGET_PYTHON" in public_windows_arm,
@@ -3770,6 +3789,7 @@ def _assert_publish_workflow(workflow: str) -> None:
         ),
         "public Windows ARM64 receipt validation must precede its local install",
     )
+    _assert_linux_gpu_runtime_inputs(workflow, "verify_public_rocm_install")
     public_rocm = _workflow_job_block(workflow, "verify_public_rocm_install")
     _require(
         "installed_wheel_smoke.py" in public_rocm
@@ -3831,7 +3851,7 @@ def _assert_source_tree(root: Path) -> None:
             "--no-build-isolation" in text,
             f"{path.name} must exercise no-build-isolation",
         )
-        _require('"maturin>=1.7,<2"' in text, f"{path.name} must install Maturin")
+        _require(f'"{CORE_BUILDER}"' in text, f"{path.name} must install {CORE_BUILDER}")
         _require("1.100.1" in text, f"{path.name} must pin Rust 1.100.1")
         _require(
             'CMD ["gafime", "--check"' in text,
@@ -3892,6 +3912,7 @@ def _assert_source_tree(root: Path) -> None:
         "crates/gafime-gpu-sys/src/resident_recipe/**",
         "crates/gafime-gpu-sys/tests/local_resident_recipe.rs",
         "crates/gafime-py/src/resident_recipe/gpu.rs",
+        "crates/gafime-py/src/resident_recipe/gpu/**",
         "crates/gafime-py/src/cuda_recipe_dlpack.rs",
     }
     _require(
@@ -3902,8 +3923,9 @@ def _assert_source_tree(root: Path) -> None:
         encoding="utf-8"
     )
     _require(
-        "abi3" not in cargo_py and 'pyo3 = "0.27.2"' in cargo_py,
-        "Core Python extension must use dedicated CPython wheels, not Stable ABI",
+        "abi3" not in cargo_py
+        and tomllib.loads(cargo_py)["dependencies"]["pyo3"] == "0.30.1",
+        "Core Python extension must use PyO3 0.30.1 and dedicated CPython wheels",
     )
 
     stage_path = root / ".github" / "scripts" / "stage_gpu_payload.py"

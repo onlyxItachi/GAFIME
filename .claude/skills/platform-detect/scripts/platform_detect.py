@@ -121,7 +121,7 @@ def main() -> int:
             "backend='auto' ranks validated GPU payloads above Rust Core.",
             "Explicit cuda, rocm, and metal requests never fall back to another backend.",
             "Family generation and scoring placement are separate capability facts.",
-            "GAFIME v1 uses dedicated wheels for CPython 3.10 through 3.14.",
+            "GAFIME v1.1 targets dedicated wheels for CPython 3.11 through 3.15.",
         ],
     }
     result["notes"].extend(_payload_version_warnings(payloads))

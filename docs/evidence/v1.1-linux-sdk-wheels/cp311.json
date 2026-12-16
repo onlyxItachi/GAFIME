@@ -1,0 +1,137 @@
+{
+  "core": {
+    "gafime-1.0.0-cp311-cp311-manylinux_2_34_x86_64.whl": "bc54b9a2b959363f4556e00e4e2ab737b8ce6c2fb60745153f344d2d33a96a1f"
+  },
+  "core_commit": "3fdbb7418f143d7d857044121a5790b2907cee7c",
+  "environment": {
+    "numpy": "2.4.6",
+    "polars": "2.2.0",
+    "pyarrow": "26.0.1",
+    "python": "3.11.15"
+  },
+  "installed_checker": "b1f97a5f58673299e3688881ae8389534693ccaf",
+  "payloads": {
+    "cuda": {
+      "build": {
+        "artifacts_sha256": {
+          "gafime_cuda-1.0.0-cp311-cp311-linux_x86_64.whl": "51c0f908500a099ff4c737574b781d872428796cb42211854d9d56a55f1d49b1",
+          "gafime_cuda-1.0.0.tar.gz": "ad0931b5331cc69315f28a6bc95ede02790ccdd62313f412c2a0f801c354615f"
+        },
+        "backend": "cuda",
+        "checkout_head": "af01d2efd161aee96cf7777c25b5088fed1807b8",
+        "compiler": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2026 NVIDIA Corporation\nBuilt on Mon_Oct_12_19:25:48_PDT_2026\nCuda compilation tools, release 13.5, V13.5.37\nBuild cuda_13.5.r13.5/compiler.39125733_0\n",
+        "diagnostic_sha256": "021a3a4007b700cfd8295754ed64e584d82ffc3c87aed8e9c0c19d6e99a45e74",
+        "dirty_at_start": false,
+        "policy_sha256": "12c2f6cd014146797ab16b2c71589ad6f0507944307c7bc50dc3dbc5191b416b",
+        "python": "3.11.15",
+        "qualification": "local-sdk-diagnostic-only",
+        "requested_targets": [
+          "75",
+          "80",
+          "86",
+          "89",
+          "90",
+          "100",
+          "120"
+        ],
+        "stager_sha256": "cea52f802b7da4af57f1c314919c97cecf88d5e26a3b679a316b433529732ad3"
+      },
+      "installed": {
+        "backend": "cuda",
+        "library_sha256": "6c7c02ca93009501478a4906e8b26ef598c6a7114f0b5daa6f6e00a3dd7cc93c",
+        "loaded_libraries_sha256": {
+          "libcudart.so.13.5.37": "be114eaabb3f3251cf30b6e334be5e8c3cf1b12c0a11c17295a810dd83cc141a"
+        },
+        "package_version": "1.0.0",
+        "python": "3.11.15",
+        "qualification": "local-sdk-diagnostic-only",
+        "runtime_api_version": 13050,
+        "wheel_sha256": "148665d37ce2ee0f5dab21ec1703b7712a931452ed94a64fbec5f150077378d7"
+      },
+      "machine_evidence": "cuda-148665d37ce2ee0f5dab21ec1703b7712a931452ed94a64fbec5f150077378d7.precision-evidence.json",
+      "ptx_entries": [
+        "PTX file    1: libgafime_cuda.1.sm_120.ptx",
+        "PTX file    2: libgafime_cuda.2.sm_120.ptx"
+      ]
+    },
+    "rocm": {
+      "build": {
+        "artifacts_sha256": {
+          "gafime_rocm-1.0.0-cp311-cp311-linux_x86_64.whl": "848c99239818b7cdd50aa45f63801a4b97ed7c6f1b35a2f0711273537497840f",
+          "gafime_rocm-1.0.0.tar.gz": "4d5452c77c1b81cc25fe4864a6b05d1a9058a640d18931430a5b1fcb2f86feff"
+        },
+        "backend": "rocm",
+        "checkout_head": "af01d2efd161aee96cf7777c25b5088fed1807b8",
+        "compiler": "HIP version: 7.17.26434-0000000\nAMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: <prefix>/lib/llvm/bin\nConfiguration file: <prefix>/lib/llvm/bin/clang++.cfg\n",
+        "diagnostic_sha256": "021a3a4007b700cfd8295754ed64e584d82ffc3c87aed8e9c0c19d6e99a45e74",
+        "dirty_at_start": false,
+        "policy_sha256": "02d48d6851b1a3056d3796a5bb4e263ee714cc436e129251bcb4b17080206d55",
+        "python": "3.11.15",
+        "qualification": "local-sdk-diagnostic-only",
+        "requested_targets": [
+          "gfx90a",
+          "gfx942",
+          "gfx950",
+          "gfx1030",
+          "gfx1031",
+          "gfx1032",
+          "gfx1100",
+          "gfx1101",
+          "gfx1102",
+          "gfx1150",
+          "gfx1151",
+          "gfx1200",
+          "gfx1201"
+        ],
+        "stager_sha256": "cea52f802b7da4af57f1c314919c97cecf88d5e26a3b679a316b433529732ad3"
+      },
+      "installed": {
+        "backend": "rocm",
+        "library_sha256": "4ae547f2a04f1feadd5c0df70faa15ae2dddccd4e4f83f1415146bbda26d4c71",
+        "loaded_libraries_sha256": {
+          "libamdhip64.so.7.17.26434-0000000": "3eb7b537d2a45ca1337afd1e9fa3b9106789dc3070087ffb3e36ca5967609f99",
+          "libhsa-runtime64.so.1.21.0": "de65b5ad17fc9681c460e73e6c44f6643b7798a61a746a35cc5b88fd6ae0008d"
+        },
+        "package_version": "1.0.0",
+        "python": "3.11.15",
+        "qualification": "local-sdk-diagnostic-only",
+        "runtime_api_version": 71726434,
+        "wheel_sha256": "848c99239818b7cdd50aa45f63801a4b97ed7c6f1b35a2f0711273537497840f"
+      },
+      "machine_evidence": "rocm-848c99239818b7cdd50aa45f63801a4b97ed7c6f1b35a2f0711273537497840f.precision-evidence.json"
+    }
+  },
+  "precision_suite": {
+    "backends": [
+      "core",
+      "cuda",
+      "rocm"
+    ],
+    "counts": {
+      "arrow_dataload_cases": 90,
+      "backend_profile_cases": 9,
+      "cache_profile_entries": 9,
+      "compiled_analyses": 105,
+      "configured_arrow_dataload_cases": 81,
+      "covariance_nonfinite_cases": 2,
+      "cross_backend_comparisons": 36,
+      "csv_parsed_oracle_cases": 27,
+      "eager_analyses": 269,
+      "family_cases": 27,
+      "filtered_spearman_cases": 3,
+      "graph_profile_family_cases": 18,
+      "graph_replays": 58,
+      "mi_boundary_cases": 3,
+      "native_acquisition_calls": 81,
+      "numpy_ingest_cases": 90,
+      "overflow_ratio_cases": 6,
+      "permutation_reports": 317,
+      "stability_reports": 317,
+      "target_replacements": 27
+    },
+    "raw_log_sha256": "2d8f1c5c246b1aff2ddae4cc69ed9f075c462f3721c5d0976ace6b4142514f85",
+    "status": "passed"
+  },
+  "sdk_builder": "build_sdk_payload.py",
+  "sdk_source": "af01d2efd161aee96cf7777c25b5088fed1807b8"
+}

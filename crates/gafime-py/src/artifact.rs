@@ -1,9 +1,8 @@
 use std::cell::RefCell;
 
-use gafime_cpu::precision::CpuPrecisionValues;
+use gafime_cpu::precision::{CpuPrecisionMatrix, CpuPrecisionValues};
 use gafime_orchestrator::config::EngineConfig;
 use gafime_types::PrecisionProfile;
-#[cfg(test)]
 use gafime_types::GAFIME_BACKEND_CPU;
 use pyo3::{
     exceptions::PyValueError,
@@ -69,8 +68,32 @@ pub(crate) fn compile_continuous_input(
 ) -> Result<PyCompiledContinuousArtifact, PyBoundaryError> {
     validate_shape(rows, cols, input.feature_len(), input.target_len())?;
     let state = build_continuous_state(&config, rows, cols, input)?;
+    Ok(continuous_artifact(config, rows, cols, state))
+}
+
+pub(crate) fn compile_resident_discovery(
+    config: EngineConfig,
+    matrix: CpuPrecisionMatrix,
+) -> Result<PyCompiledContinuousArtifact, PyBoundaryError> {
+    if config.backend_kind != GAFIME_BACKEND_CPU || config.precision != matrix.profile() {
+        return Err(PyBoundaryError::InvalidInput(
+            "resident discovery backend or precision mismatch".into(),
+        ));
+    }
+    let (rows, cols) = (matrix.rows(), matrix.cols());
+    let backend = CompiledContinuousBackend::Cpu { matrix };
+    let state = crate::continuous::prepare_continuous_state(&config, rows, cols, backend, None)?;
+    Ok(continuous_artifact(config, rows, cols, state))
+}
+
+fn continuous_artifact(
+    config: EngineConfig,
+    rows: u64,
+    cols: u32,
+    state: ContinuousRunState,
+) -> PyCompiledContinuousArtifact {
     let max_arity = state.result_max_arity;
-    Ok(PyCompiledContinuousArtifact {
+    PyCompiledContinuousArtifact {
         config: config.clone(),
         rows,
         cols,
@@ -88,8 +111,9 @@ pub(crate) fn compile_continuous_input(
         generated_family: false,
         target_updates_supported: true,
         closed: false,
-    })
+    }
 }
+
 pub(crate) fn execute_compiled_artifact(
     artifact: &mut PyCompiledContinuousArtifact,
 ) -> Result<ContinuousReport, PyBoundaryError> {

@@ -814,7 +814,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--ab-block", type=int, default=0)
     parser.add_argument("--variant-sequence", default="candidate")
     parser.add_argument("--mode", choices=("informational", "stable"), default="informational")
-    parser.add_argument("--toolchain", default="1.97.1")
+    parser.add_argument("--toolchain", default="1.100.1")
     parser.add_argument("--rustup", default="rustup")
     parser.add_argument("--expected-product-commit")
     parser.add_argument("--expected-harness-commit")

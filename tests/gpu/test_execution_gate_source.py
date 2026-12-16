@@ -185,37 +185,37 @@ class ExecutionGateSourceTest(unittest.TestCase):
                 experiment_exports = []
                 optional_guards = 0
                 for capability, entries in experiment_entries.items():
-                    query = f"gafime_gpu_query_recipe_{capability}_v1"
-                    query_signature = f"{query}("
-                    if query_signature not in source:
+                    symbol = f"gafime_gpu_query_recipe_{capability}"
+                    if f"{symbol}_v1(" not in source:
                         continue
-                    experiment_exports.append(query)
+                    versions = (1, 2) if capability == "device_export" else (1,)
+                    queries = [f"{symbol}_v{version}" for version in versions]
+                    experiment_exports.extend(queries)
                     macro = f"#ifdef GAFIME_{backend.upper()}_LOCAL_RECIPE_{capability.upper()}\n"
-                    for signature in (
-                        query_signature,
-                        *(f"{entry}(" for entry in entries),
-                    ):
+                    for signature in (f"{name}(" for name in (*queries, *entries)):
                         offset = source.index(signature)
                         enabled = source.rfind(macro, 0, offset)
                         closed = source.rfind("#endif", 0, offset)
                         self.assertGreaterEqual(enabled, 0, signature)
                         self.assertGreater(enabled, closed, signature)
-                    query_body = scoped_native_function(source, query_signature)
-                    self.assertNotIn(GUARD, query_body)
-                    self.assertNotIn(scoped_device, query_body)
-                    self.assertTrue(
-                        query_body[query_body.index("{") + 1 :]
-                        .lstrip()
-                        .startswith("static const "),
-                        query,
-                    )
-                    self.assertEqual(
-                        " ".join(query_body.split("};", 1)[1].split()),
-                        "return version == api.version && api_size == api.struct_size ? &api : nullptr; }",
-                        query,
-                    )
+                    for query in queries:
+                        query_body = scoped_native_function(source, f"{query}(")
+                        self.assertNotIn(GUARD, query_body)
+                        self.assertNotIn(scoped_device, query_body)
+                        self.assertTrue(
+                            query_body[query_body.index("{") + 1 :]
+                            .lstrip()
+                            .startswith("static const "),
+                            query,
+                        )
+                        self.assertEqual(
+                            " ".join(query_body.split("};", 1)[1].split()),
+                            "return version == api.version && api_size == api.struct_size ? &api : nullptr; }",
+                            query,
+                        )
+                        for entry in entries:
+                            self.assertRegex(query_body, rf"\b{entry}\b")
                     for entry in entries:
-                        self.assertRegex(query_body, rf"\b{entry}\b")
                         body = scoped_native_function(source, f"{entry}(")
                         self.assertEqual(body.count(GUARD), 1, entry)
                         # Permit only the exact constant declaration and any

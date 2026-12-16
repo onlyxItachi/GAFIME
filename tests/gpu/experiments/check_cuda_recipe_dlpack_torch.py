@@ -9,6 +9,7 @@ import json
 import numpy as np
 
 import gafime
+from gafime.recipes import FeatureRecipe, FeatureTerm, FittedRecipe
 
 
 class CapsulePrefix(ctypes.Structure):
@@ -49,7 +50,11 @@ class ObservedSignal:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--initialize-torch-first", action="store_true")
+    parser.add_argument(
+        "--precision", choices=("fp32", "mixed", "fp64"), default="fp32"
+    )
     args = parser.parse_args()
+    dtype = np.float64 if args.precision == "fp64" else np.float32
     torch = None
     if args.initialize_torch_first:
         torch = importlib.import_module("torch")
@@ -59,21 +64,30 @@ def main():
     indices = np.arange(rows)
     features = np.column_stack(
         [np.where(indices == 17, -1, indices % 7 + 1), (indices % 5 + 1) / 2]
-    ).astype(np.float32)
-    target = ((indices % 13) - 6).astype(np.float32)
+    ).astype(dtype)
+    if args.precision == "fp64":
+        features[0, 0] += 2.0**-35
+    target = ((indices % 13) - 6).astype(dtype)
     config = gafime.EngineConfig(
-        backend="cuda", precision="fp32", metric_names=("pearson",), permutation_tests=0
+        backend="cuda",
+        precision=args.precision,
+        metric_names=("pearson",),
+        permutation_tests=0,
     )
-    artifact = gafime.compile(features, target, config=config)
+    # Resolve an ordinary fitted definition against reordered resident input.
+    fitted = FittedRecipe(
+        FeatureRecipe(
+            (FeatureTerm("x", center=True), FeatureTerm("control")), ("multiply",)
+        ),
+        (1.5, None),
+        precision=args.precision,
+    )
+    restored = FittedRecipe.from_json(fitted.to_json())
+    artifact = gafime.compile(
+        features[:, ::-1].copy(), target, ("control", "x"), config=config
+    )
     try:
-        signal = artifact.native_handle._apply_local_cuda_recipe_dlpack(
-            (
-                ((0, "identity", 0.0, True), (1, "identity", 0.0, False)),
-                ("multiply",),
-                ("identity", 0.0),
-            ),
-            (1.5, None),
-        )
+        signal = restored._execute_compiled(artifact, "_apply_local_cuda_recipe_dlpack")
     finally:
         artifact.close()
 
@@ -84,10 +98,12 @@ def main():
     assert kind == 2
     device = torch.device("cuda", ordinal)
     stream = torch.cuda.Stream(device=device)
+    expected_dtype = torch.float64 if args.precision == "fp64" else torch.float32
     observed = ObservedSignal(signal)
     with torch.cuda.stream(stream):
         result = torch.from_dlpack(observed, copy=False)
-        assert result.device == device and result.dtype == torch.float32
+        assert result.device == device and result.dtype == expected_dtype
+        assert result.shape == (rows,) and result.stride() == (1,)
         assert result.data_ptr() == observed.address
         assert stream.cuda_stream == observed.stream and observed.stream not in {
             0,
@@ -95,9 +111,15 @@ def main():
             2,
         }
         result.add_(1.0)
-        actual = result.cpu().numpy()
-    expected = (features[:, 0] - np.float32(1.5)) * features[:, 1] + np.float32(1.0)
+        # The imported tensor is an independent leaf. Gradients belong to
+        # PyTorch and cannot flow back through a closed GAFIME producer.
+        result.requires_grad_()
+        result.square().sum().backward()
+        actual = result.detach().cpu().numpy()
+        gradient = result.grad.cpu().numpy()
+    expected = (features[:, 0] - dtype(1.5)) * features[:, 1] + dtype(1.0)
     np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(gradient, expected * dtype(2))
     try:
         torch.from_dlpack(observed, copy=False)
     except BufferError as error:
@@ -111,6 +133,9 @@ def main():
                 "torch_cuda_build": torch.version.cuda,
                 "device": torch.cuda.get_device_name(device),
                 "rows": rows,
+                "precision": args.precision,
+                "dtype": actual.dtype.name,
+                "leaf_gradient_equal": True,
                 "torch_initialized_first": args.initialize_torch_first,
                 "same_device_pointer": True,
                 "artifact_closed": True,

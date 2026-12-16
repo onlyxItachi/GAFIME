@@ -5,16 +5,12 @@ import json
 import shutil
 import textwrap
 from pathlib import Path
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
+import tomllib
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROCM_SYSTEM_POLICY_PATH = (
-    REPO_ROOT / ".github" / "scripts" / "rocm_7_2_3_system_policy.json"
+    REPO_ROOT / ".github" / "scripts" / "rocm_10_2_0_system_policy.json"
 )
 ROCM_RELEASE_ARCHITECTURES = (
     "gfx90a",
@@ -334,7 +330,7 @@ class RocmPayloadBuildExt(build_ext):
     def _linux_release_rocm_archs() -> list[str]:
         # ROCm does not provide a single NVIDIA-PTX-like forward-compatible
         # code object for every AMD GPU. Release wheels therefore carry a
-        # package-policy target set covering current ROCm 7.x client, APU, and
+        # package-policy target set covering the existing client, APU, and
         # datacenter families instead of baking in one developer machine target.
         return [
             "gfx90a",
@@ -520,16 +516,14 @@ def stage_payload(
         if kind == "cuda"
         else "AMD ROCm/HIP system-runtime payload for GAFIME"
     )
-    build_requirements = (
-        '["setuptools>=77", "wheel", "patchelf>=0.17"]'
-        if kind == "rocm"
-        else '["setuptools>=77", "wheel"]'
-    )
+    build_requirements = ["setuptools==84.2.1", "wheel==0.48.0"]
+    if kind == "rocm":
+        build_requirements.append("patchelf==0.19.3.0")
     write_text(
         output / "pyproject.toml",
         f"""
     [build-system]
-    requires = {build_requirements}
+    requires = {json.dumps(build_requirements)}
     build-backend = "setuptools.build_meta"
 
     [project]
@@ -539,7 +533,7 @@ def stage_payload(
     readme = "README.md"
     license = "Apache-2.0"
     license-files = ["LICENSE"]
-    requires-python = ">=3.10"
+    requires-python = ">=3.11"
     dependencies = ["gafime=={version}"]
     """,
     )
@@ -561,7 +555,7 @@ def stage_payload(
         "OptiX/RT sources and requires a system CUDA runtime."
         if kind == "cuda"
         else "This distribution contains only GAFIME's ROCm binaries and "
-        "requires a system ROCm runtime."
+        "requires a system ROCm 10.2.0 runtime."
     )
     write_text(
         output / "README.md",

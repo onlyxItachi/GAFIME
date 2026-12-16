@@ -1,0 +1,154 @@
+{
+  "revision": "f7d68a396de59000ed02c49baa502fbdc6972e8b",
+  "tree": "ad3dd7ea29ec1f2517f4d7c1de9fa105e3154147",
+  "platform": "Linux x86_64",
+  "rust": "1.100.1",
+  "python": "3.14.3",
+  "nvcc": "13.3.73",
+  "driver": "620.70.10",
+  "target": "sm_89",
+  "sha256": {
+    "cuda_opt_in": "54eb7e8d7bbb8a693db1b321e9ab4f790efea321c479e2658d2480cb9d3fa223",
+    "core_opt_in": "c5576abf4f74973725f4774344cfd65ff1f3356adddc508e4f3f5e59165735e6",
+    "cuda_fp32_legacy": "cd806d4dfdf60ed30549ff77f183cebb46081375eb0bf9494ce44d7869035f0d",
+    "cuda_stock_dso": "fb882adb7adc0da853b096e9aedee1c164595c200978d627ea1e97240a84a827",
+    "core_stock_wheel": "e8a788645952b4d12d34de8ea944a18ca80a9f0fa6ae0eecf1003e541ab79afa"
+  },
+  "ctest_passed": 15,
+  "controls": [
+    "default-payload: PASS",
+    "legacy-payload: PASS",
+    "default-wheel: PASS"
+  ],
+  "consumers": [
+    {
+      "status": "passed",
+      "cupy": "14.2.0",
+      "rows": 517,
+      "profile": "fp32",
+      "dtype": "float32",
+      "device": [
+        2,
+        0
+      ],
+      "producer_closed_before_export": true,
+      "nondefault_stream": true,
+      "matching_device_pointer": true,
+      "consumed_and_unused_releases": true
+    },
+    {
+      "status": "passed",
+      "cupy": "14.2.0",
+      "rows": 517,
+      "profile": "mixed",
+      "dtype": "float32",
+      "device": [
+        2,
+        0
+      ],
+      "producer_closed_before_export": true,
+      "nondefault_stream": true,
+      "matching_device_pointer": true,
+      "consumed_and_unused_releases": true
+    },
+    {
+      "status": "passed",
+      "cupy": "14.2.0",
+      "rows": 517,
+      "profile": "fp64",
+      "dtype": "float64",
+      "device": [
+        2,
+        0
+      ],
+      "producer_closed_before_export": true,
+      "nondefault_stream": true,
+      "matching_device_pointer": true,
+      "consumed_and_unused_releases": true
+    },
+    {
+      "torch": "2.12.0+cu132",
+      "torch_cuda_build": "13.2",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "rows": 517,
+      "precision": "fp64",
+      "dtype": "float64",
+      "leaf_gradient_equal": true,
+      "torch_initialized_first": false,
+      "same_device_pointer": true,
+      "artifact_closed": true,
+      "nondefault_stream": true,
+      "result_equal": true
+    },
+    {
+      "torch": "2.12.0+cu132",
+      "torch_cuda_build": "13.2",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "rows": 517,
+      "precision": "fp64",
+      "dtype": "float64",
+      "leaf_gradient_equal": true,
+      "torch_initialized_first": true,
+      "same_device_pointer": true,
+      "artifact_closed": true,
+      "nondefault_stream": true,
+      "result_equal": true
+    },
+    {
+      "torch": "2.12.0+cu132",
+      "torch_cuda_build": "13.2",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "rows": 517,
+      "precision": "mixed",
+      "dtype": "float32",
+      "leaf_gradient_equal": true,
+      "torch_initialized_first": false,
+      "same_device_pointer": true,
+      "artifact_closed": true,
+      "nondefault_stream": true,
+      "result_equal": true
+    },
+    {
+      "torch": "2.12.0+cu132",
+      "torch_cuda_build": "13.2",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "rows": 517,
+      "precision": "mixed",
+      "dtype": "float32",
+      "leaf_gradient_equal": true,
+      "torch_initialized_first": true,
+      "same_device_pointer": true,
+      "artifact_closed": true,
+      "nondefault_stream": true,
+      "result_equal": true
+    },
+    {
+      "torch": "2.12.0+cu132",
+      "torch_cuda_build": "13.2",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "rows": 517,
+      "precision": "fp32",
+      "dtype": "float32",
+      "leaf_gradient_equal": true,
+      "torch_initialized_first": false,
+      "same_device_pointer": true,
+      "artifact_closed": true,
+      "nondefault_stream": true,
+      "result_equal": true
+    },
+    {
+      "torch": "2.12.0+cu132",
+      "torch_cuda_build": "13.2",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "rows": 517,
+      "precision": "fp32",
+      "dtype": "float32",
+      "leaf_gradient_equal": true,
+      "torch_initialized_first": true,
+      "same_device_pointer": true,
+      "artifact_closed": true,
+      "nondefault_stream": true,
+      "result_equal": true
+    }
+  ]
+}

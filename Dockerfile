@@ -14,7 +14,7 @@
 #   - Docker BuildKit recommended
 # =============================================================================
 
-ARG CUDA_IMAGE=nvidia/cuda:13.3.0-devel-ubuntu24.04
+ARG CUDA_IMAGE=nvidia/cuda:13.5.0-devel-ubuntu24.04@sha256:d3fa71793540a2b76ab227ee00016e754da2758b7a51b49bc8a72543af5a8bc2
 FROM ${CUDA_IMAGE}
 
 ARG EXTRA_PIP_PACKAGES=""
@@ -52,7 +52,7 @@ RUN python3 -m venv "$VIRTUAL_ENV" \
         pip \
         setuptools \
         wheel \
-        "maturin>=1.7,<2" \
+        "maturin==1.16.0" \
         pybind11 \
         cmake \
     && python -m pip install --no-build-isolation -e ".[dev,sklearn,bench]" \
