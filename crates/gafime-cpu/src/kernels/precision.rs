@@ -28,6 +28,8 @@ mod adaptive_order_tests;
 mod fixed_mi_preparation_probe;
 mod fixed_mi_stripes;
 #[cfg(test)]
+mod mi_count_tests;
+#[cfg(test)]
 mod resident_mi;
 #[cfg(test)]
 mod spearman_tests;
@@ -719,7 +721,7 @@ trait Reduction: Copy + Default {
     fn from_twice_rank(position: u64) -> Self;
     fn rank_correlation(x: &[Self], y: &[Self]) -> Self;
     fn r2(correlation: Self) -> Self;
-    fn adaptive_mi(joint: &[u32], rows: usize, cols: usize) -> Self;
+    fn adaptive_mi<C: MiCount>(joint: &[C], rows: usize, cols: usize) -> Self;
 }
 
 impl Reduction for f32 {
@@ -746,7 +748,7 @@ impl Reduction for f32 {
         finalize_r2_f32(correlation)
     }
 
-    fn adaptive_mi(joint: &[u32], rows: usize, cols: usize) -> Self {
+    fn adaptive_mi<C: MiCount>(joint: &[C], rows: usize, cols: usize) -> Self {
         corrected_mi_f32(joint, rows, cols, false)
     }
 }
@@ -775,7 +777,7 @@ impl Reduction for f64 {
         crate::simd::finalize_r2_f64(correlation)
     }
 
-    fn adaptive_mi(joint: &[u32], rows: usize, cols: usize) -> Self {
+    fn adaptive_mi<C: MiCount>(joint: &[C], rows: usize, cols: usize) -> Self {
         corrected_mi_f64(joint, rows, cols, false)
     }
 }
@@ -896,12 +898,31 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     if x_count < 2 || y_count < 2 {
         return scores;
     }
-    let mut joint = vec![0u32; x_count * y_count];
-    for (&x_bin, &y_bin) in x_order.labels.iter().zip(y_bins.iter()) {
-        joint[usize::from(x_bin) * y_count + usize::from(y_bin)] += 1;
-    }
-    scores.mi = R::adaptive_mi(&joint, x_count, y_count);
+    // Labels already use the complete paired population. Only their
+    // counters need widening, including for two balanced, low-cardinality axes.
+    scores.mi = if wide_counts(x_order.labels.len()) {
+        adaptive_from_labels::<u64, R>(&x_order.labels, &y_bins, x_count, y_count)
+    } else {
+        adaptive_from_labels::<u32, R>(&x_order.labels, &y_bins, x_count, y_count)
+    };
     scores
+}
+
+fn adaptive_from_labels<C: MiCount, R: Reduction>(
+    x: &[u8],
+    y: &[u8],
+    x_count: usize,
+    y_count: usize,
+) -> R {
+    let mut joint = vec![C::ZERO; x_count * y_count];
+    for (&x_bin, &y_bin) in x.iter().zip(y) {
+        joint[usize::from(x_bin) * y_count + usize::from(y_bin)] += C::ONE;
+    }
+    R::adaptive_mi(&joint, x_count, y_count)
+}
+
+fn wide_counts(rows: usize) -> bool {
+    rows > u32::MAX as usize
 }
 
 pub fn mutual_info_fixed_f32(x: &[f32], y: &[f32], bins: u32) -> f32 {
@@ -917,6 +938,11 @@ fn mutual_info_fixed_f32_with_scratch(
     unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f32 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
+    if wide_counts(x.len()) {
+        let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col));
+        return fixed_mi_stripes::wide_f32(x, y, bins, scratch, ranges, u32::MAX)
+            .map_or(0.0, |joint| corrected_mi_f32(&joint, bins, bins, true));
+    }
     if !fill_fixed_histogram_f32(
         x,
         y,
@@ -986,6 +1012,11 @@ fn mutual_info_fixed_mixed_with_scratch(
     unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
+    if wide_counts(x.len()) {
+        let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col));
+        return fixed_mi_stripes::wide_f32(x, y, bins, scratch, ranges, u32::MAX)
+            .map_or(0.0, |joint| corrected_mi_f64(&joint, bins, bins, true));
+    }
     if !fill_fixed_histogram_f32(
         x,
         y,
@@ -1012,6 +1043,11 @@ fn mutual_info_fixed_f64_with_scratch(
     unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
+    if wide_counts(x.len()) {
+        let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f64(col));
+        return fixed_mi_stripes::wide_f64(x, y, bins, scratch, ranges, u32::MAX)
+            .map_or(0.0, |joint| corrected_mi_f64(&joint, bins, bins, true));
+    }
     if !fill_fixed_histogram_f64(
         x,
         y,
@@ -1309,13 +1345,50 @@ fn midpoint_bin(midpoint_twice: u128, bins: usize, rows: usize) -> usize {
     ((midpoint_twice * bins as u128) / (2 * rows as u128)) as usize
 }
 
-fn corrected_mi_f32(joint: &[u32], row_count: usize, col_count: usize, normalize: bool) -> f32 {
-    if row_count == 0 || col_count == 0 || joint.is_empty() {
-        return 0.0;
+// All counts are nonnegative partitions of the same paired population.
+// The dispatcher bounds that population by the counter width. Cast each
+// integer directly to the reduction type, avoiding double rounding in FP32.
+trait MiCount: Copy + Eq + core::ops::AddAssign {
+    const ZERO: Self;
+    const ONE: Self;
+    fn to_f32(self) -> f32;
+    fn to_f64(self) -> f64;
+}
+
+impl MiCount for u32 {
+    const ZERO: Self = 0;
+    const ONE: Self = 1;
+
+    fn to_f32(self) -> f32 {
+        self as f32
     }
-    let mut rows = vec![0u32; row_count];
-    let mut cols = vec![0u32; col_count];
-    let mut total = 0u32;
+
+    fn to_f64(self) -> f64 {
+        f64::from(self)
+    }
+}
+
+impl MiCount for u64 {
+    const ZERO: Self = 0;
+    const ONE: Self = 1;
+
+    fn to_f32(self) -> f32 {
+        self as f32
+    }
+
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+fn mi_marginals<C: MiCount>(
+    joint: &[C],
+    row_count: usize,
+    col_count: usize,
+) -> (Vec<C>, Vec<C>, C) {
+    let mut rows = vec![C::ZERO; row_count];
+    let mut cols = vec![C::ZERO; col_count];
+    let mut total = C::ZERO;
     for row in 0..row_count {
         for col in 0..col_count {
             let count = joint[row * col_count + col];
@@ -1324,6 +1397,19 @@ fn corrected_mi_f32(joint: &[u32], row_count: usize, col_count: usize, normalize
             total += count;
         }
     }
+    (rows, cols, total)
+}
+
+fn corrected_mi_f32<C: MiCount>(
+    joint: &[C],
+    row_count: usize,
+    col_count: usize,
+    normalize: bool,
+) -> f32 {
+    if row_count == 0 || col_count == 0 || joint.is_empty() {
+        return 0.0;
+    }
+    let (rows, cols, total) = mi_marginals(joint, row_count, col_count);
     corrected_mi_f32_with_marginals_and_total(joint, &rows, &cols, total, normalize)
 }
 
@@ -1348,32 +1434,32 @@ fn corrected_mi_f32_with_marginals(
     corrected_mi_f32_with_marginals_and_total(joint, rows, cols, total, normalize)
 }
 
-fn corrected_mi_f32_with_marginals_and_total(
-    joint: &[u32],
-    rows: &[u32],
-    cols: &[u32],
-    total: u32,
+fn corrected_mi_f32_with_marginals_and_total<C: MiCount>(
+    joint: &[C],
+    rows: &[C],
+    cols: &[C],
+    total: C,
     normalize: bool,
 ) -> f32 {
-    if total == 0 {
+    if total == C::ZERO {
         return 0.0;
     }
-    let nonzero_rows = rows.iter().filter(|&&count| count != 0).count() as u32;
-    let nonzero_cols = cols.iter().filter(|&&count| count != 0).count() as u32;
+    let nonzero_rows = rows.iter().filter(|&&count| count != C::ZERO).count() as u32;
+    let nonzero_cols = cols.iter().filter(|&&count| count != C::ZERO).count() as u32;
     if nonzero_rows < 2 || nonzero_cols < 2 {
         return 0.0;
     }
-    let total_f = total as f32;
+    let total_f = total.to_f32();
     let mut mi = 0.0f32;
     for row in 0..rows.len() {
         for col in 0..cols.len() {
             let count = joint[row * cols.len() + col];
-            if count == 0 {
+            if count == C::ZERO {
                 continue;
             }
-            let pxy = count as f32 / total_f;
-            let px = rows[row] as f32 / total_f;
-            let py = cols[col] as f32 / total_f;
+            let pxy = count.to_f32() / total_f;
+            let px = rows[row].to_f32() / total_f;
+            let py = cols[col].to_f32() / total_f;
             mi += pxy * (pxy / (px * py)).ln();
         }
     }
@@ -1390,21 +1476,16 @@ fn corrected_mi_f32_with_marginals_and_total(
     }
 }
 
-fn corrected_mi_f64(joint: &[u32], row_count: usize, col_count: usize, normalize: bool) -> f64 {
+fn corrected_mi_f64<C: MiCount>(
+    joint: &[C],
+    row_count: usize,
+    col_count: usize,
+    normalize: bool,
+) -> f64 {
     if row_count == 0 || col_count == 0 || joint.is_empty() {
         return 0.0;
     }
-    let mut rows = vec![0u32; row_count];
-    let mut cols = vec![0u32; col_count];
-    let mut total = 0u32;
-    for row in 0..row_count {
-        for col in 0..col_count {
-            let count = joint[row * col_count + col];
-            rows[row] += count;
-            cols[col] += count;
-            total += count;
-        }
-    }
+    let (rows, cols, total) = mi_marginals(joint, row_count, col_count);
     corrected_mi_f64_with_marginals_and_total(joint, &rows, &cols, total, normalize)
 }
 
@@ -1429,32 +1510,32 @@ fn corrected_mi_f64_with_marginals(
     corrected_mi_f64_with_marginals_and_total(joint, rows, cols, total, normalize)
 }
 
-fn corrected_mi_f64_with_marginals_and_total(
-    joint: &[u32],
-    rows: &[u32],
-    cols: &[u32],
-    total: u32,
+fn corrected_mi_f64_with_marginals_and_total<C: MiCount>(
+    joint: &[C],
+    rows: &[C],
+    cols: &[C],
+    total: C,
     normalize: bool,
 ) -> f64 {
-    if total == 0 {
+    if total == C::ZERO {
         return 0.0;
     }
-    let nonzero_rows = rows.iter().filter(|&&count| count != 0).count() as u32;
-    let nonzero_cols = cols.iter().filter(|&&count| count != 0).count() as u32;
+    let nonzero_rows = rows.iter().filter(|&&count| count != C::ZERO).count() as u32;
+    let nonzero_cols = cols.iter().filter(|&&count| count != C::ZERO).count() as u32;
     if nonzero_rows < 2 || nonzero_cols < 2 {
         return 0.0;
     }
-    let total_f = total as f64;
+    let total_f = total.to_f64();
     let mut mi = 0.0f64;
     for row in 0..rows.len() {
         for col in 0..cols.len() {
             let count = joint[row * cols.len() + col];
-            if count == 0 {
+            if count == C::ZERO {
                 continue;
             }
-            let pxy = count as f64 / total_f;
-            let px = rows[row] as f64 / total_f;
-            let py = cols[col] as f64 / total_f;
+            let pxy = count.to_f64() / total_f;
+            let px = rows[row].to_f64() / total_f;
+            let py = cols[col].to_f64() / total_f;
             mi += pxy * (pxy / (px * py)).ln();
         }
     }
