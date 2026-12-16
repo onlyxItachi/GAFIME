@@ -51,6 +51,27 @@ using UnaryFeatureStatsDevice = PrecisionUnaryFeatureStatsDevice<float>;
 // and stores the resulting function table on the precision matrix.
 namespace kernel::precision_kernel {
 
+// Pair filtering precedes binning. A finite pair still counts when the
+// inverse span overflows in pointwise precision (fp32 for mixed). Keep the
+// same endpoints as Core, including NaN from zero times infinity at the min.
+template <typename StorageT>
+__device__ __forceinline__ uint32_t precision_fixed_mi_bin(
+    StorageT value,
+    StorageT minimum,
+    StorageT inverse_span,
+    uint32_t bins
+) {
+    const StorageT scaled = (value - minimum) * inverse_span;
+    if (!(scaled > static_cast<StorageT>(0))) {
+        return 0;
+    }
+    const uint32_t max_bin = bins - 1;
+    if (scaled >= static_cast<StorageT>(max_bin)) {
+        return max_bin;  // Includes positive infinity, before the integer cast.
+    }
+    return static_cast<uint32_t>(scaled);
+}
+
 template <typename StorageT, typename AccumT>
 __global__ void target_stats_kernel(
     const StorageT* target,
@@ -118,7 +139,6 @@ __global__ void score_mutual_info_chunk_kernel_static(
     uint64_t combo_count,
     uint32_t metric_count,
     uint32_t metric_index,
-    uint32_t legacy_nonfinite,
     ResultT* metric_values
 );
 

@@ -217,7 +217,6 @@ hipError_t launch_precision_mutual_info_static(
     uint32_t metric_count,
     uint32_t metric_index,
     ResultT* metric_values,
-    uint32_t legacy_nonfinite,
     hipStream_t stream
 ) {
     hipLaunchKernelGGL(
@@ -225,7 +224,7 @@ hipError_t launch_precision_mutual_info_static(
             StorageT, AccumT, ResultT, Arity, Bins>)),
         dim3(static_cast<unsigned int>(combo_count)), dim3(kMiThreadsPerBlock), 0, stream,
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, legacy_nonfinite, metric_values
+        combo_count, metric_count, metric_index, metric_values
     );
     return hipGetLastError();
 }
@@ -243,40 +242,39 @@ hipError_t launch_precision_mutual_info_for_bins(
     uint32_t metric_index,
     uint32_t bins,
     ResultT* metric_values,
-    uint32_t legacy_nonfinite,
     hipStream_t stream
 ) {
     switch (bins) {
     case 2: return launch_precision_mutual_info_static<StorageT, AccumT, ResultT, Arity, 2>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, metric_values, stream);
     case 4: return launch_precision_mutual_info_static<StorageT, AccumT, ResultT, Arity, 4>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, metric_values, stream);
     case 8: return launch_precision_mutual_info_static<StorageT, AccumT, ResultT, Arity, 8>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, metric_values, stream);
     case 12: return launch_precision_mutual_info_static<StorageT, AccumT, ResultT, Arity, 12>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, metric_values, stream);
     case 16: return launch_precision_mutual_info_static<StorageT, AccumT, ResultT, Arity, 16>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, metric_values, stream);
     case 24: return launch_precision_mutual_info_static<StorageT, AccumT, ResultT, Arity, 24>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, metric_values, stream);
     case 32: return launch_precision_mutual_info_static<StorageT, AccumT, ResultT, Arity, 32>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, metric_values, stream);
     case 48: return launch_precision_mutual_info_static<StorageT, AccumT, ResultT, Arity, 48>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, metric_values, stream);
     case 64: return launch_precision_mutual_info_static<StorageT, AccumT, ResultT, Arity, 64>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, metric_values, stream);
     case 96: return launch_precision_mutual_info_static<StorageT, AccumT, ResultT, Arity, 96>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, metric_values, stream);
     default: return hipErrorInvalidValue;
     }
 }
@@ -295,25 +293,24 @@ hipError_t launch_precision_mutual_info(
     uint32_t metric_index,
     uint32_t bins,
     ResultT* metric_values,
-    uint32_t legacy_nonfinite,
     hipStream_t stream
 ) {
     switch (arity) {
     case 1: return launch_precision_mutual_info_for_bins<StorageT, AccumT, ResultT, 1>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, bins, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, bins, metric_values, stream);
     case 2: return launch_precision_mutual_info_for_bins<StorageT, AccumT, ResultT, 2>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, bins, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, bins, metric_values, stream);
     case 3: return launch_precision_mutual_info_for_bins<StorageT, AccumT, ResultT, 3>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, bins, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, bins, metric_values, stream);
     case 4: return launch_precision_mutual_info_for_bins<StorageT, AccumT, ResultT, 4>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, bins, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, bins, metric_values, stream);
     case 5: return launch_precision_mutual_info_for_bins<StorageT, AccumT, ResultT, 5>(
         features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_count, metric_index, bins, metric_values, legacy_nonfinite, stream);
+        combo_count, metric_count, metric_index, bins, metric_values, stream);
     default: return hipErrorInvalidValue;
     }
 }
@@ -455,8 +452,7 @@ hipError_t launch_precision_copy_selected_metric_rows(
 // ABI 1.0 compatibility adapters.  The legacy entry points retain their
 // historical signatures and storage/result dtypes, but shared execution now
 // uses the already-instantiated fp32 ABI-1.1 kernels.  Only Spearman keeps a
-// separate adapter because ABI 1.0 accumulates ranks/covariance in fp64, and
-// MI receives its one historical nonfinite-bin policy bit.
+// separate adapter because ABI 1.0 accumulates ranks/covariance in fp64.
 hipError_t launch_continuous_chunk(
     const float* features,
     const float* target,
@@ -558,7 +554,7 @@ hipError_t launch_mutual_info_chunk(
     return launch_precision_mutual_info<float, float, float>(
         features, target, column_means, combo_indices, n_samples, arity,
         descriptor_offset, combo_count, metric_count, metric_index, bins,
-        metric_values, 1u, stream);
+        metric_values, stream);
 }
 
 hipError_t launch_spearman_chunk(
@@ -2558,7 +2554,7 @@ int precision_launch_score_kernels(
             status = hip_status(gafime_rocm_v1::launch_precision_mutual_info<StorageT, AccumT, ResultT>(
                 features, target, means, matrix->combo_indices, matrix->rows, chunk.arity,
                 chunk.descriptor_offset, chunk.combo_count, metric_count, metric_index,
-                precision_mi_bins_for_chunk(protocol, chunk), output, 0u, stream
+                precision_mi_bins_for_chunk(protocol, chunk), output, stream
             ));
             if (status != GAFIME_STATUS_OK) {
                 return status;
