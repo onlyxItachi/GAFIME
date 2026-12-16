@@ -1,10 +1,12 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -565,6 +567,14 @@ bool run_fp64_distinguishing_values() {
     return ok;
 }
 
+// A caller may have outstanding work on the default stream. A bounded
+// host callback creates a queue without issuing CUDA calls from the callback.
+// Timing is not an assertion. Every successful graph must return the same
+// values even if the runtime serializes more aggressively on this platform.
+void CUDART_CB delay_default_stream(void*) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+}
+
 bool run_profile_identity_separation() {
     // All three matrices deliberately receive the same logical inputs and the
     // exact same immutable descriptor generation.  Their profile components
@@ -686,6 +696,18 @@ bool run_profile_identity_separation() {
 
     const std::vector<double> mixed_before(values_mixed, values_mixed + 8);
     const std::vector<double> fp64_before(values64, values64 + 8);
+    // Use immutable warm descriptors so an unrelated upload cannot mask a
+    // missing dependency between pre-launch initialization and graph replay.
+    ok = ok && check(std::isfinite(fp64_before[0]) && fp64_before[0] > 0.0,
+                     "identity fp64 reference correlation") &&
+        check(cudaLaunchHostFunc(nullptr, delay_default_stream, nullptr) == cudaSuccess,
+                     "queue default-stream work") &&
+        check(execute_f64(fp64, &fixture.precision, &result64) == GAFIME_STATUS_OK,
+              "identity fp64 replay after queued work") &&
+        check((result64.flags & GAFIME_RESULT_FLAG_GRAPH_REPLAYED) != 0,
+              "identity fp64 warm graph replay") &&
+        check(std::equal(fp64_before.begin(), fp64_before.end(), values64),
+              "graph follows initialization with a busy default stream");
     fixture.precision.profile = GAFIME_PRECISION_MIXED;
     ok = ok && check(
         execute_f64(fp32, &fixture.precision, &result_mixed) == GAFIME_STATUS_INVALID_ARGUMENT,
