@@ -30,6 +30,8 @@ mod fixed_mi_stripes;
 #[cfg(test)]
 mod resident_mi;
 #[cfg(test)]
+mod spearman_tests;
+#[cfg(test)]
 mod streamed_mi_oracle;
 
 /// Reusable profile-typed materialization and result buffers for a worker.
@@ -450,13 +452,19 @@ fn score_metrics<R: Reduction>(
         && metrics.contains(&MetricKernel::MutualInfo);
     let mut cached_pearson = None;
     let mut cached_adaptive = None;
+    let mut cached_spearman = None;
     let mut ordered_scores = || *cached_adaptive.get_or_insert_with(|| adaptive(share));
     for &metric in metrics {
         let value = match metric {
             MetricKernel::Pearson => *cached_pearson.get_or_insert_with(&pearson),
             MetricKernel::R2 => R::r2(*cached_pearson.get_or_insert_with(&pearson)),
-            MetricKernel::Spearman if share => ordered_scores().spearman.unwrap_or_else(&spearman),
-            MetricKernel::Spearman => spearman(),
+            MetricKernel::Spearman => *cached_spearman.get_or_insert_with(|| {
+                if share {
+                    ordered_scores().spearman.unwrap_or_else(&spearman)
+                } else {
+                    spearman()
+                }
+            }),
             MetricKernel::MutualInfo if approximate => fixed_mi(),
             MetricKernel::MutualInfo => ordered_scores().mi,
         };
@@ -477,7 +485,16 @@ fn score_f32(
         mi.approximate,
         out,
         || pearson_f32(signal, target),
-        || spearman_f32(signal, target),
+        || {
+            standalone_spearman(
+                signal,
+                target,
+                f32::is_finite,
+                finite_pairs_f32,
+                mi.resident,
+                mi.unary_column,
+            )
+        },
         || mutual_info_fixed_f32_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary()),
         |share| {
             adaptive_scores(
@@ -507,7 +524,16 @@ fn score_mixed(
         mi.approximate,
         out,
         || pearson_mixed(signal, target),
-        || spearman_mixed(signal, target),
+        || {
+            standalone_spearman(
+                signal,
+                target,
+                f32::is_finite,
+                finite_pairs_f32,
+                mi.resident,
+                mi.unary_column,
+            )
+        },
         || mutual_info_fixed_mixed_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary()),
         |share| {
             adaptive_scores(
@@ -537,7 +563,16 @@ fn score_f64(
         mi.approximate,
         out,
         || pearson_f64(signal, target),
-        || spearman_f64(signal, target),
+        || {
+            standalone_spearman(
+                signal,
+                target,
+                f64::is_finite,
+                finite_pairs_f64,
+                mi.resident,
+                mi.unary_column,
+            )
+        },
         || mutual_info_fixed_f64_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary()),
         |share| {
             adaptive_scores(
@@ -586,57 +621,82 @@ pub fn pearson_f64(x: &[f64], y: &[f64]) -> f64 {
 }
 
 pub fn spearman_f32(x: &[f32], y: &[f32]) -> f32 {
-    let (x_values, y_values) = finite_pairs_f32(x, y);
-    if x_values.is_empty() {
-        return 0.0;
-    }
-    let x_positions = rank_positions_twice(&x_values);
-    let y_positions = rank_positions_twice(&y_values);
-    let x_ranks = x_positions
-        .into_iter()
-        .map(|position| position as f32 * 0.5)
-        .collect::<Vec<_>>();
-    let y_ranks = y_positions
-        .into_iter()
-        .map(|position| position as f32 * 0.5)
-        .collect::<Vec<_>>();
-    pearson_f32(&x_ranks, &y_ranks)
+    standalone_spearman(x, y, f32::is_finite, finite_pairs_f32, None, None)
 }
 
 pub fn spearman_mixed(x: &[f32], y: &[f32]) -> f64 {
-    let (x_values, y_values) = finite_pairs_f32(x, y);
-    if x_values.is_empty() {
-        return 0.0;
-    }
-    let x_positions = rank_positions_twice(&x_values);
-    let y_positions = rank_positions_twice(&y_values);
-    let x_ranks = x_positions
-        .into_iter()
-        .map(|position| position as f64 * 0.5)
-        .collect::<Vec<_>>();
-    let y_ranks = y_positions
-        .into_iter()
-        .map(|position| position as f64 * 0.5)
-        .collect::<Vec<_>>();
-    pearson_f64(&x_ranks, &y_ranks)
+    standalone_spearman(x, y, f32::is_finite, finite_pairs_f32, None, None)
 }
 
 pub fn spearman_f64(x: &[f64], y: &[f64]) -> f64 {
-    let (x_values, y_values) = finite_pairs_f64(x, y);
-    if x_values.is_empty() {
-        return 0.0;
+    standalone_spearman(x, y, f64::is_finite, finite_pairs_f64, None, None)
+}
+
+// Only callers bound to the matrix's own target may provide a resident owner.
+// A fitted signal or interaction still needs its own finite check.
+fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
+    x: &[T],
+    y: &[T],
+    finite: impl Fn(T) -> bool,
+    finite_pairs: impl FnOnce(&[T], &[T]) -> (Vec<T>, Vec<T>),
+    resident: Option<&CpuPrecisionMatrix>,
+    unary_column: Option<usize>,
+) -> R {
+    if x.len() != y.len() || x.is_empty() {
+        return R::default();
     }
-    let x_positions = rank_positions_twice(&x_values);
-    let y_positions = rank_positions_twice(&y_values);
-    let x_ranks = x_positions
-        .into_iter()
-        .map(|position| position as f64 * 0.5)
-        .collect::<Vec<_>>();
-    let y_ranks = y_positions
-        .into_iter()
-        .map(|position| position as f64 * 0.5)
-        .collect::<Vec<_>>();
-    pearson_f64(&x_ranks, &y_ranks)
+    let complete = match resident {
+        Some(matrix) => {
+            !matrix.target_has_nonfinite()
+                && match unary_column {
+                    Some(col) => !matrix.column_has_nonfinite(col),
+                    None => x.iter().copied().all(&finite),
+                }
+        }
+        None => x.iter().copied().all(&finite) && y.iter().copied().all(&finite),
+    };
+    let filtered;
+    let (x, y, cached) = if complete {
+        // Ranks are independent of the MI template. Never claim an empty
+        // target cache here, so an adaptive request can still publish labels.
+        let ranks = resident
+            .and_then(|matrix| matrix.adaptive_target().get())
+            .and_then(R::borrow_axis)
+            .map(|axis| axis.ranks.as_slice())
+            .filter(|ranks| ranks.len() == y.len());
+        (x, y, ranks)
+    } else {
+        filtered = finite_pairs(x, y);
+        if filtered.0.is_empty() {
+            return R::default();
+        }
+        (filtered.0.as_slice(), filtered.1.as_slice(), None)
+    };
+    let mut order = Vec::with_capacity(x.len());
+    let x_ranks = rank_axis::<_, R>(x, &mut order);
+    let y_ranks: Cow<'_, [R]> = match cached {
+        Some(ranks) => Cow::Borrowed(ranks),
+        None => Cow::Owned(rank_axis(y, &mut order)),
+    };
+    R::rank_correlation(&x_ranks, &y_ranks)
+}
+
+fn rank_axis<T: PartialOrd, R: Reduction>(values: &[T], order: &mut Vec<usize>) -> Vec<R> {
+    order.clear();
+    order.extend(0..values.len());
+    sort_finite_indices(values, order);
+    let mut ranks = vec![R::default(); values.len()];
+    let mut begin = 0usize;
+    for block in order.chunk_by(|&a, &b| values[a] == values[b]) {
+        let end = begin + block.len();
+        let twice = begin as u64 + (end - 1) as u64;
+        let rank = R::from_twice_rank(twice);
+        for &row in block {
+            ranks[row] = rank;
+        }
+        begin = end;
+    }
+    ranks
 }
 
 pub fn mutual_info_f32(x: &[f32], y: &[f32], max_bins: u32) -> f32 {
@@ -1118,9 +1178,18 @@ fn fixed_pair_ranges_f64(
     [(min_x, max_x), (min_y, max_y)]
 }
 
-/// Return twice each average rank.  The rank position itself stays an exact
-/// integer (`u64`), including ties; only the covariance phase converts it to
-/// the selected reduction dtype.
+// Both users first filter nonfinite pairs. Every tied row gets the same
+// rank or label, including both zero signs. No row-index tie-break is needed.
+fn sort_finite_indices<T: PartialOrd>(values: &[T], order: &mut [usize]) {
+    order.sort_unstable_by(|&left, &right| {
+        values[left]
+            .partial_cmp(&values[right])
+            .unwrap_or(Ordering::Equal)
+    });
+}
+
+// Retain the original stable two-pass ranking as an independent test oracle.
+#[cfg(test)]
 fn rank_positions_twice<T: PartialOrd + PartialEq>(values: &[T]) -> Vec<u64> {
     let mut order = (0..values.len()).collect::<Vec<_>>();
     order.sort_by(|&left, &right| {
@@ -1194,15 +1263,8 @@ fn assign_adaptive_bins<T: PartialOrd>(
     if n == 0 {
         return (Vec::new(), 0);
     }
-    // Inputs are finite by construction. Every row in an equal-valued
-    // block receives the same label, so sorting within ties is unnecessary.
-    // Numeric comparison keeps both signs of zero in the same block.
     let mut order = (0..n).collect::<Vec<_>>();
-    order.sort_unstable_by(|&left, &right| {
-        values[left]
-            .partial_cmp(&values[right])
-            .unwrap_or(Ordering::Equal)
-    });
+    sort_finite_indices(values, &mut order);
     let blocks = || order.chunk_by(|&a, &b| values[a] == values[b]);
     let mut out = vec![0u8; n];
     // Stop counting as soon as exact labels no longer fit. Reuse the same

@@ -164,7 +164,7 @@ fn score_bits(values: CpuPrecisionSlice<'_>) -> Vec<u64> {
 }
 
 // Compute each metric independently without the joint schedule. MI uses
-// the label-only traversal and Spearman uses its stable rank position sort.
+// the label-only traversal and Spearman uses the original stable sort.
 fn standalone_bits(matrix: &CpuPrecisionMatrix, bins: u32, fixed: bool) -> Vec<u64> {
     use CpuPrecisionSlice::{F32, F64};
     match (matrix.profile(), matrix.column(0), matrix.target()) {
@@ -177,7 +177,7 @@ fn standalone_bits(matrix: &CpuPrecisionMatrix, bins: u32, fixed: bool) -> Vec<u
             };
             score_bits(F32(&[
                 p,
-                spearman_f32(x, y),
+                spearman_tests::original_f32(x, y),
                 mi(x, y, bins),
                 finalize_r2_f32(p),
             ]))
@@ -191,7 +191,7 @@ fn standalone_bits(matrix: &CpuPrecisionMatrix, bins: u32, fixed: bool) -> Vec<u
             };
             score_bits(F64(&[
                 p,
-                spearman_mixed(x, y),
+                spearman_tests::original_mixed(x, y),
                 mi(x, y, bins),
                 crate::simd::finalize_r2_f64(p),
             ]))
@@ -205,7 +205,7 @@ fn standalone_bits(matrix: &CpuPrecisionMatrix, bins: u32, fixed: bool) -> Vec<u
             };
             score_bits(F64(&[
                 p,
-                spearman_f64(x, y),
+                spearman_tests::original_f64(x, y),
                 mi(x, y, bins),
                 crate::simd::finalize_r2_f64(p),
             ]))
