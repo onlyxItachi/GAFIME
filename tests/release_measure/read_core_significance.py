@@ -96,6 +96,10 @@ def verify(records, baseline, candidate, runner):
                 raise ValueError("inconsistent process high water")
             group["arms"][source.index(r["source"])].append(r)
         group["order"].append(a["source"])
+    # This experiment compares two native implementations. A stale build
+    # copied under a new revision label would also produce identical reports.
+    if libraries[baseline] == libraries[candidate]:
+        raise ValueError("both arms used the same native extension")
     for v in groups.values():
         counts = Counter(v["order"])
         if counts[baseline] != counts[candidate] or counts[baseline] < 1:
