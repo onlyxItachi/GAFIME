@@ -785,6 +785,21 @@ int main() {
             "profile_typed_memory_peak_separation");
     }
     if (!failed) {
+        // A fresh typed 4x2 handle has no optional rank cache, ranking
+        // scratch or legacy moments. The first unranked call reserves
+        // exactly one set of descriptors and one result table.
+        constexpr auto peak = [](uint64_t storage, uint64_t result) {
+            return kRows * (kCols + 1) * storage
+                + (kCols + kCandidateCount * kMetricCount) * result
+                + (kCandidateCount + kMetricCount) * sizeof(uint32_t);
+        };
+        failed = require_true(
+            fp32_peak == peak(sizeof(float), sizeof(float)) &&
+            mixed_peak == peak(sizeof(float), sizeof(double)) &&
+            fp64_peak == peak(sizeof(double), sizeof(double)),
+            "profile_storage_and_execution_peak");
+    }
+    if (!failed) {
         failed = run_spearman_target_rank_cache_lifecycle();
     }
     if (!failed) {
