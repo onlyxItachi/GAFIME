@@ -103,15 +103,21 @@ def proof(report, backend, profile, case, family):
     combos = [native.combo(i) for i in range(len(family))]
     normalized = [tuple(sorted(c)) for c in combos]
     diagnostics = native.interaction_diagnostics
-    require(len(set(ids)) == len(family) and set(normalized) == family, "incomplete family")
     require(
-        np.isfinite(scores).all() and len(diagnostics) == len(family), "bad score or diagnostics"
+        len(set(ids)) == len(family) and set(normalized) == family, "incomplete family"
+    )
+    require(
+        np.isfinite(scores).all() and len(diagnostics) == len(family),
+        "bad score or diagnostics",
     )
     if case == "masked":
         require(all(d == (0, True) for d in diagnostics), "wrong target mask")
     if case == "pair_mask":
         row = normalized.index((0, 1))
-        require(diagnostics[row] == (16, True) and scores[row].min() > 0.999, "wrong paired rows")
+        require(
+            diagnostics[row] == (16, True) and scores[row].min() > 0.999,
+            "wrong paired rows",
+        )
     ranks = native.ranked_indices()
     require(len(ranks) == len(family), "rankable row missing")
     metadata = [ids, combos, diagnostics, ranks, vars(report.decision), report.warnings]
@@ -125,7 +131,9 @@ def check_mappings(native, payload):
         fields = line.split(maxsplit=5)
         if len(fields) == 6 and "x" in fields[1]:
             path = Path(fields[5])
-            if path in (native, payload) or path.name.startswith(("libgafime_", "gafime_py.")):
+            if path in (native, payload) or path.name.startswith(
+                ("libgafime_", "gafime_py.")
+            ):
                 dev = os.makedev(*(int(v, 16) for v in fields[3].split(":")))
                 mapped.add((path, dev, int(fields[4])))
     expected = {(p, p.stat().st_dev, p.stat().st_ino) for p in (native, payload)}
@@ -167,7 +175,9 @@ def measure(backend, profile, case, native, payload):
         # Keep reports alive so neither validation nor finalizers interrupt the warm batch.
         reports.extend(timed("warm", handle.analyze) for _ in range(SAMPLES["warm"]))
         proofs = [proof(r, backend, profile, case, family) for r in reports]
-        require(all(p == proofs[0] for p in proofs), f"{profile}/{case} changed on replay")
+        require(
+            all(p == proofs[0] for p in proofs), f"{profile}/{case} changed on replay"
+        )
     finally:
         timed("close", handle.close)
     return dict(ns=ns, proof=[digest(x), digest(y), *proofs[0]])
@@ -176,7 +186,9 @@ def measure(backend, profile, case, native, payload):
 def source(arm, commit):
     expected = {"off": OFF, "old": OLD}.get(arm)
     require(re.fullmatch("[0-9a-f]{40}", commit), "expected full payload commit")
-    require(commit == expected if expected else commit not in (OLD, OFF), "incorrect arm")
+    require(
+        commit == expected if expected else commit not in (OLD, OFF), "incorrect arm"
+    )
 
 
 def run(args):
@@ -185,14 +197,25 @@ def run(args):
     start = time_ns()
     source(args.arm, args.payload)
     native = Path(gafime_py.__file__).resolve()
-    payload = Path(os.environ[f"GAFIME_{args.backend.upper()}_V1_LIB"]).resolve(strict=True)
+    payload = Path(os.environ[f"GAFIME_{args.backend.upper()}_V1_LIB"]).resolve(
+        strict=True
+    )
     require(sys.flags.isolated and sys.version_info[:2] == (3, 15), "use CP315 -I")
-    require(args.core == CORE and native.is_relative_to(Path(sys.prefix).resolve()), "wrong Core")
+    require(
+        args.core == CORE and native.is_relative_to(Path(sys.prefix).resolve()),
+        "wrong Core",
+    )
     with ZipFile(args.wheel) as archive:
-        require(archive.read(f"gafime/{native.name}") == native.read_bytes(), "wrong extension")
+        require(
+            archive.read(f"gafime/{native.name}") == native.read_bytes(),
+            "wrong extension",
+        )
         for name in archive.namelist():
             if name.startswith("gafime/") and name.endswith(".py"):
-                require(archive.read(name) == (native.parent.parent / name).read_bytes(), name)
+                require(
+                    archive.read(name) == (native.parent.parent / name).read_bytes(),
+                    name,
+                )
     artifact = dict(source=args.payload, sha256=digest(payload.read_bytes()))
     runtime = gafime_py.runtime_capabilities(
         backend=args.backend, device_id=0, precision=args.profiles[0], probe=True
@@ -240,7 +263,9 @@ def run(args):
 def compare(records):
     records.sort(key=lambda r: r["start_ns"])
     arms = ("old", "off", "on") if len(records) == 12 else ("off", "on")
-    order = [(i, a) for i, group in enumerate(ORDER, 1) for a in group.split() if a in arms]
+    order = [
+        (i, a) for i, group in enumerate(ORDER, 1) for a in group.split() if a in arms
+    ]
     require([(r["pair"], r["arm"]) for r in records] == order, "wrong process order")
     require(len({r["pid"] for r in records}) == len(order), "need fresh processes")
     first = records[0]
@@ -252,18 +277,29 @@ def compare(records):
     names = [f"{p}/{c}" for p in profiles for c in CASES]
     last, artifacts = 0, {}
     for r in records:
-        require(last < r["start_ns"] < r["end_ns"] and r["common"] == first["common"], "drift")
+        require(
+            last < r["start_ns"] < r["end_ns"] and r["common"] == first["common"],
+            "drift",
+        )
         last = r["end_ns"]
         arm, artifact = r["arm"], r["artifact"]
         source(arm, artifact["source"])
         require(artifacts.setdefault(arm, artifact) == artifact, "payload drift")
         require(list(r["cases"]) == names, "missing or reordered case")
         for name, case in r["cases"].items():
-            require(case["proof"] == first["cases"][name]["proof"], f"{name} parity failed")
+            require(
+                case["proof"] == first["cases"][name]["proof"], f"{name} parity failed"
+            )
             for phase, n in SAMPLES.items():
                 ns = case["ns"][phase]
-                require(len(ns) == n and all(type(v) is int and v > 0 for v in ns), "bad sample")
-    require(len({a["sha256"] for a in artifacts.values()}) == len(arms), "duplicate payloads")
+                require(
+                    len(ns) == n and all(type(v) is int and v > 0 for v in ns),
+                    "bad sample",
+                )
+    require(
+        len({a["sha256"] for a in artifacts.values()}) == len(arms),
+        "duplicate payloads",
+    )
     summary = {}
     for name in names:
         summary[name] = {}
