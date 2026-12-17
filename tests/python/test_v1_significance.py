@@ -371,6 +371,60 @@ def test_decision_path_maxt_replays_source_screening(backend, precision, top_k):
         handle.close()
 
 
+@pytest.mark.parametrize("family", ["decision_path", "time_series"])
+@pytest.mark.parametrize(
+    "budget,prefix,winner",
+    [
+        (ComputeBudget(max_feature_candidate=-1), 1024, 3),
+        (ComputeBudget(max_feature_candidate=-1, max_comb_size=1), 1025, 1024),
+        (ComputeBudget(max_feature_candidate=3), 3, 1),
+        (ComputeBudget(max_feature_candidate=2**32 + 3), 1025, 1024),
+        (ComputeBudget(max_feature_candidate=None), 1025, 1024),
+    ],
+)
+def test_generated_source_screen_preserves_caller_prefix(family, budget, prefix, winner):
+    # The best source changes at both prefix boundaries. Forcing a unary
+    # screen must not count as an explicit arity limit from the caller.
+    x = np.zeros((4, 1025), dtype=np.float32)
+    y = np.array([1, 1, -1, -1], dtype=np.float32)
+    x[:, 1] = [1, 0, 0, 0]
+    x[:, 3] = [1, 2, -1, -2]
+    x[:, 1024] = y
+    names = [f"col{i}" for i in range(x.shape[1])]
+    config = EngineConfig(
+        backend="core",
+        metric_names=("pearson",),
+        enable_decision_path_functions=family == "decision_path",
+        decision_path_top_k_features=1,
+        decision_path_max_depth=1,
+        decision_path_rounds=1,
+        decision_path_max_paths=1,
+        decision_path_min_leaf=1,
+        enable_time_series_functions=family == "time_series",
+        time_series_lags=(1,),
+        time_series_windows=(),
+        random_seed=7,
+        permutation_tests=1,
+        significance_top_n=1,
+        num_repeats=1,
+        budget=budget,
+    )
+    engine = GafimeEngine(config)
+    report = engine.analyze(x, y, feature_names=names)
+    assert report.feature_names[:prefix] == names[:prefix]
+    if family == "decision_path":
+        path = next(row for row in report.interactions if row.combo == (prefix,))
+        assert tuple(path.params["features"]) == (winner,)
+    else:
+        assert report.feature_names[prefix] == f"{names[winner]}_lag1"
+    handle = engine.compile(x, y, feature_names=names)
+    try:
+        assert handle.feature_names == report.feature_names
+        assert handle.analyze().feature_names == report.feature_names
+    finally:
+        handle.close()
+
+
 def test_adaptive_maxt_replay_respects_effective_candidate_feature_count():
     rng = np.random.default_rng(73)
     X = rng.normal(size=(64, 100)).astype(np.float32)

@@ -138,6 +138,9 @@ fn screen_generated_sources(
         return Ok(Vec::new());
     }
     let mut screening_config = config.clone();
+    // Resolve the caller's prefix before forcing unary scoring. Arity one
+    // alone counts as an explicit limit that lifts the -1 safety cap.
+    screening_config.budget.max_feature_candidate = i64::from(candidate_cols);
     screening_config.budget.max_comb_size = 1;
     screening_config.permutation_tests = 0;
     screening_config.num_repeats = 1;
