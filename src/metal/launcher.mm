@@ -483,17 +483,14 @@ void build_feature_major(
     feature_columns_are_finite.assign(cols, 1u);
     for (size_t col = 0; col < cols; ++col) {
         const size_t feature_base = col * rows;
+        gafime_gpu_abi::FiniteMagnitude<float> magnitude;
         for (size_t row = 0; row < rows; ++row) {
             const float value = features[row * cols + col];
             resident_features[feature_base + row] = value;
-            if (!std::isfinite(value)) {
-                feature_columns_are_finite[col] = 0u;
-            }
-            feature_abs_exponents[col] = gafime_gpu_abi::update_finite_abs_exponent(
-                feature_abs_exponents[col],
-                value
-            );
+            magnitude.observe(value);
         }
+        feature_columns_are_finite[col] = magnitude.all_finite ? 1u : 0u;
+        feature_abs_exponents[col] = magnitude.exponent();
     }
 }
 
@@ -536,15 +533,6 @@ void build_interaction_diagnostic_metadata(
         centered_abs_exponent_upper_bounds[col] =
             centered_difference_upper_exponent(feature_abs_exponents[col], means[col]);
     }
-}
-
-bool host_values_are_finite(const float* values, size_t value_count) {
-    for (size_t idx = 0; idx < value_count; ++idx) {
-        if (!std::isfinite(values[idx])) {
-            return false;
-        }
-    }
-    return true;
 }
 
 bool locate_combo(
@@ -1641,12 +1629,15 @@ static int metal_matrix_upload_shared(
     matrix->feature_stats_profile = 0;
     matrix->target_stats_profile = 0;
     matrix->spearman_target_ranks_profile = 0;
-    matrix->features_are_finite = host_values_are_finite(features_host, feature_element_count);
-    matrix->target_is_finite = host_values_are_finite(target_host, row_count_host);
+    matrix->features_are_finite = std::all_of(
+        feature_columns_are_finite.begin(), feature_columns_are_finite.end(),
+        [](uint8_t valid) { return valid != 0; });
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(target_host, rows);
+    matrix->target_is_finite = target_magnitude.all_finite;
     matrix->feature_abs_exponents = std::move(feature_abs_exponents);
     matrix->feature_sources_are_finite = std::move(feature_sources_are_finite);
     matrix->centered_abs_exponent_upper_bounds = std::move(centered_abs_exponent_upper_bounds);
-    matrix->target_abs_exponent = gafime_gpu_abi::finite_abs_exponent(target_host, rows);
+    matrix->target_abs_exponent = target_magnitude.exponent();
     matrix->spearman_target_ranks_ready = false;
     invalidate_protocol_descriptor_cache(matrix);
     std::memcpy(matrix->features.contents, resident_features.data(), feature_bytes_host);
@@ -1697,8 +1688,9 @@ static int metal_matrix_update_target_shared(
     matrix->content_valid = false;
     matrix->target_stats_profile = 0;
     matrix->spearman_target_ranks_profile = 0;
-    matrix->target_is_finite = host_values_are_finite(target_host, static_cast<size_t>(rows));
-    matrix->target_abs_exponent = gafime_gpu_abi::finite_abs_exponent(target_host, rows);
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(target_host, rows);
+    matrix->target_is_finite = target_magnitude.all_finite;
+    matrix->target_abs_exponent = target_magnitude.exponent();
     matrix->spearman_target_ranks_ready = false;
     invalidate_protocol_descriptor_cache(matrix);
     std::memcpy(matrix->target.contents, target_host, target_bytes_host);

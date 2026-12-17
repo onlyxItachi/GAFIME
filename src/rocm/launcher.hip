@@ -13,6 +13,7 @@
 #include "rocm_api.hpp"
 #include "kernels.hpp"
 #include "../common/covariance_policy.hpp"
+#include "../common/feature_major.hpp"
 #include "../common/gpu_abi_impl.hpp"
 #include "../common/gpu_execution_gate.hpp"
 
@@ -1488,20 +1489,6 @@ private:
     bool owns_replacement_;
 };
 
-void compute_column_means_host(const float* features, uint64_t rows, uint32_t cols, std::vector<float>& means) {
-    means.assign(cols, 0.0f);
-    std::vector<double> sums(cols, 0.0);
-    for (uint64_t row = 0; row < rows; ++row) {
-        for (uint32_t col = 0; col < cols; ++col) {
-            sums[col] += static_cast<double>(features[row * cols + col]);
-        }
-    }
-    const double inv_rows = 1.0 / static_cast<double>(rows);
-    for (uint32_t col = 0; col < cols; ++col) {
-        means[col] = static_cast<float>(sums[col] * inv_rows);
-    }
-}
-
 bool protocol_has_spearman_metric(const GafimeLaunchProtocol* protocol) {
     if (protocol == nullptr || protocol->metric_ids.ptr == nullptr) {
         return false;
@@ -1883,82 +1870,6 @@ int validate_precision_result_sink(
     return GAFIME_STATUS_OK;
 }
 
-template <typename StorageT, typename AccumT>
-void precision_compute_column_means_host(
-    const StorageT* features,
-    uint64_t rows,
-    uint32_t cols,
-    std::vector<AccumT>* means_out
-) {
-    means_out->assign(cols, static_cast<AccumT>(0));
-    for (uint64_t row = 0; row < rows; ++row) {
-        for (uint32_t col = 0; col < cols; ++col) {
-            (*means_out)[col] += static_cast<AccumT>(features[row * cols + col]);
-        }
-    }
-    for (uint32_t col = 0; col < cols; ++col) {
-        // Match Core/CUDA's profile-typed division exactly. Multiplication by
-        // a pre-rounded reciprocal can move the fp32 centering constant by an
-        // ULP, which is enough to change interaction ties and Spearman ranks.
-        (*means_out)[col] /= static_cast<AccumT>(rows);
-    }
-}
-
-template <typename StorageT>
-int precision_update_finite_abs_exponent(int current, StorageT value) {
-    if (!std::isfinite(value) || value == static_cast<StorageT>(0)) {
-        return current;
-    }
-    // Keep magnitude inspection in the profile's storage type.  The exponent
-    // is structural dispatch metadata; it must not widen fp32 values merely
-    // to decide whether a guarded covariance kernel is needed.
-    return std::max(current, std::ilogb(std::fabs(value)));
-}
-
-template <typename StorageT>
-int precision_abs_exponent_host(const StorageT* values, uint64_t length) {
-    int exponent = gafime_gpu_abi::kZeroMagnitudeExponent;
-    for (uint64_t index = 0; index < length; ++index) {
-        exponent = precision_update_finite_abs_exponent(exponent, values[index]);
-    }
-    return exponent;
-}
-
-template <typename StorageT>
-void precision_build_feature_major_host(
-    const StorageT* features,
-    uint64_t rows,
-    uint32_t cols,
-    std::vector<StorageT>* feature_major_out,
-    std::vector<int>* feature_abs_exponents_out,
-    bool* finite_out
-) {
-    feature_major_out->assign(static_cast<size_t>(rows) * cols, static_cast<StorageT>(0));
-    feature_abs_exponents_out->assign(cols, gafime_gpu_abi::kZeroMagnitudeExponent);
-    bool finite = true;
-    for (uint32_t col = 0; col < cols; ++col) {
-        const uint64_t base = static_cast<uint64_t>(col) * rows;
-        for (uint64_t row = 0; row < rows; ++row) {
-            const StorageT value = features[row * cols + col];
-            finite = finite && std::isfinite(value);
-            (*feature_abs_exponents_out)[col] = precision_update_finite_abs_exponent(
-                (*feature_abs_exponents_out)[col], value);
-            (*feature_major_out)[static_cast<size_t>(base + row)] = value;
-        }
-    }
-    *finite_out = finite;
-}
-
-template <typename StorageT>
-bool precision_all_finite_host(const StorageT* values, uint64_t length) {
-    for (uint64_t index = 0; index < length; ++index) {
-        if (!std::isfinite(values[index])) {
-            return false;
-        }
-    }
-    return true;
-}
-
 // ABI 1.0's diagnostic batch remains the internal structural container used by
 // both generations. We conservatively scan every requested descriptor; the
 // shared typed owner keeps this optional path correct for every route.
@@ -2270,28 +2181,24 @@ int precision_upload_typed(
     auto& resident_features = precision_features_host<StorageT>(matrix);
     auto& resident_target = precision_target_host<StorageT>(matrix);
     auto& resident_means = precision_column_means_host<AccumT>(matrix);
-    std::vector<int> feature_abs_exponents;
-    bool features_are_finite = true;
+    std::vector<int> feature_abs_exponents(cols);
+    resident_means.resize(cols);
+    resident_features.resize(static_cast<size_t>(feature_count));
+    const auto pack = [&]<typename Sum, bool Legacy = false>() {
+        return gafime_gpu_abi::build_feature_major_host<Sum, Legacy>(
+            typed_features, rows, cols, resident_features.data(),
+            resident_means.data(), feature_abs_exponents.data());
+    };
+    bool features_are_finite;
     if constexpr (std::is_same_v<StorageT, float> && std::is_same_v<AccumT, float>) {
-        if (matrix->legacy_abi10) {
-            // Frozen ABI 1.0 accumulated host column means in binary64 before
-            // storing binary32.  Keep that one preprocessing difference in the
-            // adapter without giving it a separate resident engine.
-            compute_column_means_host(typed_features, rows, cols, resident_means);
-        } else {
-            precision_compute_column_means_host<StorageT, AccumT>(
-                typed_features, rows, cols, &resident_means);
-        }
+        features_are_finite = matrix->legacy_abi10
+            ? pack.template operator()<double, true>()
+            : pack.template operator()<float>();
     } else {
-        precision_compute_column_means_host<StorageT, AccumT>(
-            typed_features, rows, cols, &resident_means);
+        features_are_finite = pack.template operator()<AccumT>();
     }
-    precision_build_feature_major_host(
-        typed_features, rows, cols, &resident_features, &feature_abs_exponents,
-        &features_are_finite);
     resident_target.assign(typed_target, typed_target + rows);
-    const bool target_is_finite = precision_all_finite_host(typed_target, rows);
-    const int target_abs_exponent = precision_abs_exponent_host(typed_target, rows);
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
 
     matrix->content_valid = false;
     precision_destroy_graph_cache(matrix);
@@ -2323,9 +2230,9 @@ int precision_upload_typed(
         return status;
     }
     matrix->features_are_finite = features_are_finite;
-    matrix->target_is_finite = target_is_finite;
+    matrix->target_is_finite = target_magnitude.all_finite;
     matrix->feature_abs_exponents.swap(feature_abs_exponents);
-    matrix->target_abs_exponent = target_abs_exponent;
+    matrix->target_abs_exponent = target_magnitude.exponent();
     matrix->content_valid = true;
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {
@@ -2355,8 +2262,7 @@ int precision_update_target_typed(
     }
     auto& resident_target = precision_target_host<StorageT>(matrix);
     resident_target.assign(typed_target, typed_target + rows);
-    const bool target_is_finite = precision_all_finite_host(typed_target, rows);
-    const int target_abs_exponent = precision_abs_exponent_host(typed_target, rows);
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
     matrix->content_valid = false;
     precision_destroy_graph_cache(matrix);
     precision_invalidate_descriptor_cache(matrix);
@@ -2378,8 +2284,8 @@ int precision_update_target_typed(
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    matrix->target_is_finite = target_is_finite;
-    matrix->target_abs_exponent = target_abs_exponent;
+    matrix->target_is_finite = target_magnitude.all_finite;
+    matrix->target_abs_exponent = target_magnitude.exponent();
     matrix->content_valid = true;
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {

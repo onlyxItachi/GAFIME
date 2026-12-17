@@ -5,25 +5,43 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 
 namespace gafime_gpu_abi {
 
 constexpr int kZeroMagnitudeExponent = std::numeric_limits<int>::min() / 4;
 constexpr int kCovarianceSafeExponent = 120;
 
-inline int update_finite_abs_exponent(int current, float value) {
-    if (!std::isfinite(value) || value == 0.0f) {
-        return current;
-    }
-    return std::max(current, std::ilogb(std::fabs(value)));
-}
+// The exponent is structural metadata. For positive finite magnitudes,
+// ilogb is monotone, so one evaluation at the maximum gives exactly the
+// old maximum of all exponents. Keep scanning after a nonfinite value:
+// finiteness and the largest *finite* exponent are independent facts.
+template <typename T>
+struct FiniteMagnitude {
+    static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
+    T maximum{};
+    bool all_finite = true;
 
-inline int finite_abs_exponent(const float* values, uint64_t count) {
-    int exponent = kZeroMagnitudeExponent;
-    for (uint64_t idx = 0; idx < count; ++idx) {
-        exponent = update_finite_abs_exponent(exponent, values[idx]);
+    void observe(T value) {
+        if (std::isfinite(value)) {
+            maximum = std::max(maximum, std::fabs(value));
+        } else {
+            all_finite = false;
+        }
     }
-    return exponent;
+
+    int exponent() const {
+        return maximum == T{} ? kZeroMagnitudeExponent : std::ilogb(maximum);
+    }
+};
+
+template <typename T>
+inline FiniteMagnitude<T> finite_magnitude(const T* values, uint64_t count) {
+    FiniteMagnitude<T> result;
+    for (uint64_t i = 0; i < count; ++i) {
+        result.observe(values[i]);
+    }
+    return result;
 }
 
 inline int ceil_log2(uint64_t value) {

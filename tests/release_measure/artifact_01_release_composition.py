@@ -298,6 +298,7 @@ PAYLOAD_IDENTITIES = {
 DISTRIBUTIONS = RELEASE_MANIFEST.all_distribution_names
 CUDA_SDIST_SOURCES = {
     "src/common/covariance_policy.hpp",
+    "src/common/feature_major.hpp",
     "src/common/gafime_gpu_abi.hpp",
     "src/common/gafime_gpu_exports.map",
     "src/common/gafime_gpu_internal_abi.hpp",
@@ -312,6 +313,7 @@ CUDA_SDIST_SOURCES = {
 }
 ROCM_SDIST_SOURCES = {
     "src/common/covariance_policy.hpp",
+    "src/common/feature_major.hpp",
     "src/common/gafime_gpu_abi.hpp",
     "src/common/gafime_gpu_internal_abi.hpp",
     "src/common/gpu_abi_impl.hpp",

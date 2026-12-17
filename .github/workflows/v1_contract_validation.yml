@@ -263,9 +263,12 @@ jobs:
           cmake -S src/metal -B build/metal-cmake -DCMAKE_BUILD_TYPE=Release \
             -DGAFIME_METAL_BUILD_TESTS=ON
           cmake --build build/metal-cmake --config Release --verbose \
-            --target gafime_metal_v1 gafime_metal_result_metadata gafime_abi_1_0_dynamic_arity6_metal
+            --target gafime_metal_v1 gafime_metal_result_metadata \
+              gafime_abi_1_0_dynamic_arity6_metal gafime_abi_finite_magnitude_metal
           ctest --test-dir build/metal-cmake -C Release --output-on-failure \
             --no-tests=error -R '^gafime_metal_result_metadata$'
+          ctest --test-dir build/metal-cmake -C Release --output-on-failure \
+            --no-tests=error -R '^gafime_abi_finite_magnitude_metal$'
 
       - name: Install v1 package for Metal validation
         shell: bash
