@@ -46,5 +46,23 @@
       "cuda": "a98102dd50af7711f4699052c64be359adebad4b448b68fce8b1db084ff04a8f",
       "rocm": "9ea9271ad2557211b7d448195ca0ee17ddbf3101d682477877092eb4a19e8c0a"
     }
+  },
+  {
+    "source": "875ee932b1e4b4e512ac75aa9124225648e81770",
+    "interpreter": "cp315",
+    "platform": "Linux x86_64",
+    "wheels": {
+      "gafime-1.0.0-cp315-cp315-manylinux_2_28_x86_64.whl": "4816360df81da0eb1a09e0bbedcd27f7fb49a02521e5c35510799e37568bc13d",
+      "gafime_cuda-1.0.0-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl": "1cb6077fba24d693a3a773b31b75a34bea153531f3505d563d922687bb9f4e67",
+      "gafime_rocm-1.0.0-cp315-cp315-linux_x86_64.whl": "e3cdd2df11b0cd46dc8043027d568eba8e4963bde31348dc32201dbe242a0e5f"
+    },
+    "receipts": {
+      "core": "9006268281ed646a389a5dcabb95b7a03d253a40f0d5c6d56047dffcc39e64c9",
+      "cuda": "252a7044e065c8342f4f80eaa67c48ce1ee6ea2e5222d9470d31125cbf8eea26",
+      "rocm": "c540982dba1da08fd2b655982365215d24eada84facf016e71dc8ca81317eec0"
+    },
+    "run": 49924855634,
+    "artifact": 17062350672,
+    "provenance": "8a9fc4eb8e0b3b34347cd91e3c508bad84a8696a33c664509a7e06314ec63fbe"
   }
 ]

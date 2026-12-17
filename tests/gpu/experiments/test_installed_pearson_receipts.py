@@ -29,10 +29,10 @@ class DecisionReceipts(unittest.TestCase):
         # Local cross-version pilot receipts are hash-only. Replay every
         # retained hosted build and bind it to the correct source and ABI.
         bundles = [item for item in inventory if "run" in item]
-        self.assertTrue(bundles)
-        for group, bundle in zip(
-            ("prev", "main")[: len(bundles)], bundles, strict=True
-        ):
+        self.assertEqual(
+            [bundle["run"] for bundle in bundles], [47692971776, 49924855634]
+        )
+        for group, bundle in zip(("prev", "main"), bundles, strict=True):
             for backend in ("core", "cuda", "rocm"):
                 receipt = ARCHIVE / f"{group}-{backend}.json"
                 digest = hashlib.sha256(receipt.read_bytes()).hexdigest()
