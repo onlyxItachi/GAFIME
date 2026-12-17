@@ -1,14 +1,18 @@
 // Isolated Linux ABI 1.1 probe. From the source root:
 // g++ -std=c++20 -O2 -Isrc/common tests/gpu/experiments/time_matrix_ingest.cpp -ldl -lcrypto -o /tmp/ingest
-// /tmp/ingest cuda /absolute/libgafime_cuda_v1.so [--shape tall32] [--profile mixed] [--reverse]
+// /tmp/ingest cuda /absolute/libgafime_cuda_v1.so [--shape tall32] [--profile mixed] [--reverse] [--cycle]
 // Use one fresh process per DSO. Compare input and score tags within a device
 // and profile. Each *_ns pair is [through ABI return, through extra fence]
 // from the same steady-clock start. Loading, discovery, setup, checks,
 // input/output hashes, peak query and teardown are outside these samples.
 // Every case allocates a fresh matrix. Only ordinal 0 is first in process.
-// One unmeasured repeat precedes warm uploads. After the first direct score,
-// warm up both update directions, then time alternate/original/.../alternate.
-// The final two scores verify the changed and restored targets outside timing.
+// Default (schema 1) times isolated uploads, updates and a direct score.
+// --cycle (schema 2) follows each successful transfer immediately with the
+// full materialized Pearson table. The clock and extra fence bracket both
+// operations together. First upload includes first score. First update uses
+// the alternate target. One more upload and one original-target replacement
+// prime their respective warm batches. Timed updates alternate starting on
+// the alternate target. Verify all output bytes after each timed cycle.
 // Discard all rows if the process fails.
 #include "gafime_gpu_abi.hpp"
 
@@ -17,6 +21,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
@@ -224,7 +229,7 @@ void fill(Shape shape, std::vector<X>& x, std::vector<X>& y, std::vector<X>& alt
 }
 
 template<class X, class R>
-void run(const Api& api, Shape shape, unsigned ordinal, bool reverse) {
+void run(const Api& api, Shape shape, unsigned ordinal, bool reverse, bool cycle) {
     const auto [name, n, d] = shape;
     const auto route = api.select<X, R>();
     const char* profile = sizeof(R) == 4 ? "fp32" : sizeof(X) == 4 ? "mixed" : "fp64";
@@ -242,16 +247,17 @@ void run(const Api& api, Shape shape, unsigned ordinal, bool reverse) {
     const Sample allocation = api.measure("alloc", [&] { return api.matrix_alloc_v2(0, &desc, &raw); });
     require(raw, "null matrix");
     std::unique_ptr<void, decltype(api.matrix_free_v2)> handle(raw, api.matrix_free_v2);
-    auto upload = [&] {
-        return api.measure("upload", [&] { return api.matrix_upload_v2(raw, &route, &f, &t, n, d); });
+    auto upload = [&] { return api.matrix_upload_v2(raw, &route, &f, &t, n, d); };
+    auto replace = [&](const GafimeConstBufferView& target) {
+        return api.matrix_update_target_v2(raw, &route, &target, n);
     };
-    auto update = [&](const GafimeConstBufferView& target) {
-        return api.measure("update", [&] { return api.matrix_update_target_v2(raw, &route, &target, n); });
-    };
-    const Sample first = upload();
+    Sample first{}, ordinary{}, first_update{}, ignored{};
     std::array<Sample, 5> uploads, updates;
-    upload();
-    for (auto& timing : uploads) timing = upload();
+    if (!cycle) {
+        first = api.measure("upload", upload);
+        api.measure("upload", upload);
+        for (auto& timing : uploads) timing = api.measure("upload", upload);
+    }
 
     // All unary descriptors, plus a centered pair to exercise stored means.
     const uint32_t arity = d > 1 ? 2 : 1, count = d + (d > 1), mask = 1u << (metric - 1);
@@ -275,19 +281,35 @@ void run(const Api& api, Shape shape, unsigned ordinal, bool reverse) {
     base.rank = {0, metric, 1, 0, {}};
     GafimeNumericLaunchProtocol protocol{abi, sizeof(protocol), route, &base, {}};
     uint64_t peak = 0;
-    auto score = [&](double expected, Sample& elapsed) {
+    auto observe_peak = [&] {
         uint64_t bytes = 0;
         check(api.execution_memory_peak_v2(raw, &protocol, &bytes), "execution peak");
         require(bytes && bytes < (256ull << 20), "invalid execution peak");
         peak = std::max(peak, bytes);
-        std::vector<uint32_t> combos(count * arity, 777), ranks(count, 777), families(ranks), flags(ranks);
-        std::vector<uint64_t> ids(count, 777);
-        std::vector<R> values(count, std::numeric_limits<R>::quiet_NaN());
-        GafimeMutableBufferView out{abi, sizeof(out), dtype<R>, host, values.data(), count,
-                                    count * sizeof(R), sizeof(R), {}};
+    };
+    std::vector<uint32_t> combos(count * arity), ranks(count), families(count), flags(count);
+    std::vector<uint64_t> ids(count);
+    std::vector<R> values(count);
+    std::vector<R> original_scores, changed_scores;
+    GafimeMutableBufferView out{abi, sizeof(out), dtype<R>, host, values.data(), count,
+                                count * sizeof(R), sizeof(R), {}};
+    auto score = [&](double expected, Sample& elapsed,
+                     const GafimeConstBufferView* replacement = nullptr) {
+        if (!cycle) observe_peak();
+        // Force every result slot to be written, including repeated scores.
+        for (auto* v : {&combos, &ranks, &families, &flags}) std::fill(v->begin(), v->end(), 777);
+        std::fill(ids.begin(), ids.end(), 777);
+        std::fill(values.begin(), values.end(), std::numeric_limits<R>::quiet_NaN());
         GafimeNumericResultTable result{abi, sizeof(result), arity, 1, 0, 0, count, 0,
             combos.data(), out, ranks.data(), families.data(), ids.data(), flags.data(), {}};
-        elapsed = api.measure("score", [&] { return api.execute_v2(raw, &protocol, &result); });
+        elapsed = api.measure(cycle ? "transfer and score" : "score", [&] {
+            if (cycle) {
+                const int status = replacement ? replace(*replacement) : upload();
+                if (status) return status;
+            }
+            return api.execute_v2(raw, &protocol, &result);
+        });
+        if (cycle) observe_peak();
         require(result.row_count == count && !result.flags, "wrong result table");
         for (uint32_t i = 0; i < count; ++i) {
             require(ids[i] == i && ranks[i] == i && families[i] == family && !flags[i] &&
@@ -298,6 +320,12 @@ void run(const Api& api, Shape shape, unsigned ordinal, bool reverse) {
                 require(values[i] == 0, "constant Pearson");
         }
         require(std::abs(values[0] - expected) <= (sizeof(R) == 4 ? 1e-5 : 1e-12), "target mismatch");
+        if (cycle) {
+            auto& reference = replacement == &changed ? changed_scores : original_scores;
+            if (reference.empty()) reference = values;
+            else require(std::memcmp(values.data(), reference.data(), count * sizeof(R)) == 0,
+                         "score bytes changed");
+        }
         Sha256 hash;
         hash.add(combos);
         hash.add(ranks);
@@ -307,20 +335,37 @@ void run(const Api& api, Shape shape, unsigned ordinal, bool reverse) {
         hash.add(values);
         return hash.finish();
     };
-    Sample ordinary{}, ignored{};
-    const auto before = score(1, ordinary);
-    update(changed);
-    update(t);
-    for (size_t i = 0; i < updates.size(); ++i) updates[i] = update(i % 2 ? t : changed);
-    const auto after = score(name == "edges" ? 0 : -1, ignored);
-    update(t);
-    const auto restored = score(1, ignored);
+    const double alternate = name == "edges" ? 0 : -1;
+    const auto before = score(1, cycle ? first : ordinary);
+    std::string after, restored;
+    if (cycle) {
+        require(score(1, ignored) == before, "upload warmup mismatch");
+        for (auto& timing : uploads) require(score(1, timing) == before, "upload cycle mismatch");
+        after = score(alternate, first_update, &changed);
+        require(score(1, ignored, &t) == before, "update warmup mismatch");
+        for (size_t i = 0; i < updates.size(); ++i) {
+            const bool original = i % 2 != 0;
+            const auto hash = score(original ? 1 : alternate, updates[i], original ? &t : &changed);
+            require(hash == (original ? before : after), "update cycle mismatch");
+        }
+        restored = score(1, ignored, &t);
+    } else {
+        auto update = [&](const GafimeConstBufferView& target) {
+            return api.measure("update", [&] { return replace(target); });
+        };
+        update(changed);
+        update(t);
+        for (size_t i = 0; i < updates.size(); ++i) updates[i] = update(i % 2 ? t : changed);
+        after = score(alternate, ignored);
+        update(t);
+        restored = score(1, ignored);
+    }
     require(before == restored && before != after, "target round trip");
     check(api.matrix_free_v2(handle.release()), "free");
     check(api.sync(), "free fence");
 
     const auto& device = api.device;
-    std::cout << "{\"schema\":1,\"backend\":\"" << (api.cuda ? "cuda" : "rocm")
+    std::cout << "{\"schema\":" << (cycle ? 2 : 1) << ",\"backend\":\"" << (api.cuda ? "cuda" : "rocm")
               << "\",\"payload_sha256\":\"" << api.payload << "\",\"probe_sha256\":\"" << api.probe
               << "\",\"device\":0,\"arch\":" << device.reserved[0] << ",\"gfx\":"
               << (api.cuda ? 0 : device.reserved[1]) << ",\"driver\":" << device.driver_version
@@ -330,11 +375,16 @@ void run(const Api& api, Shape shape, unsigned ordinal, bool reverse) {
               << ",\"profile\":\"" << profile << "\",\"route\":" << route.route_id
               << ",\"input_sha256\":\"" << inputs.finish() << "\",\"score_sha256\":\"" << before
               << "\",\"changed_sha256\":\"" << after << "\",\"restored_sha256\":\"" << restored
-              << "\",\"execution_peak_bytes\":" << peak << ",\"alloc_ns\":" << allocation
-              << ",\"first_upload_ns\":" << first << ",\"score_ns\":" << ordinary
-              << ",\"warm_upload_ns\":[";
+              << "\",\"execution_peak_bytes\":" << peak << ",\"alloc_ns\":" << allocation;
+    if (cycle) {
+        std::cout << ",\"first_upload_score_ns\":" << first
+                  << ",\"first_update_score_ns\":" << first_update << ",\"warm_upload_score_ns\":[";
+    } else {
+        std::cout << ",\"first_upload_ns\":" << first << ",\"score_ns\":" << ordinary
+                  << ",\"warm_upload_ns\":[";
+    }
     for (size_t i = 0; i < uploads.size(); ++i) std::cout << (i ? "," : "") << uploads[i];
-    std::cout << "],\"warm_update_ns\":[";
+    std::cout << (cycle ? "],\"warm_update_score_ns\":[" : "],\"warm_update_ns\":[");
     for (size_t i = 0; i < updates.size(); ++i) std::cout << (i ? "," : "") << updates[i];
     std::cout << "]}" << std::endl;
     require(std::cout.good(), "JSON write");
@@ -343,21 +393,22 @@ void run(const Api& api, Shape shape, unsigned ordinal, bool reverse) {
 
 int main(int argc, char** argv) try {
     constexpr auto usage = "ingest {cuda|rocm} /absolute/payload.so [--shape NAME] "
-                           "[--profile fp32|mixed|fp64] [--reverse]";
+                           "[--profile fp32|mixed|fp64] [--reverse] [--cycle]";
     require(argc >= 3 && argv[2][0] == '/', usage);
     const std::string_view backend = argv[1];
     require(backend == "cuda" || backend == "rocm", usage);
     std::string_view filter, precision;
-    bool reverse = false;
+    bool reverse = false, cycle = false;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--reverse" && !reverse) reverse = true;
+        else if (arg == "--cycle" && !cycle) cycle = true;
         else if (arg == "--shape" && filter.empty() && i + 1 < argc && argv[i + 1][0]) filter = argv[++i];
         else if (arg == "--profile" && precision.empty() && i + 1 < argc && argv[i + 1][0])
             precision = argv[++i];
         else throw std::runtime_error(usage);
     }
-    using Case = void(*)(const Api&, Shape, unsigned, bool);
+    using Case = void(*)(const Api&, Shape, unsigned, bool, bool);
     constexpr std::pair<std::string_view, Case> profiles[] = {
         {"fp32", run<float, float>}, {"mixed", run<float, double>}, {"fp64", run<double, double>}
     };
@@ -372,7 +423,7 @@ int main(int argc, char** argv) try {
     if (reverse) std::reverse(cases.begin(), cases.end());
     const Api api(argv[2], backend == "cuda");
     unsigned ordinal = 0;
-    for (const auto& [shape, fn] : cases) fn(api, shape, ordinal++, reverse);
+    for (const auto& [shape, fn] : cases) fn(api, shape, ordinal++, reverse, cycle);
     require(file_hash(api.path) == api.payload, "payload changed during run");
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
