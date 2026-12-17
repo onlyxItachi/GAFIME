@@ -3,6 +3,10 @@ name: Metal macOS 26 Lab
 on:
   workflow_dispatch:
     inputs:
+      spearman_only:
+        description: 'Run only the isolated FP32 Spearman shader comparison on macos-26'
+        type: boolean
+        default: false
       historical_rust:
         description: 'Replay the Rust 1.97.1 compiler control instead of the development wheel compiler'
         type: boolean
@@ -27,7 +31,37 @@ env:
   RUST_VERSION: ${{ inputs.historical_rust && '1.97.1' || '1.100.1' }}
 
 jobs:
+  spearman:
+    if: inputs.spearman_only
+    name: Compare FP32 Spearman rank kernels
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+          architecture: arm64
+      - name: Compare rank identities and score bits with the production shader
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "$GITHUB_SHA"
+          git diff --exit-code HEAD -- src/metal tests/gpu/experiments
+          sysctl -n machdep.cpu.brand_string
+          xcode-select -p
+          python -I -B tests/gpu/experiments/test_metal_spearman.py -v
+          log="$RUNNER_TEMP/spearman.log"
+          python -I -B tests/gpu/experiments/check_metal_spearman.py --run 2>&1 | tee "$log"
+          grep -Fx 'METAL SPEARMAN PASS' "$log"
+          test "$(grep -c '^rows=' "$log")" = 19
+
   metal_lab:
+    if: ${{ !inputs.spearman_only }}
     name: Metal lab on ${{ github.event.inputs.runner_label || vars.GAFIME_MACOS_METAL_RUNNER || 'macos-26' }}
     # Standard macOS 26 is Apple Silicon and available to public repositories.
     # Set repository variable GAFIME_MACOS_METAL_RUNNER=macos-26-xlarge, or use
