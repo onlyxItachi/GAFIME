@@ -680,7 +680,7 @@ def _assert_device_maxt_matches_full_draws(backend, precision, X, y):
             exceedances = sum(maximum[metric] >= observed for maximum in null_maxima)
             scalar = np.float32 if precision == "fp32" else float
             expected = scalar(exceedances + 1) / scalar(permutations + 1)
-            assert item.p_values[metric] == expected
+            assert item.p_values[metric] == float(expected)
 
     assert [(item.combo, item.p_values) for item in replay_report.permutations] == [
         (item.combo, item.p_values) for item in observed_report.permutations
