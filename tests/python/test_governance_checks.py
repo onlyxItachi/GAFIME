@@ -112,3 +112,44 @@ def test_metal_default_fast_math_must_be_disabled_on_compile_command(
     metal_cmake.write_text(without_compile_flag, encoding="utf-8")
     with pytest.raises(AssertionError, match="Metal shader compilation"):
         gate.check_native_numerical_build_flags()
+
+
+def test_short_covariance_checks_both_launch_and_lane_ownership():
+    gate = _load_check("v1_architecture_gate")
+    sources = [
+        (gate.ROOT / "src" / path).read_text(encoding="utf-8")
+        for path in (
+            "cuda/precision_kernels.cu",
+            "rocm/kernels.hip",
+            "rocm/launcher.hip",
+        )
+    ]
+    gate._check_short_covariance_topology(*sources)
+
+    def reject(file_index, function, before, after):
+        changed = sources.copy()
+        source = changed[file_index]
+        body = gate._brace_balanced_named_function_body(source, function)
+        assert before in body
+        changed[file_index] = source.replace(body, body.replace(before, after, 1), 1)
+        with pytest.raises(AssertionError):
+            gate._check_short_covariance_topology(*changed)
+
+    cuda = "continuous_serial_kernel"
+    hip = "score_continuous_chunk_kernel_static"
+    for index, function in ((0, cuda), (1, hip)):
+        reject(index, function, "combo_row >= combo_count", "combo_row > combo_count")
+        reject(index, function, "combo_row * metric_count", "blockIdx.x * metric_count")
+    reject(0, cuda, "++serial_count;", "if (threadIdx.x != 0) return; ++serial_count;")
+    reject(1, hip, "if (serial) {", "if (serial) { __syncthreads();")
+    reject(1, hip, ": blockIdx.x;", ": threadIdx.x;")
+    reject(0, "launch_continuous_erased", "blocks, threads,", "blocks, 1,")
+    launch = "launch_precision_continuous_static"
+    reject(2, launch, "n_samples <=", "n_samples <")
+    reject(
+        2,
+        launch,
+        " + (combo_count % threads != 0)",
+        " /* + (combo_count % threads != 0) */",
+    )
+    reject(2, launch, "dim3(threads)", "dim3(kThreadsPerBlock)")
