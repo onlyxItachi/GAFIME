@@ -294,18 +294,19 @@ kernel void gafime_score_continuous(
     threadgroup float s_sxx[kMetalReduceWidth];
     threadgroup float s_syy[kMetalReduceWidth];
     threadgroup float s_sxy[kMetalReduceWidth];
+    threadgroup uint4 paired_bits[kMetalReduceWidth];
     threadgroup float mean_x;
     threadgroup float mean_y;
     threadgroup float scale_x;
     threadgroup float scale_y;
 
     const bool scaled_covariance = selected->scaled_covariance != 0;
+    const bool numeric_fp32 = info.precision_profile == GAFIME_PRECISION_FP32;
     // The ABI 1.1 fp32 oracle sums short vectors in row order. Keep the legacy
     // ABI 1.0 route unchanged, and retain the parallel reduction for larger
     // workloads where serialization would compromise the throughput lane.
     const bool core_ordered_fp32_mean =
-        info.precision_profile == GAFIME_PRECISION_FP32 &&
-        info.rows <= static_cast<ulong>(4u * kMetalReduceWidth);
+        numeric_fp32 && info.rows <= static_cast<ulong>(4u * kMetalReduceWidth);
     float local_sx = 0.0f;
     float local_sy = 0.0f;
     ulong local_count = 0;
@@ -447,10 +448,22 @@ kernel void gafime_score_continuous(
     float local_sxx = 0.0f;
     float local_syy = 0.0f;
     float local_sxy = 0.0f;
+    uint4 local_bits = uint4(0u);
     for (ulong row = lane; row < info.rows; row += lane_count) {
         const float x = interaction_value(features, column_means, row, info.rows, combo, selected->arity);
         const float y = target[row];
         if (isfinite(x) && isfinite(y)) {
+            if (numeric_fp32) {
+                // A rounded mean can differ from every copy of a constant.
+                // Record which bits occur as ones and as zeros on the paired
+                // population, before scaling. Only signed zero has two finite
+                // representations of the same value.
+                const uint bx = as_type<uint>(x);
+                const uint by = as_type<uint>(y);
+                const uint2 bits = uint2(bx == 0x80000000u ? 0u : bx,
+                                         by == 0x80000000u ? 0u : by);
+                local_bits |= uint4(bits, ~bits);
+            }
             const float covariance_x = scaled_covariance && scale_x > 0.0f ? x / scale_x : x;
             const float covariance_y = scaled_covariance && scale_y > 0.0f ? y / scale_y : y;
             const float dx = covariance_x - mean_x;
@@ -464,6 +477,7 @@ kernel void gafime_score_continuous(
     s_sxx[lane] = local_sxx;
     s_syy[lane] = local_syy;
     s_sxy[lane] = local_sxy;
+    if (numeric_fp32) paired_bits[lane] = local_bits;
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     for (uint stride = lane_count / 2; stride > 0; stride >>= 1) {
@@ -471,12 +485,21 @@ kernel void gafime_score_continuous(
             s_sxx[lane] += s_sxx[lane + stride];
             s_syy[lane] += s_syy[lane + stride];
             s_sxy[lane] += s_sxy[lane + stride];
+            if (numeric_fp32) paired_bits[lane] |= paired_bits[lane + stride];
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
     if (lane == 0) {
-        const float pearson = finalize_correlation(s_sxx[0], s_syy[0], s_sxy[0]);
+        bool both_vary = true;
+        if (numeric_fp32) {
+            const uint4 seen = paired_bits[0];
+            both_vary = all((seen.xy & seen.zw) != uint2(0u));
+        }
+        float pearson = 0.0f;
+        if (both_vary || !isfinite(s_sxx[0]) || !isfinite(s_syy[0]) || !isfinite(s_sxy[0])) {
+            pearson = finalize_correlation(s_sxx[0], s_syy[0], s_sxy[0]);
+        }
 
         for (uint metric_idx = 0; metric_idx < info.metric_count; ++metric_idx) {
             const uint metric_id = metric_ids[metric_idx];
