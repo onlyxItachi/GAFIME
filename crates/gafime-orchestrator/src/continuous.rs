@@ -2261,6 +2261,9 @@ fn topk_partial_block_count(backend_kind: BackendKind, row_count: u64, top_k: u6
 }
 
 #[cfg(test)]
+mod extremum_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gafime_types::{
@@ -2496,6 +2499,24 @@ mod tests {
             // SAFETY: compile-only API assertion; this function is never called.
             let _ = unsafe {
                 prepared.execute_precision_ranked_f64(
+                    GafimeRankSpec::default(),
+                    precision,
+                    matrix,
+                    result_f64,
+                )
+            };
+            // SAFETY: compile-only API assertion; this function is never called.
+            let _ = unsafe {
+                prepared.execute_metric_extremum_fp32(
+                    GafimeRankSpec::default(),
+                    precision,
+                    matrix,
+                    result_f32,
+                )
+            };
+            // SAFETY: compile-only API assertion; this function is never called.
+            let _ = unsafe {
+                prepared.execute_metric_extremum_f64(
                     GafimeRankSpec::default(),
                     precision,
                     matrix,
