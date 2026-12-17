@@ -348,7 +348,9 @@ def test_decision_path_maxt_replays_source_screening(backend, precision, top_k):
         assert abs(values[2]) == 1.0
         return values
 
-    replay = scores(GafimeEngine(replace(config, permutation_tests=0)).analyze(x, draw), 1)
+    replay = scores(
+        GafimeEngine(replace(config, permutation_tests=0)).analyze(x, draw), 1
+    )
 
     def check(report):
         observed = scores(report, 0)
@@ -382,7 +384,9 @@ def test_decision_path_maxt_replays_source_screening(backend, precision, top_k):
         (ComputeBudget(max_feature_candidate=None), 1025, 1024),
     ],
 )
-def test_generated_source_screen_preserves_caller_prefix(family, budget, prefix, winner):
+def test_generated_source_screen_preserves_caller_prefix(
+    family, budget, prefix, winner
+):
     # The best source changes at both prefix boundaries. Forcing a unary
     # screen must not count as an explicit arity limit from the caller.
     x = np.zeros((4, 1025), dtype=np.float32)
@@ -413,14 +417,30 @@ def test_generated_source_screen_preserves_caller_prefix(family, budget, prefix,
     report = engine.analyze(x, y, feature_names=names)
     assert report.feature_names[:prefix] == names[:prefix]
     if family == "decision_path":
+        expected = (
+            f"decision_path discovered 1 conjunction path(s) from {prefix} features."
+        )
         path = next(row for row in report.interactions if row.combo == (prefix,))
         assert tuple(path.params["features"]) == (winner,)
     else:
+        expected = f"time_series expanded {prefix} base features to {len(report.feature_names)}."
         assert report.feature_names[prefix] == f"{names[winner]}_lag1"
+    assert expected in report.warnings
     handle = engine.compile(x, y, feature_names=names)
     try:
         assert handle.feature_names == report.feature_names
         assert handle.analyze().feature_names == report.feature_names
+        assert expected in handle.warnings
+        if family == "decision_path":
+            # A constant response has no positive-gain splits.
+            handle.update_target(np.ones_like(y))
+            empty = handle.analyze()
+            assert empty.feature_names == names[:prefix]
+            no_paths = f"decision_path discovered 0 conjunction path(s) from {prefix} features."
+            assert no_paths in empty.warnings
+            assert expected in report.warnings
+            handle.update_target(y)
+            assert expected in handle.analyze().warnings
     finally:
         handle.close()
 
