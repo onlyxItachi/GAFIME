@@ -1570,7 +1570,7 @@ cudaError_t launch_continuous_erased(
     if (n_samples <= static_cast<uint64_t>(kThreads)) {
         // Each lane computes an independent candidate in the prescribed
         // row order. The short kernel has no block-wide communication.
-        constexpr uint32_t threads = 8;
+        constexpr uint32_t threads = 32;
         const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
         if (scaled != 0u) {
             continuous_serial_kernel<Storage, Accumulation, Result, true><<<

@@ -140,7 +140,7 @@ hipError_t launch_precision_continuous_static(
     hipStream_t stream
 ) {
     const bool serial = n_samples <= static_cast<uint64_t>(kThreadsPerBlock);
-    const uint32_t threads = serial ? 8u : kThreadsPerBlock;
+    const uint32_t threads = serial ? 32u : kThreadsPerBlock;
     const uint64_t blocks = serial ? combo_count / threads + (combo_count % threads != 0)
                                    : combo_count;
     hipLaunchKernelGGL(
