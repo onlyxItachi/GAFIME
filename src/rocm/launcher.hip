@@ -3214,8 +3214,8 @@ void precision_matrix_free(PrecisionHipMatrix* matrix) {
     static_cast<void>(hipFree(matrix->features));
     static_cast<void>(hipFree(matrix->target));
     static_cast<void>(hipFree(matrix->column_means));
-    static_cast<void>(hipFree(matrix->target_stats));
-    static_cast<void>(hipFree(matrix->feature_stats));
+    if (matrix->target_stats != nullptr) static_cast<void>(hipFree(matrix->target_stats));
+    if (matrix->feature_stats != nullptr) static_cast<void>(hipFree(matrix->feature_stats));
     static_cast<void>(hipFree(matrix->spearman_target_ranks));
     static_cast<void>(hipFree(matrix->metric_values));
     static_cast<void>(hipFree(matrix->combo_indices));
@@ -3279,28 +3279,16 @@ int precision_matrix_alloc(
     size_t feature_bytes = 0;
     size_t target_bytes = 0;
     size_t mean_bytes = 0;
-    size_t target_stats_bytes = 0;
     size_t feature_stats_bytes = 0;
     size_t spearman_target_rank_bytes = 0;
     if (!checked_mul_u64(matrix->rows, matrix->cols, &feature_count) ||
         !checked_allocation_bytes(feature_count, dispatch->storage_bytes, &feature_bytes) ||
         !checked_allocation_bytes(matrix->rows, dispatch->storage_bytes, &target_bytes) ||
         !checked_allocation_bytes(matrix->cols, dispatch->accumulator_bytes, &mean_bytes) ||
-        !checked_allocation_bytes(1, dispatch->accumulator_bytes * 2 + sizeof(uint64_t), &target_stats_bytes) ||
-        !checked_allocation_bytes(
-            matrix->cols, dispatch->accumulator_bytes * 2 + sizeof(uint64_t), &feature_stats_bytes)) {
+        (legacy_abi10 && !checked_allocation_bytes(
+            matrix->cols, sizeof(gafime_rocm_v1::UnaryFeatureStatsDevice), &feature_stats_bytes))) {
         delete matrix;
         return GAFIME_STATUS_OUT_OF_MEMORY;
-    }
-    // The typed statistics structs contain two accumulator fields plus two u32
-    // fields.  Compute their exact size from the selected profile rather than
-    // assuming the legacy float layout.
-    if (dispatch->accumulator_bytes == sizeof(float)) {
-        target_stats_bytes = sizeof(gafime_rocm_v1::PrecisionTargetStatsDevice<float>);
-        feature_stats_bytes = matrix->cols * sizeof(gafime_rocm_v1::PrecisionUnaryFeatureStatsDevice<float>);
-    } else {
-        target_stats_bytes = sizeof(gafime_rocm_v1::PrecisionTargetStatsDevice<double>);
-        feature_stats_bytes = matrix->cols * sizeof(gafime_rocm_v1::PrecisionUnaryFeatureStatsDevice<double>);
     }
     status = allocate_precision_storage(&matrix->features, feature_bytes, matrix->unified_memory);
     if (status == GAFIME_STATUS_OK) {
@@ -3309,10 +3297,12 @@ int precision_matrix_alloc(
     if (status == GAFIME_STATUS_OK) {
         status = allocate_precision_storage(&matrix->column_means, mean_bytes, matrix->unified_memory);
     }
-    if (status == GAFIME_STATUS_OK) {
-        status = allocate_precision_storage(&matrix->target_stats, target_stats_bytes, matrix->unified_memory);
+    // Only the ABI 1.0 cached finite unary scorer reads these moments.
+    if (status == GAFIME_STATUS_OK && legacy_abi10) {
+        status = allocate_precision_storage(
+            &matrix->target_stats, sizeof(gafime_rocm_v1::TargetStatsDevice), matrix->unified_memory);
     }
-    if (status == GAFIME_STATUS_OK) {
+    if (status == GAFIME_STATUS_OK && legacy_abi10) {
         status = allocate_precision_storage(&matrix->feature_stats, feature_stats_bytes, matrix->unified_memory);
     }
     if (status == GAFIME_STATUS_OK &&
@@ -3360,12 +3350,9 @@ uint64_t precision_matrix_resident_device_bytes(const PrecisionHipMatrix* matrix
     add(saturating_mul_u64(matrix->rows, matrix->cols), dispatch->storage_bytes);
     add(matrix->rows, dispatch->storage_bytes);
     add(matrix->cols, dispatch->accumulator_bytes);
-    if (dispatch->accumulator_bytes == sizeof(float)) {
-        add(1, sizeof(gafime_rocm_v1::PrecisionTargetStatsDevice<float>));
-        add(matrix->cols, sizeof(gafime_rocm_v1::PrecisionUnaryFeatureStatsDevice<float>));
-    } else {
-        add(1, sizeof(gafime_rocm_v1::PrecisionTargetStatsDevice<double>));
-        add(matrix->cols, sizeof(gafime_rocm_v1::PrecisionUnaryFeatureStatsDevice<double>));
+    if (matrix->legacy_abi10) {
+        add(1, sizeof(gafime_rocm_v1::TargetStatsDevice));
+        add(matrix->cols, sizeof(gafime_rocm_v1::UnaryFeatureStatsDevice));
     }
     add(
         matrix->spearman_target_rank_capacity,
