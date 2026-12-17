@@ -1006,6 +1006,22 @@ bool metal_chunk_requires_scaled_covariance(
     return false;
 }
 
+MetalChunk metal_launch_chunk(
+    const MetalMatrix* matrix,
+    const GafimeLaunchProtocol* protocol,
+    const GafimeArityChunk& chunk
+) {
+    return MetalChunk{
+        chunk.arity,
+        metal_mi_bins_for_chunk(protocol, chunk),
+        metal_chunk_requires_scaled_covariance(matrix, protocol, chunk) ? 1u : 0u,
+        0u,
+        chunk.descriptor_offset,
+        chunk.combo_count,
+        chunk.combo_row_offset,
+    };
+}
+
 bool metal_protocol_descriptors_cacheable(const GafimeLaunchProtocol* protocol) {
     const uint64_t descriptor_generation =
         protocol->reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT];
@@ -1013,7 +1029,9 @@ bool metal_protocol_descriptors_cacheable(const GafimeLaunchProtocol* protocol) 
         descriptor_generation != 0;
 }
 
-bool metal_protocol_descriptors_resident(
+// A storage hit guarantees the immutable combo/metric arrays and buffer
+// sizes. The current launch still determines how to read those arrays.
+bool metal_descriptor_storage_resident(
     const MetalMatrix* matrix,
     const GafimeLaunchProtocol* protocol
 ) {
@@ -1030,6 +1048,35 @@ bool metal_protocol_descriptors_resident(
         matrix->descriptor_metric_id_len == protocol->metric_ids.len &&
         matrix->descriptor_chunk_count == protocol->chunk_count &&
         matrix->descriptor_shape_hint_count == protocol->shape_hint_count;
+}
+
+bool metal_refresh_chunk_layout(
+    const MetalMatrix* matrix,
+    const GafimeLaunchProtocol* protocol,
+    NSUInteger chunk_bytes
+) {
+    // This private buffer always uses shared storage, including on discrete
+    // devices. Prior calls wait for completion and shaders only read it.
+    // Update before encoding, with no new allocation or preflight mutation.
+    id<MTLBuffer> buffer = matrix->descriptor_chunk_buffer;
+    auto* bytes = static_cast<unsigned char*>(buffer.contents);
+    if (bytes == nullptr || buffer.length != chunk_bytes) return false;
+    for (uint32_t idx = 0; idx < protocol->chunk_count; ++idx) {
+        auto* slot = bytes + idx * sizeof(MetalChunk);
+        MetalChunk saved;
+        std::memcpy(&saved, slot, sizeof(saved));
+        const auto& chunk = protocol->chunks[idx];
+        if (saved.arity == chunk.arity &&
+            saved.descriptor_offset == chunk.descriptor_offset &&
+            saved.combo_count == chunk.combo_count &&
+            saved.global_row_offset == chunk.combo_row_offset &&
+            saved.mi_bins == metal_mi_bins_for_chunk(protocol, chunk)) {
+            continue;
+        }
+        const auto refreshed = metal_launch_chunk(matrix, protocol, chunk);
+        std::memcpy(slot, &refreshed, sizeof(refreshed));
+    }
+    return true;
 }
 
 uint64_t metal_buffer_bytes(id<MTLBuffer> buffer) {
@@ -1135,7 +1182,7 @@ uint64_t metal_execution_peak_device_bytes(
     );
 
     uint64_t execution_resident_bytes = resident_bytes;
-    if (!metal_protocol_descriptors_resident(matrix, protocol)) {
+    if (!metal_descriptor_storage_resident(matrix, protocol)) {
         const uint64_t replacement_peak = saturating_add_u64(
             resident_bytes,
             next_descriptor_bytes
@@ -1990,8 +2037,8 @@ static int metal_execute_shared(
         const uint64_t descriptor_generation =
             protocol->reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT];
         const bool cacheable = metal_protocol_descriptors_cacheable(protocol);
-        const bool descriptors_resident =
-            metal_protocol_descriptors_resident(matrix, protocol);
+        const bool storage_resident =
+            metal_descriptor_storage_resident(matrix, protocol);
         const bool use_cached_spearman_target_ranks =
             spearman_target_rank_cache_eligible(matrix, protocol);
         const bool build_spearman_target_ranks =
@@ -2003,20 +2050,15 @@ static int metal_execute_shared(
         id<MTLBuffer> metric_id_buffer = matrix->descriptor_metric_id_buffer;
         id<MTLBuffer> chunk_buffer = matrix->descriptor_chunk_buffer;
         id<MTLBuffer> info_buffer = matrix->descriptor_info_buffer;
-        if (!descriptors_resident) {
+        if (storage_resident) {
+            if (!metal_refresh_chunk_layout(matrix, protocol, chunk_bytes)) {
+                return GAFIME_STATUS_DEVICE_ERROR;
+            }
+        } else {
             std::vector<MetalChunk> chunks;
             chunks.reserve(protocol->chunk_count);
             for (uint32_t idx = 0; idx < protocol->chunk_count; ++idx) {
-                const GafimeArityChunk& chunk = protocol->chunks[idx];
-                chunks.push_back(MetalChunk{
-                    chunk.arity,
-                    metal_mi_bins_for_chunk(protocol, chunk),
-                    metal_chunk_requires_scaled_covariance(matrix, protocol, chunk) ? 1u : 0u,
-                    0u,
-                    chunk.descriptor_offset,
-                    chunk.combo_count,
-                    chunk.combo_row_offset,
-                });
+                chunks.push_back(metal_launch_chunk(matrix, protocol, protocol->chunks[idx]));
             }
             combo_buffer = [matrix->device
                 newBufferWithBytes:protocol->combo_indices.ptr

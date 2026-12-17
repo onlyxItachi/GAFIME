@@ -23,6 +23,7 @@
 #define GAFIME_METRIC_PEARSON 1u
 #define GAFIME_METRIC_SPEARMAN 2u
 #define GAFIME_METRIC_MUTUAL_INFO 3u
+#define GAFIME_METRIC_R2 4u
 
 typedef void* GafimeGpuMatrix10;
 
@@ -269,6 +270,36 @@ int main(int argc, char** argv) {
                 "ABI 1.0 arity-6 mismatch: status=%d rows=%llu values=(%.9g, %.9g, %.9g)\n",
                 status, (unsigned long long)result.row_count,
                 values[0], values[1], values[2]);
+    }
+    /* Preserve the historical control above. The dynamic-arity path must
+     * also distinguish a true constant from a rounded mean. All six
+     * columns have mean zero. Every valid product and target is 0.11f,
+     * even though the mean over the last six rows can differ by one ulp.
+     * The first valid pair does not belong to lane zero. */
+    if (!failed) {
+        const uint32_t covariance_metrics[2] = {GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2};
+        for (uint32_t row = 0; row < rows; ++row) {
+            const float sign = row % 2 == 0 ? -1.0f : 1.0f;
+            target[row] = row < rows - 6 ? NAN : 0.11f;
+            for (uint32_t col = 0; col < cols; ++col) {
+                features[row * cols + col] = col == cols - 1 ? sign * 0.11f : sign;
+            }
+        }
+        status = matrix_upload(matrix, features, target, rows, cols);
+        protocol.metric_ids.ptr = covariance_metrics;
+        protocol.metric_ids.len = 2;
+        result.metric_count = 2;
+        result.row_count = 0;
+        values[0] = values[1] = NAN;
+        if (status == GAFIME_STATUS_OK) {
+            status = execute(matrix, &protocol, &result);
+        }
+        if (status != GAFIME_STATUS_OK || result.row_count != 1 ||
+            values[0] != 0.0f || values[1] != 0.0f || signbit(values[0]) || signbit(values[1])) {
+            fprintf(stderr, "ABI 1.0 arity-6 constant mismatch: status=%d r=%.9g r2=%.9g\n",
+                    status, values[0], values[1]);
+            failed = 1;
+        }
     }
     matrix_free(matrix);
     gafime_test_library_close(library);

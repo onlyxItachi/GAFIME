@@ -1,0 +1,328 @@
+{
+  "cuda": {
+    "artifacts": {
+      "old": {
+        "source": "4a8003d15ba2f322f4b6778e3d7954564ef391ac",
+        "sha256": "1e275c65f08bf9adacc7b371629075eb4bd785cbbe01f216ef6542a16d816051"
+      },
+      "off": {
+        "source": "2395c46330d30dbf4ac7d9275808764f54334778",
+        "sha256": "08d2417c8ea5f5c63c2c4b496abf91ebf362ca3ca3fe6c944b535ffc7ef57854"
+      },
+      "on": {
+        "source": "06a186ce77ef8ae37bd7e1e958219bc0521c0140",
+        "sha256": "62e38a1339209eafee407b146664b0d9d4c7a18a0b7088b552f81a8bf434d88d"
+      }
+    },
+    "common": {
+      "core": "e1d712fe0156b28891c3ec46bd08e4421da6ecf7",
+      "wheel": "69ad56a237e0df042296a6295685e440f1c38d4bb9929dd283f08f74dae195a3",
+      "extension": "82c0d5d5630e3ddc4dbe9c39c9ea03fc5e4f63ed56a620c68b45cd43290a6d50",
+      "runner": "d20914bffa19871cec066d5c665c6736110895f6148b11cedc7f73f9b6152dd6",
+      "python": "3.15.3 (main, Dec 11 2026, 14:16:08) [Clang 23.1.3 ]",
+      "numpy": "2.5.5",
+      "backend": "cuda",
+      "profiles": [
+        "fp32",
+        "mixed",
+        "fp64"
+      ],
+      "device": {
+        "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "device_id": 0,
+        "flags": 1549,
+        "architecture_class": 89,
+        "total_global_mem_bytes": 8212578304,
+        "multiprocessor_count": 24,
+        "warp_size": 32,
+        "compute_major": 8,
+        "compute_minor": 9,
+        "driver_version": 13050,
+        "runtime_version": 13050,
+        "unified_memory": true,
+        "integrated": false,
+        "discrete": true,
+        "managed_memory": true,
+        "high_bandwidth": false
+      },
+      "shapes": {
+        "serial_pairs": [
+          127,
+          32,
+          2
+        ],
+        "serial_triples": [
+          256,
+          16,
+          3
+        ],
+        "generic_pairs": [
+          32771,
+          24,
+          2
+        ],
+        "generic_triples": [
+          8195,
+          16,
+          3
+        ],
+        "masked": [
+          16387,
+          20,
+          2
+        ],
+        "pair_mask": [
+          8192,
+          12,
+          2
+        ],
+        "scaled_serial": [
+          256,
+          16,
+          3
+        ],
+        "scaled_generic": [
+          8195,
+          16,
+          3
+        ]
+      },
+      "cpus": [
+        2,
+        3
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": null,
+        "ROCR_VISIBLE_DEVICES": null,
+        "HIP_VISIBLE_DEVICES": null,
+        "RAYON_NUM_THREADS": "1",
+        "POLARS_MAX_THREADS": "1"
+      }
+    },
+    "runs": {
+      "1-off": {
+        "start_ns": 1797472577700339439,
+        "end_ns": 1797472578239178607,
+        "pid": 1724333
+      },
+      "1-old": {
+        "start_ns": 1797472576666738076,
+        "end_ns": 1797472577351190477,
+        "pid": 1724297
+      },
+      "1-on": {
+        "start_ns": 1797472578621552624,
+        "end_ns": 1797472579228480640,
+        "pid": 1724369
+      },
+      "2-off": {
+        "start_ns": 1797472596267884336,
+        "end_ns": 1797472596863529790,
+        "pid": 1727253
+      },
+      "2-old": {
+        "start_ns": 1797472597223513973,
+        "end_ns": 1797472597756746793,
+        "pid": 1727289
+      },
+      "2-on": {
+        "start_ns": 1797472595203826622,
+        "end_ns": 1797472595888676418,
+        "pid": 1727217
+      },
+      "3-off": {
+        "start_ns": 1797472605711794929,
+        "end_ns": 1797472606401399108,
+        "pid": 1728573
+      },
+      "3-old": {
+        "start_ns": 1797472607819037368,
+        "end_ns": 1797472608381250953,
+        "pid": 1728645
+      },
+      "3-on": {
+        "start_ns": 1797472606856988961,
+        "end_ns": 1797472607456199135,
+        "pid": 1728609
+      },
+      "4-off": {
+        "start_ns": 1797472610804804100,
+        "end_ns": 1797472611512092982,
+        "pid": 1729199
+      },
+      "4-old": {
+        "start_ns": 1797472608778281018,
+        "end_ns": 1797472609344551100,
+        "pid": 1728681
+      },
+      "4-on": {
+        "start_ns": 1797472609841152688,
+        "end_ns": 1797472610393046977,
+        "pid": 1729163
+      }
+    }
+  },
+  "rocm": {
+    "artifacts": {
+      "old": {
+        "source": "4a8003d15ba2f322f4b6778e3d7954564ef391ac",
+        "sha256": "aa51e13ca0073f6624f0b728848a56c294172e557c1bb582740803f71a4ff354"
+      },
+      "off": {
+        "source": "2395c46330d30dbf4ac7d9275808764f54334778",
+        "sha256": "dd872479b6c88b23900ff0f646e01ae5385c3d66a4c18e7c10c93fe6c3d40f2e"
+      },
+      "on": {
+        "source": "06a186ce77ef8ae37bd7e1e958219bc0521c0140",
+        "sha256": "0d8e94dd59264c4a541067e49f6433699ddd9da2d1ec3e0001e63276ad9aa983"
+      }
+    },
+    "common": {
+      "core": "e1d712fe0156b28891c3ec46bd08e4421da6ecf7",
+      "wheel": "69ad56a237e0df042296a6295685e440f1c38d4bb9929dd283f08f74dae195a3",
+      "extension": "82c0d5d5630e3ddc4dbe9c39c9ea03fc5e4f63ed56a620c68b45cd43290a6d50",
+      "runner": "d20914bffa19871cec066d5c665c6736110895f6148b11cedc7f73f9b6152dd6",
+      "python": "3.15.3 (main, Dec 11 2026, 14:16:08) [Clang 23.1.3 ]",
+      "numpy": "2.5.5",
+      "backend": "rocm",
+      "profiles": [
+        "fp32",
+        "mixed",
+        "fp64"
+      ],
+      "device": {
+        "name": "AMD Radeon 890M Graphics",
+        "device_id": 0,
+        "flags": 1579,
+        "architecture_class": 1000,
+        "total_global_mem_bytes": 7642574848,
+        "multiprocessor_count": 8,
+        "warp_size": 32,
+        "compute_major": 11,
+        "compute_minor": 5,
+        "driver_version": 71726434,
+        "runtime_version": 71726434,
+        "unified_memory": true,
+        "integrated": true,
+        "discrete": false,
+        "managed_memory": true,
+        "high_bandwidth": false
+      },
+      "shapes": {
+        "serial_pairs": [
+          127,
+          32,
+          2
+        ],
+        "serial_triples": [
+          256,
+          16,
+          3
+        ],
+        "generic_pairs": [
+          32771,
+          24,
+          2
+        ],
+        "generic_triples": [
+          8195,
+          16,
+          3
+        ],
+        "masked": [
+          16387,
+          20,
+          2
+        ],
+        "pair_mask": [
+          8192,
+          12,
+          2
+        ],
+        "scaled_serial": [
+          256,
+          16,
+          3
+        ],
+        "scaled_generic": [
+          8195,
+          16,
+          3
+        ]
+      },
+      "cpus": [
+        2,
+        3
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": null,
+        "ROCR_VISIBLE_DEVICES": null,
+        "HIP_VISIBLE_DEVICES": null,
+        "RAYON_NUM_THREADS": "1",
+        "POLARS_MAX_THREADS": "1"
+      }
+    },
+    "runs": {
+      "1-off": {
+        "start_ns": 1797472870663836849,
+        "end_ns": 1797472871648095680,
+        "pid": 1751799
+      },
+      "1-old": {
+        "start_ns": 1797472867946978261,
+        "end_ns": 1797472869075195013,
+        "pid": 1751181
+      },
+      "1-on": {
+        "start_ns": 1797472873198202456,
+        "end_ns": 1797472874171436311,
+        "pid": 1752471
+      },
+      "2-off": {
+        "start_ns": 1797472878495848279,
+        "end_ns": 1797472879462725665,
+        "pid": 1752934
+      },
+      "2-old": {
+        "start_ns": 1797472881059184605,
+        "end_ns": 1797472882029554974,
+        "pid": 1753056
+      },
+      "2-on": {
+        "start_ns": 1797472875858285844,
+        "end_ns": 1797472876852723417,
+        "pid": 1752575
+      },
+      "3-off": {
+        "start_ns": 1797472883594286369,
+        "end_ns": 1797472884532545612,
+        "pid": 1753192
+      },
+      "3-old": {
+        "start_ns": 1797472888752666920,
+        "end_ns": 1797472889760309511,
+        "pid": 1753667
+      },
+      "3-on": {
+        "start_ns": 1797472886150420903,
+        "end_ns": 1797472887096732997,
+        "pid": 1753224
+      },
+      "4-off": {
+        "start_ns": 1797472896500552732,
+        "end_ns": 1797472897507428757,
+        "pid": 1754479
+      },
+      "4-old": {
+        "start_ns": 1797472891340834006,
+        "end_ns": 1797472892266807974,
+        "pid": 1753922
+      },
+      "4-on": {
+        "start_ns": 1797472893909132417,
+        "end_ns": 1797472894853017249,
+        "pid": 1754124
+      }
+    }
+  }
+}

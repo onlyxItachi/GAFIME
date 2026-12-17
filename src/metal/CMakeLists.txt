@@ -115,6 +115,16 @@ if(GAFIME_METAL_BUILD_TESTS)
     target_link_libraries(gafime_metal_result_metadata PRIVATE
         "-framework Foundation" "-framework Metal")
     add_test(NAME gafime_metal_result_metadata COMMAND gafime_metal_result_metadata)
+    # Unlike the host writer fixture, this test always requires device execution.
+    add_executable(gafime_metal_descriptor_partition
+        "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/device_descriptor_partition.cpp")
+    target_compile_definitions(gafime_metal_descriptor_partition PRIVATE
+        GAFIME_PARTITION_BACKEND=GAFIME_BACKEND_METAL)
+    target_compile_features(gafime_metal_descriptor_partition PRIVATE cxx_std_20)
+    target_include_directories(gafime_metal_descriptor_partition PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/../common")
+    target_link_libraries(gafime_metal_descriptor_partition PRIVATE gafime_metal_v1)
+    add_test(NAME gafime_metal_descriptor_partition COMMAND gafime_metal_descriptor_partition)
     set(GAFIME_ABI_CONSUMER_PAYLOAD_TARGET gafime_metal_v1)
     set(GAFIME_ABI_CONSUMER_BACKEND_KIND 4)
     set(GAFIME_ABI_CONSUMER_EXPECTED_ROUTE_COUNT 1)

@@ -137,10 +137,12 @@ Current payloads advertise both the legacy
 `GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL` transiently only for a prepared
 execution against a generation-aware payload and writes a nonzero caller-owned
 generation to launch-protocol `reserved[0]`. CUDA and ROCm key retained combo
-and metric descriptors by that generation and their lengths. Metal applies the
-same generation to its combo, metric, chunk, and launch-info buffers. A matrix
-upload or `update_target()` ends that immutable epoch on every backend, because
-target screening may rebuild the higher-order candidate plan.
+and metric descriptors by that generation and their lengths. Metal also
+retains shared chunk and launch-info buffers. All three backends honor the
+[current validated partition](native-boundary-snapshots.md#chunk-derived-state-on-cuda-rocm-and-metal)
+when interpreting the same arrays. A matrix upload or `update_target()`
+ends that immutable epoch on every backend because target screening may
+rebuild the higher-order candidate plan.
 
 This flag is an internal optimization contract. It does not change the public
 ABI layout, candidate equations, metric definitions, rank order, or result

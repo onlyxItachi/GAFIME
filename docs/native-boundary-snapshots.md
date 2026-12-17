@@ -22,22 +22,27 @@ the synchronous buffer lifetimes. No new blanket non-overlap requirement is
 imposed on the frozen C ABI. Arrow release callbacks and resident ownership are
 unchanged. Host-only writer tests do not establish execution on Apple hardware.
 
-## CUDA chunk-derived state
+## Chunk-derived state on CUDA, ROCm and Metal
 
 The nonzero immutable descriptor generation identifies reusable combo/metric
-device storage. Host covariance-conditioning state additionally depends on
-the current validated chunk partition. CUDA keeps an exact copy of the chunk
-arity, descriptor offset and candidate-count interpretation; changed count or
-partition refreshes that derived state without re-uploading unchanged device
-descriptors. Family-only changes continue to use the existing graph identity.
-Upload and target update invalidate this host state along with descriptors.
+device storage. The current validated chunk partition determines how to
+interpret those arrays. Changing combo or metric contents at one generation
+within a content epoch violates the caller contract. Matrix upload and target
+update end that epoch and invalidate descriptors and derived state.
 
-All scoring metrics and graph comparison/storage check the mode-vector length
-before indexed access. The same helpers serve ordinary and permutation graph
-bookkeeping, both ABI generations, and all three CUDA precision profiles.
-Changing combo/metric contents without advancing the generation remains a
-caller-contract violation; this change does not make such mutation supported.
-No kernel equation, ordering rule, or graph/lifecycle ownership changes.
+CUDA and ROCm compare each chunk's arity, descriptor offset and candidate
+count before reusing host covariance modes. A changed chunk count or split
+refreshes those modes without re-uploading the same device arrays. Graph
+matching and capture see the refreshed modes and current chunk shapes.
+
+Metal stores both shader addressing and covariance conditioning in a private
+shared chunk buffer. On a storage hit it checks the same partition fields,
+the global output row offset and the effective MI bins after applying the
+48-bin limit. Execution refreshes changed entries before encoding. Previous
+calls wait for command completion and the shaders only read this buffer.
+Therefore a same-size refresh needs no additional device storage. Memory
+preflight stays read-only. Changed descriptor sizes follow the ordinary
+replacement and peak accounting path. Metal has no graph replay route.
 
 ## Opt-in developer GPU gate
 
@@ -63,6 +68,12 @@ and required execution checks. This does not put RT into normal distributions.
 - `tests/gpu/cuda_descriptor_state_test.cu` is compiled by NVCC and exercises
   actual host cache/graph helpers without allocating or executing on a GPU.
   The Linux CUDA CTest build registers it; this is not Windows CUDA evidence.
+- `tests/gpu/device_descriptor_partition.cpp` requires device 0 on the
+  selected backend. Both ABI generations exercise repartitioning and target
+  replacement on ROCm and Metal. ROCm also exercises graph execution.
+  Metal checks changes in the MI hint at fixed descriptor lengths, including
+  the effective bin limit. The CTest targets are
+  `gafime_rocm_covariance_partition` and `gafime_metal_descriptor_partition`.
 - `tests/python/test_gpu_gate_smoke_paths.py` checks every developer smoke
   selector without running any smoke, Cargo or GPU work. Ownership cases are
   emulated; they are not a cross-UID deployment test.

@@ -60,11 +60,13 @@ GAFIME_HIP_FORCEINLINE float nonfinite_metric() {
 }
 
 template <typename Float>
-GAFIME_HIP_FORCEINLINE float finalize_correlation(Float variance_x, Float variance_y, Float covariance) {
+GAFIME_HIP_FORCEINLINE float finalize_correlation(
+    Float variance_x, Float variance_y, Float covariance, bool constant_axis = false
+) {
     if (!isfinite(variance_x) || !isfinite(variance_y) || !isfinite(covariance)) {
         return nonfinite_metric();
     }
-    if (variance_x == static_cast<Float>(0) || variance_y == static_cast<Float>(0)) {
+    if (constant_axis || variance_x == static_cast<Float>(0) || variance_y == static_cast<Float>(0)) {
         return 0.0f;
     }
     if (variance_x < static_cast<Float>(0) || variance_y < static_cast<Float>(0)) {
@@ -331,6 +333,8 @@ __global__ void score_continuous_chunk_kernel(
 
     float local_aux_x = 0.0f;
     float local_aux_y = 0.0f;
+    // The ABI 1.0 dynamic-arity path uses the same paired spread rule.
+    float witness_x = 0.0f, witness_y = 0.0f;
     float local_n = 0.0f;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const float x = interaction_value(features, column_means, row, n_samples, combo, arity);
@@ -345,10 +349,14 @@ __global__ void score_continuous_chunk_kernel(
             local_aux_x += x;
             local_aux_y += y;
         }
+        witness_x = x;
+        witness_y = y;
         local_n += 1.0f;
     }
     sx[threadIdx.x] = local_aux_x;
     sy[threadIdx.x] = local_aux_y;
+    sxx[threadIdx.x] = witness_x;
+    syy[threadIdx.x] = witness_y;
     sn[threadIdx.x] = local_n;
     __syncthreads();
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
@@ -360,37 +368,43 @@ __global__ void score_continuous_chunk_kernel(
                 sx[threadIdx.x] += sx[threadIdx.x + stride];
                 sy[threadIdx.x] += sy[threadIdx.x + stride];
             }
+            if (sn[threadIdx.x] == 0.0f) {
+                sxx[threadIdx.x] = sxx[threadIdx.x + stride];
+                syy[threadIdx.x] = syy[threadIdx.x + stride];
+            }
             sn[threadIdx.x] += sn[threadIdx.x + stride];
         }
         __syncthreads();
     }
-    if (threadIdx.x == 0) {
-        scale_x = scaled_covariance != 0u ? sx[0] : 1.0f;
-        scale_y = scaled_covariance != 0u ? sy[0] : 1.0f;
-    }
-    __syncthreads();
-
-    // Recompute means from the same row order as the historical scaled path;
-    // for the unscaled path this is also the original float reduction order.
-    float local_sum_x = 0.0f;
-    float local_sum_y = 0.0f;
-    for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
-        const float x = interaction_value(features, column_means, row, n_samples, combo, arity);
-        const float y = target[row];
-        if (isfinite(x) && isfinite(y)) {
-            local_sum_x += scaled_covariance != 0u && scale_x > 0.0f ? x / scale_x : x;
-            local_sum_y += scaled_covariance != 0u && scale_y > 0.0f ? y / scale_y : y;
-        }
-    }
-    sx[threadIdx.x] = local_sum_x;
-    sy[threadIdx.x] = local_sum_y;
-    __syncthreads();
-    for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-        if (threadIdx.x < stride) {
-            sx[threadIdx.x] += sx[threadIdx.x + stride];
-            sy[threadIdx.x] += sy[threadIdx.x + stride];
+    // The first reduction already gives both sums for unscaled
+    // covariance. This launch parameter is uniform over the block.
+    if (scaled_covariance != 0u) {
+        if (threadIdx.x == 0) {
+            scale_x = sx[0];
+            scale_y = sy[0];
         }
         __syncthreads();
+
+        float local_sum_x = 0.0f;
+        float local_sum_y = 0.0f;
+        for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
+            const float x = interaction_value(features, column_means, row, n_samples, combo, arity);
+            const float y = target[row];
+            if (isfinite(x) && isfinite(y)) {
+                local_sum_x += scale_x > 0.0f ? x / scale_x : x;
+                local_sum_y += scale_y > 0.0f ? y / scale_y : y;
+            }
+        }
+        sx[threadIdx.x] = local_sum_x;
+        sy[threadIdx.x] = local_sum_y;
+        __syncthreads();
+        for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+            if (threadIdx.x < stride) {
+                sx[threadIdx.x] += sx[threadIdx.x + stride];
+                sy[threadIdx.x] += sy[threadIdx.x + stride];
+            }
+            __syncthreads();
+        }
     }
     if (threadIdx.x == 0) {
         mean_x = sn[0] > 0.0f ? sx[0] / sn[0] : 0.0f;
@@ -398,6 +412,8 @@ __global__ void score_continuous_chunk_kernel(
     }
     __syncthreads();
 
+    const float anchor_x = sxx[0], anchor_y = syy[0];
+    bool varies_x = false, varies_y = false;
     float local_sxx = 0.0f;
     float local_syy = 0.0f;
     float local_sxy = 0.0f;
@@ -405,6 +421,8 @@ __global__ void score_continuous_chunk_kernel(
         const float x = interaction_value(features, column_means, row, n_samples, combo, arity);
         const float y = target[row];
         if (isfinite(x) && isfinite(y)) {
+            varies_x |= x != anchor_x;
+            varies_y |= y != anchor_y;
             const float normalized_x =
                 scaled_covariance != 0u && scale_x > 0.0f ? x / scale_x : x;
             const float normalized_y =
@@ -416,10 +434,11 @@ __global__ void score_continuous_chunk_kernel(
             local_sxy += dx * dy;
         }
     }
+    const bool varying_x = __syncthreads_or(varies_x);
     sxx[threadIdx.x] = local_sxx;
     syy[threadIdx.x] = local_syy;
     sxy[threadIdx.x] = local_sxy;
-    __syncthreads();
+    const bool varying_y = __syncthreads_or(varies_y);
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
             sxx[threadIdx.x] += sxx[threadIdx.x + stride];
@@ -429,7 +448,8 @@ __global__ void score_continuous_chunk_kernel(
         __syncthreads();
     }
     if (threadIdx.x == 0) {
-        const float pearson = finalize_correlation(sxx[0], syy[0], sxy[0]);
+        const float pearson = finalize_correlation(
+            sxx[0], syy[0], sxy[0], !varying_x || !varying_y);
         for (uint32_t metric_idx = 0; metric_idx < metric_count; ++metric_idx) {
             const uint32_t metric = metric_ids[metric_idx];
             float value = 0.0f;
@@ -735,13 +755,14 @@ template <typename AccumT, typename ResultT>
 GAFIME_HIP_FORCEINLINE ResultT precision_finalize_correlation(
     AccumT variance_x,
     AccumT variance_y,
-    AccumT covariance
+    AccumT covariance,
+    bool constant_axis = false
 ) {
     if (!precision_isfinite(variance_x) || !precision_isfinite(variance_y) ||
         !precision_isfinite(covariance)) {
         return precision_nonfinite_metric<ResultT>();
     }
-    if (variance_x == static_cast<AccumT>(0) || variance_y == static_cast<AccumT>(0)) {
+    if (constant_axis || variance_x == static_cast<AccumT>(0) || variance_y == static_cast<AccumT>(0)) {
         return static_cast<ResultT>(0);
     }
     if (variance_x < static_cast<AccumT>(0) || variance_y < static_cast<AccumT>(0)) {
@@ -912,15 +933,19 @@ __global__ void target_stats_kernel(
     }
     __syncthreads();
     AccumT local_variance = static_cast<AccumT>(0);
+    // Only a complete population can supply the cached unary moments.
+    // Compare storage values, since a rounded mean can differ from every row.
+    bool changed = false;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const StorageT value = target[row];
         if (precision_isfinite(value)) {
+            changed |= value != target[0];
             const AccumT delta = static_cast<AccumT>(value) - mean;
             local_variance += delta * delta;
         }
     }
     variances[threadIdx.x] = local_variance;
-    __syncthreads();
+    const bool varying = __syncthreads_or(changed);
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
             variances[threadIdx.x] += variances[threadIdx.x + stride];
@@ -929,7 +954,8 @@ __global__ void target_stats_kernel(
     }
     if (threadIdx.x == 0) {
         target_stats->mean_y = mean;
-        target_stats->syy = variances[0];
+        target_stats->syy = !varying && counts[0] == n_samples && precision_isfinite(variances[0])
+            ? static_cast<AccumT>(0) : variances[0];
         target_stats->finite = counts[0] == n_samples ? 1u : 0u;
         target_stats->reserved = 0u;
     }
@@ -976,15 +1002,19 @@ __global__ void unary_feature_stats_kernel(
     }
     __syncthreads();
     AccumT local_variance = static_cast<AccumT>(0);
+    // Only a complete population can supply the cached unary moments.
+    // Compare storage values, since a rounded mean can differ from every row.
+    bool changed = false;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const StorageT value = features[base + row];
         if (precision_isfinite(value)) {
+            changed |= value != features[base];
             const AccumT delta = static_cast<AccumT>(value) - mean;
             local_variance += delta * delta;
         }
     }
     variances[threadIdx.x] = local_variance;
-    __syncthreads();
+    const bool varying = __syncthreads_or(changed);
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
             variances[threadIdx.x] += variances[threadIdx.x + stride];
@@ -993,7 +1023,8 @@ __global__ void unary_feature_stats_kernel(
     }
     if (threadIdx.x == 0) {
         feature_stats[column].mean_x = mean;
-        feature_stats[column].sxx = variances[0];
+        feature_stats[column].sxx = !varying && counts[0] == n_samples && precision_isfinite(variances[0])
+            ? static_cast<AccumT>(0) : variances[0];
         feature_stats[column].finite = counts[0] == n_samples ? 1u : 0u;
         feature_stats[column].reserved = 0u;
     }
@@ -1085,21 +1116,23 @@ __global__ void score_continuous_chunk_kernel_static(
         }
         AccumT serial_scale_x = static_cast<AccumT>(0);
         AccumT serial_scale_y = static_cast<AccumT>(0);
-        uint64_t serial_count = 0;
-        for (uint64_t row = 0; row < n_samples; ++row) {
-            const StorageT x = precision_interaction_value<StorageT, AccumT, Arity>(
-                features, column_means, row, n_samples, combo);
-            const StorageT y = target[row];
-            if (precision_isfinite(x) && precision_isfinite(y)) {
-                if constexpr (Scaled) {
+        if constexpr (Scaled) {
+            for (uint64_t row = 0; row < n_samples; ++row) {
+                const StorageT x = precision_interaction_value<StorageT, AccumT, Arity>(
+                    features, column_means, row, n_samples, combo);
+                const StorageT y = target[row];
+                if (precision_isfinite(x) && precision_isfinite(y)) {
                     const AccumT abs_x = precision_abs(static_cast<AccumT>(x));
                     const AccumT abs_y = precision_abs(static_cast<AccumT>(y));
                     serial_scale_x = precision_max(serial_scale_x, abs_x);
                     serial_scale_y = precision_max(serial_scale_y, abs_y);
                 }
-                ++serial_count;
             }
         }
+
+        // Collect a finite pair and its population size while summing.
+        StorageT anchor_x{}, anchor_y{};
+        uint64_t serial_count = 0;
         AccumT serial_sum_x = static_cast<AccumT>(0);
         AccumT serial_sum_y = static_cast<AccumT>(0);
         for (uint64_t row = 0; row < n_samples; ++row) {
@@ -1107,6 +1140,9 @@ __global__ void score_continuous_chunk_kernel_static(
                 features, column_means, row, n_samples, combo);
             const StorageT raw_y = target[row];
             if (precision_isfinite(raw_x) && precision_isfinite(raw_y)) {
+                anchor_x = raw_x;
+                anchor_y = raw_y;
+                ++serial_count;
                 AccumT x = static_cast<AccumT>(raw_x);
                 AccumT y = static_cast<AccumT>(raw_y);
                 if constexpr (Scaled) {
@@ -1124,6 +1160,7 @@ __global__ void score_continuous_chunk_kernel_static(
             ? static_cast<AccumT>(0) : serial_sum_x / serial_count_value;
         const AccumT serial_mean_y = serial_count == 0
             ? static_cast<AccumT>(0) : serial_sum_y / serial_count_value;
+        bool varies_x = false, varies_y = false;
         AccumT serial_sum_xx = static_cast<AccumT>(0);
         AccumT serial_sum_yy = static_cast<AccumT>(0);
         AccumT serial_sum_xy = static_cast<AccumT>(0);
@@ -1132,6 +1169,8 @@ __global__ void score_continuous_chunk_kernel_static(
                 features, column_means, row, n_samples, combo);
             const StorageT raw_y = target[row];
             if (precision_isfinite(raw_x) && precision_isfinite(raw_y)) {
+                varies_x |= raw_x != anchor_x;
+                varies_y |= raw_y != anchor_y;
                 AccumT x = static_cast<AccumT>(raw_x);
                 AccumT y = static_cast<AccumT>(raw_y);
                 if constexpr (Scaled) {
@@ -1148,7 +1187,7 @@ __global__ void score_continuous_chunk_kernel_static(
             }
         }
         const ResultT pearson = precision_finalize_correlation<AccumT, ResultT>(
-            serial_sum_xx, serial_sum_yy, serial_sum_xy);
+            serial_sum_xx, serial_sum_yy, serial_sum_xy, !varies_x || !varies_y);
         for (uint32_t metric_idx = 0; metric_idx < metric_count; ++metric_idx) {
             const uint32_t metric = metric_ids[metric_idx];
             if (metric == GAFIME_METRIC_PEARSON) {
@@ -1169,6 +1208,9 @@ __global__ void score_continuous_chunk_kernel_static(
     // finite magnitudes, reduce scaled means, then reduce scaled covariance.
     AccumT local_first_x = static_cast<AccumT>(0);
     AccumT local_first_y = static_cast<AccumT>(0);
+    // Borrow the unused second-moment slots during the count reduction.
+    // Filtering can remove row zero or all differences on one axis.
+    StorageT witness_x{}, witness_y{};
     uint64_t local_count = 0;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const StorageT x = precision_interaction_value<StorageT, AccumT, Arity>(
@@ -1184,6 +1226,8 @@ __global__ void score_continuous_chunk_kernel_static(
                 local_first_x += static_cast<AccumT>(x);
                 local_first_y += static_cast<AccumT>(y);
             }
+            witness_x = x;
+            witness_y = y;
             ++local_count;
         }
     }
@@ -1199,6 +1243,8 @@ __global__ void score_continuous_chunk_kernel_static(
     __shared__ AccumT sum_xy[kThreadsPerBlock];
     sums_x[threadIdx.x] = local_first_x;
     sums_y[threadIdx.x] = local_first_y;
+    sum_xx[threadIdx.x] = witness_x;
+    sum_yy[threadIdx.x] = witness_y;
     counts[threadIdx.x] = local_count;
     __syncthreads();
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
@@ -1211,6 +1257,10 @@ __global__ void score_continuous_chunk_kernel_static(
             } else {
                 sums_x[threadIdx.x] += sums_x[threadIdx.x + stride];
                 sums_y[threadIdx.x] += sums_y[threadIdx.x + stride];
+            }
+            if (counts[threadIdx.x] == 0) {
+                sum_xx[threadIdx.x] = sum_xx[threadIdx.x + stride];
+                sum_yy[threadIdx.x] = sum_yy[threadIdx.x + stride];
             }
             counts[threadIdx.x] += counts[threadIdx.x + stride];
         }
@@ -1262,6 +1312,9 @@ __global__ void score_continuous_chunk_kernel_static(
         __syncthreads();
     }
 
+    const StorageT anchor_x = static_cast<StorageT>(sum_xx[0]);
+    const StorageT anchor_y = static_cast<StorageT>(sum_yy[0]);
+    bool varies_x = false, varies_y = false;
     AccumT local_xx = static_cast<AccumT>(0);
     AccumT local_yy = static_cast<AccumT>(0);
     AccumT local_xy = static_cast<AccumT>(0);
@@ -1270,6 +1323,8 @@ __global__ void score_continuous_chunk_kernel_static(
             features, column_means, row, n_samples, combo);
         const StorageT raw_y = target[row];
         if (precision_isfinite(raw_x) && precision_isfinite(raw_y)) {
+            varies_x |= raw_x != anchor_x;
+            varies_y |= raw_y != anchor_y;
             AccumT x = static_cast<AccumT>(raw_x);
             AccumT y = static_cast<AccumT>(raw_y);
             if constexpr (Scaled) {
@@ -1285,10 +1340,12 @@ __global__ void score_continuous_chunk_kernel_static(
             local_xy += delta_x * delta_y;
         }
     }
+    // Synchronize all witness reads before reusing the slots below.
+    const bool varying_x = __syncthreads_or(varies_x);
     sum_xx[threadIdx.x] = local_xx;
     sum_yy[threadIdx.x] = local_yy;
     sum_xy[threadIdx.x] = local_xy;
-    __syncthreads();
+    const bool varying_y = __syncthreads_or(varies_y);
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
             sum_xx[threadIdx.x] += sum_xx[threadIdx.x + stride];
@@ -1299,7 +1356,7 @@ __global__ void score_continuous_chunk_kernel_static(
     }
     if (threadIdx.x == 0) {
         const ResultT pearson = precision_finalize_correlation<AccumT, ResultT>(
-            sum_xx[0], sum_yy[0], sum_xy[0]);
+            sum_xx[0], sum_yy[0], sum_xy[0], !varying_x || !varying_y);
         for (uint32_t metric_idx = 0; metric_idx < metric_count; ++metric_idx) {
             const uint32_t metric = metric_ids[metric_idx];
             if (metric == GAFIME_METRIC_PEARSON) {

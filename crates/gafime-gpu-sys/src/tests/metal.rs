@@ -543,6 +543,102 @@ fn metal_fp32_precision_metrics_match_core_fp32_on_high_dynamic_and_nonfinite_in
 }
 
 #[test]
+fn metal_fp32_pearson_uses_paired_spread_when_available() {
+    let _metal_guard = metal_test_lock();
+    let Some(mut backend) = metal_backend_for_test() else {
+        return;
+    };
+    let mut config = EngineConfig {
+        precision: PrecisionProfile::Fp32,
+        backend_kind: GAFIME_BACKEND_METAL,
+        metric_ids: vec![GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2],
+        permutation_tests: 0,
+        num_repeats: 1,
+        ..Default::default()
+    };
+    config.budget.max_comb_size = 2;
+    config.budget.max_combinations_per_k = 32;
+
+    // Seven copies of 0.1 have an inexact row-ordered mean. Cover both
+    // sides of the 256-row boundary and a seven-pair filtered population.
+    for n in [7usize, 9, 256, 257, 258] {
+        let rows = n as u64;
+        let flat = vec![0.1_f32; n];
+        let mut step = flat.clone();
+        step[n - 1] = f32::from_bits(0.1_f32.to_bits() + 1);
+        let mut filtered = flat.clone();
+        filtered[0] = f32::NAN;
+        filtered[n - 1] = 2.0;
+        let mut features = Vec::with_capacity(n * 6);
+        let mut scaled = Vec::with_capacity(n);
+        for (i, &near) in step.iter().enumerate() {
+            let sign = if i.is_multiple_of(2) { 1.0_f32 } else { -1.0 };
+            let masked = if i == 0 {
+                2.0
+            } else if i == n - 1 {
+                f32::INFINITY
+            } else {
+                0.1
+            };
+            features.extend([0.1, sign * 0.0, masked, near, sign, sign * 0.1]);
+            scaled.push(sign * 2.0_f32.powi(65));
+        }
+        let prepared = prepare_continuous_execution(&config, rows, 6).unwrap();
+        let matrix = backend
+            .alloc_matrix_for_profile(PrecisionProfile::Fp32, rows, 6)
+            .unwrap();
+        matrix.upload_f32_v2(&features, &flat).unwrap();
+        let mut score = || {
+            let mut out = TestResultTable::new(prepared.result_capacity(), 2, 2);
+            out.metric_values.fill(f32::NAN);
+            // SAFETY: the plan and resident matrix live through the call.
+            // The table owns both metrics and two descriptor slots per row.
+            unsafe {
+                prepared.execute_precision_fp32(&mut backend, matrix.handle(), out.raw_mut())
+            }
+            .unwrap();
+            assert_eq!(out.raw.row_count, 21);
+            out
+        };
+        let check = |out: &TestResultTable, combo: [u32; 2], unit: bool| {
+            let row = out
+                .combo_indices()
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|c| *c == combo)
+                .unwrap();
+            for &value in &out.metric_values()[2 * row..2 * row + 2] {
+                if unit {
+                    assert!((value - 1.0).abs() <= 5e-5, "{n} {combo:?} {value}");
+                } else {
+                    assert_eq!(value.to_bits(), 0, "{n} {combo:?} {value}");
+                }
+            }
+        };
+        assert!(score().metric_values().iter().all(|v| v.to_bits() == 0));
+        matrix.update_target_f32_v2(&filtered).unwrap();
+        let out = score();
+        // Both axes vary in isolation. Their only departures are unpaired.
+        check(&out, [2, u32::MAX], false);
+        matrix.update_target_f32_v2(&step).unwrap();
+        let out = score();
+        check(&out, [0, u32::MAX], false);
+        check(&out, [1, u32::MAX], false);
+        check(&out, [3, u32::MAX], true); // One ULP in the last row suffices.
+        if n.is_multiple_of(2) {
+            check(&out, [4, 5], false); // Both inputs vary, their product is constant.
+        }
+        matrix.update_target_f32_v2(&scaled).unwrap();
+        let out = score();
+        check(&out, [0, u32::MAX], false);
+        check(&out, [4, u32::MAX], true);
+        matrix.update_target_f32_v2(&flat).unwrap();
+        assert!(score().metric_values().iter().all(|v| v.to_bits() == 0));
+    }
+}
+
+#[test]
 fn metal_nonfinite_correlation_is_not_laundered_when_library_is_available() {
     let _metal_guard = metal_test_lock();
     let Some(mut backend) = metal_backend_for_test() else {

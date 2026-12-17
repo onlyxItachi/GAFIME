@@ -263,7 +263,7 @@ jobs:
           cmake -S src/metal -B build/metal-cmake -DCMAKE_BUILD_TYPE=Release \
             -DGAFIME_METAL_BUILD_TESTS=ON
           cmake --build build/metal-cmake --config Release --verbose \
-            --target gafime_metal_v1 gafime_metal_result_metadata
+            --target gafime_metal_v1 gafime_metal_result_metadata gafime_abi_1_0_dynamic_arity6_metal
           ctest --test-dir build/metal-cmake -C Release --output-on-failure \
             --no-tests=error -R '^gafime_metal_result_metadata$'
 
@@ -294,11 +294,16 @@ jobs:
           set -euo pipefail
           test -f "$GAFIME_METAL_V1_LIB"
           test -f "$GAFIME_METAL_V1_METALLIB"
+          # This lane requires a usable device, including the frozen ABI. A
+          # missing device (consumer exit 77) must fail here.
+          build/metal-cmake/abi_consumers/gafime_abi_1_0_dynamic_arity6_metal "$GAFIME_METAL_V1_LIB" 4
           pytest -q tests/python/test_v1_metal.py
           # Exercise the actual installed Metal payload on the supported FP32 lane.
           python -I -m pytest -q -k metal \
+            tests/python/test_pearson_paired_spread.py \
             tests/python/test_spearman_constant_ranks.py tests/python/test_v1_significance.py
           python tests/release_measure/contract_03_family_metric_backend_surface.py
+          cargo test -p gafime-gpu-sys metal_fp32_pearson_uses_paired_spread_when_available -- --nocapture
           cargo test -p gafime-gpu-sys metal_execution_memory_peak_tracks_descriptor_and_ranking_state_when_available -- --nocapture
           cargo test -p gafime-gpu-sys metal_descriptor_cache_generation_refreshes_reused_addresses_when_available -- --nocapture
           cargo test -p gafime-gpu-sys metal_device_topk_covers_split_directions_ties_and_large_k_when_available -- --nocapture
@@ -306,6 +311,10 @@ jobs:
           cargo test -p gafime-gpu-sys metal_fp32_precision_metrics_match_core_fp32_on_high_dynamic_and_nonfinite_inputs_when_available -- --nocapture
           cargo test -p gafime-gpu-sys metal_nonfinite_correlation_is_not_laundered_when_library_is_available -- --nocapture
           cargo test -p gafime-gpu-sys metal_scaled_covariance_matches_cpu_across_dynamic_range_when_available -- --nocapture
+          # Require the linked payload to execute both ABI generations on device.
+          cmake --build build/metal-cmake --config Release --target gafime_metal_descriptor_partition
+          ctest --test-dir build/metal-cmake -C Release --verbose \
+            --no-tests=error -R '^gafime_metal_descriptor_partition$'
 
   release_artifact_composition:
     name: Release source and sdist composition
