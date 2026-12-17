@@ -288,6 +288,126 @@ impl PreparedContinuousExecution {
         )
     }
 
+    /// Select a top-one query for maxT. Only the requested score is consumed.
+    /// The generic ranked API still returns every prepared metric.
+    fn extremum_projection<B: PrecisionComputeBackend>(
+        &self,
+        rank: GafimeRankSpec,
+        backend: &mut B,
+        matrix: &MatrixHandle,
+    ) -> OrchestratorResult<Option<CompiledPlan>> {
+        validate_rank_override(&self.plan, rank)?;
+        if rank.top_k != 1 {
+            return Err(OrchestratorError::InvalidPlan(
+                "metric extrema require top_k=1",
+            ));
+        }
+        // Keep the original full-width admission limit. Execution separately
+        // checks actual resident growth for every submitted descriptor batch.
+        self.validate_rank_device_budget(rank)?;
+        if self.plan.metric_count() == 1 || self.plan.backend_kind() == GAFIME_BACKEND_CPU {
+            return Ok(None);
+        }
+        let projected = self.plan.extremum_projection(rank);
+        if self.plan.backend_kind() == GAFIME_BACKEND_METAL
+            && !self.plan.uses_generated_descriptors()
+        {
+            if let Some(budget) = self.device_budget_bytes {
+                // Metal keeps its resident descriptor alive during a transient
+                // launch. A full immutable launch can instead replace it before
+                // scoring. Choose that existing route if overlap is too large.
+                // Both routes still enforce their own runtime peak on dispatch.
+                let protocol = projected.materialized_protocol();
+                let typed = GafimePrecisionLaunchProtocol {
+                    abi_version: GAFIME_PRECISION_ABI_VERSION,
+                    profile: self.precision as u32,
+                    base: &protocol,
+                    reserved: [0; 8],
+                };
+                // SAFETY: the projected plan owns all typed descriptor views
+                // and remains alive, unmodified, throughout this synchronous query.
+                let peak =
+                    unsafe { backend.execution_device_memory_peak_bytes_v2(matrix, &typed) }?;
+                if peak.is_none_or(|bytes| bytes > budget) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(projected))
+    }
+
+    /// Score a single fp32 maxT extremum. The returned index identifies the
+    /// only meaningful metric column. A successful empty result has no winner.
+    ///
+    /// # Safety
+    ///
+    /// The caller must meet [`PrecisionComputeBackend::execute_fp32`] for
+    /// `matrix` and the full-width result table, as for the generic rank API.
+    pub unsafe fn execute_metric_extremum_fp32<B: PrecisionComputeBackend>(
+        &self,
+        rank: GafimeRankSpec,
+        backend: &mut B,
+        matrix: &MatrixHandle,
+        result: &mut GafimeResultTable,
+    ) -> OrchestratorResult<usize> {
+        if self.precision != PrecisionProfile::Fp32 || matrix.precision() != self.precision {
+            return Err(OrchestratorError::InvalidPlan(
+                "prepared execution precision does not match resident matrix identity",
+            ));
+        }
+        let projected = self.extremum_projection(rank, backend, matrix)?;
+        validate_ranked_result_table(&self.plan, rank, result)?;
+        let plan = projected.as_ref().unwrap_or(&self.plan);
+        let stats = execute_compiled_plan_with_protocol(
+            plan,
+            projected.is_none().then_some(self.descriptor_generation),
+            rank,
+            GafimePermutationSchedule::default(),
+            DEFAULT_DESCRIPTOR_BATCH_WORDS,
+            self.device_budget_bytes,
+            &mut PrecisionFp32BackendAdapter { backend },
+            matrix,
+            result,
+        )?;
+        extremum_column(plan, rank, stats, result.row_count)
+    }
+
+    /// Score a single mixed/fp64 maxT extremum. The returned index identifies
+    /// the only meaningful metric column. An empty result has no winner.
+    ///
+    /// # Safety
+    ///
+    /// The caller must meet [`PrecisionComputeBackend::execute_f64`] for
+    /// `matrix` and the full-width result table, as for the generic rank API.
+    pub unsafe fn execute_metric_extremum_f64<B: PrecisionComputeBackend>(
+        &self,
+        rank: GafimeRankSpec,
+        backend: &mut B,
+        matrix: &MatrixHandle,
+        result: &mut GafimeResultTableF64,
+    ) -> OrchestratorResult<usize> {
+        if self.precision == PrecisionProfile::Fp32 || matrix.precision() != self.precision {
+            return Err(OrchestratorError::InvalidPlan(
+                "prepared execution precision does not match resident matrix identity",
+            ));
+        }
+        let projected = self.extremum_projection(rank, backend, matrix)?;
+        validate_ranked_result_table_f64(&self.plan, rank, result)?;
+        let plan = projected.as_ref().unwrap_or(&self.plan);
+        let stats = execute_compiled_plan_f64_with_protocol(
+            plan,
+            projected.is_none().then_some(self.descriptor_generation),
+            rank,
+            GafimePermutationSchedule::default(),
+            DEFAULT_DESCRIPTOR_BATCH_WORDS,
+            self.device_budget_bytes,
+            backend,
+            matrix,
+            result,
+        )?;
+        extremum_column(plan, rank, stats, result.row_count)
+    }
+
     fn validate_rank_device_budget(&self, rank: GafimeRankSpec) -> OrchestratorResult<()> {
         let Some(budget_bytes) = self.device_budget_bytes else {
             return Ok(());
@@ -306,6 +426,25 @@ impl PreparedContinuousExecution {
         }
         Ok(())
     }
+}
+
+fn extremum_column(
+    plan: &CompiledPlan,
+    rank: GafimeRankSpec,
+    stats: BackendExecutionStats,
+    rows: u64,
+) -> OrchestratorResult<usize> {
+    if rows > 1 || rows != stats.rows_written {
+        return Err(OrchestratorError::InvalidPlan(
+            "backend returned an invalid metric extremum count",
+        ));
+    }
+    plan.metric_ids()
+        .iter()
+        .position(|&id| id == rank.primary_metric)
+        .ok_or(OrchestratorError::InvalidPlan(
+            "rank primary metric is not in the plan metric set",
+        ))
 }
 
 struct PrecisionFp32BackendAdapter<'a, B> {
