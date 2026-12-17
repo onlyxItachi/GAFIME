@@ -154,11 +154,19 @@ payload continues to upload descriptors for every execution.
 All three paths use the same Rust candidate planner:
 
 - unary candidates are capped with the legacy CPython MT19937 shuffle;
-- unary metric strength selects the stable top-feature shortlist;
+- unary metric strength selects the stable top-feature shortlist. Use the
+  strongest finite lane in the declared result precision, taking absolute
+  Pearson or Spearman and raw MI or R². Features with no finite metric
+  follow every finite strength, including zero. Keep those features in
+  stable order when needed to fill the shortlist. Use this rule during
+  observed screening, target replacement and each adaptive null draw.
+  This ordering governs selection. A nonfinite raw metric is still visible
+  in the unranked report;
 - the same continued RNG stream shuffles that shortlist before arity 2..5
   planning;
 - each arity has its own `max_combinations_per_k` cap;
-- seeded tuple order and CPU/GPU tie behavior match the published legacy paths;
+- finite ties retain their original screening order and the selected
+  feature IDs participate in the same seeded shuffle as before;
 - a target update rescans unary candidates and rebuilds the screened plan;
 - observed and null MI use the same estimator and backend-specific adaptive-bin
   ceiling;
@@ -179,6 +187,28 @@ All three paths use the same Rust candidate planner:
   consistently on every path;
 - maxT exceedance uses the exact `permuted >= observed` relation with no hidden
   epsilon.
+
+A decision-path search screens the original eligible columns on **each**
+target. Resolve the prefix from the caller's budget before restricting the
+screening pass to unary candidates. That internal restriction cannot lift
+a caller's default 1,024-column limit. The time-series source screen uses
+the same prefix rule.
+
+For decision-path maxT, keep the seeded candidate pool fixed and recompute
+its strengths, ordering, splits, memberships and expanded family on every
+null. Even a shortlist that includes every source can change order. CART
+uses discovery order when split gains tie. Under equal unary strengths,
+Core starts in feature-ID order and GPU screening preserves the sampled
+order. Compare each backend with a direct replay on that backend.
+Bootstrap stability still evaluates selected candidates. A Rust caller
+supplying a fixed discovery subset retains that explicit fixed-subset
+contract.
+
+Generated-feature counts refer to the retained prefix. Reports after a
+target update or reseed reflect the newly discovered features.
+[Regression cases and qualification boundaries](evidence/v1.1-statistical-decisions.md)
+include a null draw where the originally selected source cannot find the
+winning split.
 
 `significance_top_n` is independent of
 `budget.top_features_for_higher_k`. The first bounds the reported/significance

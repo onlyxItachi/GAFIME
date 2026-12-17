@@ -115,6 +115,16 @@ fn select_generated_source_features_precision(
     input: &OwnedNumericInput,
     top_k: u32,
 ) -> Result<Vec<u32>, PyBoundaryError> {
+    screen_generated_sources(config, rows, cols, top_k, || Ok(input.clone()))
+}
+
+fn screen_generated_sources(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    top_k: u32,
+    input: impl FnOnce() -> Result<OwnedNumericInput, PyBoundaryError>,
+) -> Result<Vec<u32>, PyBoundaryError> {
     let candidate_cols = config.effective_feature_candidate_count(cols);
     if candidate_cols == 0 || top_k == 0 {
         return Ok(Vec::new());
@@ -128,11 +138,14 @@ fn select_generated_source_features_precision(
         return Ok(Vec::new());
     }
     let mut screening_config = config.clone();
+    // Resolve the caller's prefix before forcing unary scoring. Arity one
+    // alone counts as an explicit limit that lifts the -1 safety cap.
+    screening_config.budget.max_feature_candidate = i64::from(candidate_cols);
     screening_config.budget.max_comb_size = 1;
     screening_config.permutation_tests = 0;
     screening_config.num_repeats = 1;
     screening_config.graph_requested = false;
-    let screening = analyze_continuous_input_once(screening_config, rows, cols, input.clone())?;
+    let screening = analyze_continuous_input_once(screening_config, rows, cols, input()?)?;
     let mut strengths =
         unary_strengths_from_table(&screening.table, &unary_features, &config.metric_ids)?;
     if config.backend_kind == GAFIME_BACKEND_CPU {
@@ -664,6 +677,27 @@ fn decision_path_extremeness_f64(value: f64, kernel: MetricKernel) -> f64 {
     }
 }
 
+fn corrected_permutation_row(
+    precision: PrecisionProfile,
+    counts: Vec<u32>,
+    permutations: u32,
+) -> CpuPrecisionValues {
+    match precision {
+        PrecisionProfile::Fp32 => CpuPrecisionValues::F32(
+            counts
+                .into_iter()
+                .map(|count| significance::permutation_pvalue_f32(count, permutations))
+                .collect(),
+        ),
+        PrecisionProfile::Mixed | PrecisionProfile::Fp64 => CpuPrecisionValues::F64(
+            counts
+                .into_iter()
+                .map(|count| significance::permutation_pvalue_f64(count, permutations))
+                .collect(),
+        ),
+    }
+}
+
 fn update_decision_path_device_exceedances(
     counts: &mut [Vec<u32>],
     observed: &[CpuPrecisionValues],
@@ -850,32 +884,41 @@ impl PrecisionDecisionPathCompiledState {
                 current_config.random_seed,
                 permutation_index,
             )?;
-            let permuted_input = match (&self.input, target) {
+            let draw_input = |target| match (&self.input, target) {
                 (OwnedNumericInput::F32 { features, .. }, CpuPrecisionValues::F32(target)) => {
-                    OwnedNumericInput::F32 {
+                    Ok(OwnedNumericInput::F32 {
                         features: features.clone(),
                         target,
-                    }
+                    })
                 }
                 (OwnedNumericInput::F64 { features, .. }, CpuPrecisionValues::F64(target)) => {
-                    OwnedNumericInput::F64 {
+                    Ok(OwnedNumericInput::F64 {
                         features: features.clone(),
                         target,
-                    }
+                    })
                 }
-                _ => {
-                    return Err(PyBoundaryError::InvalidInput(
-                        "decision-path permutation target changed the resident dtype".to_string(),
-                    ))
-                }
+                _ => Err(PyBoundaryError::InvalidInput(
+                    "decision-path permutation target changed the resident dtype".to_string(),
+                )),
             };
+            // Keep the original prefix and device tie order during screening.
+            // Its temporary matrix and upload copy are released before the
+            // expansion pass, which alone uses the -2 override in null_config.
+            let discovery_features = screen_generated_sources(
+                requested,
+                rows as u64,
+                self.source_cols,
+                self.top_k_features,
+                || draw_input(target.clone()),
+            )?;
+            let permuted_input = draw_input(target)?;
             let paths = discover_decision_paths_precision(
                 requested.precision,
                 &permuted_input,
                 rows,
                 self.source_cols as usize,
                 self.base_candidate_cols,
-                &self.current_discovery_features,
+                &discovery_features,
                 &self.params,
             )?;
             let (expanded, expanded_cols) = materialize_decision_path_expansion_precision(
@@ -899,32 +942,12 @@ impl PrecisionDecisionPathCompiledState {
             update_decision_path_device_exceedances(&mut counts, observed, &maxima, kernels)?;
         }
 
-        Ok(match requested.precision {
-            PrecisionProfile::Fp32 => counts
-                .into_iter()
-                .map(|row| {
-                    CpuPrecisionValues::F32(
-                        row.into_iter()
-                            .map(|count| {
-                                (count + 1) as f32 / (requested.permutation_tests + 1) as f32
-                            })
-                            .collect(),
-                    )
-                })
-                .collect(),
-            PrecisionProfile::Mixed | PrecisionProfile::Fp64 => counts
-                .into_iter()
-                .map(|row| {
-                    CpuPrecisionValues::F64(
-                        row.into_iter()
-                            .map(|count| {
-                                f64::from(count + 1) / f64::from(requested.permutation_tests + 1)
-                            })
-                            .collect(),
-                    )
-                })
-                .collect(),
-        })
+        Ok(counts
+            .into_iter()
+            .map(|row| {
+                corrected_permutation_row(requested.precision, row, requested.permutation_tests)
+            })
+            .collect())
     }
 
     pub(crate) fn apply_significance(
@@ -999,7 +1022,7 @@ impl PrecisionDecisionPathCompiledState {
             mi_approximate: requested.mi_approximate,
         };
         let evaluated = if current_config.backend_kind == GAFIME_BACKEND_CPU {
-            significance::evaluate_precision_expanded_decision_path_family(
+            significance::evaluate_expanded_family_with_source_limit(
                 requested.precision,
                 source_features,
                 self.input.target_len(),
@@ -1012,6 +1035,7 @@ impl PrecisionDecisionPathCompiledState {
                 &kernels,
                 &params,
                 &search,
+                Some(self.top_k_features),
             )?
         } else {
             if !matches!(
@@ -1563,22 +1587,7 @@ impl PrecisionTimeSeriesCompiledState {
                     "time-series significance candidate identity changed".to_string(),
                 ));
             }
-            entry.pvalues = match current.precision {
-                PrecisionProfile::Fp32 => CpuPrecisionValues::F32(
-                    counts
-                        .into_iter()
-                        .map(|count| {
-                            (u64::from(count) + 1) as f32 / (u64::from(permutations) + 1) as f32
-                        })
-                        .collect(),
-                ),
-                PrecisionProfile::Mixed | PrecisionProfile::Fp64 => CpuPrecisionValues::F64(
-                    counts
-                        .into_iter()
-                        .map(|count| (f64::from(count) + 1.0) / (f64::from(permutations) + 1.0))
-                        .collect(),
-                ),
-            };
+            entry.pvalues = corrected_permutation_row(current.precision, counts, permutations);
         }
         Ok(())
     }
@@ -1678,6 +1687,29 @@ pub(crate) fn compile_time_series(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_permutation_rows_correct_the_full_u32_count_range_in_metric_order() {
+        let counts = vec![u32::MAX - 1, 0, u32::MAX];
+        let minimum = 1.0 / 4_294_967_296.0;
+        assert_eq!(
+            corrected_permutation_row(PrecisionProfile::Fp32, counts.clone(), u32::MAX),
+            CpuPrecisionValues::F32(vec![1.0, minimum as f32, 1.0])
+        );
+        for precision in [PrecisionProfile::Mixed, PrecisionProfile::Fp64] {
+            assert_eq!(
+                corrected_permutation_row(precision, counts.clone(), u32::MAX),
+                CpuPrecisionValues::F64(vec![1.0 - minimum, minimum, 1.0])
+            );
+        }
+        assert_eq!(
+            corrected_permutation_row(PrecisionProfile::Fp32, vec![0, 8_388_607], 16_777_217),
+            CpuPrecisionValues::F32(vec![
+                f32::from_bits(0x337f_fffe),
+                f32::from_bits(0x3eff_fffe),
+            ])
+        );
+    }
 
     #[test]
     fn generated_feature_names_are_unique_without_changing_clean_labels() {

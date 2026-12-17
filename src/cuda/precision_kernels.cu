@@ -1127,6 +1127,10 @@ __global__ void spearman_kernel(
     Accumulation local_sum_yy = static_cast<Accumulation>(0);
     Accumulation local_sum_xy = static_cast<Accumulation>(0);
     uint64_t local_count = 0;
+    // Among paired finite rows a nonconstant axis has at least one
+    // strictly positive less-count. Record that fact before any rank sums
+    // round. Raw second moments can leave a false variance on a constant.
+    uint32_t local_varying = 0;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const Storage x = kernel_interaction_value<StaticArity>(
             features, column_means, row, n_samples, combo, arity);
@@ -1150,9 +1154,13 @@ __global__ void spearman_kernel(
             }
         }
         const uint64_t rank_x_twice = x_equal == 0 ? 0 : x_less * 2u + x_equal - 1u;
+        local_varying |= x_less != 0 ? 1u : 0u;
         uint64_t rank_y_twice = 0;
         if constexpr (CachedTargetRanks) {
             rank_y_twice = target_ranks_twice[row];
+            // All cached ranks cover the same complete population. Only
+            // a constant target has every doubled rank equal to n - 1.
+            local_varying |= rank_y_twice != n_samples - 1 ? 2u : 0u;
         } else {
             uint64_t y_less = 0;
             uint64_t y_equal = 0;
@@ -1169,6 +1177,7 @@ __global__ void spearman_kernel(
                     ++y_equal;
                 }
             }
+            local_varying |= y_less != 0 ? 2u : 0u;
             rank_y_twice = y_equal == 0 ? 0 : y_less * 2u + y_equal - 1u;
         }
         const Accumulation rank_x = static_cast<Accumulation>(rank_x_twice) * static_cast<Accumulation>(0.5);
@@ -1191,6 +1200,8 @@ __global__ void spearman_kernel(
     sum_xx[threadIdx.x] = local_sum_xx;
     sum_yy[threadIdx.x] = local_sum_yy;
     sum_xy[threadIdx.x] = local_sum_xy;
+    __shared__ uint32_t varying_axes[kThreads];
+    varying_axes[threadIdx.x] = local_varying;
     counts[threadIdx.x] = local_count;
     __syncthreads();
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
@@ -1200,6 +1211,7 @@ __global__ void spearman_kernel(
             sum_xx[threadIdx.x] += sum_xx[threadIdx.x + stride];
             sum_yy[threadIdx.x] += sum_yy[threadIdx.x + stride];
             sum_xy[threadIdx.x] += sum_xy[threadIdx.x + stride];
+            varying_axes[threadIdx.x] |= varying_axes[threadIdx.x + stride];
             counts[threadIdx.x] += counts[threadIdx.x + stride];
         }
         __syncthreads();
@@ -1211,7 +1223,11 @@ __global__ void spearman_kernel(
             const Accumulation covariance = count * sum_xy[0] - sum_x[0] * sum_y[0];
             const Accumulation variance_x = count * sum_xx[0] - sum_x[0] * sum_x[0];
             const Accumulation variance_y = count * sum_yy[0] - sum_y[0] * sum_y[0];
-            result = finalize_correlation<Accumulation, Result>(variance_x, variance_y, covariance);
+            // Preserve any arithmetic failure seen by the ordinary finalizer.
+            if (varying_axes[0] == 3u || !device_isfinite(variance_x) ||
+                !device_isfinite(variance_y) || !device_isfinite(covariance)) {
+                result = finalize_correlation<Accumulation, Result>(variance_x, variance_y, covariance);
+            }
         }
         metric_values[combo_row * metric_count + metric_index] = result;
     }

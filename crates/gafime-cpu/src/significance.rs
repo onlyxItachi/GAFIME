@@ -16,7 +16,7 @@
 //! permutation-specific combinations. Determinism comes from a seeded splitmix64
 //! stream per permutation/repeat, so results are reproducible and parallel-safe.
 
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use rayon::prelude::*;
 
@@ -529,6 +529,9 @@ pub fn discover_and_evaluate_precision_decision_paths(
 /// to the surfaced observed rows. `candidate_ids` are copied through unchanged;
 /// null candidates intentionally have no correspondence with observed paths or
 /// path-column positions.
+///
+/// This entry point takes an explicitly fixed set of discovery features.
+/// For a target-selected set, use [`evaluate_expanded_family_with_source_limit`].
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_precision_expanded_decision_path_family(
     profile: PrecisionProfile,
@@ -544,6 +547,44 @@ pub fn evaluate_precision_expanded_decision_path_family(
     params: &SignificanceParams,
     search: &ExpandedDecisionPathSearchSpec<'_>,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
+    evaluate_expanded_family_with_source_limit(
+        profile,
+        source_features,
+        rows,
+        source_cols,
+        target,
+        observed_paths,
+        selected_combos,
+        selected_observed,
+        candidate_ids,
+        metrics,
+        params,
+        search,
+        None,
+    )
+}
+
+/// Evaluate an expanded decision-path family. `Some(k)` repeats the Core
+/// source screen for every null, even when all sources fit (CART breaks equal
+/// gains by discovery order). `None` preserves the supplied source subset.
+/// A GPU observation is valid for bootstrap-only work. Its screened
+/// permutation maxima must be computed on the corresponding device.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_expanded_family_with_source_limit(
+    profile: PrecisionProfile,
+    source_features: CpuPrecisionSlice<'_>,
+    rows: usize,
+    source_cols: usize,
+    target: CpuPrecisionSlice<'_>,
+    observed_paths: &[PrecisionDecisionPath],
+    selected_combos: &[Vec<u32>],
+    selected_observed: &[CpuPrecisionValues],
+    candidate_ids: &[u64],
+    metrics: &[MetricKernel],
+    params: &SignificanceParams,
+    search: &ExpandedDecisionPathSearchSpec<'_>,
+    source_limit: Option<u32>,
+) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     validate_expanded_decision_path_request(
         profile,
         source_features,
@@ -557,9 +598,46 @@ pub fn evaluate_precision_expanded_decision_path_family(
         metrics,
         search,
     )?;
+    if !matches!(
+        params.backend_kind,
+        GAFIME_BACKEND_CPU
+            | gafime_types::GAFIME_BACKEND_CUDA
+            | gafime_types::GAFIME_BACKEND_ROCM
+            | gafime_types::GAFIME_BACKEND_METAL
+    ) {
+        return Err(OrchestratorError::InvalidPlan(
+            "unknown expanded decision-path observation backend",
+        ));
+    }
+    if source_limit.is_some()
+        && params.permutation_tests > 0
+        && params.backend_kind != GAFIME_BACKEND_CPU
+    {
+        return Err(OrchestratorError::InvalidPlan(
+            "GPU decision-path source screening requires device scoring",
+        ));
+    }
     if selected_combos.is_empty() {
         return Ok(Vec::new());
     }
+
+    let screen = if let Some(limit) = source_limit.filter(|_| params.permutation_tests > 0) {
+        let candidates = if limit == 0 || search.discovery.max_paths == 0 {
+            Vec::new()
+        } else {
+            legacy_unary_feature_order(
+                search.base_candidate_cols,
+                search.max_combinations_per_arity,
+                search.planning_seed_words,
+            )
+        };
+        Some(DiscoveryScreen {
+            candidates: candidates.into_boxed_slice(),
+            limit: limit as usize,
+        })
+    } else {
+        None
+    };
 
     match (profile, source_features, target) {
         (
@@ -579,6 +657,7 @@ pub fn evaluate_precision_expanded_decision_path_family(
             metrics,
             params,
             search,
+            screen.as_ref(),
         ),
         (
             PrecisionProfile::Mixed,
@@ -596,6 +675,7 @@ pub fn evaluate_precision_expanded_decision_path_family(
             metrics,
             params,
             search,
+            screen.as_ref(),
         ),
         (
             PrecisionProfile::Fp64,
@@ -613,6 +693,7 @@ pub fn evaluate_precision_expanded_decision_path_family(
             metrics,
             params,
             search,
+            screen.as_ref(),
         ),
         _ => Err(OrchestratorError::InvalidPlan(
             "expanded decision-path significance storage dtype does not match the requested precision profile",
@@ -800,6 +881,49 @@ fn expanded_decision_path_uses_higher_order(
     search.max_arity >= 2 && search.top_features_for_higher_arity >= 2 && unary_features.len() >= 2
 }
 
+// A capped source pool is independent of the target. Only the pool may be
+// shared across draws. The strengths and discovery order belong to one draw.
+struct DiscoveryScreen {
+    candidates: Box<[u32]>,
+    limit: usize,
+}
+
+fn discovery_features_for_draw<'a, T: PartialOrd>(
+    screen: Option<&DiscoveryScreen>,
+    fixed: &'a [u32],
+    profile: PrecisionProfile,
+    mut score: impl FnMut(usize, &mut precision::PrecisionScoreScratch) -> OrchestratorResult<T>,
+) -> OrchestratorResult<Cow<'a, [u32]>> {
+    let Some(screen) = screen else {
+        return Ok(Cow::Borrowed(fixed));
+    };
+    if screen.candidates.is_empty() {
+        return Ok(Cow::Borrowed(&[]));
+    }
+    // The observed matrix already contains every original candidate column.
+    // Score those signals against the shuffled target, bypassing resident
+    // target caches. Reuse one scratch and release it before tree discovery.
+    let mut scratch = precision::PrecisionScoreScratch::new(profile);
+    let mut ranked = Vec::with_capacity(screen.candidates.len());
+    for &feature in screen.candidates.iter() {
+        ranked.push((feature, score(feature as usize, &mut scratch)?));
+    }
+    // Core inserts by feature ID before its stable strength sort. This total
+    // ordering preserves those ties, including zeros and the invalid tail.
+    ranked.sort_unstable_by(|(i, a), (j, b)| {
+        b.partial_cmp(a)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| i.cmp(j))
+    });
+    Ok(Cow::Owned(
+        ranked
+            .iter()
+            .take(screen.limit)
+            .map(|(feature, _)| *feature)
+            .collect(),
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_expanded_decision_path_f32(
     profile: PrecisionProfile,
@@ -814,6 +938,7 @@ fn evaluate_expanded_decision_path_f32(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &ExpandedDecisionPathSearchSpec<'_>,
+    screen: Option<&DiscoveryScreen>,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     let observed_matrix = build_expanded_decision_path_matrix_f32(
         profile,
@@ -836,6 +961,23 @@ fn evaluate_expanded_decision_path_f32(
         metrics,
         params,
         |permuted| {
+            let sources = discovery_features_for_draw(
+                screen,
+                search.discovery_features,
+                profile,
+                |feature, scratch| {
+                    let signal = observed_matrix.column_f32(feature).ok_or(
+                        OrchestratorError::InvalidPlan("missing f32 decision-path source column"),
+                    )?;
+                    let scores =
+                        score_all_f32_into(profile, signal, permuted, metrics, params, scratch);
+                    Ok(screening_strength(scores, metrics))
+                },
+            )?;
+            let search = &ExpandedDecisionPathSearchSpec {
+                discovery_features: &sources,
+                ..*search
+            };
             let null_matrix = rediscover_expanded_decision_path_matrix_f32(
                 profile,
                 source_features,
@@ -862,6 +1004,7 @@ fn evaluate_expanded_decision_path_mixed(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &ExpandedDecisionPathSearchSpec<'_>,
+    screen: Option<&DiscoveryScreen>,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     let observed_matrix = build_expanded_decision_path_matrix_f32(
         PrecisionProfile::Mixed,
@@ -884,6 +1027,29 @@ fn evaluate_expanded_decision_path_mixed(
         metrics,
         params,
         |permuted| {
+            let sources = discovery_features_for_draw(
+                screen,
+                search.discovery_features,
+                PrecisionProfile::Mixed,
+                |feature, scratch| {
+                    let signal = observed_matrix.column_f32(feature).ok_or(
+                        OrchestratorError::InvalidPlan("missing f32 decision-path source column"),
+                    )?;
+                    let scores = score_all_f64_from_f32_into(
+                        PrecisionProfile::Mixed,
+                        signal,
+                        permuted,
+                        metrics,
+                        params,
+                        scratch,
+                    );
+                    Ok(precision_screening_strength_f64(scores, metrics))
+                },
+            )?;
+            let search = &ExpandedDecisionPathSearchSpec {
+                discovery_features: &sources,
+                ..*search
+            };
             let null_matrix = rediscover_expanded_decision_path_matrix_f32(
                 PrecisionProfile::Mixed,
                 source_features,
@@ -910,6 +1076,7 @@ fn evaluate_expanded_decision_path_f64(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &ExpandedDecisionPathSearchSpec<'_>,
+    screen: Option<&DiscoveryScreen>,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     let observed_matrix = build_expanded_decision_path_matrix_f64(
         source_features,
@@ -931,6 +1098,29 @@ fn evaluate_expanded_decision_path_f64(
         metrics,
         params,
         |permuted| {
+            let sources = discovery_features_for_draw(
+                screen,
+                search.discovery_features,
+                PrecisionProfile::Fp64,
+                |feature, scratch| {
+                    let signal = observed_matrix.column_f64(feature).ok_or(
+                        OrchestratorError::InvalidPlan("missing f64 decision-path source column"),
+                    )?;
+                    let scores = score_all_f64_into(
+                        PrecisionProfile::Fp64,
+                        signal,
+                        permuted,
+                        metrics,
+                        params,
+                        scratch,
+                    );
+                    Ok(precision_screening_strength_f64(scores, metrics))
+                },
+            )?;
+            let search = &ExpandedDecisionPathSearchSpec {
+                discovery_features: &sources,
+                ..*search
+            };
             let null_matrix = rediscover_expanded_decision_path_matrix_f64(
                 source_features,
                 rows,
@@ -2613,13 +2803,16 @@ fn widened_permutation_pvalue_counts(exceedances: u32, permutation_tests: u32) -
     (u64::from(exceedances) + 1, u64::from(permutation_tests) + 1)
 }
 
-fn permutation_pvalue_f32(exceedances: u32, permutation_tests: u32) -> f32 {
+/// Finalize a positive permutation schedule with at most one hit per draw.
+/// Correct both counts as wide integers before rounding each operand to FP32.
+pub fn permutation_pvalue_f32(exceedances: u32, permutation_tests: u32) -> f32 {
     let (numerator, denominator) =
         widened_permutation_pvalue_counts(exceedances, permutation_tests);
     numerator as f32 / denominator as f32
 }
 
-fn permutation_pvalue_f64(exceedances: u32, permutation_tests: u32) -> f64 {
+/// Apply the same integer correction for mixed and FP64 results.
+pub fn permutation_pvalue_f64(exceedances: u32, permutation_tests: u32) -> f64 {
     let (numerator, denominator) =
         widened_permutation_pvalue_counts(exceedances, permutation_tests);
     numerator as f64 / denominator as f64
@@ -3046,15 +3239,11 @@ fn validate_adaptive_search(
 }
 
 fn screening_strength(scores: &[f32], metrics: &[MetricKernel]) -> f32 {
-    let mut strength = None::<f32>;
-    for (&value, &metric) in scores.iter().zip(metrics) {
-        let candidate = match metric {
-            MetricKernel::Pearson | MetricKernel::Spearman => value.abs(),
-            MetricKernel::R2 | MetricKernel::MutualInfo => value,
-        };
-        strength = Some(strength.map_or(candidate, |current| current.max(candidate)));
-    }
-    strength.unwrap_or(0.0)
+    scores
+        .iter()
+        .zip(metrics)
+        .map(|(&score, &metric)| extremeness_f32(score, metric))
+        .fold(f32::NEG_INFINITY, f32::max)
 }
 
 /// Visit the same prefix of lexicographic combinations emitted by the
@@ -4744,8 +4933,10 @@ fn evaluate_impl(
             let mut stds = vec![0.0f32; metric_count];
             for mi in 0..metric_count {
                 if permutations > 0 {
-                    let exceedances = counts[ci * metric_count + mi] as f32;
-                    pvalues[mi] = (exceedances + 1.0) / (permutations as f32 + 1.0);
+                    pvalues[mi] = permutation_pvalue_f32(
+                        counts[ci * metric_count + mi],
+                        params.permutation_tests,
+                    );
                 }
                 if repeats > 1 {
                     let samples: Vec<f32> = repeat_grids
@@ -5796,6 +5987,28 @@ mod tests {
                 &parallel,
                 &format!("expanded-decision-path profile={profile:?}"),
             );
+            let replay = || {
+                evaluate_expanded_family_with_source_limit(
+                    profile,
+                    source_slice,
+                    ROWS,
+                    COLS,
+                    target_slice,
+                    &paths,
+                    &combos,
+                    &observed,
+                    &candidate_ids,
+                    &metrics,
+                    &params,
+                    &search,
+                    Some(2),
+                )
+            };
+            assert_precision_results_bit_equal(
+                &one_worker.install(replay).unwrap(),
+                &four_workers.install(replay).unwrap(),
+                &format!("rescreened-decision-path profile={profile:?}"),
+            );
         }
     }
 
@@ -6375,6 +6588,27 @@ mod tests {
     }
 
     #[test]
+    fn permutation_pvalue_corrects_before_fp32_rounding_and_division() {
+        // The first case also detects dividing in FP64 and rounding only the result.
+        for (hits, draws, expected) in [
+            (0, 16_777_216, 0x3380_0000),
+            (0, 16_777_217, 0x337f_fffe),
+            (8_388_607, 16_777_217, 0x3eff_fffe),
+            (16_777_215, 16_777_217, 0x3f7f_fffe),
+            (16_777_217, 16_777_218, 0x3f7f_fffe),
+            (16_777_217, 33_554_432, 0x3f00_0001),
+            (1_677_721, 33_554_437, 0x3d4c_cccd),
+            (53_687_093, 1_073_741_824, 0x3d4c_ccce),
+        ] {
+            assert_eq!(
+                permutation_pvalue_f32(hits, draws).to_bits(),
+                expected,
+                "hits={hits}, draws={draws}"
+            );
+        }
+    }
+
+    #[test]
     fn permutation_pvalue_pseudocount_widens_before_u32_max_boundary() {
         let widened = widened_permutation_pvalue_counts(u32::MAX, u32::MAX);
         assert_eq!(widened, (1u64 << 32, 1u64 << 32));
@@ -6623,6 +6857,23 @@ mod tests {
                 && matches!(result.means, CpuPrecisionValues::F32(_))
                 && matches!(result.stds, CpuPrecisionValues::F32(_))
         }));
+    }
+
+    #[test]
+    fn invalid_unary_metrics_cannot_promote_a_null_screening_candidate() {
+        let metrics = [MetricKernel::Spearman, MetricKernel::MutualInfo];
+        for (scores, strength) in [
+            ([f32::NAN, f32::INFINITY], f32::NEG_INFINITY),
+            ([f32::NEG_INFINITY, 0.0], 0.0),
+            ([-0.5, f32::INFINITY], 0.5),
+            ([0.25, 0.75], 0.75),
+        ] {
+            assert_eq!(screening_strength(&scores, &metrics), strength);
+            assert_eq!(
+                precision_screening_strength_f64(&scores.map(f64::from), &metrics),
+                f64::from(strength)
+            );
+        }
     }
 
     #[test]
@@ -7038,6 +7289,135 @@ mod tests {
         assert_eq!(fp64[0].candidate_id, 703);
         assert!(matches!(fp64[0].pvalues, CpuPrecisionValues::F64(_)));
         assert!(matches!(fp64[0].stds, CpuPrecisionValues::F64(_)));
+    }
+
+    #[test]
+    fn decision_path_fixed_sources_stay_fixed_while_screened_sources_follow_the_draw() {
+        let source = [1.0f32, 1.0, 1.0, -2.0, -1.0, -1.0, -1.0, 2.0];
+        let target = [1.0f32, 1.0, -1.0, -1.0];
+        let profile = PrecisionProfile::Fp32;
+        let params = SignificanceParams {
+            permutation_tests: 1,
+            random_seed: 7,
+            ..typed_significance_params()
+        };
+        let mut search = expanded_decision_path_search();
+        search.base_candidate_cols = 2;
+        search.discovery_features = &[0];
+        search.max_arity = 1;
+        search.discovery.min_leaf = 2;
+        search.discovery.max_paths = 1;
+        let paths =
+            rediscover_expanded_decision_paths_f32(profile, &source, 4, 2, &target, &search)
+                .unwrap();
+        assert_eq!(paths.len(), 1);
+        let combos = [vec![0]];
+        let observed = [CpuPrecisionValues::F32(vec![1.0])];
+        let fixed = evaluate_precision_expanded_decision_path_family(
+            profile,
+            CpuPrecisionSlice::F32(&source),
+            4,
+            2,
+            CpuPrecisionSlice::F32(&target),
+            &paths,
+            &combos,
+            &observed,
+            &[31],
+            &[MetricKernel::Pearson],
+            &params,
+            &search,
+        )
+        .unwrap();
+        // The first draw [1,-1,-1,1] has no gain on source 0. Source 1
+        // separates it perfectly, even though its raw correlation is < 1.
+        assert_eq!(fixed[0].pvalues, CpuPrecisionValues::F32(vec![0.5]));
+        for (limit, expected) in [(0, 0.5), (1, 1.0), (2, 1.0)] {
+            let screened = evaluate_expanded_family_with_source_limit(
+                profile,
+                CpuPrecisionSlice::F32(&source),
+                4,
+                2,
+                CpuPrecisionSlice::F32(&target),
+                &paths,
+                &combos,
+                &observed,
+                &[31],
+                &[MetricKernel::Pearson],
+                &params,
+                &search,
+                Some(limit),
+            )
+            .unwrap();
+            assert_eq!(screened[0].pvalues, CpuPrecisionValues::F32(vec![expected]));
+            assert_eq!(screened[0].candidate_id, fixed[0].candidate_id);
+            assert_eq!(screened[0].means, fixed[0].means);
+            assert_eq!(screened[0].stds, fixed[0].stds);
+        }
+    }
+
+    #[test]
+    fn screened_decision_path_requires_known_backends_before_empty_shortcuts() {
+        let mut search = expanded_decision_path_search();
+        search.base_candidate_cols = 2;
+        search.discovery_features = &[0];
+        let check = |backend_kind, permutation_tests, n| {
+            evaluate_expanded_family_with_source_limit(
+                PrecisionProfile::Fp32,
+                CpuPrecisionSlice::F32(&[1.0, 1.0, 1.0, -2.0, -1.0, -1.0, -1.0, 2.0]),
+                4,
+                2,
+                CpuPrecisionSlice::F32(&[1.0, 1.0, -1.0, -1.0]),
+                &[],
+                &[vec![0]][..n],
+                &[CpuPrecisionValues::F32(vec![1.0])][..n],
+                &[31][..n],
+                &[MetricKernel::Pearson],
+                &SignificanceParams {
+                    permutation_tests,
+                    num_repeats: 3,
+                    backend_kind,
+                    ..typed_significance_params()
+                },
+                &search,
+                Some(1),
+            )
+        };
+        for n in 0..=1 {
+            assert!(check(u32::MAX, 0, n).is_err());
+            assert!(check(0, 1, n).is_err());
+            for gpu in [
+                GAFIME_BACKEND_CUDA,
+                gafime_types::GAFIME_BACKEND_ROCM,
+                GAFIME_BACKEND_METAL,
+            ] {
+                assert!(check(gpu, 1, n).is_err());
+                assert_eq!(check(gpu, 0, n).unwrap().len(), n);
+            }
+        }
+    }
+
+    #[test]
+    fn decision_path_screen_resorts_the_full_capped_pool_in_result_precision() {
+        let screen = DiscoveryScreen {
+            candidates: Box::new([4, 1, 3, 0, 2]),
+            limit: 5,
+        };
+        let strengths = [
+            -0.0,
+            f64::NEG_INFINITY,
+            0.0,
+            f64::NEG_INFINITY,
+            f64::MIN_POSITIVE,
+            1.0,
+        ];
+        let order = discovery_features_for_draw(
+            Some(&screen),
+            &[0, 1, 2, 3, 4],
+            PrecisionProfile::Mixed,
+            |feature, _| Ok(strengths[feature]),
+        )
+        .unwrap();
+        assert_eq!(order.as_ref(), [4, 0, 2, 1, 3]);
     }
 
     #[test]

@@ -643,12 +643,13 @@ def analyze_time_series_with_v1_boundary(
         [int(window) for window in config.time_series_windows],
         True,
     )
+    generated_start = _generated_feature_start(config, cols, len(all_names))
     return _diagnostic_from_native_report(
         config,
         native_report,
         list(all_names),
-        [f"time_series expanded {cols} base features to {len(all_names)}."],
-        generated_feature_start=_generated_feature_start(config, cols, len(all_names)),
+        _generated_warnings("time_series", len(all_names), generated_start),
+        generated_feature_start=generated_start,
     )
 
 
@@ -686,14 +687,13 @@ def analyze_decision_path_with_v1_boundary(
         int(config.decision_path_min_leaf),
         float(config.decision_path_learning_rate),
     )
+    generated_start = _generated_feature_start(config, cols, len(all_names))
     return _diagnostic_from_native_report(
         config,
         native_report,
         list(all_names),
-        [
-            f"decision_path discovered {len(all_names) - cols} conjunction path(s) from {cols} features."
-        ],
-        generated_feature_start=_generated_feature_start(config, cols, len(all_names)),
+        _generated_warnings("decision_path", len(all_names), generated_start),
+        generated_feature_start=generated_start,
     )
 
 
@@ -795,9 +795,11 @@ def compile_with_v1_boundary(
             [int(window) for window in config.time_series_windows],
             True,
         )
-        warnings = [f"time_series expanded {cols} base features to {len(all_names)}."]
         names = list(all_names)
         generated_feature_start = _generated_feature_start(config, cols, len(names))
+        warnings = _generated_warnings(
+            "time_series", len(names), generated_feature_start
+        )
     elif config.enable_decision_path_functions:
         if not hasattr(boundary, "compile_decision_path"):
             raise V1UnsupportedError("native boundary lacks compile_decision_path")
@@ -821,11 +823,11 @@ def compile_with_v1_boundary(
             int(config.decision_path_min_leaf),
             float(config.decision_path_learning_rate),
         )
-        warnings = [
-            f"decision_path discovered {len(all_names) - cols} conjunction path(s) from {cols} features."
-        ]
         names = list(all_names)
         generated_feature_start = _generated_feature_start(config, cols, len(names))
+        warnings = _generated_warnings(
+            "decision_path", len(names), generated_feature_start
+        )
     else:
         payload = _config_payload(config)
         payload["compile_flags"] = compile_flags
@@ -953,6 +955,19 @@ def _generated_family(config: EngineConfig) -> str | None:
     if config.enable_time_series_functions:
         return "time_series"
     return None
+
+
+def _generated_warnings(
+    family: str, expanded: int, generated_start: int | None
+) -> list[str]:
+    # The native expansion retains the eligible prefix of the source matrix.
+    # A capped prefix may be shorter than the input even after expansion.
+    base = expanded if generated_start is None else generated_start
+    if family == "time_series":
+        return [f"time_series expanded {base} base features to {expanded}."]
+    return [
+        f"decision_path discovered {expanded - base} conjunction path(s) from {base} features."
+    ]
 
 
 def _generated_feature_start(
@@ -1264,10 +1279,10 @@ def _compile_prepared_frame_handle(
             True,
         )
         all_names = list(all_names)
-        report_warnings = [
-            f"time_series expanded {cols} base features to {len(all_names)}."
-        ]
         generated_feature_start = _generated_feature_start(config, cols, len(all_names))
+        report_warnings = _generated_warnings(
+            "time_series", len(all_names), generated_feature_start
+        )
     elif config.enable_decision_path_functions:
         handle, all_names = boundary._compile_acquired_decision_path(
             payload,
@@ -1281,10 +1296,10 @@ def _compile_prepared_frame_handle(
             float(config.decision_path_learning_rate),
         )
         all_names = list(all_names)
-        report_warnings = [
-            f"decision_path discovered {len(all_names) - cols} conjunction path(s) from {cols} features."
-        ]
         generated_feature_start = _generated_feature_start(config, cols, len(all_names))
+        report_warnings = _generated_warnings(
+            "decision_path", len(all_names), generated_feature_start
+        )
     else:
         handle = boundary._compile_acquired_continuous(payload, acquired)
         all_names = names
@@ -1554,6 +1569,11 @@ class NativeCompiledGafime:
             self.config.enable_decision_path_functions
             or self.config.enable_time_series_functions
         ):
+            # Replacing the target can change the expansion, but the source
+            # prefix of this resident artifact is fixed at compilation.
+            prefix = self._generated_feature_start
+            if prefix is None:
+                prefix = len(self.feature_names)
             self._generated_feature_start = None
             try:
                 native_names = getattr(self.native_handle, "feature_names", None)
@@ -1564,7 +1584,20 @@ class NativeCompiledGafime:
                     )
                 names = [str(name) for name in native_names]
                 generated_start = getattr(
-                    self.native_handle, "generated_feature_start", None
+                    self.native_handle, "generated_feature_start", ...
+                )
+                # None and the endpoint both denote an unexpanded matrix.
+                base = len(names) if generated_start is None else generated_start
+                if type(base) is not int or base != prefix or base > len(names):
+                    raise V1UnsupportedError(
+                        "compiled generated-family rebuild lost the source prefix."
+                    )
+                warnings = _generated_warnings(
+                    "decision_path"
+                    if self.config.enable_decision_path_functions
+                    else "time_series",
+                    len(names),
+                    generated_start,
                 )
             except BaseException:
                 # The native artifact may still be healthy, but its public
@@ -1577,6 +1610,7 @@ class NativeCompiledGafime:
                 raise
             self.feature_names = names
             self._generated_feature_start = generated_start
+            self.warnings = warnings
 
     def __arrow_c_array__(self, requested_schema=None):
         """Zero-copy Arrow C Data Interface export of the compact result table.

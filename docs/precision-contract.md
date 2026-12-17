@@ -262,6 +262,40 @@ precision policy. Different profiles are not required to return identical
 numbers, but each must satisfy its declared arithmetic and stable candidate
 identity/order contract.
 
+### Spearman spread on accelerators
+
+Decide whether each axis varies over its own candidate's **paired finite
+rows**. A positive strict-less count anywhere is an exact witness of
+variation. On a complete cached target population of size `m`, this is
+equivalent to any doubled average rank differing from `m - 1`. Filtered
+pairs require their own ranks. Signed zeros tie.
+
+With finite raw moments, one constant axis yields positive zero even if
+rounding the two large products in a raw variance leaves a nonzero
+residual. Preserve nonfinite arithmetic failures in the correlation
+finalizer. This rule changes neither the reduction type nor the formula
+for two varying axes. See the [cancellation cases](evidence/v1.1-statistical-decisions.md).
+
+### Permutation p-values
+
+For `P > 0` permutations and `c` exceedances, compute `(c + 1) / (P + 1)`.
+Widen both counts to unsigned 64-bit integers before adding one. Convert
+each corrected count separately to the result type and divide in that
+type (FP32 for `fp32`, FP64 for `mixed` and `fp64`). A zero permutation
+request continues to skip permutation significance.
+
+This order matters for long schedules. At `P = 33,554,432` and
+`c = 16,777,217`, the FP32 result is one representable step above 0.5.
+Converting the raw counts before adding one would give 0.5. At the maximum
+unsigned 32-bit schedule length, the corrected denominator is exactly
+`2^32` in all profiles. The correction leaves the shuffle, null family,
+comparison rule, observed shortlist and its default row order unchanged.
+Long schedules can change threshold decisions and explicitly p-value-ranked
+views. With 1,677,721 hits in 33,554,437 draws, applying the correction
+before FP32 conversion gives the nearest FP32 value to 0.05. Rounding
+first gives the next larger FP32 value. At 53,687,093 hits in
+1,073,741,824 draws the change goes in the opposite direction.
+
 ### Fixed-width mutual information
 
 Core with `mi_approximate=True` and GPU fixed-width MI first exclude pairs

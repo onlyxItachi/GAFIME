@@ -210,6 +210,349 @@ def test_adaptive_maxt_rescreens_higher_order_shortlist_per_permutation():
     assert permutation.p_values["pearson"] > cfg.permutation_p_threshold
 
 
+@pytest.mark.parametrize(
+    "precision, scale, overflow",
+    [
+        ("fp32", 1e20, True),
+        ("fp64", 1e200, True),
+        ("mixed", 1e20, False),
+        ("fp32", 8.0, False),
+        ("fp64", 8.0, False),
+    ],
+)
+def test_adaptive_maxt_nonfinite_screening_matches_direct_target_replay(
+    precision, scale, overflow
+):
+    # Independent signs A and B. With seed 7 the first shuffle of A is
+    # exactly A*B. The wide column has finite inputs even when its variance
+    # overflows the accumulation type. Preserve its raw result in the report.
+    a = [1, 1, -1, -1]
+    b = [1, -1, 1, -1]
+    target = _permutation_target(a, 7, 0)
+    assert target == [left * right for left, right in zip(a, b)]
+    x = [[scale * left, left, right] for left, right in zip(a, b)]
+    config = EngineConfig(
+        backend="core",
+        precision=precision,
+        metric_names=("pearson",),
+        num_repeats=1,
+        random_seed=7,
+        permutation_tests=1,
+        significance_top_n=4,
+        permutation_p_threshold=0.5,
+        budget=ComputeBudget(
+            max_comb_size=2,
+            max_combinations_per_k=3,
+            top_features_for_higher_k=2,
+            keep_in_vram=False,
+        ),
+    )
+    engine = GafimeEngine(config)
+
+    def check(report, replay):
+        assert report.backend.effective_precision == precision
+        scores = {r.combo: r.metrics["pearson"] for r in report.interactions}
+        (pair,) = (c for c in scores if len(c) == 2)
+        assert len(scores) == 4
+        # No unary RNG draws are needed with three columns and a cap
+        # of three. The selected pair retains its seeded feature order.
+        expected = [1, 2] if overflow else [0, 1]
+        random.Random(7).shuffle(expected)
+        assert pair == tuple(expected)
+        if overflow:
+            assert np.isnan(scores[(0,)])
+            assert all(r.combo != (0,) for r in report.permutations)
+        else:
+            assert scores[(0,)] == scores[(1,)]
+        assert scores[(1,)] == (0.0 if replay else 1.0)
+        assert scores[(2,)] == 0.0
+        assert scores[pair] == float(replay and overflow)
+        if replay:
+            return max(_extremeness("pearson", v) for v in scores.values())
+        assert report.decision.signal_detected is (not overflow)
+        return next(
+            r.p_values["pearson"] for r in report.permutations if r.combo == (1,)
+        )
+
+    p = check(engine.analyze(x, a), False)
+    maximum = check(engine.analyze(x, target), True)
+    assert p == (1 + int(maximum >= 1.0)) / 2
+    handle = engine.compile(x, a)
+    try:
+        assert check(handle.analyze(), False) == p
+        handle.update_target(target)
+        assert check(handle.analyze(), True) == maximum
+        handle.update_target(a)
+        assert check(handle.analyze(), False) == p
+    finally:
+        handle.close()
+
+
+_DECISION_PATH_PROFILES = [
+    (backend, precision)
+    for backend in ("core", "cuda", "rocm", "metal")
+    for precision in ("fp32", "mixed", "fp64")
+    if backend != "metal" or precision == "fp32"
+]
+
+
+@pytest.mark.parametrize("backend,precision", _DECISION_PATH_PROFILES)
+@pytest.mark.parametrize("top_k", [1, 2])
+def test_decision_path_maxt_replays_source_screening(backend, precision, top_k):
+    payload = f"GAFIME_{backend.upper()}_V1_LIB"
+    if backend != "core" and not os.environ.get(payload):
+        pytest.skip(f"{payload} is not configured")
+
+    # The only draw has zero gain on A. B's linear strength is 3/sqrt(10),
+    # but its zero split perfectly separates this target. A frozen top-1
+    # shortlist misses that path; the top-2 control admits both sources.
+    a = [1, 1, -1, -1]
+    b = [1, -2, -1, 2]
+    draw = _permutation_target(a, 7, 0)
+    assert draw == [1, -1, -1, 1]
+    # Column 2 would win the null source screen if the original candidate
+    # prefix were lost. It must instead be occupied by the generated path.
+    x = [list(row) for row in zip(a, b, draw)]
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        metric_names=("pearson",),
+        enable_decision_path_functions=True,
+        decision_path_top_k_features=top_k,
+        decision_path_max_depth=1,
+        decision_path_rounds=1,
+        decision_path_max_paths=1,
+        decision_path_min_leaf=2,
+        random_seed=7,
+        permutation_tests=1,
+        permutation_p_threshold=0.5,
+        significance_top_n=1,
+        num_repeats=1,
+        budget=ComputeBudget(
+            max_comb_size=1,
+            max_combinations_per_k=64,
+            max_feature_candidate=2,
+            keep_in_vram=False,
+        ),
+    )
+
+    def scores(report, source):
+        assert report.backend.selected_backend == backend
+        assert report.backend.effective_precision == precision
+        rows = {r.combo: r for r in report.interactions}
+        assert set(rows) == {(0,), (1,), (2,)}
+        assert tuple(rows[2,].params["features"]) == (source,)
+        values = [rows[i,].metrics["pearson"] for i in range(3)]
+        assert values[0] == (1.0 if source == 0 else 0.0)
+        assert 0.0 < abs(values[1]) < 1.0
+        assert abs(values[2]) == 1.0
+        return values
+
+    replay = scores(
+        GafimeEngine(replace(config, permutation_tests=0)).analyze(x, draw), 1
+    )
+
+    def check(report):
+        observed = scores(report, 0)
+        (tested,) = report.permutations
+        assert tested.combo == (0,)
+        expected = (1 + int(max(map(abs, replay)) >= abs(observed[0]))) / 2
+        assert tested.p_values["pearson"] == expected == 1.0
+        assert report.decision.signal_detected is False
+
+    engine = GafimeEngine(config)
+    check(engine.analyze(x, a))
+    handle = engine.compile(x, a)
+    try:
+        check(handle.analyze())
+        handle.update_target(draw)
+        assert scores(handle.analyze(), 1) == replay
+        handle.update_target(a)
+        check(handle.analyze())
+    finally:
+        handle.close()
+
+
+@pytest.mark.parametrize("backend,precision", _DECISION_PATH_PROFILES)
+@pytest.mark.parametrize("capped", [False, True], ids=["all-sources", "wide-seed-tie"])
+def test_decision_path_maxt_reorders_full_shortlist(backend, precision, capped):
+    payload = f"GAFIME_{backend.upper()}_V1_LIB"
+    if backend != "core" and not os.environ.get(payload):
+        pytest.skip(f"{payload} is not configured")
+
+    y = [1] * 4 + [-1] * 4
+    if capped:
+        a = [-2, 1, 3, 2, 0, -3, -4, -1]
+        b = [-3, -1, -4, 1, -2, 0, 3, 2]
+        seed = 2**80 + 24
+        # Planning uses all Python integer words. The separate significance
+        # stream folds these three words [24, 0, 65536] into a u64.
+        draw = _permutation_target(y, 9_808_502_227_315_041_851, 0)
+        assert draw == [1, 1, -1, 1, 1, -1, -1, -1]
+        pool, expanded = list(range(3)), list(range(4))
+        random.Random(seed).shuffle(pool)
+        random.Random(seed).shuffle(expanded)
+        assert pool[:2] == [1, 0] and expanded[:2] == [3, 0]
+        columns = [a, b, [0] * 8]
+    else:
+        a = [2, 0, -3, 3, 1, -4, -2, -1]
+        b = [-2, 2, 0, 1, 3, -3, -1, -4]
+        seed = 2**32 + 7
+        draw = _permutation_target(y, seed, 0)
+        assert draw == [-1, -1, -1, 1, -1, 1, 1, 1]
+        columns = [a, b]
+    path = len(columns)
+    x = [list(row) for row in zip(*columns, draw)]  # Exclude a perfect null source.
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        metric_names=("pearson",),
+        enable_decision_path_functions=True,
+        decision_path_top_k_features=2,
+        decision_path_max_depth=1,
+        decision_path_rounds=1,
+        decision_path_max_paths=1,
+        decision_path_max_bins=0,
+        decision_path_min_leaf=4,
+        random_seed=seed,
+        permutation_tests=1,
+        permutation_p_threshold=0.5,
+        significance_top_n=1,
+        num_repeats=1,
+        budget=ComputeBudget(
+            max_comb_size=2,
+            max_feature_candidate=path,
+            max_combinations_per_k=2 if capped else 64,
+            top_features_for_higher_k=2 if capped else 3,
+            keep_in_vram=False,
+        ),
+    )
+
+    # Both columns permute -4..3, so their Pearson denominators agree.
+    # The only allowed split has gain 1/4 on either column for both
+    # targets. CART chooses the first in descending source strength.
+    def strength(column, target):
+        return abs(sum(v * t for v, t in zip(column, target)))
+
+    for target in (y, draw):
+        for col in (a, b):
+            assert strength([int(v < 0) for v in col], target) == 2
+    assert strength(a, y) > strength(b, y)
+    if capped:
+        assert strength(a, draw) == strength(b, draw)
+        # Core inserts by feature ID. GPU ties retain the sampled order.
+        draw_source = 0 if backend == "core" else 1
+    else:
+        assert strength(a, draw) < strength(b, draw)
+        draw_source = 1
+
+    def scores(report, source):
+        assert report.backend.selected_backend == backend
+        assert report.backend.effective_precision == precision
+        rows = {tuple(sorted(r.combo)): r for r in report.interactions}
+        assert len(rows) == len(report.interactions)
+        assert set(rows) == (
+            {(0,), (3,), (0, 3)}
+            if capped
+            else {(0,), (1,), (2,), (0, 1), (0, 2), (1, 2)}
+        )
+        assert tuple(rows[path,].params["features"]) == (source,)
+        return {k: abs(r.metrics["pearson"]) for k, r in rows.items()}
+
+    observed = GafimeEngine(config).analyze(x, y)
+    replay = GafimeEngine(replace(config, permutation_tests=0)).analyze(x, draw)
+    original, fresh = scores(observed, 0), scores(replay, draw_source)
+    (tested,) = observed.permutations
+    winner = (0,) if capped else (1, path)
+    assert tuple(sorted(tested.combo)) == winner
+    assert original[winner] == max(original.values())
+    # Exact squared correlations from integer-centered products. Keeping
+    # source A first gives a null maximum squared of 1/4 (capped) or
+    # 25/84 (uncapped), both below the observed winner.
+    assert original[winner] ** 2 == pytest.approx(3 / 7 if capped else 1 / 3)
+    if draw_source == 0:
+        assert max(fresh.values()) == fresh[path,]
+        assert fresh[path,] ** 2 == pytest.approx(1 / 4)
+    else:
+        assert max(fresh.values()) == fresh[0, path]
+        assert fresh[0, path] ** 2 == pytest.approx(9 / 17 if capped else 12 / 25)
+    expected = (1 + int(max(fresh.values()) >= original[winner])) / 2
+    assert tested.p_values["pearson"] == expected
+    assert observed.decision.signal_detected is (expected == 0.5)
+
+
+@pytest.mark.parametrize("family", ["decision_path", "time_series"])
+@pytest.mark.parametrize(
+    "budget,prefix,winner",
+    [
+        (ComputeBudget(max_feature_candidate=-1), 1024, 3),
+        (ComputeBudget(max_feature_candidate=-1, max_comb_size=1), 1025, 1024),
+        (ComputeBudget(max_feature_candidate=3), 3, 1),
+        (ComputeBudget(max_feature_candidate=2**32 + 3), 1025, 1024),
+        (ComputeBudget(max_feature_candidate=None), 1025, 1024),
+    ],
+)
+def test_generated_source_screen_preserves_caller_prefix(
+    family, budget, prefix, winner
+):
+    # The best source changes at both prefix boundaries. Forcing a unary
+    # screen must not count as an explicit arity limit from the caller.
+    x = np.zeros((4, 1025), dtype=np.float32)
+    y = np.array([1, 1, -1, -1], dtype=np.float32)
+    x[:, 1] = [1, 0, 0, 0]
+    x[:, 3] = [1, 2, -1, -2]
+    x[:, 1024] = y
+    names = [f"col{i}" for i in range(x.shape[1])]
+    config = EngineConfig(
+        backend="core",
+        metric_names=("pearson",),
+        enable_decision_path_functions=family == "decision_path",
+        decision_path_top_k_features=1,
+        decision_path_max_depth=1,
+        decision_path_rounds=1,
+        decision_path_max_paths=1,
+        decision_path_min_leaf=1,
+        enable_time_series_functions=family == "time_series",
+        time_series_lags=(1,),
+        time_series_windows=(),
+        random_seed=7,
+        permutation_tests=1,
+        significance_top_n=1,
+        num_repeats=1,
+        budget=budget,
+    )
+    engine = GafimeEngine(config)
+    report = engine.analyze(x, y, feature_names=names)
+    assert report.feature_names[:prefix] == names[:prefix]
+    if family == "decision_path":
+        expected = (
+            f"decision_path discovered 1 conjunction path(s) from {prefix} features."
+        )
+        path = next(row for row in report.interactions if row.combo == (prefix,))
+        assert tuple(path.params["features"]) == (winner,)
+    else:
+        expected = f"time_series expanded {prefix} base features to {len(report.feature_names)}."
+        assert report.feature_names[prefix] == f"{names[winner]}_lag1"
+    assert expected in report.warnings
+    handle = engine.compile(x, y, feature_names=names)
+    try:
+        assert handle.feature_names == report.feature_names
+        assert handle.analyze().feature_names == report.feature_names
+        assert expected in handle.warnings
+        if family == "decision_path":
+            # A constant response has no positive-gain splits.
+            handle.update_target(np.ones_like(y))
+            empty = handle.analyze()
+            assert empty.feature_names == names[:prefix]
+            no_paths = f"decision_path discovered 0 conjunction path(s) from {prefix} features."
+            assert no_paths in empty.warnings
+            assert expected in report.warnings
+            handle.update_target(y)
+            assert expected in handle.analyze().warnings
+    finally:
+        handle.close()
+
+
 def test_adaptive_maxt_replay_respects_effective_candidate_feature_count():
     rng = np.random.default_rng(73)
     X = rng.normal(size=(64, 100)).astype(np.float32)
@@ -321,15 +664,17 @@ def test_cuda_adaptive_maxt_uses_device_shortlist_and_restores_target():
     ]
 
 
-@pytest.mark.parametrize(
-    ("backend", "payload_env"),
-    [
-        ("cuda", "GAFIME_CUDA_V1_LIB"),
-        ("rocm", "GAFIME_ROCM_V1_LIB"),
-        ("metal", "GAFIME_METAL_V1_LIB"),
-    ],
-)
-def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, payload_env):
+_GPU_MAXT_PROFILES = [
+    (backend, precision)
+    for backend in ("cuda", "rocm", "metal")
+    for precision in ("fp32", "mixed", "fp64")
+    if backend != "metal" or precision == "fp32"
+]
+
+
+@pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
+def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, precision):
+    payload_env = f"GAFIME_{backend.upper()}_V1_LIB"
     if not os.environ.get(payload_env):
         pytest.skip(f"{payload_env} is not configured")
 
@@ -346,6 +691,28 @@ def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, payloa
             + 0.03 * ((row_index % 7) - 3)
         )
 
+    _assert_device_maxt_matches_full_draws(backend, precision, X, y)
+
+
+@pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
+def test_device_extrema_preserve_scaled_pairs_and_ties(backend, precision):
+    payload_env = f"GAFIME_{backend.upper()}_V1_LIB"
+    if not os.environ.get(payload_env):
+        pytest.skip(f"{payload_env} is not configured")
+
+    # Each input is finite. The two centered high columns overflow on
+    # multiplication in the pointwise dtype. Other pairs stay finite.
+    scale = 2.0 ** (520 if precision == "fp64" else 70)
+    X, y = [], []
+    for i in range(128):
+        a, b, c = (1.0 if i & bit else -1.0 for bit in (1, 2, 4))
+        X.append([scale * a, scale * b, c, -c, 0.0, -0.0])
+        y.append(-a + 0.25 * b + 0.125 * c)
+    observed = _assert_device_maxt_matches_full_draws(backend, precision, X, y)
+    assert any(set(combo) == {0, 1} for combo in observed)
+
+
+def _assert_device_maxt_matches_full_draws(backend, precision, X, y):
     metrics = ("pearson", "spearman", "mutual_info", "r2")
     permutations = 5
     seed = 41
@@ -357,6 +724,7 @@ def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, payloa
     )
     tested_config = EngineConfig(
         backend=backend,
+        precision=precision,
         metric_names=metrics,
         permutation_tests=permutations,
         num_repeats=1,
@@ -376,11 +744,15 @@ def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, payloa
     observed_by_combo = {
         item.combo: item.metrics for item in observed_report.interactions
     }
+    assert observed_report.backend.selected_backend == backend
+    assert observed_report.backend.effective_precision == precision
+    assert len(observed_report.permutations) == tested_config.significance_top_n
     assert any(len(combo) == 3 for combo in observed_by_combo)
     assert observed_by_combo[(0,)]["pearson"] < -0.8
 
     oracle_config = EngineConfig(
         backend=backend,
+        precision=precision,
         metric_names=metrics,
         permutation_tests=0,
         num_repeats=1,
@@ -414,25 +786,21 @@ def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, payloa
         for metric in metrics:
             observed = _extremeness(metric, observed_metrics[metric])
             exceedances = sum(maximum[metric] >= observed for maximum in null_maxima)
-            expected = (exceedances + 1) / (permutations + 1)
-            assert item.p_values[metric] == pytest.approx(expected, abs=1.0e-7)
+            scalar = np.float32 if precision == "fp32" else float
+            expected = scalar(exceedances + 1) / scalar(permutations + 1)
+            assert item.p_values[metric] == float(expected)
 
-    assert [item.p_values for item in replay_report.permutations] == [
-        item.p_values for item in observed_report.permutations
+    assert [(item.combo, item.p_values) for item in replay_report.permutations] == [
+        (item.combo, item.p_values) for item in observed_report.permutations
     ]
+    return observed_by_combo
 
 
-@pytest.mark.parametrize(
-    ("backend", "payload_env"),
-    [
-        ("cuda", "GAFIME_CUDA_V1_LIB"),
-        ("rocm", "GAFIME_ROCM_V1_LIB"),
-        ("metal", "GAFIME_METAL_V1_LIB"),
-    ],
-)
+@pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
 def test_gpu_static_maxt_preserves_observed_metrics_and_resident_target(
-    backend, payload_env
+    backend, precision
 ):
+    payload_env = f"GAFIME_{backend.upper()}_V1_LIB"
     if not os.environ.get(payload_env):
         pytest.skip(f"{payload_env} is not configured")
 
@@ -446,6 +814,7 @@ def test_gpu_static_maxt_preserves_observed_metrics_and_resident_target(
     baseline = GafimeEngine(
         EngineConfig(
             backend=backend,
+            precision=precision,
             metric_names=("pearson", "mutual_info"),
             permutation_tests=0,
             num_repeats=1,
@@ -456,6 +825,7 @@ def test_gpu_static_maxt_preserves_observed_metrics_and_resident_target(
     ).analyze(X, y)
     cfg = EngineConfig(
         backend=backend,
+        precision=precision,
         metric_names=("pearson", "mutual_info"),
         permutation_tests=3,
         num_repeats=1,

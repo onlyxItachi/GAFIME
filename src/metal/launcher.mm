@@ -2705,11 +2705,10 @@ static int metal_permutation_pvalues_internal(
         matrix_handle, original_target.data(), matrix->rows);
     if (status != GAFIME_STATUS_OK) return status;
     if (restore_status != GAFIME_STATUS_OK) return restore_status;
-    const float denominator =
-        static_cast<float>(protocol->base->permutations.permutation_count) + 1.0f;
+    const uint32_t permutations = protocol->base->permutations.permutation_count;
     for (uint64_t index = 0; index < selected_values; ++index) {
         significance->p_values[index] =
-            (static_cast<float>(exceedances[index]) + 1.0f) / denominator;
+            gafime_gpu_abi::permutation_pvalue<float>(exceedances[index], permutations);
     }
     return GAFIME_STATUS_OK;
 #else
