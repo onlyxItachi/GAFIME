@@ -591,6 +591,10 @@ __global__ void score_spearman_chunk_kernel(
     double local_ryy = 0.0;
     double local_rxy = 0.0;
     double local_n = 0.0;
+    // Among paired finite rows a nonconstant axis has at least one
+    // strictly positive less-count. Record that fact before any rank sums
+    // round. Raw second moments can leave a false variance on a constant.
+    uint32_t local_varying = 0;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const float x = interaction_value(features, column_means, row, n_samples, combo, arity);
         const float y = target[row];
@@ -621,6 +625,8 @@ __global__ void score_spearman_chunk_kernel(
         }
         const double rank_x = less_x + 0.5 * (equal_x - 1.0);
         const double rank_y = less_y + 0.5 * (equal_y - 1.0);
+        local_varying |= less_x != 0 ? 1u : 0u;
+        local_varying |= less_y != 0 ? 2u : 0u;
         local_rx += rank_x;
         local_ry += rank_y;
         local_rxx += rank_x * rank_x;
@@ -639,6 +645,8 @@ __global__ void score_spearman_chunk_kernel(
     sum_rxx[threadIdx.x] = local_rxx;
     sum_ryy[threadIdx.x] = local_ryy;
     sum_rxy[threadIdx.x] = local_rxy;
+    __shared__ uint32_t varying_axes[kThreadsPerBlock];
+    varying_axes[threadIdx.x] = local_varying;
     counts[threadIdx.x] = local_n;
     __syncthreads();
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
@@ -648,6 +656,7 @@ __global__ void score_spearman_chunk_kernel(
             sum_rxx[threadIdx.x] += sum_rxx[threadIdx.x + stride];
             sum_ryy[threadIdx.x] += sum_ryy[threadIdx.x + stride];
             sum_rxy[threadIdx.x] += sum_rxy[threadIdx.x + stride];
+            varying_axes[threadIdx.x] |= varying_axes[threadIdx.x + stride];
             counts[threadIdx.x] += counts[threadIdx.x + stride];
         }
         __syncthreads();
@@ -659,7 +668,11 @@ __global__ void score_spearman_chunk_kernel(
             const double covariance = n * sum_rxy[0] - sum_rx[0] * sum_ry[0];
             const double variance_x = n * sum_rxx[0] - sum_rx[0] * sum_rx[0];
             const double variance_y = n * sum_ryy[0] - sum_ry[0] * sum_ry[0];
-            result = finalize_correlation(variance_x, variance_y, covariance);
+            // Preserve any arithmetic failure seen by the ordinary finalizer.
+            if (varying_axes[0] == 3u || !isfinite(variance_x) ||
+                !isfinite(variance_y) || !isfinite(covariance)) {
+                result = finalize_correlation(variance_x, variance_y, covariance);
+            }
         }
         metric_values[combo_row * metric_count + metric_index] = result;
     }
@@ -1621,6 +1634,10 @@ __global__ void score_spearman_chunk_kernel_static(
     AccumT local_ryy = static_cast<AccumT>(0);
     AccumT local_rxy = static_cast<AccumT>(0);
     uint64_t local_count = 0;
+    // Among paired finite rows a nonconstant axis has at least one
+    // strictly positive less-count. Record that fact before any rank sums
+    // round. Raw second moments can leave a false variance on a constant.
+    uint32_t local_varying = 0;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const StorageT x = precision_interaction_value<StorageT, AccumT, Arity, MeanT>(
             features, column_means, row, n_samples, combo);
@@ -1656,6 +1673,8 @@ __global__ void score_spearman_chunk_kernel_static(
             static_cast<AccumT>(0.5) * (static_cast<AccumT>(equal_x) - static_cast<AccumT>(1));
         const AccumT rank_y = static_cast<AccumT>(less_y) +
             static_cast<AccumT>(0.5) * (static_cast<AccumT>(equal_y) - static_cast<AccumT>(1));
+        local_varying |= less_x != 0 ? 1u : 0u;
+        local_varying |= less_y != 0 ? 2u : 0u;
         local_rx += rank_x;
         local_ry += rank_y;
         local_rxx += rank_x * rank_x;
@@ -1674,6 +1693,8 @@ __global__ void score_spearman_chunk_kernel_static(
     sum_rxx[threadIdx.x] = local_rxx;
     sum_ryy[threadIdx.x] = local_ryy;
     sum_rxy[threadIdx.x] = local_rxy;
+    __shared__ uint32_t varying_axes[kThreadsPerBlock];
+    varying_axes[threadIdx.x] = local_varying;
     counts[threadIdx.x] = local_count;
     __syncthreads();
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
@@ -1683,6 +1704,7 @@ __global__ void score_spearman_chunk_kernel_static(
             sum_rxx[threadIdx.x] += sum_rxx[threadIdx.x + stride];
             sum_ryy[threadIdx.x] += sum_ryy[threadIdx.x + stride];
             sum_rxy[threadIdx.x] += sum_rxy[threadIdx.x + stride];
+            varying_axes[threadIdx.x] |= varying_axes[threadIdx.x + stride];
             counts[threadIdx.x] += counts[threadIdx.x + stride];
         }
         __syncthreads();
@@ -1694,8 +1716,12 @@ __global__ void score_spearman_chunk_kernel_static(
             const AccumT covariance = n * sum_rxy[0] - sum_rx[0] * sum_ry[0];
             const AccumT variance_x = n * sum_rxx[0] - sum_rx[0] * sum_rx[0];
             const AccumT variance_y = n * sum_ryy[0] - sum_ry[0] * sum_ry[0];
-            out = precision_finalize_correlation<AccumT, ResultT>(
-                variance_x, variance_y, covariance);
+            // Preserve any arithmetic failure seen by the ordinary finalizer.
+            if (varying_axes[0] == 3u || !precision_isfinite(variance_x) ||
+                !precision_isfinite(variance_y) || !precision_isfinite(covariance)) {
+                out = precision_finalize_correlation<AccumT, ResultT>(
+                    variance_x, variance_y, covariance);
+            }
         }
         metric_values[combo_row * metric_count + metric_index] = out;
     }
@@ -1763,6 +1789,10 @@ __global__ void score_spearman_unary_cached_target_ranks_kernel(
     AccumT local_ryy = static_cast<AccumT>(0);
     AccumT local_rxy = static_cast<AccumT>(0);
     AccumT local_count = static_cast<AccumT>(0);
+    // Among paired finite rows a nonconstant axis has at least one
+    // strictly positive less-count. Record that fact before any rank sums
+    // round. Raw second moments can leave a false variance on a constant.
+    uint32_t local_varying = 0;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const StorageT x = values[row];
         const StorageT y = target[row];
@@ -1785,6 +1815,11 @@ __global__ void score_spearman_unary_cached_target_ranks_kernel(
         const AccumT rank_x = less_x + static_cast<AccumT>(0.5) *
             (equal_x - static_cast<AccumT>(1));
         const AccumT rank_y = target_ranks[row];
+        local_varying |= less_x != 0 ? 1u : 0u;
+        // Cached ranks cover the complete population and are exact
+        // half-integers throughout the cache window.
+        local_varying |= rank_y != static_cast<AccumT>(n_samples - 1) *
+            static_cast<AccumT>(0.5) ? 2u : 0u;
         local_rx += rank_x;
         local_ry += rank_y;
         local_rxx += rank_x * rank_x;
@@ -1804,6 +1839,8 @@ __global__ void score_spearman_unary_cached_target_ranks_kernel(
     sum_rxx[threadIdx.x] = local_rxx;
     sum_ryy[threadIdx.x] = local_ryy;
     sum_rxy[threadIdx.x] = local_rxy;
+    __shared__ uint32_t varying_axes[kThreadsPerBlock];
+    varying_axes[threadIdx.x] = local_varying;
     counts[threadIdx.x] = local_count;
     __syncthreads();
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
@@ -1813,6 +1850,7 @@ __global__ void score_spearman_unary_cached_target_ranks_kernel(
             sum_rxx[threadIdx.x] += sum_rxx[threadIdx.x + stride];
             sum_ryy[threadIdx.x] += sum_ryy[threadIdx.x + stride];
             sum_rxy[threadIdx.x] += sum_rxy[threadIdx.x + stride];
+            varying_axes[threadIdx.x] |= varying_axes[threadIdx.x + stride];
             counts[threadIdx.x] += counts[threadIdx.x + stride];
         }
         __syncthreads();
@@ -1824,8 +1862,12 @@ __global__ void score_spearman_unary_cached_target_ranks_kernel(
             const AccumT covariance = count * sum_rxy[0] - sum_rx[0] * sum_ry[0];
             const AccumT variance_x = count * sum_rxx[0] - sum_rx[0] * sum_rx[0];
             const AccumT variance_y = count * sum_ryy[0] - sum_ry[0] * sum_ry[0];
-            result = precision_finalize_correlation<AccumT, ResultT>(
-                variance_x, variance_y, covariance);
+            // Preserve any arithmetic failure seen by the ordinary finalizer.
+            if (varying_axes[0] == 3u || !precision_isfinite(variance_x) ||
+                !precision_isfinite(variance_y) || !precision_isfinite(covariance)) {
+                result = precision_finalize_correlation<AccumT, ResultT>(
+                    variance_x, variance_y, covariance);
+            }
         }
         metric_values[combo_row * metric_count + metric_index] = result;
     }

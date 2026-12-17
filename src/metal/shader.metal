@@ -726,6 +726,10 @@ kernel void gafime_score_spearman(
 
     float l_srx = 0.0f, l_sry = 0.0f, l_srxx = 0.0f, l_sryy = 0.0f, l_srxy = 0.0f;
     ulong l_n = 0;
+    // Among paired finite rows a nonconstant axis has at least one
+    // strictly positive less-count. Record that fact before any rank sums
+    // round. Raw second moments can leave a false variance on a constant.
+    uint local_varying = 0;
     for (ulong i = lane; i < info.rows; i += lane_count) {
         const float xi = interaction_value(features, column_means, i, info.rows, combo, arity);
         const float yi = target[i];
@@ -771,6 +775,11 @@ kernel void gafime_score_spearman(
         const uint ry_twice = use_cached_target_ranks_for_candidate
             ? target_ranks_twice[i]
             : less_y * 2 + eq_y - 1;
+        local_varying |= less_x != 0 ? 1u : 0u;
+        const bool y_varies = use_cached_target_ranks_for_candidate
+            ? static_cast<ulong>(ry_twice) != info.rows - 1
+            : less_y != 0;
+        local_varying |= y_varies ? 2u : 0u;
         const float rx = static_cast<float>(rx_twice) * 0.5f;
         const float ry = static_cast<float>(ry_twice) * 0.5f;
         l_srx += rx;
@@ -787,6 +796,8 @@ kernel void gafime_score_spearman(
     threadgroup float s_sryy[kMetalReduceWidth];
     threadgroup float s_srxy[kMetalReduceWidth];
     threadgroup ulong s_n[kMetalReduceWidth];
+    threadgroup uint varying_axes[kMetalReduceWidth];
+    varying_axes[lane] = local_varying;
     s_srx[lane] = l_srx;
     s_sry[lane] = l_sry;
     s_srxx[lane] = l_srxx;
@@ -801,6 +812,7 @@ kernel void gafime_score_spearman(
             s_srxx[lane] += s_srxx[lane + stride];
             s_sryy[lane] += s_sryy[lane + stride];
             s_srxy[lane] += s_srxy[lane + stride];
+            varying_axes[lane] |= varying_axes[lane + stride];
             s_n[lane] += s_n[lane + stride];
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -812,7 +824,10 @@ kernel void gafime_score_spearman(
             const float cov = n * s_srxy[0] - s_srx[0] * s_sry[0];
             const float vx = n * s_srxx[0] - s_srx[0] * s_srx[0];
             const float vy = n * s_sryy[0] - s_sry[0] * s_sry[0];
-            out = finalize_correlation(vx, vy, cov);
+            // Preserve any arithmetic failure seen by the ordinary finalizer.
+            if (varying_axes[0] == 3u || !isfinite(vx) || !isfinite(vy) || !isfinite(cov)) {
+                out = finalize_correlation(vx, vy, cov);
+            }
         }
         metric_values[candidate * info.metric_count + metric_index] = out;
     }
