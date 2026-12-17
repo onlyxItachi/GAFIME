@@ -603,8 +603,10 @@ fn metal_fp32_pearson_uses_paired_spread_when_available() {
         let check = |out: &TestResultTable, combo: [u32; 2], unit: bool| {
             let row = out
                 .combo_indices()
-                .chunks_exact(2)
-                .position(|c| c == combo)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|c| *c == combo)
                 .unwrap();
             for &value in &out.metric_values()[2 * row..2 * row + 2] {
                 if unit {
