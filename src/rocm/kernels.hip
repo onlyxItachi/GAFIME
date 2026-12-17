@@ -60,11 +60,13 @@ GAFIME_HIP_FORCEINLINE float nonfinite_metric() {
 }
 
 template <typename Float>
-GAFIME_HIP_FORCEINLINE float finalize_correlation(Float variance_x, Float variance_y, Float covariance) {
+GAFIME_HIP_FORCEINLINE float finalize_correlation(
+    Float variance_x, Float variance_y, Float covariance, bool constant_axis = false
+) {
     if (!isfinite(variance_x) || !isfinite(variance_y) || !isfinite(covariance)) {
         return nonfinite_metric();
     }
-    if (variance_x == static_cast<Float>(0) || variance_y == static_cast<Float>(0)) {
+    if (constant_axis || variance_x == static_cast<Float>(0) || variance_y == static_cast<Float>(0)) {
         return 0.0f;
     }
     if (variance_x < static_cast<Float>(0) || variance_y < static_cast<Float>(0)) {
@@ -331,6 +333,8 @@ __global__ void score_continuous_chunk_kernel(
 
     float local_aux_x = 0.0f;
     float local_aux_y = 0.0f;
+    // The ABI 1.0 dynamic-arity path uses the same paired spread rule.
+    float witness_x = 0.0f, witness_y = 0.0f;
     float local_n = 0.0f;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const float x = interaction_value(features, column_means, row, n_samples, combo, arity);
@@ -345,10 +349,14 @@ __global__ void score_continuous_chunk_kernel(
             local_aux_x += x;
             local_aux_y += y;
         }
+        witness_x = x;
+        witness_y = y;
         local_n += 1.0f;
     }
     sx[threadIdx.x] = local_aux_x;
     sy[threadIdx.x] = local_aux_y;
+    sxx[threadIdx.x] = witness_x;
+    syy[threadIdx.x] = witness_y;
     sn[threadIdx.x] = local_n;
     __syncthreads();
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
@@ -359,6 +367,10 @@ __global__ void score_continuous_chunk_kernel(
             } else {
                 sx[threadIdx.x] += sx[threadIdx.x + stride];
                 sy[threadIdx.x] += sy[threadIdx.x + stride];
+            }
+            if (sn[threadIdx.x] == 0.0f) {
+                sxx[threadIdx.x] = sxx[threadIdx.x + stride];
+                syy[threadIdx.x] = syy[threadIdx.x + stride];
             }
             sn[threadIdx.x] += sn[threadIdx.x + stride];
         }
@@ -398,6 +410,8 @@ __global__ void score_continuous_chunk_kernel(
     }
     __syncthreads();
 
+    const float anchor_x = sxx[0], anchor_y = syy[0];
+    bool varies_x = false, varies_y = false;
     float local_sxx = 0.0f;
     float local_syy = 0.0f;
     float local_sxy = 0.0f;
@@ -405,6 +419,8 @@ __global__ void score_continuous_chunk_kernel(
         const float x = interaction_value(features, column_means, row, n_samples, combo, arity);
         const float y = target[row];
         if (isfinite(x) && isfinite(y)) {
+            varies_x |= x != anchor_x;
+            varies_y |= y != anchor_y;
             const float normalized_x =
                 scaled_covariance != 0u && scale_x > 0.0f ? x / scale_x : x;
             const float normalized_y =
@@ -416,10 +432,11 @@ __global__ void score_continuous_chunk_kernel(
             local_sxy += dx * dy;
         }
     }
+    const bool varying_x = __syncthreads_or(varies_x);
     sxx[threadIdx.x] = local_sxx;
     syy[threadIdx.x] = local_syy;
     sxy[threadIdx.x] = local_sxy;
-    __syncthreads();
+    const bool varying_y = __syncthreads_or(varies_y);
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
             sxx[threadIdx.x] += sxx[threadIdx.x + stride];
@@ -429,7 +446,8 @@ __global__ void score_continuous_chunk_kernel(
         __syncthreads();
     }
     if (threadIdx.x == 0) {
-        const float pearson = finalize_correlation(sxx[0], syy[0], sxy[0]);
+        const float pearson = finalize_correlation(
+            sxx[0], syy[0], sxy[0], !varying_x || !varying_y);
         for (uint32_t metric_idx = 0; metric_idx < metric_count; ++metric_idx) {
             const uint32_t metric = metric_ids[metric_idx];
             float value = 0.0f;
@@ -1320,11 +1338,10 @@ __global__ void score_continuous_chunk_kernel_static(
     }
     // Synchronize all witness reads before reusing the slots below.
     const bool varying_x = __syncthreads_or(varies_x);
-    const bool varying_y = __syncthreads_or(varies_y);
     sum_xx[threadIdx.x] = local_xx;
     sum_yy[threadIdx.x] = local_yy;
     sum_xy[threadIdx.x] = local_xy;
-    __syncthreads();
+    const bool varying_y = __syncthreads_or(varies_y);
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
             sum_xx[threadIdx.x] += sum_xx[threadIdx.x + stride];

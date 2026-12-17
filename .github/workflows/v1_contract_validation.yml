@@ -297,8 +297,10 @@ jobs:
           pytest -q tests/python/test_v1_metal.py
           # Exercise the actual installed Metal payload on the supported FP32 lane.
           python -I -m pytest -q -k metal \
+            tests/python/test_pearson_paired_spread.py \
             tests/python/test_spearman_constant_ranks.py tests/python/test_v1_significance.py
           python tests/release_measure/contract_03_family_metric_backend_surface.py
+          cargo test -p gafime-gpu-sys metal_fp32_pearson_uses_paired_spread_when_available -- --nocapture
           cargo test -p gafime-gpu-sys metal_execution_memory_peak_tracks_descriptor_and_ranking_state_when_available -- --nocapture
           cargo test -p gafime-gpu-sys metal_descriptor_cache_generation_refreshes_reused_addresses_when_available -- --nocapture
           cargo test -p gafime-gpu-sys metal_device_topk_covers_split_directions_ties_and_large_k_when_available -- --nocapture

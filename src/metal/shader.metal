@@ -453,17 +453,15 @@ kernel void gafime_score_continuous(
         const float x = interaction_value(features, column_means, row, info.rows, combo, selected->arity);
         const float y = target[row];
         if (isfinite(x) && isfinite(y)) {
-            if (numeric_fp32) {
-                // A rounded mean can differ from every copy of a constant.
-                // Record which bits occur as ones and as zeros on the paired
-                // population, before scaling. Only signed zero has two finite
-                // representations of the same value.
-                const uint bx = as_type<uint>(x);
-                const uint by = as_type<uint>(y);
-                const uint2 bits = uint2(bx == 0x80000000u ? 0u : bx,
-                                         by == 0x80000000u ? 0u : by);
-                local_bits |= uint4(bits, ~bits);
-            }
+            // A rounded mean can differ from every copy of a constant.
+            // Record which bits occur as ones and as zeros on the paired
+            // population, before scaling. Only signed zero has two finite
+            // representations of the same value.
+            const uint bx = as_type<uint>(x);
+            const uint by = as_type<uint>(y);
+            const uint2 bits = uint2(bx == 0x80000000u ? 0u : bx,
+                                     by == 0x80000000u ? 0u : by);
+            local_bits |= uint4(bits, ~bits);
             const float covariance_x = scaled_covariance && scale_x > 0.0f ? x / scale_x : x;
             const float covariance_y = scaled_covariance && scale_y > 0.0f ? y / scale_y : y;
             const float dx = covariance_x - mean_x;
@@ -477,7 +475,7 @@ kernel void gafime_score_continuous(
     s_sxx[lane] = local_sxx;
     s_syy[lane] = local_syy;
     s_sxy[lane] = local_sxy;
-    if (numeric_fp32) paired_bits[lane] = local_bits;
+    paired_bits[lane] = local_bits;
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     for (uint stride = lane_count / 2; stride > 0; stride >>= 1) {
@@ -485,17 +483,14 @@ kernel void gafime_score_continuous(
             s_sxx[lane] += s_sxx[lane + stride];
             s_syy[lane] += s_syy[lane + stride];
             s_sxy[lane] += s_sxy[lane + stride];
-            if (numeric_fp32) paired_bits[lane] |= paired_bits[lane + stride];
+            paired_bits[lane] |= paired_bits[lane + stride];
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
     if (lane == 0) {
-        bool both_vary = true;
-        if (numeric_fp32) {
-            const uint4 seen = paired_bits[0];
-            both_vary = all((seen.xy & seen.zw) != uint2(0u));
-        }
+        const uint4 seen = paired_bits[0];
+        const bool both_vary = all((seen.xy & seen.zw) != uint2(0u));
         float pearson = 0.0f;
         if (both_vary || !isfinite(s_sxx[0]) || !isfinite(s_syy[0]) || !isfinite(s_sxy[0])) {
             pearson = finalize_correlation(s_sxx[0], s_syy[0], s_sxy[0]);

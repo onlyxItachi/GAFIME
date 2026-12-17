@@ -804,11 +804,10 @@ __global__ void continuous_kernel(
     }
     // Synchronize all witness reads before reusing the slots below.
     const bool varying_x = __syncthreads_or(varies_x);
-    const bool varying_y = __syncthreads_or(varies_y);
     sxx[threadIdx.x] = local_sxx;
     syy[threadIdx.x] = local_syy;
     sxy[threadIdx.x] = local_sxy;
-    __syncthreads();
+    const bool varying_y = __syncthreads_or(varies_y);
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
             sxx[threadIdx.x] += sxx[threadIdx.x + stride];
