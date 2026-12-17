@@ -115,6 +115,16 @@ fn select_generated_source_features_precision(
     input: &OwnedNumericInput,
     top_k: u32,
 ) -> Result<Vec<u32>, PyBoundaryError> {
+    screen_generated_sources(config, rows, cols, top_k, || Ok(input.clone()))
+}
+
+fn screen_generated_sources(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    top_k: u32,
+    input: impl FnOnce() -> Result<OwnedNumericInput, PyBoundaryError>,
+) -> Result<Vec<u32>, PyBoundaryError> {
     let candidate_cols = config.effective_feature_candidate_count(cols);
     if candidate_cols == 0 || top_k == 0 {
         return Ok(Vec::new());
@@ -132,7 +142,7 @@ fn select_generated_source_features_precision(
     screening_config.permutation_tests = 0;
     screening_config.num_repeats = 1;
     screening_config.graph_requested = false;
-    let screening = analyze_continuous_input_once(screening_config, rows, cols, input.clone())?;
+    let screening = analyze_continuous_input_once(screening_config, rows, cols, input()?)?;
     let mut strengths =
         unary_strengths_from_table(&screening.table, &unary_features, &config.metric_ids)?;
     if config.backend_kind == GAFIME_BACKEND_CPU {
@@ -871,32 +881,41 @@ impl PrecisionDecisionPathCompiledState {
                 current_config.random_seed,
                 permutation_index,
             )?;
-            let permuted_input = match (&self.input, target) {
+            let draw_input = |target| match (&self.input, target) {
                 (OwnedNumericInput::F32 { features, .. }, CpuPrecisionValues::F32(target)) => {
-                    OwnedNumericInput::F32 {
+                    Ok(OwnedNumericInput::F32 {
                         features: features.clone(),
                         target,
-                    }
+                    })
                 }
                 (OwnedNumericInput::F64 { features, .. }, CpuPrecisionValues::F64(target)) => {
-                    OwnedNumericInput::F64 {
+                    Ok(OwnedNumericInput::F64 {
                         features: features.clone(),
                         target,
-                    }
+                    })
                 }
-                _ => {
-                    return Err(PyBoundaryError::InvalidInput(
-                        "decision-path permutation target changed the resident dtype".to_string(),
-                    ))
-                }
+                _ => Err(PyBoundaryError::InvalidInput(
+                    "decision-path permutation target changed the resident dtype".to_string(),
+                )),
             };
+            // Keep the original prefix and device tie order during screening.
+            // Its temporary matrix and upload copy are released before the
+            // expansion pass, which alone uses the -2 override in null_config.
+            let discovery_features = screen_generated_sources(
+                requested,
+                rows as u64,
+                self.source_cols,
+                self.top_k_features,
+                || draw_input(target.clone()),
+            )?;
+            let permuted_input = draw_input(target)?;
             let paths = discover_decision_paths_precision(
                 requested.precision,
                 &permuted_input,
                 rows,
                 self.source_cols as usize,
                 self.base_candidate_cols,
-                &self.current_discovery_features,
+                &discovery_features,
                 &self.params,
             )?;
             let (expanded, expanded_cols) = materialize_decision_path_expansion_precision(
@@ -1000,7 +1019,7 @@ impl PrecisionDecisionPathCompiledState {
             mi_approximate: requested.mi_approximate,
         };
         let evaluated = if current_config.backend_kind == GAFIME_BACKEND_CPU {
-            significance::evaluate_precision_expanded_decision_path_family(
+            significance::evaluate_expanded_family_with_source_limit(
                 requested.precision,
                 source_features,
                 self.input.target_len(),
@@ -1013,6 +1032,7 @@ impl PrecisionDecisionPathCompiledState {
                 &kernels,
                 &params,
                 &search,
+                Some(self.top_k_features),
             )?
         } else {
             if !matches!(

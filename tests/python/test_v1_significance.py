@@ -288,6 +288,89 @@ def test_adaptive_maxt_nonfinite_screening_matches_direct_target_replay(
         handle.close()
 
 
+@pytest.mark.parametrize(
+    "backend,precision",
+    [
+        (backend, precision)
+        for backend in ("core", "cuda", "rocm", "metal")
+        for precision in ("fp32", "mixed", "fp64")
+        if backend != "metal" or precision == "fp32"
+    ],
+)
+@pytest.mark.parametrize("top_k", [1, 2])
+def test_decision_path_maxt_replays_source_screening(backend, precision, top_k):
+    payload = f"GAFIME_{backend.upper()}_V1_LIB"
+    if backend != "core" and not os.environ.get(payload):
+        pytest.skip(f"{payload} is not configured")
+
+    # The only draw has zero gain on A. B's linear strength is 3/sqrt(10),
+    # but its zero split perfectly separates this target. A frozen top-1
+    # shortlist misses that path; the top-2 control admits both sources.
+    a = [1, 1, -1, -1]
+    b = [1, -2, -1, 2]
+    draw = _permutation_target(a, 7, 0)
+    assert draw == [1, -1, -1, 1]
+    # Column 2 would win the null source screen if the original candidate
+    # prefix were lost. It must instead be occupied by the generated path.
+    x = [list(row) for row in zip(a, b, draw)]
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        metric_names=("pearson",),
+        enable_decision_path_functions=True,
+        decision_path_top_k_features=top_k,
+        decision_path_max_depth=1,
+        decision_path_rounds=1,
+        decision_path_max_paths=1,
+        decision_path_min_leaf=2,
+        random_seed=7,
+        permutation_tests=1,
+        permutation_p_threshold=0.5,
+        significance_top_n=1,
+        num_repeats=1,
+        budget=ComputeBudget(
+            max_comb_size=1,
+            max_combinations_per_k=64,
+            max_feature_candidate=2,
+            keep_in_vram=False,
+        ),
+    )
+
+    def scores(report, source):
+        assert report.backend.selected_backend == backend
+        assert report.backend.effective_precision == precision
+        rows = {r.combo: r for r in report.interactions}
+        assert set(rows) == {(0,), (1,), (2,)}
+        assert tuple(rows[2,].params["features"]) == (source,)
+        values = [rows[i,].metrics["pearson"] for i in range(3)]
+        assert values[0] == (1.0 if source == 0 else 0.0)
+        assert 0.0 < abs(values[1]) < 1.0
+        assert abs(values[2]) == 1.0
+        return values
+
+    replay = scores(GafimeEngine(replace(config, permutation_tests=0)).analyze(x, draw), 1)
+
+    def check(report):
+        observed = scores(report, 0)
+        (tested,) = report.permutations
+        assert tested.combo == (0,)
+        expected = (1 + int(max(map(abs, replay)) >= abs(observed[0]))) / 2
+        assert tested.p_values["pearson"] == expected == 1.0
+        assert report.decision.signal_detected is False
+
+    engine = GafimeEngine(config)
+    check(engine.analyze(x, a))
+    handle = engine.compile(x, a)
+    try:
+        check(handle.analyze())
+        handle.update_target(draw)
+        assert scores(handle.analyze(), 1) == replay
+        handle.update_target(a)
+        check(handle.analyze())
+    finally:
+        handle.close()
+
+
 def test_adaptive_maxt_replay_respects_effective_candidate_feature_count():
     rng = np.random.default_rng(73)
     X = rng.normal(size=(64, 100)).astype(np.float32)
