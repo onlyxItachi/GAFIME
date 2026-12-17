@@ -262,6 +262,20 @@ precision policy. Different profiles are not required to return identical
 numbers, but each must satisfy its declared arithmetic and stable candidate
 identity/order contract.
 
+### Spearman spread on accelerators
+
+Decide whether each axis varies over its own candidate's **paired finite
+rows**. A positive strict-less count anywhere is an exact witness of
+variation. On a complete cached target population of size `m`, this is
+equivalent to any doubled average rank differing from `m - 1`. Filtered
+pairs require their own ranks. Signed zeros tie.
+
+With finite raw moments, one constant axis yields positive zero even if
+rounding the two large products in a raw variance leaves a nonzero
+residual. Preserve nonfinite arithmetic failures in the correlation
+finalizer. This rule changes neither the reduction type nor the formula
+for two varying axes. See the [cancellation cases](evidence/v1.1-statistical-decisions.md).
+
 ### Permutation p-values
 
 For `P > 0` permutations and `c` exceedances, compute `(c + 1) / (P + 1)`.
