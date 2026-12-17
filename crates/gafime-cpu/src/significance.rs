@@ -3046,15 +3046,11 @@ fn validate_adaptive_search(
 }
 
 fn screening_strength(scores: &[f32], metrics: &[MetricKernel]) -> f32 {
-    let mut strength = None::<f32>;
-    for (&value, &metric) in scores.iter().zip(metrics) {
-        let candidate = match metric {
-            MetricKernel::Pearson | MetricKernel::Spearman => value.abs(),
-            MetricKernel::R2 | MetricKernel::MutualInfo => value,
-        };
-        strength = Some(strength.map_or(candidate, |current| current.max(candidate)));
-    }
-    strength.unwrap_or(0.0)
+    scores
+        .iter()
+        .zip(metrics)
+        .map(|(&score, &metric)| extremeness_f32(score, metric))
+        .fold(f32::NEG_INFINITY, f32::max)
 }
 
 /// Visit the same prefix of lexicographic combinations emitted by the
@@ -6623,6 +6619,23 @@ mod tests {
                 && matches!(result.means, CpuPrecisionValues::F32(_))
                 && matches!(result.stds, CpuPrecisionValues::F32(_))
         }));
+    }
+
+    #[test]
+    fn invalid_unary_metrics_cannot_promote_a_null_screening_candidate() {
+        let metrics = [MetricKernel::Spearman, MetricKernel::MutualInfo];
+        for (scores, strength) in [
+            ([f32::NAN, f32::INFINITY], f32::NEG_INFINITY),
+            ([f32::NEG_INFINITY, 0.0], 0.0),
+            ([-0.5, f32::INFINITY], 0.5),
+            ([0.25, 0.75], 0.75),
+        ] {
+            assert_eq!(screening_strength(&scores, &metrics), strength);
+            assert_eq!(
+                precision_screening_strength_f64(&scores.map(f64::from), &metrics),
+                f64::from(strength)
+            );
+        }
     }
 
     #[test]

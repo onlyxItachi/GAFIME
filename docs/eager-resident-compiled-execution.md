@@ -154,7 +154,13 @@ payload continues to upload descriptors for every execution.
 All three paths use the same Rust candidate planner:
 
 - unary candidates are capped with the legacy CPython MT19937 shuffle;
-- unary metric strength selects the stable top-feature shortlist;
+- unary metric strength selects the stable top-feature shortlist. Use the
+  strongest finite lane in the declared result precision, taking absolute
+  Pearson or Spearman and raw MI or R². Features with no finite metric
+  follow every finite strength, including zero. Keep those features in
+  stable order when needed to fill the shortlist. Use this rule during
+  observed screening, target replacement and each adaptive null draw.
+  Raw metric values and diagnostics are unchanged;
 - the same continued RNG stream shuffles that shortlist before arity 2..5
   planning;
 - each arity has its own `max_combinations_per_k` cap;
