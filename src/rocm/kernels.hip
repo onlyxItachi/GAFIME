@@ -376,33 +376,35 @@ __global__ void score_continuous_chunk_kernel(
         }
         __syncthreads();
     }
-    if (threadIdx.x == 0) {
-        scale_x = scaled_covariance != 0u ? sx[0] : 1.0f;
-        scale_y = scaled_covariance != 0u ? sy[0] : 1.0f;
-    }
-    __syncthreads();
-
-    // Recompute means from the same row order as the historical scaled path;
-    // for the unscaled path this is also the original float reduction order.
-    float local_sum_x = 0.0f;
-    float local_sum_y = 0.0f;
-    for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
-        const float x = interaction_value(features, column_means, row, n_samples, combo, arity);
-        const float y = target[row];
-        if (isfinite(x) && isfinite(y)) {
-            local_sum_x += scaled_covariance != 0u && scale_x > 0.0f ? x / scale_x : x;
-            local_sum_y += scaled_covariance != 0u && scale_y > 0.0f ? y / scale_y : y;
-        }
-    }
-    sx[threadIdx.x] = local_sum_x;
-    sy[threadIdx.x] = local_sum_y;
-    __syncthreads();
-    for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-        if (threadIdx.x < stride) {
-            sx[threadIdx.x] += sx[threadIdx.x + stride];
-            sy[threadIdx.x] += sy[threadIdx.x + stride];
+    // The first reduction already gives both sums for unscaled
+    // covariance. This launch parameter is uniform over the block.
+    if (scaled_covariance != 0u) {
+        if (threadIdx.x == 0) {
+            scale_x = sx[0];
+            scale_y = sy[0];
         }
         __syncthreads();
+
+        float local_sum_x = 0.0f;
+        float local_sum_y = 0.0f;
+        for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
+            const float x = interaction_value(features, column_means, row, n_samples, combo, arity);
+            const float y = target[row];
+            if (isfinite(x) && isfinite(y)) {
+                local_sum_x += scale_x > 0.0f ? x / scale_x : x;
+                local_sum_y += scale_y > 0.0f ? y / scale_y : y;
+            }
+        }
+        sx[threadIdx.x] = local_sum_x;
+        sy[threadIdx.x] = local_sum_y;
+        __syncthreads();
+        for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+            if (threadIdx.x < stride) {
+                sx[threadIdx.x] += sx[threadIdx.x + stride];
+                sy[threadIdx.x] += sy[threadIdx.x + stride];
+            }
+            __syncthreads();
+        }
     }
     if (threadIdx.x == 0) {
         mean_x = sn[0] > 0.0f ? sx[0] / sn[0] : 0.0f;
@@ -1114,25 +1116,23 @@ __global__ void score_continuous_chunk_kernel_static(
         }
         AccumT serial_scale_x = static_cast<AccumT>(0);
         AccumT serial_scale_y = static_cast<AccumT>(0);
-        StorageT anchor_x{}, anchor_y{};
-        uint64_t serial_count = 0;
-        for (uint64_t row = 0; row < n_samples; ++row) {
-            const StorageT x = precision_interaction_value<StorageT, AccumT, Arity>(
-                features, column_means, row, n_samples, combo);
-            const StorageT y = target[row];
-            if (precision_isfinite(x) && precision_isfinite(y)) {
-                if constexpr (Scaled) {
+        if constexpr (Scaled) {
+            for (uint64_t row = 0; row < n_samples; ++row) {
+                const StorageT x = precision_interaction_value<StorageT, AccumT, Arity>(
+                    features, column_means, row, n_samples, combo);
+                const StorageT y = target[row];
+                if (precision_isfinite(x) && precision_isfinite(y)) {
                     const AccumT abs_x = precision_abs(static_cast<AccumT>(x));
                     const AccumT abs_y = precision_abs(static_cast<AccumT>(y));
                     serial_scale_x = precision_max(serial_scale_x, abs_x);
                     serial_scale_y = precision_max(serial_scale_y, abs_y);
                 }
-                anchor_x = x;
-                anchor_y = y;
-                ++serial_count;
             }
         }
-        bool varies_x = false, varies_y = false;
+
+        // Collect a finite pair and its population size while summing.
+        StorageT anchor_x{}, anchor_y{};
+        uint64_t serial_count = 0;
         AccumT serial_sum_x = static_cast<AccumT>(0);
         AccumT serial_sum_y = static_cast<AccumT>(0);
         for (uint64_t row = 0; row < n_samples; ++row) {
@@ -1140,8 +1140,9 @@ __global__ void score_continuous_chunk_kernel_static(
                 features, column_means, row, n_samples, combo);
             const StorageT raw_y = target[row];
             if (precision_isfinite(raw_x) && precision_isfinite(raw_y)) {
-                varies_x |= raw_x != anchor_x;
-                varies_y |= raw_y != anchor_y;
+                anchor_x = raw_x;
+                anchor_y = raw_y;
+                ++serial_count;
                 AccumT x = static_cast<AccumT>(raw_x);
                 AccumT y = static_cast<AccumT>(raw_y);
                 if constexpr (Scaled) {
@@ -1159,6 +1160,7 @@ __global__ void score_continuous_chunk_kernel_static(
             ? static_cast<AccumT>(0) : serial_sum_x / serial_count_value;
         const AccumT serial_mean_y = serial_count == 0
             ? static_cast<AccumT>(0) : serial_sum_y / serial_count_value;
+        bool varies_x = false, varies_y = false;
         AccumT serial_sum_xx = static_cast<AccumT>(0);
         AccumT serial_sum_yy = static_cast<AccumT>(0);
         AccumT serial_sum_xy = static_cast<AccumT>(0);
@@ -1167,6 +1169,8 @@ __global__ void score_continuous_chunk_kernel_static(
                 features, column_means, row, n_samples, combo);
             const StorageT raw_y = target[row];
             if (precision_isfinite(raw_x) && precision_isfinite(raw_y)) {
+                varies_x |= raw_x != anchor_x;
+                varies_y |= raw_y != anchor_y;
                 AccumT x = static_cast<AccumT>(raw_x);
                 AccumT y = static_cast<AccumT>(raw_y);
                 if constexpr (Scaled) {
