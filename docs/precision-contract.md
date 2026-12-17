@@ -155,13 +155,14 @@ unoccupied bins. When distinct values already fit, use their ordered labels.
 Resident Core execution can retain one compatible target ordering per
 matrix. The retained labels and optional ranks together use at most 16 MiB
 of vector payload. Scratch and caller-owned data are additional. Reuse
-requires a complete paired population, the same template and compatible
-rank storage. A clone starts cold. Successful replacement drops the order
+requires a complete paired population. MI labels also require a matching
+template. Standalone Spearman can use compatible cached ranks independently
+of that template. A clone starts cold. Successful replacement drops the order
 and range together. A rejected target leaves both intact. Permutations and
 bootstrap samples derive their own paired populations.
 
-Typed Core histograms count all contributing pairs before computing the
-marginals, correction and final score. If a count could exceed `u32::MAX`,
+Typed Core MI computes its correction and final score from counts and
+marginals over all contributing pairs. If a count could exceed `u32::MAX`,
 the adaptive path uses wide counts and the fixed-width path accumulates
 disjoint bounded groups into a single 64-bit joint histogram. All groups
 use the same global paired extrema. This also applies to the legacy Core
