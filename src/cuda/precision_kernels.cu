@@ -151,13 +151,14 @@ template <typename Accumulation, typename Result>
 GAFIME_CUDA_PRECISION_INLINE Result finalize_correlation(
     Accumulation variance_x,
     Accumulation variance_y,
-    Accumulation covariance
+    Accumulation covariance,
+    bool constant_axis = false
 ) {
     if (!device_isfinite(variance_x) || !device_isfinite(variance_y) ||
         !device_isfinite(covariance)) {
         return device_nan<Result>();
     }
-    if (variance_x == static_cast<Accumulation>(0) ||
+    if (constant_axis || variance_x == static_cast<Accumulation>(0) ||
         variance_y == static_cast<Accumulation>(0)) {
         return static_cast<Result>(0);
     }
@@ -303,15 +304,19 @@ __global__ void target_stats_kernel(
     __syncthreads();
 
     Accumulation local_squares = static_cast<Accumulation>(0);
+    // Only a complete population can supply the cached unary moments.
+    // Compare storage values, since a rounded mean can differ from every row.
+    bool changed = false;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const Storage value = target[row];
         if (device_isfinite(value)) {
+            changed |= value != target[0];
             const Accumulation centered = static_cast<Accumulation>(value) - mean;
             local_squares += centered * centered;
         }
     }
     squares[threadIdx.x] = local_squares;
-    __syncthreads();
+    const bool varying = __syncthreads_or(changed);
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
             squares[threadIdx.x] += squares[threadIdx.x + stride];
@@ -320,7 +325,8 @@ __global__ void target_stats_kernel(
     }
     if (threadIdx.x == 0) {
         target_stats->mean_y = mean;
-        target_stats->syy = squares[0];
+        target_stats->syy = !varying && counts[0] == n_samples && device_isfinite(squares[0])
+            ? static_cast<Accumulation>(0) : squares[0];
         target_stats->finite_count = counts[0];
         target_stats->finite = counts[0] == n_samples ? 1u : 0u;
         target_stats->reserved = 0u;
@@ -368,15 +374,19 @@ __global__ void unary_feature_stats_kernel(
     }
     __syncthreads();
     Accumulation local_squares = static_cast<Accumulation>(0);
+    // Only a complete population can supply the cached unary moments.
+    // Compare storage values, since a rounded mean can differ from every row.
+    bool changed = false;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const Storage value = features[base + row];
         if (device_isfinite(value)) {
+            changed |= value != features[base];
             const Accumulation centered = static_cast<Accumulation>(value) - mean;
             local_squares += centered * centered;
         }
     }
     squares[threadIdx.x] = local_squares;
-    __syncthreads();
+    const bool varying = __syncthreads_or(changed);
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
             squares[threadIdx.x] += squares[threadIdx.x + stride];
@@ -385,7 +395,8 @@ __global__ void unary_feature_stats_kernel(
     }
     if (threadIdx.x == 0) {
         feature_stats[column].mean_x = mean;
-        feature_stats[column].sxx = squares[0];
+        feature_stats[column].sxx = !varying && counts[0] == n_samples && device_isfinite(squares[0])
+            ? static_cast<Accumulation>(0) : squares[0];
         feature_stats[column].finite_count = counts[0];
         feature_stats[column].finite = counts[0] == n_samples ? 1u : 0u;
         feature_stats[column].reserved = 0u;
@@ -544,6 +555,7 @@ __global__ void continuous_serial_kernel(
 
     Accumulation serial_scale_x = static_cast<Accumulation>(0);
     Accumulation serial_scale_y = static_cast<Accumulation>(0);
+    Storage anchor_x{}, anchor_y{};
     uint64_t serial_count = 0;
     for (uint64_t row = 0; row < n_samples; ++row) {
         const Storage x = interaction_value(
@@ -560,10 +572,13 @@ __global__ void continuous_serial_kernel(
                     serial_scale_y = abs_y;
                 }
             }
+            anchor_x = x;
+            anchor_y = y;
             ++serial_count;
         }
     }
 
+    bool varies_x = false, varies_y = false;
     Accumulation serial_sum_x = static_cast<Accumulation>(0);
     Accumulation serial_sum_y = static_cast<Accumulation>(0);
     for (uint64_t row = 0; row < n_samples; ++row) {
@@ -571,6 +586,8 @@ __global__ void continuous_serial_kernel(
             features, column_means, row, n_samples, combo, arity);
         const Storage raw_y = target[row];
         if (device_isfinite(raw_x) && device_isfinite(raw_y)) {
+            varies_x |= raw_x != anchor_x;
+            varies_y |= raw_y != anchor_y;
             Accumulation x = static_cast<Accumulation>(raw_x);
             Accumulation y = static_cast<Accumulation>(raw_y);
             if constexpr (Scaled) {
@@ -615,7 +632,7 @@ __global__ void continuous_serial_kernel(
     }
 
     const Result pearson = finalize_correlation<Accumulation, Result>(
-        serial_sum_xx, serial_sum_yy, serial_sum_xy);
+        serial_sum_xx, serial_sum_yy, serial_sum_xy, !varies_x || !varies_y);
     for (uint32_t metric_index = 0; metric_index < metric_count; ++metric_index) {
         const uint32_t metric_id = metric_ids[metric_index];
         if (metric_id == GAFIME_METRIC_PEARSON) {
@@ -666,6 +683,9 @@ __global__ void continuous_kernel(
 
     Accumulation local_scale_x = static_cast<Accumulation>(0);
     Accumulation local_scale_y = static_cast<Accumulation>(0);
+    // Borrow the unused second-moment slots during the count reduction.
+    // Filtering can remove row zero or all differences on one axis.
+    Storage witness_x{}, witness_y{};
     uint64_t local_count = 0;
     for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
         const Storage x = kernel_interaction_value<StaticArity>(
@@ -682,11 +702,15 @@ __global__ void continuous_kernel(
                     local_scale_y = ay;
                 }
             }
+            witness_x = x;
+            witness_y = y;
             ++local_count;
         }
     }
     sx[threadIdx.x] = local_scale_x;
     sy[threadIdx.x] = local_scale_y;
+    sxx[threadIdx.x] = witness_x;
+    syy[threadIdx.x] = witness_y;
     counts[threadIdx.x] = local_count;
     __syncthreads();
     for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
@@ -698,6 +722,10 @@ __global__ void continuous_kernel(
                 if (sy[threadIdx.x + stride] > sy[threadIdx.x]) {
                     sy[threadIdx.x] = sy[threadIdx.x + stride];
                 }
+            }
+            if (counts[threadIdx.x] == 0) {
+                sxx[threadIdx.x] = sxx[threadIdx.x + stride];
+                syy[threadIdx.x] = syy[threadIdx.x + stride];
             }
             counts[threadIdx.x] += counts[threadIdx.x + stride];
         }
@@ -748,6 +776,9 @@ __global__ void continuous_kernel(
     }
     __syncthreads();
 
+    const Storage anchor_x = static_cast<Storage>(sxx[0]);
+    const Storage anchor_y = static_cast<Storage>(syy[0]);
+    bool varies_x = false, varies_y = false;
     Accumulation local_sxx = static_cast<Accumulation>(0);
     Accumulation local_syy = static_cast<Accumulation>(0);
     Accumulation local_sxy = static_cast<Accumulation>(0);
@@ -756,6 +787,8 @@ __global__ void continuous_kernel(
             features, column_means, row, n_samples, combo, arity);
         const Storage raw_y = target[row];
         if (device_isfinite(raw_x) && device_isfinite(raw_y)) {
+            varies_x |= raw_x != anchor_x;
+            varies_y |= raw_y != anchor_y;
             Accumulation x = static_cast<Accumulation>(raw_x);
             Accumulation y = static_cast<Accumulation>(raw_y);
             if constexpr (Scaled) {
@@ -769,6 +802,9 @@ __global__ void continuous_kernel(
             local_sxy += dx * dy;
         }
     }
+    // Synchronize all witness reads before reusing the slots below.
+    const bool varying_x = __syncthreads_or(varies_x);
+    const bool varying_y = __syncthreads_or(varies_y);
     sxx[threadIdx.x] = local_sxx;
     syy[threadIdx.x] = local_syy;
     sxy[threadIdx.x] = local_sxy;
@@ -783,7 +819,7 @@ __global__ void continuous_kernel(
     }
     if (threadIdx.x == 0) {
         const Result pearson = finalize_correlation<Accumulation, Result>(
-            sxx[0], syy[0], sxy[0]);
+            sxx[0], syy[0], sxy[0], !varying_x || !varying_y);
         for (uint32_t metric_index = 0; metric_index < metric_count; ++metric_index) {
             const uint32_t metric_id = metric_ids[metric_index];
             if (metric_id == GAFIME_METRIC_PEARSON) {
