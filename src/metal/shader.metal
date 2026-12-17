@@ -301,12 +301,12 @@ kernel void gafime_score_continuous(
     threadgroup float scale_y;
 
     const bool scaled_covariance = selected->scaled_covariance != 0;
-    const bool numeric_fp32 = info.precision_profile == GAFIME_PRECISION_FP32;
     // The ABI 1.1 fp32 oracle sums short vectors in row order. Keep the legacy
     // ABI 1.0 route unchanged, and retain the parallel reduction for larger
     // workloads where serialization would compromise the throughput lane.
     const bool core_ordered_fp32_mean =
-        numeric_fp32 && info.rows <= static_cast<ulong>(4u * kMetalReduceWidth);
+        info.precision_profile == GAFIME_PRECISION_FP32 &&
+        info.rows <= static_cast<ulong>(4u * kMetalReduceWidth);
     float local_sx = 0.0f;
     float local_sy = 0.0f;
     ulong local_count = 0;

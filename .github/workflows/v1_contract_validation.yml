@@ -263,7 +263,7 @@ jobs:
           cmake -S src/metal -B build/metal-cmake -DCMAKE_BUILD_TYPE=Release \
             -DGAFIME_METAL_BUILD_TESTS=ON
           cmake --build build/metal-cmake --config Release --verbose \
-            --target gafime_metal_v1 gafime_metal_result_metadata
+            --target gafime_metal_v1 gafime_metal_result_metadata gafime_abi_1_0_dynamic_arity6_metal
           ctest --test-dir build/metal-cmake -C Release --output-on-failure \
             --no-tests=error -R '^gafime_metal_result_metadata$'
 
@@ -294,6 +294,9 @@ jobs:
           set -euo pipefail
           test -f "$GAFIME_METAL_V1_LIB"
           test -f "$GAFIME_METAL_V1_METALLIB"
+          # This lane requires a usable device, including the frozen ABI. A
+          # missing device (consumer exit 77) must fail here.
+          build/metal-cmake/abi_consumers/gafime_abi_1_0_dynamic_arity6_metal "$GAFIME_METAL_V1_LIB" 4
           pytest -q tests/python/test_v1_metal.py
           # Exercise the actual installed Metal payload on the supported FP32 lane.
           python -I -m pytest -q -k metal \
