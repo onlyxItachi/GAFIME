@@ -972,11 +972,16 @@ bool checked_allocation_bytes(uint64_t count, size_t element_size, size_t* bytes
     return true;
 }
 
-template <typename MatrixT>
-int require_valid_matrix_content(const MatrixT* matrix) {
-    return matrix != nullptr && matrix->content_valid
-        ? GAFIME_STATUS_OK
-        : GAFIME_STATUS_INVALID_ARGUMENT;
+int require_valid_matrix_content(const PrecisionHipMatrix* matrix) {
+    if (matrix == nullptr || !matrix->content_valid || matrix->dispatch == nullptr ||
+        matrix->dispatch->profile != matrix->profile) {
+        return GAFIME_STATUS_INVALID_ARGUMENT;
+    }
+    if (matrix->legacy_abi10 && (matrix->target_stats_profile != matrix->profile ||
+                                matrix->feature_stats_profile != matrix->profile)) {
+        return GAFIME_STATUS_INVALID_ARGUMENT;
+    }
+    return GAFIME_STATUS_OK;
 }
 
 uint64_t parse_gfx_arch(const char* arch) {
@@ -2212,30 +2217,38 @@ int ensure_precision_device_capacity(
     return GAFIME_STATUS_OK;
 }
 
-template <typename StorageT, typename AccumT, typename ResultT>
-int precision_refresh_stats(PrecisionHipMatrix* matrix) {
-    const int target_status = hip_status(gafime_rocm_v1::launch_precision_target_stats<StorageT, AccumT>(
-        static_cast<const StorageT*>(matrix->target), matrix->rows,
-        static_cast<gafime_rocm_v1::PrecisionTargetStatsDevice<AccumT>*>(matrix->target_stats),
-        nullptr
-    ));
-    if (target_status != GAFIME_STATUS_OK) {
-        return target_status;
+int finish_precision_transfer(PrecisionHipMatrix* matrix) {
+    // ABI 1.1 covariance reads resident values directly. Complete the copies
+    // before publishing content, without marking unused moments ready.
+    if (!matrix->legacy_abi10) {
+        return hip_status(hipDeviceSynchronize());
     }
-    const int feature_status = hip_status(gafime_rocm_v1::launch_precision_unary_feature_stats<StorageT, AccumT>(
-        static_cast<const StorageT*>(matrix->features), matrix->rows, matrix->cols,
-        static_cast<gafime_rocm_v1::PrecisionUnaryFeatureStatsDevice<AccumT>*>(matrix->feature_stats),
-        nullptr
-    ));
-    if (feature_status != GAFIME_STATUS_OK) {
-        return feature_status;
+    if (matrix->profile != GAFIME_PRECISION_FP32) {
+        return GAFIME_STATUS_INVALID_ARGUMENT;
     }
+    if (matrix->unified_memory) {
+        const int status = hip_status(hipDeviceSynchronize());
+        if (status != GAFIME_STATUS_OK) return status;
+    }
+
+    // The legacy finite unary path needs both moments. Only a full upload
+    // invalidates feature moments, even if its first target is nonfinite.
+    const bool refresh_features = matrix->feature_stats_profile != matrix->profile;
+    int status = hip_status(gafime_rocm_v1::launch_precision_target_stats<float, float>(
+        static_cast<const float*>(matrix->target), matrix->rows,
+        static_cast<gafime_rocm_v1::TargetStatsDevice*>(matrix->target_stats), nullptr));
+    if (status == GAFIME_STATUS_OK && refresh_features) {
+        status = hip_status(gafime_rocm_v1::launch_precision_unary_feature_stats<float, float>(
+            static_cast<const float*>(matrix->features), matrix->rows, matrix->cols,
+            static_cast<gafime_rocm_v1::UnaryFeatureStatsDevice*>(matrix->feature_stats), nullptr));
+    }
+    // Drain the target launch even if the feature launch failed.
     const int sync_status = hip_status(hipDeviceSynchronize());
-    if (sync_status == GAFIME_STATUS_OK) {
-        matrix->target_stats_profile = matrix->profile;
-        matrix->feature_stats_profile = matrix->profile;
-    }
-    return sync_status;
+    if (status != GAFIME_STATUS_OK) return status;
+    if (sync_status != GAFIME_STATUS_OK) return sync_status;
+    matrix->target_stats_profile = matrix->profile;
+    if (refresh_features) matrix->feature_stats_profile = matrix->profile;
+    return GAFIME_STATUS_OK;
 }
 
 template <typename StorageT, typename AccumT, typename ResultT>
@@ -2312,13 +2325,7 @@ int precision_upload_typed(
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    if (matrix->unified_memory) {
-        status = hip_status(hipDeviceSynchronize());
-        if (status != GAFIME_STATUS_OK) {
-            return status;
-        }
-    }
-    status = precision_refresh_stats<StorageT, AccumT, ResultT>(matrix);
+    status = finish_precision_transfer(matrix);
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
@@ -2340,7 +2347,8 @@ int precision_update_target_typed(
     const void* target_host,
     uint64_t rows
 ) try {
-    if (matrix == nullptr || target_host == nullptr || rows != matrix->rows || !matrix->content_valid) {
+    if (target_host == nullptr || require_valid_matrix_content(matrix) != GAFIME_STATUS_OK ||
+        rows != matrix->rows) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
     const auto* typed_target = static_cast<const StorageT*>(target_host);
@@ -2368,13 +2376,7 @@ int precision_update_target_typed(
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    if (matrix->unified_memory) {
-        status = hip_status(hipDeviceSynchronize());
-        if (status != GAFIME_STATUS_OK) {
-            return status;
-        }
-    }
-    status = precision_refresh_stats<StorageT, AccumT, ResultT>(matrix);
+    status = finish_precision_transfer(matrix);
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
@@ -2995,9 +2997,7 @@ int precision_execute_typed(
     const GafimeLaunchProtocol* protocol,
     PrecisionResultSink* result
 ) try {
-    if (matrix == nullptr || !matrix->content_valid ||
-        matrix->target_stats_profile != matrix->profile ||
-        matrix->feature_stats_profile != matrix->profile) {
+    if (require_valid_matrix_content(matrix) != GAFIME_STATUS_OK) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
     ScopedHipDevice device(matrix->device_id);
