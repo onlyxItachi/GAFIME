@@ -288,15 +288,15 @@ def test_adaptive_maxt_nonfinite_screening_matches_direct_target_replay(
         handle.close()
 
 
-@pytest.mark.parametrize(
-    "backend,precision",
-    [
-        (backend, precision)
-        for backend in ("core", "cuda", "rocm", "metal")
-        for precision in ("fp32", "mixed", "fp64")
-        if backend != "metal" or precision == "fp32"
-    ],
-)
+_DECISION_PATH_PROFILES = [
+    (backend, precision)
+    for backend in ("core", "cuda", "rocm", "metal")
+    for precision in ("fp32", "mixed", "fp64")
+    if backend != "metal" or precision == "fp32"
+]
+
+
+@pytest.mark.parametrize("backend,precision", _DECISION_PATH_PROFILES)
 @pytest.mark.parametrize("top_k", [1, 2])
 def test_decision_path_maxt_replays_source_screening(backend, precision, top_k):
     payload = f"GAFIME_{backend.upper()}_V1_LIB"
@@ -371,6 +371,114 @@ def test_decision_path_maxt_replays_source_screening(backend, precision, top_k):
         check(handle.analyze())
     finally:
         handle.close()
+
+
+@pytest.mark.parametrize("backend,precision", _DECISION_PATH_PROFILES)
+@pytest.mark.parametrize("capped", [False, True], ids=["all-sources", "wide-seed-tie"])
+def test_decision_path_maxt_reorders_full_shortlist(backend, precision, capped):
+    payload = f"GAFIME_{backend.upper()}_V1_LIB"
+    if backend != "core" and not os.environ.get(payload):
+        pytest.skip(f"{payload} is not configured")
+
+    y = [1] * 4 + [-1] * 4
+    if capped:
+        a = [-2, 1, 3, 2, 0, -3, -4, -1]
+        b = [-3, -1, -4, 1, -2, 0, 3, 2]
+        seed = 2**80 + 24
+        # Planning uses all Python integer words. The separate significance
+        # stream folds these three words [24, 0, 65536] into a u64.
+        draw = _permutation_target(y, 9_808_502_227_315_041_851, 0)
+        assert draw == [1, 1, -1, 1, 1, -1, -1, -1]
+        pool, expanded = list(range(3)), list(range(4))
+        random.Random(seed).shuffle(pool)
+        random.Random(seed).shuffle(expanded)
+        assert pool[:2] == [1, 0] and expanded[:2] == [3, 0]
+        columns = [a, b, [0] * 8]
+    else:
+        a = [2, 0, -3, 3, 1, -4, -2, -1]
+        b = [-2, 2, 0, 1, 3, -3, -1, -4]
+        seed = 2**32 + 7
+        draw = _permutation_target(y, seed, 0)
+        assert draw == [-1, -1, -1, 1, -1, 1, 1, 1]
+        columns = [a, b]
+    path = len(columns)
+    x = [list(row) for row in zip(*columns, draw)]  # Exclude a perfect null source.
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        metric_names=("pearson",),
+        enable_decision_path_functions=True,
+        decision_path_top_k_features=2,
+        decision_path_max_depth=1,
+        decision_path_rounds=1,
+        decision_path_max_paths=1,
+        decision_path_max_bins=0,
+        decision_path_min_leaf=4,
+        random_seed=seed,
+        permutation_tests=1,
+        permutation_p_threshold=0.5,
+        significance_top_n=1,
+        num_repeats=1,
+        budget=ComputeBudget(
+            max_comb_size=2,
+            max_feature_candidate=path,
+            max_combinations_per_k=2 if capped else 64,
+            top_features_for_higher_k=2 if capped else 3,
+            keep_in_vram=False,
+        ),
+    )
+
+    # Both columns permute -4..3, so their Pearson denominators agree.
+    # The only allowed split has gain 1/4 on either column for both
+    # targets. CART chooses the first in descending source strength.
+    def strength(column, target):
+        return abs(sum(v * t for v, t in zip(column, target)))
+
+    for target in (y, draw):
+        for col in (a, b):
+            assert strength([int(v < 0) for v in col], target) == 2
+    assert strength(a, y) > strength(b, y)
+    if capped:
+        assert strength(a, draw) == strength(b, draw)
+        # Core inserts by feature ID. GPU ties retain the sampled order.
+        draw_source = 0 if backend == "core" else 1
+    else:
+        assert strength(a, draw) < strength(b, draw)
+        draw_source = 1
+
+    def scores(report, source):
+        assert report.backend.selected_backend == backend
+        assert report.backend.effective_precision == precision
+        rows = {tuple(sorted(r.combo)): r for r in report.interactions}
+        assert len(rows) == len(report.interactions)
+        assert set(rows) == (
+            {(0,), (3,), (0, 3)}
+            if capped
+            else {(0,), (1,), (2,), (0, 1), (0, 2), (1, 2)}
+        )
+        assert tuple(rows[path,].params["features"]) == (source,)
+        return {k: abs(r.metrics["pearson"]) for k, r in rows.items()}
+
+    observed = GafimeEngine(config).analyze(x, y)
+    replay = GafimeEngine(replace(config, permutation_tests=0)).analyze(x, draw)
+    original, fresh = scores(observed, 0), scores(replay, draw_source)
+    (tested,) = observed.permutations
+    winner = (0,) if capped else (1, path)
+    assert tuple(sorted(tested.combo)) == winner
+    assert original[winner] == max(original.values())
+    # Exact squared correlations from integer-centered products. Keeping
+    # source A first gives a null maximum squared of 1/4 (capped) or
+    # 25/84 (uncapped), both below the observed winner.
+    assert original[winner] ** 2 == pytest.approx(3 / 7 if capped else 1 / 3)
+    if draw_source == 0:
+        assert max(fresh.values()) == fresh[path,]
+        assert fresh[path,] ** 2 == pytest.approx(1 / 4)
+    else:
+        assert max(fresh.values()) == fresh[0, path]
+        assert fresh[0, path] ** 2 == pytest.approx(9 / 17 if capped else 12 / 25)
+    expected = (1 + int(max(fresh.values()) >= original[winner])) / 2
+    assert tested.p_values["pearson"] == expected
+    assert observed.decision.signal_detected is (expected == 0.5)
 
 
 @pytest.mark.parametrize("family", ["decision_path", "time_series"])
