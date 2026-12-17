@@ -1,0 +1,68 @@
+[
+  {
+    "source": "5135db2ebf2a2a98c87e184cdd3fe40b68a800c5",
+    "interpreter": "cp314",
+    "platform": "Linux x86_64",
+    "wheels": {
+      "gafime-1.0.0-cp314-cp314-manylinux_2_28_x86_64.whl": "e8a788645952b4d12d34de8ea944a18ca80a9f0fa6ae0eecf1003e541ab79afa",
+      "gafime_cuda-1.0.0-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl": "e2a1c19384c2a3d8ce49724822c1fb18d3930c43220e2e36ad0ffe47cfd4a49c",
+      "gafime_rocm-1.0.0-cp314-cp314-linux_x86_64.whl": "f44c1962deca2c21edf3039d7c9c27b58a1df41a9eb2be7bbcf74102f82f3657"
+    },
+    "receipts": {
+      "core": "7fa0330f88d0bda4c15e8e8ec0ecdec17cb8821ad3b9263e1ec33f926468b2ea",
+      "cuda": "affe90aff1a76a73b66dfda4d8509e32cd8e259b31d8c23de20d01fd8858899d",
+      "rocm": "1308ac8bdb923025a63088f46c18f2d4202005dfc9dd6d63cfd0b51a8f92b19c"
+    },
+    "run": 47692971776,
+    "artifact": 16007356924,
+    "provenance": "cf2e956a4f0f3cffdf6febd2c7ebb207db64fc95970f8de6e5a1d6dad6395d14"
+  },
+  {
+    "source": "c3309c072f884053dbfa58949714cb163aeab5c5",
+    "interpreter": "cp314",
+    "platform": "Linux x86_64",
+    "wheels": {
+      "gafime-1.0.0-cp314-cp314-manylinux_2_28_x86_64.whl": "6f88881a20fd2b06e29e1ff6f03a40ccf139c7960fe4d18891e6994ae84e98cf",
+      "gafime_cuda-1.0.0-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl": "5a4ac7e6c3ac93343511b318382da453bc4763d06e19311fd6d25c85b7e7e552",
+      "gafime_rocm-1.0.0-cp314-cp314-linux_x86_64.whl": "af71fa07e82fcd412156a677eb4d7a5f728142479dc9fed7f2e3046cd514e534"
+    },
+    "receipts": {
+      "core": "284009036393438112d2730bb196c68709b695471f511aef00b6fc5dcebc0773",
+      "cuda": "82df9d91f53ab3af7e4cb9b67e262b6998f6c229568d5f8801e8344c57e582d2",
+      "rocm": "83660cbe1e53105235d38bee946252216d28d01a956f69da96dc9503515cd1e9"
+    }
+  },
+  {
+    "source": "c3309c072f884053dbfa58949714cb163aeab5c5",
+    "interpreter": "cp315",
+    "platform": "Linux x86_64",
+    "wheels": {
+      "gafime-1.0.0-cp315-cp315-manylinux_2_28_x86_64.whl": "c41a7e9620a7e8c74fa883cb88407e9796951d4be2f4e294574309cacd75f5e7",
+      "gafime_cuda-1.0.0-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl": "4c45848ffccf71a439d764cd9debd90a2b0f015836715e21a1589268d14224f0",
+      "gafime_rocm-1.0.0-cp315-cp315-linux_x86_64.whl": "4cbd57cf4cfe078f4f895357afaffceee96b1b8e5739c8ba77c63addafbdf2df"
+    },
+    "receipts": {
+      "core": "758bc7315f70ba09562baaf4eb911e086fc94066767944443d502976ac2b3a62",
+      "cuda": "a98102dd50af7711f4699052c64be359adebad4b448b68fce8b1db084ff04a8f",
+      "rocm": "9ea9271ad2557211b7d448195ca0ee17ddbf3101d682477877092eb4a19e8c0a"
+    }
+  },
+  {
+    "source": "875ee932b1e4b4e512ac75aa9124225648e81770",
+    "interpreter": "cp315",
+    "platform": "Linux x86_64",
+    "wheels": {
+      "gafime-1.0.0-cp315-cp315-manylinux_2_28_x86_64.whl": "4816360df81da0eb1a09e0bbedcd27f7fb49a02521e5c35510799e37568bc13d",
+      "gafime_cuda-1.0.0-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl": "1cb6077fba24d693a3a773b31b75a34bea153531f3505d563d922687bb9f4e67",
+      "gafime_rocm-1.0.0-cp315-cp315-linux_x86_64.whl": "e3cdd2df11b0cd46dc8043027d568eba8e4963bde31348dc32201dbe242a0e5f"
+    },
+    "receipts": {
+      "core": "9006268281ed646a389a5dcabb95b7a03d253a40f0d5c6d56047dffcc39e64c9",
+      "cuda": "252a7044e065c8342f4f80eaa67c48ce1ee6ea2e5222d9470d31125cbf8eea26",
+      "rocm": "c540982dba1da08fd2b655982365215d24eada84facf016e71dc8ca81317eec0"
+    },
+    "run": 49924855634,
+    "artifact": 17062350672,
+    "provenance": "8a9fc4eb8e0b3b34347cd91e3c508bad84a8696a33c664509a7e06314ec63fbe"
+  }
+]
