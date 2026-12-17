@@ -5331,6 +5331,128 @@ mod tests {
     }
 
     #[test]
+    fn resident_order_and_resampling_follow_the_complete_pair_population() {
+        use crate::precision::AdaptiveTarget;
+        use gafime_types::{GAFIME_METRIC_MUTUAL_INFO, GAFIME_METRIC_SPEARMAN};
+
+        let (one, four) = precision_test_pools();
+        let metrics = [MetricKernel::Spearman, MetricKernel::MutualInfo];
+        let combos = [vec![0], vec![1], vec![0, 1]];
+        let ids = [0, 1, 2];
+        let params = SignificanceParams {
+            permutation_tests: 33, // One full maxT window plus its tail.
+            num_repeats: 3,
+            random_seed: 201,
+            mi_bins: 96,
+            mi_approximate: false,
+            backend_kind: GAFIME_BACKEND_CPU,
+        };
+        // A complete 7 x 73 grid sums to zero on both axes. The two huge
+        // rows also cancel in each mean but overflow in the centered product.
+        let small: Vec<_> = (0..511)
+            .map(|i| [f64::from(i % 7 - 3), f64::from(i % 73 - 36)])
+            .collect();
+        let products: Vec<_> = small.iter().map(|[a, b]| a * b).collect();
+        let mut original = vec![17.0, -11.0];
+        original.extend_from_slice(&products);
+        let mut changed = vec![1.0, -1.0];
+        changed.extend(small.iter().map(|row| row[1]));
+        // The pair crosses the eight-bin boundary even within bootstrap.
+        let retained = [0, 1, 2].map(|repeat| {
+            let seed = mix_seed(params.random_seed, 0xB007_57A9 ^ ids[2], repeat);
+            bootstrap_indices(513, seed)
+                .into_iter()
+                .filter(|&i| i >= 2)
+                .count()
+        });
+        assert_eq!(retained, [512, 513, 511]);
+
+        for profile in precision_profiles() {
+            let huge = if profile == PrecisionProfile::Fp64 {
+                1e200
+            } else {
+                1e21
+            };
+            let mut x = vec![huge, huge, -huge, -huge];
+            x.extend(small.iter().flatten().copied());
+            let fresh = |y: &[f64]| {
+                CpuPrecisionMatrix::from_row_major_f64(profile, 513, 2, x.clone(), y.to_vec())
+                    .unwrap()
+            };
+            let reference = |y: &[f64]| {
+                // All three candidates form the whole null family. This
+                // path materializes them and computes its own observations.
+                one.install(|| evaluate_precision_shortlist(&fresh(y), &combos, &metrics, &params))
+                    .unwrap()
+            };
+            let resident = |matrix: &CpuPrecisionMatrix, y: &[f64], pool: &rayon::ThreadPool| {
+                let score = |m: &CpuPrecisionMatrix, combo: &[u32], bins| {
+                    precision::score_precision_continuous_combo(m, combo, &metrics, bins, false)
+                        .unwrap()
+                };
+                let observed: Vec<_> = combos
+                    .iter()
+                    .map(|c| score(matrix, c, params.mi_bins))
+                    .collect();
+                let cached = match matrix.adaptive_target().get().unwrap() {
+                    AdaptiveTarget::F32(axis) => (axis.template, axis.ranks.len()),
+                    AdaptiveTarget::F64(axis) => (axis.template, axis.ranks.len()),
+                };
+                assert_eq!(cached, (8, 513));
+                // Score only the known finite rows with the lower template.
+                let paired = CpuPrecisionMatrix::from_row_major_f64(
+                    profile,
+                    511,
+                    1,
+                    products.clone(),
+                    y[2..].to_vec(),
+                )
+                .unwrap();
+                assert_precision_values_bit_equal(
+                    &observed[2],
+                    &score(&paired, &[0], 4),
+                    "filtered pair",
+                );
+                pool.install(|| {
+                    let plan = build_continuous_plan(ContinuousPlanRequest {
+                        precision: profile,
+                        backend_kind: params.backend_kind,
+                        n_samples: 513,
+                        n_features: 2,
+                        max_arity: 2,
+                        max_combinations_per_arity: 2,
+                        metric_ids: vec![GAFIME_METRIC_SPEARMAN, GAFIME_METRIC_MUTUAL_INFO],
+                        mi_bins: params.mi_bins,
+                        rank: GafimeRankSpec::default(),
+                    })
+                    .unwrap();
+                    evaluate_precision_with_null_family(
+                        matrix, &combos, &observed, &ids, &plan, &metrics, &params,
+                    )
+                })
+                .unwrap()
+            };
+            let mut matrix = fresh(&original);
+            let expected = reference(&original);
+            let first = resident(&matrix, &original, &one);
+            assert_precision_results_bit_equal(&expected, &first, "initial");
+            assert!(matrix.replace_target_f64(vec![0.0]).is_err());
+            assert!(matrix.adaptive_target().get().is_some());
+            let rejected = resident(&matrix, &original, &four);
+            assert_precision_results_bit_equal(&first, &rejected, "rejected");
+            matrix.replace_target_f64(changed.clone()).unwrap();
+            assert!(matrix.adaptive_target().get().is_none());
+            let replaced = resident(&matrix, &changed, &four);
+            assert_ne!(first, replaced);
+            assert_precision_results_bit_equal(&reference(&changed), &replaced, "replaced");
+            matrix.replace_target_f64(original.clone()).unwrap();
+            assert!(matrix.adaptive_target().get().is_none());
+            let restored = resident(&matrix, &original, &four);
+            assert_precision_results_bit_equal(&expected, &restored, "restored");
+        }
+    }
+
+    #[test]
     fn precision_adaptive_family_is_bit_identical_across_worker_counts() {
         const ROWS: usize = 24;
         const COLS: usize = 5;
