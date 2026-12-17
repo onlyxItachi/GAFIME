@@ -555,14 +555,12 @@ __global__ void continuous_serial_kernel(
 
     Accumulation serial_scale_x = static_cast<Accumulation>(0);
     Accumulation serial_scale_y = static_cast<Accumulation>(0);
-    Storage anchor_x{}, anchor_y{};
-    uint64_t serial_count = 0;
-    for (uint64_t row = 0; row < n_samples; ++row) {
-        const Storage x = interaction_value(
-            features, column_means, row, n_samples, combo, arity);
-        const Storage y = target[row];
-        if (device_isfinite(x) && device_isfinite(y)) {
-            if constexpr (Scaled) {
+    if constexpr (Scaled) {
+        for (uint64_t row = 0; row < n_samples; ++row) {
+            const Storage x = interaction_value(
+                features, column_means, row, n_samples, combo, arity);
+            const Storage y = target[row];
+            if (device_isfinite(x) && device_isfinite(y)) {
                 const Accumulation abs_x = device_abs(static_cast<Accumulation>(x));
                 const Accumulation abs_y = device_abs(static_cast<Accumulation>(y));
                 if (abs_x > serial_scale_x) {
@@ -572,13 +570,12 @@ __global__ void continuous_serial_kernel(
                     serial_scale_y = abs_y;
                 }
             }
-            anchor_x = x;
-            anchor_y = y;
-            ++serial_count;
         }
     }
 
-    bool varies_x = false, varies_y = false;
+    // Collect a finite pair and its population size while summing.
+    Storage anchor_x{}, anchor_y{};
+    uint64_t serial_count = 0;
     Accumulation serial_sum_x = static_cast<Accumulation>(0);
     Accumulation serial_sum_y = static_cast<Accumulation>(0);
     for (uint64_t row = 0; row < n_samples; ++row) {
@@ -586,8 +583,9 @@ __global__ void continuous_serial_kernel(
             features, column_means, row, n_samples, combo, arity);
         const Storage raw_y = target[row];
         if (device_isfinite(raw_x) && device_isfinite(raw_y)) {
-            varies_x |= raw_x != anchor_x;
-            varies_y |= raw_y != anchor_y;
+            anchor_x = raw_x;
+            anchor_y = raw_y;
+            ++serial_count;
             Accumulation x = static_cast<Accumulation>(raw_x);
             Accumulation y = static_cast<Accumulation>(raw_y);
             if constexpr (Scaled) {
@@ -607,6 +605,7 @@ __global__ void continuous_serial_kernel(
     const Accumulation serial_mean_y = serial_count == 0
         ? static_cast<Accumulation>(0) : serial_sum_y / serial_count_value;
 
+    bool varies_x = false, varies_y = false;
     Accumulation serial_sum_xx = static_cast<Accumulation>(0);
     Accumulation serial_sum_yy = static_cast<Accumulation>(0);
     Accumulation serial_sum_xy = static_cast<Accumulation>(0);
@@ -615,6 +614,8 @@ __global__ void continuous_serial_kernel(
             features, column_means, row, n_samples, combo, arity);
         const Storage raw_y = target[row];
         if (device_isfinite(raw_x) && device_isfinite(raw_y)) {
+            varies_x |= raw_x != anchor_x;
+            varies_y |= raw_y != anchor_y;
             Accumulation x = static_cast<Accumulation>(raw_x);
             Accumulation y = static_cast<Accumulation>(raw_y);
             if constexpr (Scaled) {
@@ -681,8 +682,8 @@ __global__ void continuous_kernel(
     __shared__ Accumulation mean_x;
     __shared__ Accumulation mean_y;
 
-    Accumulation local_scale_x = static_cast<Accumulation>(0);
-    Accumulation local_scale_y = static_cast<Accumulation>(0);
+    Accumulation local_aux_x = static_cast<Accumulation>(0);
+    Accumulation local_aux_y = static_cast<Accumulation>(0);
     // Borrow the unused second-moment slots during the count reduction.
     // Filtering can remove row zero or all differences on one axis.
     Storage witness_x{}, witness_y{};
@@ -695,20 +696,23 @@ __global__ void continuous_kernel(
             if constexpr (Scaled) {
                 const Accumulation ax = device_abs(static_cast<Accumulation>(x));
                 const Accumulation ay = device_abs(static_cast<Accumulation>(y));
-                if (ax > local_scale_x) {
-                    local_scale_x = ax;
+                if (ax > local_aux_x) {
+                    local_aux_x = ax;
                 }
-                if (ay > local_scale_y) {
-                    local_scale_y = ay;
+                if (ay > local_aux_y) {
+                    local_aux_y = ay;
                 }
+            } else {
+                local_aux_x += static_cast<Accumulation>(x);
+                local_aux_y += static_cast<Accumulation>(y);
             }
             witness_x = x;
             witness_y = y;
             ++local_count;
         }
     }
-    sx[threadIdx.x] = local_scale_x;
-    sy[threadIdx.x] = local_scale_y;
+    sx[threadIdx.x] = local_aux_x;
+    sy[threadIdx.x] = local_aux_y;
     sxx[threadIdx.x] = witness_x;
     syy[threadIdx.x] = witness_y;
     counts[threadIdx.x] = local_count;
@@ -722,6 +726,9 @@ __global__ void continuous_kernel(
                 if (sy[threadIdx.x + stride] > sy[threadIdx.x]) {
                     sy[threadIdx.x] = sy[threadIdx.x + stride];
                 }
+            } else {
+                sx[threadIdx.x] += sx[threadIdx.x + stride];
+                sy[threadIdx.x] += sy[threadIdx.x + stride];
             }
             if (counts[threadIdx.x] == 0) {
                 sxx[threadIdx.x] = sxx[threadIdx.x + stride];
@@ -731,38 +738,40 @@ __global__ void continuous_kernel(
         }
         __syncthreads();
     }
-    if (threadIdx.x == 0) {
-        scale_x = Scaled ? sx[0] : static_cast<Accumulation>(1);
-        scale_y = Scaled ? sy[0] : static_cast<Accumulation>(1);
-    }
-    __syncthreads();
-
-    Accumulation local_sx = static_cast<Accumulation>(0);
-    Accumulation local_sy = static_cast<Accumulation>(0);
-    for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
-        const Storage raw_x = kernel_interaction_value<StaticArity>(
-            features, column_means, row, n_samples, combo, arity);
-        const Storage raw_y = target[row];
-        if (device_isfinite(raw_x) && device_isfinite(raw_y)) {
-            Accumulation x = static_cast<Accumulation>(raw_x);
-            Accumulation y = static_cast<Accumulation>(raw_y);
-            if constexpr (Scaled) {
-                x = scale_x > static_cast<Accumulation>(0) ? x / scale_x : static_cast<Accumulation>(0);
-                y = scale_y > static_cast<Accumulation>(0) ? y / scale_y : static_cast<Accumulation>(0);
-            }
-            local_sx += x;
-            local_sy += y;
-        }
-    }
-    sx[threadIdx.x] = local_sx;
-    sy[threadIdx.x] = local_sy;
-    __syncthreads();
-    for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-        if (threadIdx.x < stride) {
-            sx[threadIdx.x] += sx[threadIdx.x + stride];
-            sy[threadIdx.x] += sy[threadIdx.x + stride];
+    // Unscaled sums already followed this exact lane order and tree
+    // alongside the counts. Only a scaled mean needs another traversal.
+    if constexpr (Scaled) {
+        if (threadIdx.x == 0) {
+            scale_x = sx[0];
+            scale_y = sy[0];
         }
         __syncthreads();
+
+        Accumulation local_sx = static_cast<Accumulation>(0);
+        Accumulation local_sy = static_cast<Accumulation>(0);
+        for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
+            const Storage raw_x = kernel_interaction_value<StaticArity>(
+                features, column_means, row, n_samples, combo, arity);
+            const Storage raw_y = target[row];
+            if (device_isfinite(raw_x) && device_isfinite(raw_y)) {
+                Accumulation x = static_cast<Accumulation>(raw_x);
+                Accumulation y = static_cast<Accumulation>(raw_y);
+                x = scale_x > static_cast<Accumulation>(0) ? x / scale_x : static_cast<Accumulation>(0);
+                y = scale_y > static_cast<Accumulation>(0) ? y / scale_y : static_cast<Accumulation>(0);
+                local_sx += x;
+                local_sy += y;
+            }
+        }
+        sx[threadIdx.x] = local_sx;
+        sy[threadIdx.x] = local_sy;
+        __syncthreads();
+        for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+            if (threadIdx.x < stride) {
+                sx[threadIdx.x] += sx[threadIdx.x + stride];
+                sy[threadIdx.x] += sy[threadIdx.x + stride];
+            }
+            __syncthreads();
+        }
     }
     if (threadIdx.x == 0) {
         if (counts[0] == 0) {
