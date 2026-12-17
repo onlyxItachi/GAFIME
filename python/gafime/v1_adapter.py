@@ -1569,6 +1569,11 @@ class NativeCompiledGafime:
             self.config.enable_decision_path_functions
             or self.config.enable_time_series_functions
         ):
+            # Replacing the target can change the expansion, but the source
+            # prefix of this resident artifact is fixed at compilation.
+            prefix = self._generated_feature_start
+            if prefix is None:
+                prefix = len(self.feature_names)
             self._generated_feature_start = None
             try:
                 native_names = getattr(self.native_handle, "feature_names", None)
@@ -1579,8 +1584,14 @@ class NativeCompiledGafime:
                     )
                 names = [str(name) for name in native_names]
                 generated_start = getattr(
-                    self.native_handle, "generated_feature_start", None
+                    self.native_handle, "generated_feature_start", ...
                 )
+                # None and the endpoint both denote an unexpanded matrix.
+                base = len(names) if generated_start is None else generated_start
+                if type(base) is not int or base != prefix or base > len(names):
+                    raise V1UnsupportedError(
+                        "compiled generated-family rebuild lost the source prefix."
+                    )
                 warnings = _generated_warnings(
                     "decision_path"
                     if self.config.enable_decision_path_functions

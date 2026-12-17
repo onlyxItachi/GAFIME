@@ -567,6 +567,8 @@ pub fn evaluate_precision_expanded_decision_path_family(
 /// Evaluate an expanded decision-path family. `Some(k)` repeats the Core
 /// source screen for every null, even when all sources fit (CART breaks equal
 /// gains by discovery order). `None` preserves the supplied source subset.
+/// A GPU observation is valid for bootstrap-only work. Its screened
+/// permutation maxima must be computed on the corresponding device.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_expanded_family_with_source_limit(
     profile: PrecisionProfile,
@@ -596,16 +598,30 @@ pub fn evaluate_expanded_family_with_source_limit(
         metrics,
         search,
     )?;
+    if !matches!(
+        params.backend_kind,
+        GAFIME_BACKEND_CPU
+            | gafime_types::GAFIME_BACKEND_CUDA
+            | gafime_types::GAFIME_BACKEND_ROCM
+            | gafime_types::GAFIME_BACKEND_METAL
+    ) {
+        return Err(OrchestratorError::InvalidPlan(
+            "unknown expanded decision-path observation backend",
+        ));
+    }
+    if source_limit.is_some()
+        && params.permutation_tests > 0
+        && params.backend_kind != GAFIME_BACKEND_CPU
+    {
+        return Err(OrchestratorError::InvalidPlan(
+            "GPU decision-path source screening requires device scoring",
+        ));
+    }
     if selected_combos.is_empty() {
         return Ok(Vec::new());
     }
 
     let screen = if let Some(limit) = source_limit.filter(|_| params.permutation_tests > 0) {
-        if params.backend_kind != GAFIME_BACKEND_CPU {
-            return Err(OrchestratorError::InvalidPlan(
-                "GPU decision-path source screening requires device scoring",
-            ));
-        }
         let candidates = if limit == 0 || search.discovery.max_paths == 0 {
             Vec::new()
         } else {
@@ -7336,6 +7352,47 @@ mod tests {
             assert_eq!(screened[0].candidate_id, fixed[0].candidate_id);
             assert_eq!(screened[0].means, fixed[0].means);
             assert_eq!(screened[0].stds, fixed[0].stds);
+        }
+    }
+
+    #[test]
+    fn screened_decision_path_requires_known_backends_before_empty_shortcuts() {
+        let mut search = expanded_decision_path_search();
+        search.base_candidate_cols = 2;
+        search.discovery_features = &[0];
+        let check = |backend_kind, permutation_tests, n| {
+            evaluate_expanded_family_with_source_limit(
+                PrecisionProfile::Fp32,
+                CpuPrecisionSlice::F32(&[1.0, 1.0, 1.0, -2.0, -1.0, -1.0, -1.0, 2.0]),
+                4,
+                2,
+                CpuPrecisionSlice::F32(&[1.0, 1.0, -1.0, -1.0]),
+                &[],
+                &[vec![0]][..n],
+                &[CpuPrecisionValues::F32(vec![1.0])][..n],
+                &[31][..n],
+                &[MetricKernel::Pearson],
+                &SignificanceParams {
+                    permutation_tests,
+                    num_repeats: 3,
+                    backend_kind,
+                    ..typed_significance_params()
+                },
+                &search,
+                Some(1),
+            )
+        };
+        for n in 0..=1 {
+            assert!(check(u32::MAX, 0, n).is_err());
+            assert!(check(0, 1, n).is_err());
+            for gpu in [
+                GAFIME_BACKEND_CUDA,
+                gafime_types::GAFIME_BACKEND_ROCM,
+                GAFIME_BACKEND_METAL,
+            ] {
+                assert!(check(gpu, 1, n).is_err());
+                assert_eq!(check(gpu, 0, n).unwrap().len(), n);
+            }
         }
     }
 

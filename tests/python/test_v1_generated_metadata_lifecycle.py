@@ -75,6 +75,16 @@ class _CommittedHandle:
     @property
     def generated_feature_start(self):
         self._assert_invalidated_before_read()
+        if self.fault == "missing_start":
+            raise AttributeError("generated_feature_start")
+        bad_starts = {
+            "null_start": None,
+            "wrong_start": 2,
+            "past_end": 3,
+            "boolean": True,
+        }
+        if self.fault in bad_starts:
+            return bad_starts[self.fault]
         raise RuntimeError("generated feature start getter failed")
 
     def close(self):
@@ -94,6 +104,11 @@ class _CommittedHandle:
         ("names_getter", RuntimeError, "feature names getter failed"),
         ("name_conversion", RuntimeError, "name conversion failed"),
         ("start_getter", RuntimeError, "generated feature start getter failed"),
+        ("missing_start", V1UnsupportedError, "source prefix"),
+        ("null_start", V1UnsupportedError, "source prefix"),
+        ("wrong_start", V1UnsupportedError, "source prefix"),
+        ("past_end", V1UnsupportedError, "source prefix"),
+        ("boolean", V1UnsupportedError, "source prefix"),
         ("interrupt", KeyboardInterrupt, "metadata interrupted"),
     ],
 )
@@ -151,3 +166,28 @@ def test_committed_generated_metadata_failure_retires_artifact(
     assert stale.export_calls == 0
     artifact.close()
     assert handle.close_calls == 1
+
+
+@pytest.mark.parametrize("start", [None, 1])
+def test_generated_prefix_survives_disappearing_then_returning_paths(start):
+    from types import SimpleNamespace
+
+    handle = SimpleNamespace(feature_names=["x"], generated_feature_start=start)
+    artifact = adapter.NativeCompiledGafime(
+        config=EngineConfig(backend="core", enable_decision_path_functions=True),
+        feature_names=["x", "original_path"],
+        native_handle=handle,
+        boundary_name="controlled",
+        _generated_feature_start=1,
+    )
+    artifact._refresh_generated_feature_names()
+    assert artifact.feature_names == ["x"]
+    assert artifact._generated_feature_start == start
+    assert artifact.warnings == [
+        "decision_path discovered 0 conjunction path(s) from 1 features."
+    ]
+    handle.feature_names = ["x", "other_path"]
+    handle.generated_feature_start = 1
+    artifact._refresh_generated_feature_names()
+    assert artifact._generated_feature_start == 1
+    assert artifact.feature_names == ["x", "other_path"]
