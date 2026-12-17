@@ -13,6 +13,7 @@
 #include "rocm_api.hpp"
 #include "kernels.hpp"
 #include "../common/covariance_policy.hpp"
+#include "../common/feature_major.hpp"
 #include "../common/gpu_abi_impl.hpp"
 #include "../common/gpu_execution_gate.hpp"
 
@@ -1479,20 +1480,6 @@ private:
     bool owns_replacement_;
 };
 
-void compute_column_means_host(const float* features, uint64_t rows, uint32_t cols, std::vector<float>& means) {
-    means.assign(cols, 0.0f);
-    std::vector<double> sums(cols, 0.0);
-    for (uint64_t row = 0; row < rows; ++row) {
-        for (uint32_t col = 0; col < cols; ++col) {
-            sums[col] += static_cast<double>(features[row * cols + col]);
-        }
-    }
-    const double inv_rows = 1.0 / static_cast<double>(rows);
-    for (uint32_t col = 0; col < cols; ++col) {
-        means[col] = static_cast<float>(sums[col] * inv_rows);
-    }
-}
-
 bool protocol_has_spearman_metric(const GafimeLaunchProtocol* protocol) {
     if (protocol == nullptr || protocol->metric_ids.ptr == nullptr) {
         return false;
@@ -1875,53 +1862,6 @@ int validate_precision_result_sink(
     return GAFIME_STATUS_OK;
 }
 
-template <typename StorageT, typename AccumT>
-void precision_compute_column_means_host(
-    const StorageT* features,
-    uint64_t rows,
-    uint32_t cols,
-    std::vector<AccumT>* means_out
-) {
-    means_out->assign(cols, static_cast<AccumT>(0));
-    for (uint64_t row = 0; row < rows; ++row) {
-        for (uint32_t col = 0; col < cols; ++col) {
-            (*means_out)[col] += static_cast<AccumT>(features[row * cols + col]);
-        }
-    }
-    for (uint32_t col = 0; col < cols; ++col) {
-        // Match Core/CUDA's profile-typed division exactly. Multiplication by
-        // a pre-rounded reciprocal can move the fp32 centering constant by an
-        // ULP, which is enough to change interaction ties and Spearman ranks.
-        (*means_out)[col] /= static_cast<AccumT>(rows);
-    }
-}
-
-template <typename StorageT>
-void precision_build_feature_major_host(
-    const StorageT* features,
-    uint64_t rows,
-    uint32_t cols,
-    std::vector<StorageT>* feature_major_out,
-    std::vector<int>* feature_abs_exponents_out,
-    bool* finite_out
-) {
-    feature_major_out->assign(static_cast<size_t>(rows) * cols, static_cast<StorageT>(0));
-    feature_abs_exponents_out->assign(cols, gafime_gpu_abi::kZeroMagnitudeExponent);
-    bool finite = true;
-    for (uint32_t col = 0; col < cols; ++col) {
-        const uint64_t base = static_cast<uint64_t>(col) * rows;
-        gafime_gpu_abi::FiniteMagnitude<StorageT> magnitude;
-        for (uint64_t row = 0; row < rows; ++row) {
-            const StorageT value = features[row * cols + col];
-            magnitude.observe(value);
-            (*feature_major_out)[static_cast<size_t>(base + row)] = value;
-        }
-        (*feature_abs_exponents_out)[col] = magnitude.exponent();
-        finite = finite && magnitude.all_finite;
-    }
-    *finite_out = finite;
-}
-
 // ABI 1.0's diagnostic batch remains the internal structural container used by
 // both generations. We conservatively scan every requested descriptor; the
 // shared typed owner keeps this optional path correct for every route.
@@ -2233,25 +2173,22 @@ int precision_upload_typed(
     auto& resident_features = precision_features_host<StorageT>(matrix);
     auto& resident_target = precision_target_host<StorageT>(matrix);
     auto& resident_means = precision_column_means_host<AccumT>(matrix);
-    std::vector<int> feature_abs_exponents;
-    bool features_are_finite = true;
+    std::vector<int> feature_abs_exponents(cols);
+    resident_means.resize(cols);
+    resident_features.resize(static_cast<size_t>(feature_count));
+    const auto pack = [&]<typename Sum, bool Legacy = false>() {
+        return gafime_gpu_abi::build_feature_major_host<Sum, Legacy>(
+            typed_features, rows, cols, resident_features.data(),
+            resident_means.data(), feature_abs_exponents.data());
+    };
+    bool features_are_finite;
     if constexpr (std::is_same_v<StorageT, float> && std::is_same_v<AccumT, float>) {
-        if (matrix->legacy_abi10) {
-            // Frozen ABI 1.0 accumulated host column means in binary64 before
-            // storing binary32.  Keep that one preprocessing difference in the
-            // adapter without giving it a separate resident engine.
-            compute_column_means_host(typed_features, rows, cols, resident_means);
-        } else {
-            precision_compute_column_means_host<StorageT, AccumT>(
-                typed_features, rows, cols, &resident_means);
-        }
+        features_are_finite = matrix->legacy_abi10
+            ? pack.template operator()<double, true>()
+            : pack.template operator()<float>();
     } else {
-        precision_compute_column_means_host<StorageT, AccumT>(
-            typed_features, rows, cols, &resident_means);
+        features_are_finite = pack.template operator()<AccumT>();
     }
-    precision_build_feature_major_host(
-        typed_features, rows, cols, &resident_features, &feature_abs_exponents,
-        &features_are_finite);
     resident_target.assign(typed_target, typed_target + rows);
     const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
 

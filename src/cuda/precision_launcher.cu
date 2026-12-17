@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../common/covariance_policy.hpp"
+#include "../common/feature_major.hpp"
 #include "../common/gpu_abi_impl.hpp"
 #include "../common/gpu_execution_gate.hpp"
 #include "../common/gafime_gpu_internal_abi.hpp"
@@ -529,23 +530,8 @@ void build_host_resident(
     resident->assign(static_cast<size_t>(rows) * cols, static_cast<Storage>(0));
     means->assign(cols, static_cast<Storage>(0));
     exponents->assign(cols, gafime_gpu_abi::kZeroMagnitudeExponent);
-    bool finite = true;
-    for (uint32_t column = 0; column < cols; ++column) {
-        Accumulation sum = static_cast<Accumulation>(0);
-        gafime_gpu_abi::FiniteMagnitude<Storage> magnitude;
-        for (uint64_t row = 0; row < rows; ++row) {
-            const Storage value = source[static_cast<size_t>(row) * cols + column];
-            sum += static_cast<Accumulation>(value);
-            magnitude.observe(value);
-            (*resident)[static_cast<size_t>(column) * rows + row] = value;
-        }
-        (*exponents)[column] = magnitude.exponent();
-        finite = finite && magnitude.all_finite;
-        // Mixed deliberately rounds this stored centering constant to fp32 so
-        // each pointwise interaction remains a genuine fp32 operation.
-        (*means)[column] = static_cast<Storage>(sum / static_cast<Accumulation>(rows));
-    }
-    *finite_out = finite;
+    *finite_out = gafime_gpu_abi::build_feature_major_host<Accumulation>(
+        source, rows, cols, resident->data(), means->data(), exponents->data());
 }
 
 int refresh_precision_feature_stats(PrecisionCudaMatrix* matrix, cudaStream_t stream) {

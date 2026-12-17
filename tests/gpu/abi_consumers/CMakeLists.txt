@@ -84,6 +84,12 @@ add_executable(${_gafime_magnitude_target} finite_magnitude_test.cpp)
 gafime_configure_cxx_contract_test(${_gafime_magnitude_target})
 add_test(NAME ${_gafime_magnitude_target} COMMAND ${_gafime_magnitude_target})
 
+# CPU-side traversal shared by CUDA and HIP before upload.
+set(_gafime_host_pack_target "gafime_abi_host_pack_${_gafime_abi_suffix}")
+add_executable(${_gafime_host_pack_target} host_pack_test.cpp)
+gafime_configure_cxx_contract_test(${_gafime_host_pack_target})
+add_test(NAME ${_gafime_host_pack_target} COMMAND ${_gafime_host_pack_target})
+
 # Deliberately not a CTest workload: collision qualification needs an explicitly
 # selected fixed candidate, hashes, bounded subprocesses and operator preflight.
 option(GAFIME_ABI_CONSUMER_BUILD_CONCURRENCY_SHIMS
