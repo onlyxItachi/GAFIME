@@ -583,6 +583,28 @@ def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, precis
             + 0.03 * ((row_index % 7) - 3)
         )
 
+    _assert_device_maxt_matches_full_draws(backend, precision, X, y)
+
+
+@pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
+def test_device_extrema_preserve_scaled_pairs_and_ties(backend, precision):
+    payload_env = f"GAFIME_{backend.upper()}_V1_LIB"
+    if not os.environ.get(payload_env):
+        pytest.skip(f"{payload_env} is not configured")
+
+    # Each input is finite. The two centered high columns overflow on
+    # multiplication in the pointwise dtype. Other pairs stay finite.
+    scale = 2.0 ** (520 if precision == "fp64" else 70)
+    X, y = [], []
+    for i in range(128):
+        a, b, c = (1.0 if i & bit else -1.0 for bit in (1, 2, 4))
+        X.append([scale * a, scale * b, c, -c, 0.0, -0.0])
+        y.append(-a + 0.25 * b + 0.125 * c)
+    observed = _assert_device_maxt_matches_full_draws(backend, precision, X, y)
+    assert any(set(combo) == {0, 1} for combo in observed)
+
+
+def _assert_device_maxt_matches_full_draws(backend, precision, X, y):
     metrics = ("pearson", "spearman", "mutual_info", "r2")
     permutations = 5
     seed = 41
@@ -614,6 +636,9 @@ def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, precis
     observed_by_combo = {
         item.combo: item.metrics for item in observed_report.interactions
     }
+    assert observed_report.backend.selected_backend == backend
+    assert observed_report.backend.effective_precision == precision
+    assert len(observed_report.permutations) == tested_config.significance_top_n
     assert any(len(combo) == 3 for combo in observed_by_combo)
     assert observed_by_combo[(0,)]["pearson"] < -0.8
 
@@ -653,12 +678,14 @@ def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, precis
         for metric in metrics:
             observed = _extremeness(metric, observed_metrics[metric])
             exceedances = sum(maximum[metric] >= observed for maximum in null_maxima)
-            expected = (exceedances + 1) / (permutations + 1)
-            assert item.p_values[metric] == pytest.approx(expected, abs=1.0e-7)
+            scalar = np.float32 if precision == "fp32" else float
+            expected = scalar(exceedances + 1) / scalar(permutations + 1)
+            assert item.p_values[metric] == expected
 
-    assert [item.p_values for item in replay_report.permutations] == [
-        item.p_values for item in observed_report.permutations
+    assert [(item.combo, item.p_values) for item in replay_report.permutations] == [
+        (item.combo, item.p_values) for item in observed_report.permutations
     ]
+    return observed_by_combo
 
 
 @pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
