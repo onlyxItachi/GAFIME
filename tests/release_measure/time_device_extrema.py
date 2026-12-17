@@ -4,6 +4,8 @@ Outside the checkout, set GAFIME_CUDA_V1_LIB or GAFIME_ROCM_V1_LIB. Use
 the same Linux host, payload, visible device 0, affinity and script for both
 installed wheels. Pass full commit IDs from the external build receipts.
 In separate processes run off/on, on/off, off/on, on/off for pairs 1..4.
+Use --single-only to start the single-metric control cold in its own
+process and collect 15 replays without heating the GPU on preceding draws.
 
   python -I -B /abs/time_device_extrema.py run cuda off 1 SHA FILE.whl DSO_SHA > 1off.json
   python -I -B /abs/time_device_extrema.py compare /abs/one-backend/*.json
@@ -230,7 +232,7 @@ def measure(name, args, native, payload):
     try:
         first = analyze("first")
         check_mappings(native, payload)
-        for _ in range(REPEATS):
+        for _ in range(15 if args.single_only else REPEATS):
             if analyze("warm") != first:
                 raise RuntimeError(f"{name}: warm replay changed")
         timed("update", handle.update_target, other)
@@ -289,8 +291,10 @@ def run(args):
         seed=SEED,
         draws=DRAWS,
         tested=TESTED,
+        single_only=args.single_only,
     )
-    cases = {name: measure(name, args, native, payload) for name in CASES}
+    names = ("single",) if args.single_only else tuple(CASES)
+    cases = {name: measure(name, args, native, payload) for name in names}
     if digest(payload.read_bytes()) != common["payload"]:
         raise RuntimeError("payload changed during measurement")
     return dict(
@@ -312,6 +316,8 @@ def compare(records):
     if [(r["pair"], r["arm"]) for r in ordered] != order or len({r["pid"] for r in ordered}) != 8:
         raise ValueError("expected four fresh off/on, on/off, off/on, on/off pairs")
     common, artifacts, proof = ordered[0]["common"], {}, {}
+    names = ("single",) if common["single_only"] else tuple(CASES)
+    repeats = 15 if common["single_only"] else REPEATS
     last = 0
     for r in ordered:
         if not last < r["start_ns"] < r["end_ns"] or r["common"] != common:
@@ -319,14 +325,14 @@ def compare(records):
         last = r["end_ns"]
         if artifacts.setdefault(r["arm"], r["artifact"]) != r["artifact"]:
             raise ValueError("artifact changed within one arm")
-        if list(r["cases"]) != list(CASES):
+        if tuple(r["cases"]) != names:
             raise ValueError("case order mismatch")
         for name, case in r["cases"].items():
             if proof.setdefault(name, case["proof"]) != case["proof"]:
                 raise ValueError(f"{name}: input or result mismatch")
             for phase in PHASES:
                 samples = case["ns"][phase]
-                if len(samples) != (REPEATS if phase == "warm" else 1) or any(
+                if len(samples) != (repeats if phase == "warm" else 1) or any(
                     type(w) is not int or w <= 0 or type(c) is not int or c < 0 for w, c in samples
                 ):
                     raise ValueError("missing or invalid timings")
@@ -338,7 +344,7 @@ def compare(records):
         return median(w for w, _ in pairs[p, arm][name]["ns"][phase])
 
     ratios = {}
-    for name in CASES:
+    for name in names:
         ratios[name] = {}
         for phase in PHASES:
             values = [wall(p, "off", name, phase) / wall(p, "on", name, phase) for p in range(1, 5)]
@@ -357,6 +363,7 @@ def main():
     runner.add_argument("wheel", type=Path)
     runner.add_argument("payload_source")
     runner.add_argument("--precision", choices=("fp32", "mixed", "fp64"), default="mixed")
+    runner.add_argument("--single-only", action="store_true")
     modes.add_parser("compare").add_argument("files", nargs=8, type=Path)
     args = parser.parse_args()
     if args.mode == "compare":
