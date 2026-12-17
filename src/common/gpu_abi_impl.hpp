@@ -63,6 +63,16 @@ inline bool fits_host_bytes(uint64_t element_count, size_t element_size) {
         element_count <= static_cast<uint64_t>(std::numeric_limits<size_t>::max() / element_size);
 }
 
+// Match Core on positive schedules. Each corrected count can reach 2^32.
+// Round the operands separately before dividing in the result precision.
+template <typename Result>
+inline Result permutation_pvalue(uint32_t exceedances, uint32_t permutations) {
+    static_assert(std::is_same_v<Result, float> || std::is_same_v<Result, double>);
+    const uint64_t numerator = static_cast<uint64_t>(exceedances) + 1;
+    const uint64_t denominator = static_cast<uint64_t>(permutations) + 1;
+    return static_cast<Result>(numerator) / static_cast<Result>(denominator);
+}
+
 // A validated native ABI can still describe caller-owned input and output
 // storage that aliases.  Writers use these checked half-open spans to retain
 // input descriptors only when a later store could clobber them.  This is a

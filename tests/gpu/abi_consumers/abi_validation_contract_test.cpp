@@ -1,4 +1,5 @@
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -52,6 +53,46 @@ int expect(int actual, int expected, const char* label) {
     if (actual == expected) return 0;
     std::fprintf(stderr, "%s: expected %d, got %d\n", label, expected, actual);
     return 1;
+}
+
+int expect_permutation_pvalues() {
+    struct Case {
+        uint32_t hits;
+        uint32_t draws;
+        uint32_t expected;
+    };
+    // Exercise the host finalizer directly, including counts too large for
+    // a practical device run. FP32 rounds each corrected operand separately.
+    constexpr Case cases[] = {
+        {1, 5, 0x3eaaaaab},
+        {0, 16'777'216, 0x33800000},
+        {0, 16'777'217, 0x337ffffe},
+        {8'388'607, 16'777'217, 0x3efffffe},
+        {16'777'215, 16'777'217, 0x3f7ffffe},
+        {16'777'217, 16'777'218, 0x3f7ffffe},
+        {16'777'217, 33'554'432, 0x3f000001},
+        {1'677'721, 33'554'437, 0x3d4ccccd},
+        {53'687'093, 1'073'741'824, 0x3d4cccce},
+        {0, UINT32_MAX, 0x2f800000},
+        {UINT32_MAX, UINT32_MAX, 0x3f800000},
+    };
+    int failed = 0;
+    for (const auto& sample : cases) {
+        const auto value = gafime_gpu_abi::permutation_pvalue<float>(sample.hits, sample.draws);
+        const auto bits = std::bit_cast<uint32_t>(value);
+        if (bits != sample.expected) {
+            std::fprintf(stderr,
+                "FP32 permutation p-value (%u hits, %u draws): expected %08x, got %08x\n",
+                static_cast<unsigned>(sample.hits), static_cast<unsigned>(sample.draws),
+                static_cast<unsigned>(sample.expected), static_cast<unsigned>(bits));
+            failed = 1;
+        }
+    }
+    failed |= expect(
+        gafime_gpu_abi::permutation_pvalue<double>(UINT32_MAX - 1, UINT32_MAX) == 1.0 - 0x1p-32,
+        1,
+        "mixed/FP64 permutation p-value");
+    return failed;
 }
 
 int expect_host_write_span_contract() {
@@ -142,6 +183,7 @@ int expect_short_buffer_headers_fail_before_payload_reads() {
 int main() {
     float value = 1.0f;
     int failed = 0;
+    failed |= expect_permutation_pvalues();
     failed |= expect_host_write_span_contract();
     failed |= expect_short_buffer_headers_fail_before_payload_reads();
 

@@ -2613,13 +2613,16 @@ fn widened_permutation_pvalue_counts(exceedances: u32, permutation_tests: u32) -
     (u64::from(exceedances) + 1, u64::from(permutation_tests) + 1)
 }
 
-fn permutation_pvalue_f32(exceedances: u32, permutation_tests: u32) -> f32 {
+/// Finalize a positive permutation schedule with at most one hit per draw.
+/// Correct both counts as wide integers before rounding each operand to FP32.
+pub fn permutation_pvalue_f32(exceedances: u32, permutation_tests: u32) -> f32 {
     let (numerator, denominator) =
         widened_permutation_pvalue_counts(exceedances, permutation_tests);
     numerator as f32 / denominator as f32
 }
 
-fn permutation_pvalue_f64(exceedances: u32, permutation_tests: u32) -> f64 {
+/// Apply the same integer correction for mixed and FP64 results.
+pub fn permutation_pvalue_f64(exceedances: u32, permutation_tests: u32) -> f64 {
     let (numerator, denominator) =
         widened_permutation_pvalue_counts(exceedances, permutation_tests);
     numerator as f64 / denominator as f64
@@ -4740,8 +4743,10 @@ fn evaluate_impl(
             let mut stds = vec![0.0f32; metric_count];
             for mi in 0..metric_count {
                 if permutations > 0 {
-                    let exceedances = counts[ci * metric_count + mi] as f32;
-                    pvalues[mi] = (exceedances + 1.0) / (permutations as f32 + 1.0);
+                    pvalues[mi] = permutation_pvalue_f32(
+                        counts[ci * metric_count + mi],
+                        params.permutation_tests,
+                    );
                 }
                 if repeats > 1 {
                     let samples: Vec<f32> = repeat_grids
@@ -6367,6 +6372,25 @@ mod tests {
                     ),
                 );
             }
+        }
+    }
+
+    #[test]
+    fn permutation_pvalue_corrects_before_fp32_rounding_and_division() {
+        // The first case also detects dividing in FP64 and rounding only the result.
+        for (hits, draws, expected) in [
+            (0, 16_777_216, 0x3380_0000),
+            (0, 16_777_217, 0x337f_fffe),
+            (8_388_607, 16_777_217, 0x3eff_fffe),
+            (16_777_215, 16_777_217, 0x3f7f_fffe),
+            (16_777_217, 16_777_218, 0x3f7f_fffe),
+            (16_777_217, 33_554_432, 0x3f00_0001),
+        ] {
+            assert_eq!(
+                permutation_pvalue_f32(hits, draws).to_bits(),
+                expected,
+                "hits={hits}, draws={draws}"
+            );
         }
     }
 
