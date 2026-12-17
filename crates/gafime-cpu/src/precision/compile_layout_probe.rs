@@ -1,12 +1,84 @@
-//! Compare the actual Core f64 layout stage with independent column groups.
+//! Measure resident matrix assembly independently of input acquisition and scoring.
 
 use std::{hint::black_box, time::Instant};
 
 use super::{
     transpose_f64,
     wide_layout::{column_groups, Layout},
-    CpuPrecisionMatrix, PrecisionProfile,
+    CpuPrecisionMatrix, CpuPrecisionSlice, OrchestratorResult, PrecisionProfile,
 };
+
+#[test]
+#[ignore = "paired release builds only, retain trial zero separately"]
+fn core_owned_column_probe() {
+    fn ptr(data: CpuPrecisionSlice<'_>) -> *const u8 {
+        match data {
+            CpuPrecisionSlice::F32(v) => v.as_ptr().cast(),
+            CpuPrecisionSlice::F64(v) => v.as_ptr().cast(),
+        }
+    }
+
+    fn run<T: Copy>(
+        profile: PrecisionProfile,
+        cast: fn(f64) -> T,
+        build: fn(
+            PrecisionProfile,
+            u64,
+            u32,
+            Vec<T>,
+            Vec<T>,
+        ) -> OrchestratorResult<CpuPrecisionMatrix>,
+        replace: fn(&mut CpuPrecisionMatrix, Vec<T>) -> OrchestratorResult<()>,
+    ) {
+        for rows in [1_025usize, 8_191, 131_079] {
+            for (cols, spare) in [(1, 0), (1, rows), (3, 0)] {
+                let values = (0..rows * cols)
+                    .map(|i| cast((i * 103 % 257) as f64 / 128.0 - 1.0))
+                    .collect::<Vec<_>>();
+                for trial in 0..9 {
+                    let mut x = Vec::with_capacity(values.len() + spare);
+                    x.extend_from_slice(&values);
+                    let y = values[..rows].to_vec();
+                    let next = y.iter().rev().copied().collect::<Vec<_>>();
+                    let xp = x.as_ptr().cast::<u8>();
+                    let yp = y.as_ptr().cast::<u8>();
+                    let np = next.as_ptr().cast::<u8>();
+                    let (lane, height, width, x, y) =
+                        black_box((profile, rows as u64, cols as u32, x, y));
+                    let start = Instant::now();
+                    let mut matrix = black_box(build(lane, height, width, x, y).unwrap());
+                    let setup = start.elapsed().as_nanos();
+                    let adopted = ptr(matrix.column(0)) == xp;
+                    assert_eq!(ptr(matrix.target()), yp);
+                    let start = Instant::now();
+                    replace(&mut matrix, black_box(next)).unwrap();
+                    black_box(&matrix);
+                    let update = start.elapsed().as_nanos();
+                    assert_eq!(ptr(matrix.target()), np);
+                    println!(
+                        "owned\t{profile:?}\t{rows}\t{cols}\t{spare}\t{trial}\t{adopted}\t{setup}\t{update}"
+                    );
+                }
+            }
+        }
+    }
+
+    println!("kind\tprofile\trows\tcols\tspare\ttrial\tadopted\tsetup_ns\tupdate_ns");
+    for profile in [PrecisionProfile::Fp32, PrecisionProfile::Mixed] {
+        run(
+            profile,
+            |v| v as f32,
+            CpuPrecisionMatrix::from_row_major_f32,
+            CpuPrecisionMatrix::replace_target_f32,
+        );
+    }
+    run(
+        PrecisionProfile::Fp64,
+        |v| v,
+        CpuPrecisionMatrix::from_row_major_f64,
+        CpuPrecisionMatrix::replace_target_f64,
+    );
+}
 
 fn assert_layout(actual: &Layout, expected: &Layout) {
     assert!(actual
