@@ -1099,21 +1099,18 @@ __global__ void score_continuous_chunk_kernel_static(
     uint32_t metric_count,
     ResultT* metric_values
 ) {
-    const uint64_t combo_row = blockIdx.x;
+    // All lanes agree on the launch geometry. Short rows use one
+    // independent candidate per lane, with no barriers on that path.
+    const bool serial = n_samples <= static_cast<uint64_t>(kThreadsPerBlock);
+    const uint64_t combo_row = serial
+        ? static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x
+        : blockIdx.x;
     if (combo_row >= combo_count) {
         return;
     }
     const uint32_t* combo = combo_indices + descriptor_offset + combo_row * Arity;
 
-    // A reduction tree provides no occupancy benefit for a sub-block input,
-    // and it changes the row order for nearly constant generated features.
-    // Match Core's deterministic row order for both precision modes.  The
-    // optional magnitude scan does not change the subsequent two-pass
-    // mean/covariance order used by the serial path.
-    if (n_samples <= static_cast<uint64_t>(kThreadsPerBlock)) {
-        if (threadIdx.x != 0) {
-            return;
-        }
+    if (serial) {
         AccumT serial_scale_x = static_cast<AccumT>(0);
         AccumT serial_scale_y = static_cast<AccumT>(0);
         if constexpr (Scaled) {
