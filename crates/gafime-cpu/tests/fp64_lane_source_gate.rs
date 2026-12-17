@@ -65,23 +65,40 @@ fn public_fp64_pearson_is_only_a_binary64_simd_adapter() {
     }
 }
 
+// Keep each check local to the implementation it guards. An unrelated
+// occurrence elsewhere in the file must not satisfy a routing assertion.
+fn precision_item(begin: &str) -> &'static str {
+    let source = include_str!("../src/kernels/precision.rs");
+    source
+        .split_once(begin)
+        .unwrap_or_else(|| panic!("missing {begin}"))
+        .1
+        .split_once("\n}")
+        .expect("top-level item end")
+        .0
+}
+
 #[test]
 fn fp64_r2_reuses_the_binary64_pearson_result() {
-    let source = include_str!("../src/kernels/precision.rs");
-    let (_, body) = source
-        .split_once("fn score_f64")
-        .expect("fp64 multi-metric scorer");
-    let (body, _) = body
-        .split_once("fn finalize_r2_f32")
-        .expect("fp64 multi-metric scorer end");
-
-    assert!(body.contains("get_or_insert_with(|| pearson_f64(signal, target))"));
-    assert!(body.contains("crate::simd::finalize_r2_f64(corr)"));
-    for forbidden in ["pearson_f32", "pearson_mixed", "finalize_r2_f32"] {
-        assert!(
-            !body.contains(forbidden),
-            "fp64 R2 must not contain {forbidden}"
-        );
+    let lane = precision_item("fn score_f64(");
+    let shared = precision_item("fn score_metrics<R: Reduction>(");
+    let reduction = precision_item("impl Reduction for f64 {");
+    assert!(lane.contains("score_metrics("));
+    assert!(lane.contains("|| pearson_f64(signal, target)"));
+    assert!(
+        shared.contains("MetricKernel::Pearson => *cached_pearson.get_or_insert_with(&pearson)")
+    );
+    assert!(
+        shared.contains("MetricKernel::R2 => R::r2(*cached_pearson.get_or_insert_with(&pearson))")
+    );
+    assert!(reduction.contains("crate::simd::finalize_r2_f64(correlation)"));
+    for body in [lane, shared, reduction] {
+        for forbidden in ["pearson_f32", "pearson_mixed", "finalize_r2_f32", " as f32"] {
+            assert!(
+                !body.contains(forbidden),
+                "fp64 R2 must not contain {forbidden}"
+            );
+        }
     }
 }
 
@@ -99,16 +116,29 @@ fn binary64_finalization_and_tolerance_have_one_shared_contract() {
 
 #[test]
 fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
-    let source = include_str!("../src/kernels/precision.rs");
-    for (begin, end) in [
-        ("pub fn spearman_mixed", "pub fn spearman_f64"),
-        ("pub fn spearman_f64", "pub fn mutual_info_f32"),
-    ] {
-        let (_, body) = source.split_once(begin).expect("Spearman profile function");
-        let (body, _) = body.split_once(end).expect("Spearman profile function end");
-        assert!(
-            body.contains("pearson_f64(&x_ranks, &y_ranks)"),
-            "{begin} must use the f64 Pearson SIMD/finalization route"
-        );
+    for entry in ["pub fn spearman_mixed(", "pub fn spearman_f64("] {
+        let body = precision_item(entry);
+        assert!(body.contains("-> f64 {"));
+        assert!(body.contains("standalone_spearman(x, y,"));
+    }
+    for lane in ["fn score_mixed(", "fn score_f64("] {
+        let body = precision_item(lane);
+        assert!(body.contains("out: &mut Vec<f64>"));
+        assert!(body.contains("standalone_spearman("));
+        assert!(body.contains("adaptive_scores("));
+    }
+    let standalone = precision_item("fn standalone_spearman<");
+    let shared = precision_item("fn adaptive_scores<");
+    let reduction = precision_item("impl Reduction for f64 {");
+    assert!(standalone.contains("R::rank_correlation(&x_ranks, &y_ranks)"));
+    assert!(shared.contains("R::rank_correlation(&x_order.ranks, &y_ranks)"));
+    assert!(reduction.contains("pearson_f64(x, y)"));
+    for body in [standalone, shared, reduction] {
+        for forbidden in ["pearson_f32", "pearson_mixed", " as f32", "Vec<f32>"] {
+            assert!(
+                !body.contains(forbidden),
+                "binary64 ranks must not use {forbidden}"
+            );
+        }
     }
 }

@@ -1,0 +1,264 @@
+//! Original stable rank materialization, kept independent of the fast path.
+use super::*;
+
+pub(super) fn original_f32(x: &[f32], y: &[f32]) -> f32 {
+    let (x_values, y_values) = finite_pairs_f32(x, y);
+    if x_values.is_empty() {
+        return 0.0;
+    }
+    let x_positions = rank_positions_twice(&x_values);
+    let y_positions = rank_positions_twice(&y_values);
+    let x_ranks = x_positions
+        .into_iter()
+        .map(|position| position as f32 * 0.5)
+        .collect::<Vec<_>>();
+    let y_ranks = y_positions
+        .into_iter()
+        .map(|position| position as f32 * 0.5)
+        .collect::<Vec<_>>();
+    pearson_f32(&x_ranks, &y_ranks)
+}
+
+pub(super) fn original_mixed(x: &[f32], y: &[f32]) -> f64 {
+    let (x_values, y_values) = finite_pairs_f32(x, y);
+    if x_values.is_empty() {
+        return 0.0;
+    }
+    let x_positions = rank_positions_twice(&x_values);
+    let y_positions = rank_positions_twice(&y_values);
+    let x_ranks = x_positions
+        .into_iter()
+        .map(|position| position as f64 * 0.5)
+        .collect::<Vec<_>>();
+    let y_ranks = y_positions
+        .into_iter()
+        .map(|position| position as f64 * 0.5)
+        .collect::<Vec<_>>();
+    pearson_f64(&x_ranks, &y_ranks)
+}
+
+pub(super) fn original_f64(x: &[f64], y: &[f64]) -> f64 {
+    let (x_values, y_values) = finite_pairs_f64(x, y);
+    if x_values.is_empty() {
+        return 0.0;
+    }
+    let x_positions = rank_positions_twice(&x_values);
+    let y_positions = rank_positions_twice(&y_values);
+    let x_ranks = x_positions
+        .into_iter()
+        .map(|position| position as f64 * 0.5)
+        .collect::<Vec<_>>();
+    let y_ranks = y_positions
+        .into_iter()
+        .map(|position| position as f64 * 0.5)
+        .collect::<Vec<_>>();
+    pearson_f64(&x_ranks, &y_ranks)
+}
+
+fn compare_direct(x: &[f64], y: &[f64]) {
+    assert_eq!(spearman_f64(x, y).to_bits(), original_f64(x, y).to_bits());
+    let x = x.iter().map(|&v| v as f32).collect::<Vec<_>>();
+    let y = y.iter().map(|&v| v as f32).collect::<Vec<_>>();
+    assert_eq!(
+        spearman_f32(&x, &y).to_bits(),
+        original_f32(&x, &y).to_bits()
+    );
+    assert_eq!(
+        spearman_mixed(&x, &y).to_bits(),
+        original_mixed(&x, &y).to_bits()
+    );
+}
+
+#[test]
+fn standalone_preserves_old_bits_for_all_small_pair_masks_and_tails() {
+    for mask in 0..1024 {
+        let mut x = [-0.0, 0.0, 1.0, 1.0 + f64::EPSILON, -2.0];
+        let mut y = [9.0, 1.0, 1.0, 0.0, -0.0];
+        for (i, (a, b)) in x.iter_mut().zip(&mut y).enumerate() {
+            if mask & (1 << i) != 0 {
+                *a = f64::NAN;
+            }
+            if mask & (32 << i) != 0 {
+                *b = f64::NEG_INFINITY;
+            }
+        }
+        compare_direct(&x, &y);
+    }
+    for n in [0, 1, 2, 7, 8, 9, 511, 513, 8193] {
+        let mut x = (0..n).map(|i| (i % 101) as f64).collect::<Vec<_>>();
+        let y = (0..n).map(|i| (i * 17 % 43) as f64).collect::<Vec<_>>();
+        compare_direct(&x, &y);
+        compare_direct(&x, &vec![-0.0; n]);
+        x.sort_by(f64::total_cmp);
+        compare_direct(&x, &y);
+        x.push(f64::INFINITY);
+        compare_direct(&x, &y);
+    }
+}
+
+#[test]
+fn typed_rank_blocks_match_counts_and_reuse_the_index_buffer() {
+    let mut x = vec![-0.0, 0.0, f64::from_bits(1), -f64::from_bits(1), f64::MAX];
+    x.extend((0..137).map(|i| ((i * 53) % 7) as f64));
+    let mut order = Vec::with_capacity(x.len());
+    let addr = order.as_ptr();
+    for _ in 0..2 {
+        let narrow = rank_axis::<_, f32>(&x, &mut order);
+        let wide = rank_axis::<_, f64>(&x, &mut order);
+        assert_eq!(addr, order.as_ptr());
+        for (i, &v) in x.iter().enumerate() {
+            let lower = x.iter().filter(|&&z| z < v).count();
+            let ties = x.iter().filter(|&&z| z == v).count();
+            let twice = 2 * lower + ties - 1;
+            assert_eq!(narrow[i], twice as f32 * 0.5);
+            assert_eq!(wide[i], twice as f64 * 0.5);
+        }
+        x.reverse();
+    }
+}
+
+fn compare_resident(matrix: &CpuPrecisionMatrix) {
+    use MetricKernel::{MutualInfo, Spearman};
+    let combos: &[&[u32]] = &[&[0], &[1], &[2], &[0, 1], &[3, 4]];
+    for &combo in combos {
+        let x = materialize_precision_combo(matrix, combo).unwrap();
+        let expected = match (matrix.profile(), &x, matrix.target()) {
+            (PrecisionProfile::Fp32, CpuPrecisionValues::F32(x), CpuPrecisionSlice::F32(y)) => {
+                u64::from(original_f32(x, y).to_bits())
+            }
+            (PrecisionProfile::Mixed, CpuPrecisionValues::F32(x), CpuPrecisionSlice::F32(y)) => {
+                original_mixed(x, y).to_bits()
+            }
+            (PrecisionProfile::Fp64, CpuPrecisionValues::F64(x), CpuPrecisionSlice::F64(y)) => {
+                original_f64(x, y).to_bits()
+            }
+            _ => panic!("unexpected storage"),
+        };
+        for fixed in [false, true] {
+            let metrics: &[_] = if fixed {
+                &[Spearman, MutualInfo, Spearman]
+            } else {
+                &[Spearman]
+            };
+            let scores =
+                score_precision_continuous_combo(matrix, combo, metrics, 4, fixed).unwrap();
+            for i in [0, metrics.len() - 1] {
+                let actual = match &scores {
+                    CpuPrecisionValues::F32(v) => u64::from(v[i].to_bits()),
+                    CpuPrecisionValues::F64(v) => v[i].to_bits(),
+                };
+                assert_eq!(actual, expected, "{combo:?} fixed={fixed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn standalone_handles_warm_orders_filtered_interactions_and_target_changes() {
+    use MetricKernel::{MutualInfo, Spearman};
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let huge = if profile == PrecisionProfile::Fp64 {
+            1e200
+        } else {
+            1e21
+        };
+        let features = (0..513)
+            .flat_map(|i| {
+                let a = (i % 31) as f64;
+                let b = (i * 19 % 71) as f64;
+                let c = if i == 0 { f64::INFINITY } else { a };
+                let d = match i {
+                    0 => huge,
+                    1 => -huge,
+                    _ => b,
+                };
+                [a, b, c, d, d]
+            })
+            .collect();
+        let mut y = (0..513).map(|i| (i % 53) as f64).collect::<Vec<_>>();
+        y[0] = 1e6;
+        let mut matrix =
+            CpuPrecisionMatrix::from_row_major_f64(profile, 513, 5, features, y.clone()).unwrap();
+        compare_resident(&matrix);
+        assert!(matrix.adaptive_target().get().is_none());
+        score_precision_continuous_combo(&matrix, &[0], &[Spearman, MutualInfo], 8, false).unwrap();
+        assert!(matrix.adaptive_target().get().is_some());
+        compare_resident(&matrix);
+        y.reverse();
+        matrix.replace_target_f64(y.clone()).unwrap();
+        score_precision_continuous_combo(&matrix, &[1], &[MutualInfo], 4, false).unwrap();
+        assert!(matrix.adaptive_target().get().is_some());
+        compare_resident(&matrix);
+        y[1] = f64::NAN;
+        matrix.replace_target_f64(y).unwrap();
+        compare_resident(&matrix);
+        assert!(matrix.adaptive_target().get().is_none());
+    }
+}
+
+#[test]
+fn warm_ranks_do_not_escape_to_a_permuted_or_filtered_population() {
+    use MetricKernel::{MutualInfo, Spearman};
+    let y: Vec<_> = (0..7).map(f64::from).collect();
+    let matrix =
+        CpuPrecisionMatrix::from_row_major_f64(PrecisionProfile::Fp64, 7, 1, y.clone(), y.clone())
+            .unwrap();
+    score_precision_continuous_combo(&matrix, &[0], &[Spearman, MutualInfo], 4, false).unwrap();
+    assert!(matrix.adaptive_target().get().is_some());
+    let mut other = y.clone();
+    other.reverse();
+    let permuted = score_precision_signal(
+        matrix.profile(),
+        matrix.column(0),
+        CpuPrecisionSlice::F64(&other),
+        Spearman,
+        4,
+        false,
+    )
+    .unwrap();
+    assert_eq!(permuted.f64(), Some(-1.0));
+
+    let mut scratch = PrecisionScoreScratch::new(matrix.profile());
+    other[2] = f64::INFINITY;
+    let filtered = score_resident_signal_metrics_into(
+        &matrix,
+        CpuPrecisionSlice::F64(&other),
+        &[Spearman],
+        4,
+        false,
+        &mut scratch,
+    )
+    .unwrap();
+    let CpuPrecisionSlice::F64(scores) = filtered else {
+        panic!("wrong rank precision")
+    };
+    assert_eq!(scores, &[-1.0]);
+}
+
+#[test]
+fn repeated_standalone_or_fallback_spearman_reduces_once() {
+    use std::cell::Cell;
+    use MetricKernel::{MutualInfo, Spearman};
+    for fixed in [false, true] {
+        let calls = Cell::new(0);
+        let mut out = Vec::new();
+        score_metrics(
+            &[Spearman, MutualInfo, Spearman],
+            fixed,
+            &mut out,
+            || panic!("unexpected Pearson"),
+            || {
+                calls.set(calls.get() + 1);
+                -0.25f32
+            },
+            || 0.0,
+            |_| AdaptiveScores::default(),
+        );
+        assert_eq!(out, [-0.25, 0.0, -0.25]);
+        assert_eq!(calls.get(), 1);
+    }
+}

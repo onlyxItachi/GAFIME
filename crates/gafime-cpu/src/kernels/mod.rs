@@ -165,6 +165,12 @@ pub fn mutual_info(x: &[f32], y: &[f32], max_bins: u32) -> f32 {
 pub fn mutual_info_fixed(x: &[f32], y: &[f32], bins: u32) -> f32 {
     const MAX_FIXED_MI_BINS: usize = 96;
 
+    // The legacy estimator uses f32 bins and f64 probabilities, just like
+    // mixed. Reuse its global wide counts before copying the finite pairs.
+    if precision::wide_counts(x.len()) {
+        return precision::mutual_info_fixed_mixed(x, y, bins) as f32;
+    }
+
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
     let (x_values, y_values) = finite_pairs(x, y);
     let n = x_values.len();

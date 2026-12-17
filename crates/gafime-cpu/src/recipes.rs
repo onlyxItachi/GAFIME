@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use crate::kernels::{
     precision::{
         score_precision_continuous_combo_into, score_precision_signal,
-        score_precision_signal_metrics_into, PrecisionScoreScratch,
+        score_resident_signal_metrics_into, PrecisionScoreScratch,
     },
     MetricKernel,
 };
@@ -730,10 +730,9 @@ impl<T: RecipeValue> RecipeScoreGroup<T> {
                         continue;
                     }
                 };
-                let scores = score_precision_signal_metrics_into(
-                    matrix.profile(),
+                let scores = score_resident_signal_metrics_into(
+                    matrix,
                     T::slice(signal.values),
-                    matrix.target(),
                     metrics,
                     mi_bins,
                     false,
@@ -2015,6 +2014,36 @@ mod allocation_tests {
                 assert_eq!(scratch_counts(&compiled.scratch), before);
             });
         }
+    }
+
+    #[test]
+    fn only_an_accepted_fitted_signal_can_warm_target_order() {
+        let matrix = CpuPrecisionMatrix::from_row_major_f64(
+            PrecisionProfile::Mixed,
+            4,
+            1,
+            vec![1.0, -2.0, 3.0, 4.0],
+            vec![2.0, 3.0, 1.0, 4.0],
+        )
+        .unwrap();
+        let metrics = [MetricKernel::Spearman, MetricKernel::MutualInfo];
+        let rejected = score(&matrix, &[unary(Transform::Log)], &metrics, 8).unwrap();
+        assert_eq!(rejected, [Err(1)]);
+        assert!(matrix.adaptive_target().get().is_none());
+        let mut compiled =
+            CompiledRecipes::new(matrix, vec![unary(Transform::Square)], metrics.to_vec(), 8)
+                .unwrap();
+        let first = compiled.analyze().unwrap();
+        assert!(first[0].is_ok());
+        assert!(compiled.matrix.adaptive_target().get().is_some());
+        assert!(compiled.replace_target_f32(vec![f32::INFINITY; 4]).is_err());
+        assert!(compiled.matrix.adaptive_target().get().is_some());
+        assert_eq!(first, compiled.analyze().unwrap());
+        compiled
+            .replace_target_f32(vec![4.0, 3.0, 2.0, 1.0])
+            .unwrap();
+        assert!(compiled.matrix.adaptive_target().get().is_none());
+        assert_ne!(first, compiled.analyze().unwrap());
     }
 
     #[test]

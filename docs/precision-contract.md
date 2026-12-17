@@ -142,6 +142,43 @@ production benchmark enters through planner/protocol construction, a resident
 precision matrix, `PrecisionComputeBackend`, candidate-level Rayon execution,
 and typed ranked result handling.
 
+### Core ordering, counting and resampling
+
+For typed adaptive MI and Spearman, use the same finite row pairs on both
+axes. The two statistics can share one ascending order per axis. Equal values
+(including the two signs of zero) form one tie block. If it spans zero-based
+positions `i..=j`, the doubled rank is `i + j`. Spearman converts this integer
+to the reduction type and halves it. When quantiles are needed, adaptive MI
+uses integer division of `(i + j) × bins` by `2 × paired_rows` before compacting
+unoccupied bins. When distinct values already fit, use their ordered labels.
+
+Resident Core execution can retain one compatible target ordering per
+matrix. The retained labels and optional ranks together use at most 16 MiB
+of vector payload. Scratch and caller-owned data are additional. Reuse
+requires a complete paired population. MI labels also require a matching
+template. Standalone Spearman can use compatible cached ranks independently
+of that template. A clone starts cold. Successful replacement drops the order
+and range together. A rejected target leaves both intact. Permutations and
+bootstrap samples derive their own paired populations.
+
+Typed Core MI computes its correction and final score from counts and
+marginals over all contributing pairs. If a count could exceed `u32::MAX`,
+the adaptive path uses wide counts and the fixed-width path accumulates
+disjoint bounded groups into a single 64-bit joint histogram. All groups
+use the same global paired extrema. This also applies to the legacy Core
+fixed-width estimator. The change does not enlarge public input limits or
+the raw SIMD histogram interface.
+
+Continuous significance with precomputed observations can evaluate the
+complete permutation family without retaining every selected signal.
+For bootstrap repeats, workers borrow an available unary column or produce
+the current interaction in scratch. Selection, candidate-based seeds,
+repeat order and the observed and null score definitions are unchanged.
+See the [ordering measurements](evidence/v1.1-core-order.md) and
+[resampling measurements](evidence/v1.1-core-resampling.md).
+
+### Metal precision
+
 Metal contains only a genuine fp32 lane. Metal Shading Language does not offer
 native shader FP64 execution, so explicit `backend="metal"` with `mixed` or
 `fp64` fails before coercion, allocation, payload-discovery side effects, or
