@@ -180,7 +180,9 @@ if(GAFIME_ROCM_BUILD_TESTS)
     add_test(NAME gafime_rocm_precision_abi_smoke COMMAND gafime_rocm_precision_abi_smoke)
 
     add_executable(gafime_rocm_covariance_partition
-        "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/rocm_covariance_partition.cpp")
+        "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/device_descriptor_partition.cpp")
+    target_compile_definitions(gafime_rocm_covariance_partition PRIVATE
+        GAFIME_PARTITION_BACKEND=GAFIME_BACKEND_ROCM)
     target_compile_features(gafime_rocm_covariance_partition PRIVATE cxx_std_20)
     target_include_directories(gafime_rocm_covariance_partition PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../common")

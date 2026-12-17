@@ -68,6 +68,12 @@ and required execution checks. This does not put RT into normal distributions.
 - `tests/gpu/cuda_descriptor_state_test.cu` is compiled by NVCC and exercises
   actual host cache/graph helpers without allocating or executing on a GPU.
   The Linux CUDA CTest build registers it; this is not Windows CUDA evidence.
+- `tests/gpu/device_descriptor_partition.cpp` requires device 0 on the
+  selected backend. Both ABI generations exercise repartitioning and target
+  replacement on ROCm and Metal. ROCm also exercises graph execution.
+  Metal checks changes in the MI hint at fixed descriptor lengths, including
+  the effective bin limit. The CTest targets are
+  `gafime_rocm_covariance_partition` and `gafime_metal_descriptor_partition`.
 - `tests/python/test_gpu_gate_smoke_paths.py` checks every developer smoke
   selector without running any smoke, Cargo or GPU work. Ownership cases are
   emulated; they are not a cross-UID deployment test.

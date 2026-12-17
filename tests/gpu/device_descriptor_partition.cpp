@@ -1,7 +1,8 @@
-// Exercise the actual HIP payload. The descriptor arrays and their generation
+// Exercise the linked device payload. The descriptor arrays and their generation
 // stay fixed while the caller changes only how the launch reads those arrays.
 #include "precision_abi_smoke_adapter.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -12,6 +13,38 @@ using namespace gafime_precision_smoke;
 
 constexpr uint32_t kCols = 3;
 constexpr uint32_t kDevice = 0;
+constexpr uint32_t kBackend = GAFIME_PARTITION_BACKEND;
+static_assert(kBackend == GAFIME_BACKEND_METAL || kBackend == GAFIME_BACKEND_ROCM);
+constexpr bool kMetal = kBackend == GAFIME_BACKEND_METAL;
+constexpr const char* kName = kMetal ? "Metal" : "ROCm";
+
+int allocate(bool legacy, uint32_t rows, uint32_t cols, GafimeGpuMatrix* matrix) {
+    if (legacy) {
+        GafimeMatrixDesc desc{};
+        desc.abi_version = GAFIME_ABI_VERSION;
+        desc.dtype = GAFIME_DTYPE_F32;
+        desc.layout = GAFIME_MATRIX_ROW_MAJOR;
+        desc.rows = rows;
+        desc.cols = desc.row_stride = cols;
+        desc.bytes = sizeof(float) * rows * cols;
+        return gafime_gpu_matrix_alloc(kDevice, &desc, matrix);
+    }
+    GafimePrecisionMatrixDesc desc{};
+    desc.abi_version = GAFIME_PRECISION_ABI_VERSION;
+    desc.profile = GAFIME_PRECISION_FP32;
+    desc.dtype = GAFIME_DTYPE_F32;
+    desc.layout = GAFIME_MATRIX_ROW_MAJOR;
+    desc.rows = rows;
+    desc.cols = desc.row_stride = cols;
+    desc.bytes = sizeof(float) * rows * cols;
+    return matrix_alloc(kDevice, &desc, matrix);
+}
+
+bool release(bool legacy, GafimeGpuMatrix matrix) {
+    if (!legacy) return matrix_free(matrix) == GAFIME_STATUS_OK;
+    gafime_gpu_matrix_free(matrix);
+    return true;
+}
 
 int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
     // A, B and A*B are balanced, pairwise orthogonal sign vectors. Column
@@ -28,27 +61,7 @@ int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
     }
 
     GafimeGpuMatrix matrix = nullptr;
-    int status;
-    if (legacy) {
-        GafimeMatrixDesc desc{};
-        desc.abi_version = GAFIME_ABI_VERSION;
-        desc.dtype = GAFIME_DTYPE_F32;
-        desc.layout = GAFIME_MATRIX_ROW_MAJOR;
-        desc.rows = rows;
-        desc.cols = desc.row_stride = kCols;
-        desc.bytes = features.size() * sizeof(float);
-        status = gafime_gpu_matrix_alloc(kDevice, &desc, &matrix);
-    } else {
-        GafimePrecisionMatrixDesc desc{};
-        desc.abi_version = GAFIME_PRECISION_ABI_VERSION;
-        desc.profile = GAFIME_PRECISION_FP32;
-        desc.dtype = GAFIME_DTYPE_F32;
-        desc.layout = GAFIME_MATRIX_ROW_MAJOR;
-        desc.rows = rows;
-        desc.cols = desc.row_stride = kCols;
-        desc.bytes = features.size() * sizeof(float);
-        status = matrix_alloc(kDevice, &desc, &matrix);
-    }
+    int status = allocate(legacy, rows, kCols, &matrix);
     if (status != GAFIME_STATUS_OK) {
         std::fprintf(stderr, "matrix allocation failed (%d)\n", status);
         return 1;
@@ -62,7 +75,7 @@ int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
     GafimeArityChunk chunks[2]{};
     GafimeLaunchProtocol base{};
     base.abi_version = GAFIME_ABI_VERSION;
-    base.backend_kind = GAFIME_BACKEND_ROCM;
+    base.backend_kind = kBackend;
     base.flags = GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL |
         (graph ? GAFIME_LAUNCH_FLAG_GRAPH : 0u);
     base.max_arity = pairs ? 2 : 1;
@@ -152,15 +165,94 @@ int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
             : matrix_update_target_f32(matrix, target.data(), rows);
         ok = status == GAFIME_STATUS_OK && check(first_width, -1) && check(other, -1);
     }
-    if (legacy) {
-        gafime_gpu_matrix_free(matrix);
-    } else if (matrix_free(matrix) != GAFIME_STATUS_OK) {
-        ok = false;
-    }
+    if (!release(legacy, matrix)) ok = false;
     if (!ok) {
-        std::fprintf(stderr, "ROCm ABI 1.%d graph=%d pairs=%d first=%u mutation rc=%d\n",
-            !legacy, graph, pairs, first_width, status);
+        std::fprintf(stderr, "%s ABI 1.%d graph=%d pairs=%d first=%u mutation rc=%d\n",
+            kName, !legacy, graph, pairs, first_width, status);
     }
+    return ok ? 0 : 1;
+}
+
+int metal_mi_hints(bool legacy) {
+    // X == Y, each of the 64 levels equally frequent. Vary only the hint
+    // index, leaving every uploaded array and every buffer size unchanged.
+    constexpr uint32_t rows = 1024;
+    std::vector<float> data(rows);
+    for (uint32_t i = 0; i < rows; ++i) data[i] = static_cast<float>(i % 64);
+    GafimeGpuMatrix matrix = nullptr;
+    if (allocate(legacy, rows, 1, &matrix) != GAFIME_STATUS_OK) return 1;
+    const int upload = legacy
+        ? gafime_gpu_matrix_upload(matrix, data.data(), data.data(), rows, 1)
+        : matrix_upload_f32(matrix, data.data(), data.data(), rows, 1);
+
+    const uint32_t combo = 0, metric = GAFIME_METRIC_MUTUAL_INFO;
+    GafimeShapeHint hints[4]{};
+    hints[0].vendor_hint = 2;
+    hints[1].vendor_hint = 4;
+    hints[2].vendor_hint = 48;
+    hints[3].vendor_hint = 96;
+    GafimeArityChunk chunk{};
+    chunk.family = GAFIME_FAMILY_CONTINUOUS;
+    chunk.arity = chunk.combo_count = chunk.descriptor_count = 1;
+    GafimeLaunchProtocol base{};
+    base.abi_version = GAFIME_ABI_VERSION;
+    base.backend_kind = GAFIME_BACKEND_METAL;
+    base.flags = GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
+    base.n_samples = rows;
+    base.max_arity = base.n_features = base.family_count = base.chunk_count = 1;
+    base.combo_indices = {&combo, 1};
+    base.metric_ids = {&metric, 1};
+    base.chunks = &chunk;
+    base.shape_hints = hints;
+    base.shape_hint_count = 4;
+    base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 118;
+    GafimePrecisionLaunchProtocol typed{};
+    typed.abi_version = GAFIME_PRECISION_ABI_VERSION;
+    typed.profile = GAFIME_PRECISION_FP32;
+    typed.base = &base;
+
+    uint64_t cold_peak = 0;
+    bool ok = upload == GAFIME_STATUS_OK;
+    for (uint32_t index : {0u, 1u, 1u, 3u, 2u, 0u}) {
+        if (!ok) break;
+        chunk.shape_hint_index = index;
+        uint64_t peak = 0;
+        const int admission = legacy ? gafime_gpu_execution_memory_peak(matrix, &base, &peak)
+                                     : execution_memory_peak(matrix, &typed, &peak);
+        if (cold_peak == 0) cold_peak = peak;
+        if (admission != GAFIME_STATUS_OK || peak == 0 || peak != cold_peak) {
+            std::fprintf(stderr, "Metal MI peak changed at hint %u\n", hints[index].vendor_hint);
+            ok = false;
+            break;
+        }
+        uint32_t feature = UINT32_MAX, rank = 0, family = 0, flags = 0;
+        uint64_t id = UINT64_MAX;
+        float value = -1;
+        GafimeResultTable out{};
+        out.abi_version = GAFIME_ABI_VERSION;
+        out.capacity = out.max_arity = out.metric_count = 1;
+        out.combo_indices = &feature;
+        out.metric_values = &value;
+        out.ranks = &rank;
+        out.families = &family;
+        out.candidate_ids = &id;
+        out.row_flags = &flags;
+        const int rc = legacy ? gafime_gpu_execute(matrix, &base, &out)
+                              : execute_f32(matrix, &typed, &out);
+        // Perfect dependence gives MI = H(X). At the 48-bin Metal cap,
+        // 16 bins each contain two levels and 32 contain one level.
+        const double bins = index < 2 ? hints[index].vendor_hint : 48;
+        const double entropy = bins == 48 ? std::log(64.) - 0.5 * std::log(2.) : std::log(bins);
+        const double correction = (bins - 1) * (bins - 1) / (2 * rows);
+        const double expected = (entropy - correction) / std::log(bins);
+        ok = rc == GAFIME_STATUS_OK && out.row_count == 1 && feature == 0 && id == 0 &&
+            std::isfinite(value) && std::abs(value - expected) <= 5e-6;
+        if (!ok) {
+            std::fprintf(stderr, "Metal ABI 1.%d hint=%u rc=%d MI=%g expected=%g\n",
+                !legacy, hints[index].vendor_hint, rc, value, expected);
+        }
+    }
+    if (!release(legacy, matrix)) ok = false;
     return ok ? 0 : 1;
 }
 
@@ -169,23 +261,29 @@ int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
 int main() {
     GafimeGpuDeviceInfo device{};
     if (gafime_gpu_device_info(kDevice, &device) != GAFIME_STATUS_OK ||
-        device.backend_kind != GAFIME_BACKEND_ROCM || device.device_id != kDevice ||
+        device.backend_kind != kBackend || device.device_id != kDevice ||
         (device.flags & GAFIME_GPU_DEVICE_FLAG_DESCRIPTOR_GENERATION) == 0) {
-        std::fprintf(stderr, "ROCm device 0 with generation-aware descriptors required\n");
+        std::fprintf(stderr, "%s device 0 with generation-aware descriptors required\n", kName);
         return 1;
     }
     std::printf("device=%u %s wave=%u driver=%u runtime=%u\n", device.device_id,
         device.name, device.warp_size, device.driver_version, device.runtime_version);
-    int failed = 0;
+    int failed = 0, cases = 0;
     for (bool legacy : {false, true}) {
+        if (kMetal) {
+            failed += metal_mi_hints(legacy);
+            ++cases;
+        }
         for (bool graph : {false, true}) {
+            if (kMetal && graph) continue;  // Metal does not implement graph replay.
             for (bool pairs : {false, true}) {
                 for (uint32_t width : {1u, 2u}) {
                     failed += exercise(legacy, graph, pairs, width);
+                    ++cases;
                 }
             }
         }
     }
-    std::printf("ROCm covariance repartitions: %d of 16 failed\n", failed);
+    std::printf("%s descriptor changes: %d of %d failed\n", kName, failed, cases);
     return failed == 0 ? 0 : 1;
 }
