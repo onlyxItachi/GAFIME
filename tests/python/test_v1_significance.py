@@ -556,15 +556,17 @@ def test_cuda_adaptive_maxt_uses_device_shortlist_and_restores_target():
     ]
 
 
-@pytest.mark.parametrize(
-    ("backend", "payload_env"),
-    [
-        ("cuda", "GAFIME_CUDA_V1_LIB"),
-        ("rocm", "GAFIME_ROCM_V1_LIB"),
-        ("metal", "GAFIME_METAL_V1_LIB"),
-    ],
-)
-def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, payload_env):
+_GPU_MAXT_PROFILES = [
+    (backend, precision)
+    for backend in ("cuda", "rocm", "metal")
+    for precision in ("fp32", "mixed", "fp64")
+    if backend != "metal" or precision == "fp32"
+]
+
+
+@pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
+def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, precision):
+    payload_env = f"GAFIME_{backend.upper()}_V1_LIB"
     if not os.environ.get(payload_env):
         pytest.skip(f"{payload_env} is not configured")
 
@@ -592,6 +594,7 @@ def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, payloa
     )
     tested_config = EngineConfig(
         backend=backend,
+        precision=precision,
         metric_names=metrics,
         permutation_tests=permutations,
         num_repeats=1,
@@ -616,6 +619,7 @@ def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, payloa
 
     oracle_config = EngineConfig(
         backend=backend,
+        precision=precision,
         metric_names=metrics,
         permutation_tests=0,
         num_repeats=1,
@@ -657,17 +661,11 @@ def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, payloa
     ]
 
 
-@pytest.mark.parametrize(
-    ("backend", "payload_env"),
-    [
-        ("cuda", "GAFIME_CUDA_V1_LIB"),
-        ("rocm", "GAFIME_ROCM_V1_LIB"),
-        ("metal", "GAFIME_METAL_V1_LIB"),
-    ],
-)
+@pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
 def test_gpu_static_maxt_preserves_observed_metrics_and_resident_target(
-    backend, payload_env
+    backend, precision
 ):
+    payload_env = f"GAFIME_{backend.upper()}_V1_LIB"
     if not os.environ.get(payload_env):
         pytest.skip(f"{payload_env} is not configured")
 
@@ -681,6 +679,7 @@ def test_gpu_static_maxt_preserves_observed_metrics_and_resident_target(
     baseline = GafimeEngine(
         EngineConfig(
             backend=backend,
+            precision=precision,
             metric_names=("pearson", "mutual_info"),
             permutation_tests=0,
             num_repeats=1,
@@ -691,6 +690,7 @@ def test_gpu_static_maxt_preserves_observed_metrics_and_resident_target(
     ).analyze(X, y)
     cfg = EngineConfig(
         backend=backend,
+        precision=precision,
         metric_names=("pearson", "mutual_info"),
         permutation_tests=3,
         num_repeats=1,
