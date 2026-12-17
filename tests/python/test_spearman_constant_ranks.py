@@ -53,7 +53,8 @@ def test_zero_rank_spread_survives_raw_moment_cancellation(backend, precision):
     n = 131 if precision == "fp32" else 16_387
     dtype = np.float64 if precision == "fp64" else np.float32
     total = n * (n - 1) // 2
-    assert total**2 - int(dtype(total**2)) == 1
+    reduction = np.float32 if precision == "fp32" else np.float64
+    assert total**2 - int(reduction(total**2)) == 1
     y = np.arange(n, dtype=dtype) % 2
     x = np.column_stack((np.ones_like(y), y, -y))
     constant = np.ones_like(y)
