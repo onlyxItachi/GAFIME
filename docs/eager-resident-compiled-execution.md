@@ -160,11 +160,13 @@ All three paths use the same Rust candidate planner:
   follow every finite strength, including zero. Keep those features in
   stable order when needed to fill the shortlist. Use this rule during
   observed screening, target replacement and each adaptive null draw.
-  Raw metric values and diagnostics are unchanged;
+  This ordering governs selection. A nonfinite raw metric is still visible
+  in the unranked report;
 - the same continued RNG stream shuffles that shortlist before arity 2..5
   planning;
 - each arity has its own `max_combinations_per_k` cap;
-- seeded tuple order and CPU/GPU tie behavior match the published legacy paths;
+- finite ties retain their original screening order and the selected
+  feature IDs participate in the same seeded shuffle as before;
 - a target update rescans unary candidates and rebuilds the screened plan;
 - observed and null MI use the same estimator and backend-specific adaptive-bin
   ceiling;

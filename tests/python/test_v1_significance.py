@@ -254,17 +254,22 @@ def test_adaptive_maxt_nonfinite_screening_matches_direct_target_replay(
         scores = {r.combo: r.metrics["pearson"] for r in report.interactions}
         (pair,) = (c for c in scores if len(c) == 2)
         assert len(scores) == 4
+        # No unary RNG draws are needed with three columns and a cap
+        # of three. The selected pair retains its seeded feature order.
+        expected = [1, 2] if overflow else [0, 1]
+        random.Random(7).shuffle(expected)
+        assert pair == tuple(expected)
         if overflow:
             assert np.isnan(scores[(0,)])
-            assert sorted(pair) == [1, 2]
+            assert all(r.combo != (0,) for r in report.permutations)
         else:
             assert scores[(0,)] == scores[(1,)]
-            assert sorted(pair) == [0, 1]
         assert scores[(1,)] == (0.0 if replay else 1.0)
         assert scores[(2,)] == 0.0
         assert scores[pair] == float(replay and overflow)
         if replay:
             return max(_extremeness("pearson", v) for v in scores.values())
+        assert report.decision.signal_detected is (not overflow)
         return next(
             r.p_values["pearson"] for r in report.permutations if r.combo == (1,)
         )
