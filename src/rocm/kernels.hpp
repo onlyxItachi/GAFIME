@@ -19,9 +19,9 @@ constexpr uint64_t kSpearmanTargetRankCacheMinSamples = 128;
 constexpr uint64_t kSpearmanTargetRankCacheMaxSamples = 4096;
 constexpr uint64_t kSpearmanTargetRankCacheMinUnaryCandidates = 2;
 
-// ABI 1.1 precision-profile caches are deliberately typed.  In particular,
-// mixed stores its matrix and pointwise means as fp32 while retaining fp64
-// target/feature statistical state; fp64 has no fp32 member in this path.
+// Moment storage remains sized by the selected accumulator for allocation
+// and peak accounting. Only ABI 1.0 populates and reads these moments for
+// finite unscaled unary covariance. ABI 1.1 computes paired moments in place.
 template <typename AccumT>
 struct PrecisionTargetStatsDevice {
     AccumT mean_y;
