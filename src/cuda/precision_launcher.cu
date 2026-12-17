@@ -516,15 +516,6 @@ private:
     T* pointer_ = nullptr;
 };
 
-template <typename T>
-int update_exponent(int current, T value) {
-    if (!std::isfinite(value) || value == static_cast<T>(0)) return current;
-    // Keep the fp32 lane's numerical diagnostic in fp32 too.  The returned
-    // exponent is structural planning metadata, but it must not introduce an
-    // otherwise hidden f64 value conversion into the fp32 execution path.
-    return std::max(current, std::ilogb(std::fabs(value)));
-}
-
 template <typename Storage, typename Accumulation>
 void build_host_resident(
     const Storage* source,
@@ -541,35 +532,20 @@ void build_host_resident(
     bool finite = true;
     for (uint32_t column = 0; column < cols; ++column) {
         Accumulation sum = static_cast<Accumulation>(0);
+        gafime_gpu_abi::FiniteMagnitude<Storage> magnitude;
         for (uint64_t row = 0; row < rows; ++row) {
             const Storage value = source[static_cast<size_t>(row) * cols + column];
             sum += static_cast<Accumulation>(value);
-            finite = finite && std::isfinite(value);
-            (*exponents)[column] = update_exponent((*exponents)[column], value);
+            magnitude.observe(value);
             (*resident)[static_cast<size_t>(column) * rows + row] = value;
         }
+        (*exponents)[column] = magnitude.exponent();
+        finite = finite && magnitude.all_finite;
         // Mixed deliberately rounds this stored centering constant to fp32 so
         // each pointwise interaction remains a genuine fp32 operation.
         (*means)[column] = static_cast<Storage>(sum / static_cast<Accumulation>(rows));
     }
     *finite_out = finite;
-}
-
-template <typename Storage>
-bool all_finite_host(const Storage* values, uint64_t count) {
-    for (uint64_t index = 0; index < count; ++index) {
-        if (!std::isfinite(values[index])) return false;
-    }
-    return true;
-}
-
-template <typename Storage>
-int host_abs_exponent(const Storage* values, uint64_t count) {
-    int exponent = gafime_gpu_abi::kZeroMagnitudeExponent;
-    for (uint64_t index = 0; index < count; ++index) {
-        exponent = update_exponent(exponent, values[index]);
-    }
-    return exponent;
 }
 
 int refresh_precision_feature_stats(PrecisionCudaMatrix* matrix, cudaStream_t stream) {
@@ -1321,8 +1297,7 @@ int upload_precision(
         build_host_resident<Storage, Accumulation>(
             features_host, rows, cols, &resident, &means, &exponents, &features_finite);
     }
-    const bool target_finite = all_finite_host(target_host, rows);
-    const int target_exponent = host_abs_exponent(target_host, rows);
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(target_host, rows);
     begin_precision_target_mutation(matrix);
     destroy_precision_graph(matrix);
     invalidate_precision_descriptors(matrix);
@@ -1343,9 +1318,9 @@ int upload_precision(
     matrix->feature_generation = next_precision_generation();
     matrix->target_generation = next_precision_generation();
     matrix->features_are_finite = features_finite;
-    matrix->target_is_finite = target_finite;
+    matrix->target_is_finite = target_magnitude.all_finite;
     matrix->feature_abs_exponents.swap(exponents);
-    matrix->target_abs_exponent = target_exponent;
+    matrix->target_abs_exponent = target_magnitude.exponent();
     if constexpr (std::is_same_v<Storage, float>) {
         matrix->target_host_f32.assign(target_host, target_host + rows);
         matrix->target_host_f64.clear();
@@ -1368,8 +1343,7 @@ int update_precision_target(PrecisionCudaMatrix* matrix, const Storage* target_h
     ScopedCudaDevice device(matrix->device_id);
     int status = cuda_status(device.status());
     if (status != GAFIME_STATUS_OK) return status;
-    const bool target_finite = all_finite_host(target_host, rows);
-    const int target_exponent = host_abs_exponent(target_host, rows);
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(target_host, rows);
     begin_precision_target_mutation(matrix);
     destroy_precision_graph(matrix);
     invalidate_precision_descriptors(matrix);
@@ -1380,8 +1354,8 @@ int update_precision_target(PrecisionCudaMatrix* matrix, const Storage* target_h
     status = refresh_precision_target_stats(matrix, nullptr);
     if (status != GAFIME_STATUS_OK) return status;
     matrix->target_generation = next_precision_generation();
-    matrix->target_is_finite = target_finite;
-    matrix->target_abs_exponent = target_exponent;
+    matrix->target_is_finite = target_magnitude.all_finite;
+    matrix->target_abs_exponent = target_magnitude.exponent();
     if constexpr (std::is_same_v<Storage, float>) {
         matrix->target_host_f32.assign(target_host, target_host + rows);
     } else {

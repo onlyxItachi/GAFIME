@@ -1897,26 +1897,6 @@ void precision_compute_column_means_host(
 }
 
 template <typename StorageT>
-int precision_update_finite_abs_exponent(int current, StorageT value) {
-    if (!std::isfinite(value) || value == static_cast<StorageT>(0)) {
-        return current;
-    }
-    // Keep magnitude inspection in the profile's storage type.  The exponent
-    // is structural dispatch metadata; it must not widen fp32 values merely
-    // to decide whether a guarded covariance kernel is needed.
-    return std::max(current, std::ilogb(std::fabs(value)));
-}
-
-template <typename StorageT>
-int precision_abs_exponent_host(const StorageT* values, uint64_t length) {
-    int exponent = gafime_gpu_abi::kZeroMagnitudeExponent;
-    for (uint64_t index = 0; index < length; ++index) {
-        exponent = precision_update_finite_abs_exponent(exponent, values[index]);
-    }
-    return exponent;
-}
-
-template <typename StorageT>
 void precision_build_feature_major_host(
     const StorageT* features,
     uint64_t rows,
@@ -1930,25 +1910,16 @@ void precision_build_feature_major_host(
     bool finite = true;
     for (uint32_t col = 0; col < cols; ++col) {
         const uint64_t base = static_cast<uint64_t>(col) * rows;
+        gafime_gpu_abi::FiniteMagnitude<StorageT> magnitude;
         for (uint64_t row = 0; row < rows; ++row) {
             const StorageT value = features[row * cols + col];
-            finite = finite && std::isfinite(value);
-            (*feature_abs_exponents_out)[col] = precision_update_finite_abs_exponent(
-                (*feature_abs_exponents_out)[col], value);
+            magnitude.observe(value);
             (*feature_major_out)[static_cast<size_t>(base + row)] = value;
         }
+        (*feature_abs_exponents_out)[col] = magnitude.exponent();
+        finite = finite && magnitude.all_finite;
     }
     *finite_out = finite;
-}
-
-template <typename StorageT>
-bool precision_all_finite_host(const StorageT* values, uint64_t length) {
-    for (uint64_t index = 0; index < length; ++index) {
-        if (!std::isfinite(values[index])) {
-            return false;
-        }
-    }
-    return true;
 }
 
 // ABI 1.0's diagnostic batch remains the internal structural container used by
@@ -2282,8 +2253,7 @@ int precision_upload_typed(
         typed_features, rows, cols, &resident_features, &feature_abs_exponents,
         &features_are_finite);
     resident_target.assign(typed_target, typed_target + rows);
-    const bool target_is_finite = precision_all_finite_host(typed_target, rows);
-    const int target_abs_exponent = precision_abs_exponent_host(typed_target, rows);
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
 
     matrix->content_valid = false;
     precision_destroy_graph_cache(matrix);
@@ -2315,9 +2285,9 @@ int precision_upload_typed(
         return status;
     }
     matrix->features_are_finite = features_are_finite;
-    matrix->target_is_finite = target_is_finite;
+    matrix->target_is_finite = target_magnitude.all_finite;
     matrix->feature_abs_exponents.swap(feature_abs_exponents);
-    matrix->target_abs_exponent = target_abs_exponent;
+    matrix->target_abs_exponent = target_magnitude.exponent();
     matrix->content_valid = true;
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {
@@ -2347,8 +2317,7 @@ int precision_update_target_typed(
     }
     auto& resident_target = precision_target_host<StorageT>(matrix);
     resident_target.assign(typed_target, typed_target + rows);
-    const bool target_is_finite = precision_all_finite_host(typed_target, rows);
-    const int target_abs_exponent = precision_abs_exponent_host(typed_target, rows);
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
     matrix->content_valid = false;
     precision_destroy_graph_cache(matrix);
     precision_invalidate_descriptor_cache(matrix);
@@ -2370,8 +2339,8 @@ int precision_update_target_typed(
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    matrix->target_is_finite = target_is_finite;
-    matrix->target_abs_exponent = target_abs_exponent;
+    matrix->target_is_finite = target_magnitude.all_finite;
+    matrix->target_abs_exponent = target_magnitude.exponent();
     matrix->content_valid = true;
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {
