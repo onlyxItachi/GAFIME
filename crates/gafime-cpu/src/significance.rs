@@ -2431,7 +2431,6 @@ impl BootstrapSignals<f64> for SelectedCombos<'_> {
 }
 
 struct BootstrapScratchF32 {
-    indices: Vec<usize>,
     interaction: Vec<f32>,
     signal: Vec<f32>,
     target: Vec<f32>,
@@ -2442,7 +2441,6 @@ struct BootstrapScratchF32 {
 impl Default for BootstrapScratchF32 {
     fn default() -> Self {
         Self {
-            indices: Vec::new(),
             interaction: Vec::new(),
             signal: Vec::new(),
             target: Vec::new(),
@@ -2453,7 +2451,6 @@ impl Default for BootstrapScratchF32 {
 }
 
 struct BootstrapScratchMixed {
-    indices: Vec<usize>,
     interaction: Vec<f32>,
     signal: Vec<f32>,
     target: Vec<f32>,
@@ -2464,7 +2461,6 @@ struct BootstrapScratchMixed {
 impl Default for BootstrapScratchMixed {
     fn default() -> Self {
         Self {
-            indices: Vec::new(),
             interaction: Vec::new(),
             signal: Vec::new(),
             target: Vec::new(),
@@ -2475,7 +2471,6 @@ impl Default for BootstrapScratchMixed {
 }
 
 struct BootstrapScratchF64 {
-    indices: Vec<usize>,
     interaction: Vec<f64>,
     signal: Vec<f64>,
     target: Vec<f64>,
@@ -2486,7 +2481,6 @@ struct BootstrapScratchF64 {
 impl Default for BootstrapScratchF64 {
     fn default() -> Self {
         Self {
-            indices: Vec::new(),
             interaction: Vec::new(),
             signal: Vec::new(),
             target: Vec::new(),
@@ -2502,6 +2496,33 @@ fn prepare_bootstrap_buffer<T>(buffer: &mut Vec<T>, required: usize) -> Orchestr
         buffer
             .try_reserve_exact(required)
             .map_err(|_| OrchestratorError::InvalidPlan("bootstrap scratch capacity is invalid"))?;
+    }
+    Ok(())
+}
+
+// Draw a row once and copy both resident values in draw order. Filtering
+// belongs to the scorer: even a nonfinite pair consumes exactly one draw.
+// Typed workers retain two sample vectors, saving rows * size_of::<usize>()
+// of index storage per live scratch. The serial reference keeps its indices.
+fn bootstrap_pair_into<T: Copy>(
+    signal: &[T],
+    target: &[T],
+    mut state: u64,
+    sampled_signal: &mut Vec<T>,
+    sampled_target: &mut Vec<T>,
+) -> OrchestratorResult<()> {
+    let rows = target.len();
+    if signal.len() != rows {
+        return Err(OrchestratorError::InvalidPlan(
+            "bootstrap signal length does not match target",
+        ));
+    }
+    prepare_bootstrap_buffer(sampled_signal, rows)?;
+    prepare_bootstrap_buffer(sampled_target, rows)?;
+    for _ in 0..rows {
+        let index = (splitmix64(&mut state) % rows as u64) as usize;
+        sampled_signal.push(signal[index]);
+        sampled_target.push(target[index]);
     }
     Ok(())
 }
@@ -2566,29 +2587,20 @@ fn bootstrap_all_f32<S: BootstrapSignals<f32> + ?Sized>(
         .map_init(
             BootstrapScratchF32::default,
             |scratch, (candidate, &candidate_id)| {
-                prepare_bootstrap_buffer(&mut scratch.indices, target.len())?;
-                prepare_bootstrap_buffer(&mut scratch.signal, target.len())?;
-                prepare_bootstrap_buffer(&mut scratch.target, target.len())?;
                 prepare_bootstrap_samples(&mut scratch.samples, metrics.len(), repeats)?;
                 let signal = signals.signal(candidate, &mut scratch.interaction)?;
                 for repeat in 0..repeats {
-                    bootstrap_indices_into(
-                        target.len(),
+                    bootstrap_pair_into(
+                        signal,
+                        target,
                         mix_seed(
                             params.random_seed,
                             0xB007_57A9 ^ candidate_id,
                             repeat as u64,
                         ),
-                        &mut scratch.indices,
-                    );
-                    scratch.signal.clear();
-                    scratch
-                        .signal
-                        .extend(scratch.indices.iter().map(|&index| signal[index]));
-                    scratch.target.clear();
-                    scratch
-                        .target
-                        .extend(scratch.indices.iter().map(|&index| target[index]));
+                        &mut scratch.signal,
+                        &mut scratch.target,
+                    )?;
                     let scores = score_all_f32_into(
                         profile,
                         &scratch.signal,
@@ -2629,29 +2641,20 @@ fn bootstrap_all_f64_from_f32<S: BootstrapSignals<f32> + ?Sized>(
         .map_init(
             BootstrapScratchMixed::default,
             |scratch, (candidate, &candidate_id)| {
-                prepare_bootstrap_buffer(&mut scratch.indices, target.len())?;
-                prepare_bootstrap_buffer(&mut scratch.signal, target.len())?;
-                prepare_bootstrap_buffer(&mut scratch.target, target.len())?;
                 prepare_bootstrap_samples(&mut scratch.samples, metrics.len(), repeats)?;
                 let signal = signals.signal(candidate, &mut scratch.interaction)?;
                 for repeat in 0..repeats {
-                    bootstrap_indices_into(
-                        target.len(),
+                    bootstrap_pair_into(
+                        signal,
+                        target,
                         mix_seed(
                             params.random_seed,
                             0xB007_57A9 ^ candidate_id,
                             repeat as u64,
                         ),
-                        &mut scratch.indices,
-                    );
-                    scratch.signal.clear();
-                    scratch
-                        .signal
-                        .extend(scratch.indices.iter().map(|&index| signal[index]));
-                    scratch.target.clear();
-                    scratch
-                        .target
-                        .extend(scratch.indices.iter().map(|&index| target[index]));
+                        &mut scratch.signal,
+                        &mut scratch.target,
+                    )?;
                     let scores = score_all_f64_from_f32_into(
                         profile,
                         &scratch.signal,
@@ -2692,29 +2695,20 @@ fn bootstrap_all_f64<S: BootstrapSignals<f64> + ?Sized>(
         .map_init(
             BootstrapScratchF64::default,
             |scratch, (candidate, &candidate_id)| {
-                prepare_bootstrap_buffer(&mut scratch.indices, target.len())?;
-                prepare_bootstrap_buffer(&mut scratch.signal, target.len())?;
-                prepare_bootstrap_buffer(&mut scratch.target, target.len())?;
                 prepare_bootstrap_samples(&mut scratch.samples, metrics.len(), repeats)?;
                 let signal = signals.signal(candidate, &mut scratch.interaction)?;
                 for repeat in 0..repeats {
-                    bootstrap_indices_into(
-                        target.len(),
+                    bootstrap_pair_into(
+                        signal,
+                        target,
                         mix_seed(
                             params.random_seed,
                             0xB007_57A9 ^ candidate_id,
                             repeat as u64,
                         ),
-                        &mut scratch.indices,
-                    );
-                    scratch.signal.clear();
-                    scratch
-                        .signal
-                        .extend(scratch.indices.iter().map(|&index| signal[index]));
-                    scratch.target.clear();
-                    scratch
-                        .target
-                        .extend(scratch.indices.iter().map(|&index| target[index]));
+                        &mut scratch.signal,
+                        &mut scratch.target,
+                    )?;
                     let scores = score_all_f64_into(
                         profile,
                         &scratch.signal,
@@ -6210,6 +6204,126 @@ mod tests {
                 &params,
             );
             assert_eq!(result.unwrap_err(), OrchestratorError::InvalidPlan(reason));
+        }
+    }
+
+    #[test]
+    fn bootstrap_pair_copies_draws_bitwise_and_reuses_both_buffers() {
+        let x = [
+            -0.0,
+            f64::from_bits(1),
+            f64::from_bits(1.0f64.to_bits() + 1),
+            f64::from_bits(0x7ff8_0000_0000_1234),
+            f64::INFINITY,
+            0.0,
+            -7.0,
+        ];
+        let y = [1.0, -3.0, 4.0, -0.0, 1.0, f64::NEG_INFINITY, 0.0];
+        let mut sx = Vec::with_capacity(x.len());
+        let mut sy = Vec::with_capacity(y.len());
+        let storage = (sx.as_ptr(), sy.as_ptr());
+        for n in [7, 0, 1, 4, 7] {
+            for seed in [0, 1, 123, u64::MAX] {
+                bootstrap_pair_into(&x[..n], &y[..n], seed, &mut sx, &mut sy).unwrap();
+                assert_eq!((sx.len(), sy.len()), (n, n));
+                assert_eq!((sx.as_ptr(), sy.as_ptr()), storage);
+                for (draw, row) in bootstrap_indices(n, seed).into_iter().enumerate() {
+                    assert_eq!(sx[draw].to_bits(), x[row].to_bits());
+                    assert_eq!(sy[draw].to_bits(), y[row].to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bootstrap_pair_rejects_invalid_shapes_before_drawing() {
+        let mut sx = vec![1.0f32];
+        let mut sy = vec![2.0f32];
+        for (x, y) in [(&[1.0][..], &[][..]), (&[][..], &[1.0][..])] {
+            assert_eq!(
+                bootstrap_pair_into(x, y, 0, &mut sx, &mut sy),
+                Err(OrchestratorError::InvalidPlan(
+                    "bootstrap signal length does not match target"
+                ))
+            );
+            assert_eq!((&sx[..], &sy[..]), (&[1.0][..], &[2.0][..]));
+        }
+        assert_eq!(
+            prepare_bootstrap_buffer(&mut sx, usize::MAX),
+            Err(OrchestratorError::InvalidPlan(
+                "bootstrap scratch capacity is invalid"
+            ))
+        );
+    }
+
+    #[test]
+    fn masked_bootstrap_matches_serial_draws_in_each_precision() {
+        let metrics = precision_parity_metrics();
+        let ids = [u64::MAX, 4, 1 << 63];
+        let target = [0.0f32, 1.0, -0.0, -1.0, 1.0, f32::INFINITY, 0.5, -2.0, 2.0];
+        let signals = [
+            vec![
+                f32::NAN,
+                -0.0,
+                2.0,
+                -1.0,
+                1.0,
+                -2.0,
+                f32::NEG_INFINITY,
+                2.0,
+                0.0,
+            ],
+            vec![f32::NAN; target.len()],
+            vec![1.0; target.len()],
+        ];
+        let target64 = target.map(f64::from);
+        let mut signals64 = signals
+            .each_ref()
+            .map(|s| s.iter().copied().map(f64::from).collect::<Vec<_>>());
+        signals64[0][4] += f64::EPSILON;
+        for (num_repeats, mi_approximate) in [(1, false), (2, true), (5, false)] {
+            let params = SignificanceParams {
+                num_repeats,
+                mi_approximate,
+                random_seed: u64::MAX,
+                ..precision_parity_params()
+            };
+            assert_bootstrap_summary_f32_bits(
+                &serial_bootstrap_reference_f32(&signals, &target, &metrics, &params, &ids),
+                &bootstrap_all_f32(
+                    PrecisionProfile::Fp32,
+                    &signals[..],
+                    &target,
+                    &metrics,
+                    &params,
+                    &ids,
+                )
+                .unwrap(),
+            );
+            assert_bootstrap_summary_f64_bits(
+                &serial_bootstrap_reference_mixed(&signals, &target, &metrics, &params, &ids),
+                &bootstrap_all_f64_from_f32(
+                    PrecisionProfile::Mixed,
+                    &signals[..],
+                    &target,
+                    &metrics,
+                    &params,
+                    &ids,
+                )
+                .unwrap(),
+            );
+            assert_bootstrap_summary_f64_bits(
+                &serial_bootstrap_reference_f64(&signals64, &target64, &metrics, &params, &ids),
+                &bootstrap_all_f64(
+                    PrecisionProfile::Fp64,
+                    &signals64[..],
+                    &target64,
+                    &metrics,
+                    &params,
+                    &ids,
+                )
+                .unwrap(),
+            );
         }
     }
 

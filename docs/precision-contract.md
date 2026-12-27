@@ -172,10 +172,16 @@ the raw SIMD histogram interface.
 Continuous significance with precomputed observations can evaluate the
 complete permutation family without retaining every selected signal.
 For bootstrap repeats, workers borrow an available unary column or produce
-the current interaction in scratch. Selection, candidate-based seeds,
-repeat order and the observed and null score definitions are unchanged.
-See the [ordering measurements](evidence/v1.1-core-order.md) and
-[resampling measurements](evidence/v1.1-core-resampling.md).
+the current interaction in scratch. Each draw copies the signal and target
+at the same sampled row before the scorer applies its finite-pair mask.
+The two reusable draw buffers hold `2 × rows` values in the input storage
+type (fp32 for mixed). Each live typed bootstrap worker avoids a separate
+`rows × size_of::<usize>()` index payload. Interaction, metric and repeat
+scratch are additional. Selection, candidate-based seeds, repeat order and
+the observed and null score definitions are unchanged.
+The [ordering measurements](evidence/v1.1-core-order.md) and
+[resampling measurements](evidence/v1.1-core-resampling.md) predate this
+paired draw implementation.
 
 ### Metal precision
 
