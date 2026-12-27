@@ -319,6 +319,16 @@ impl Deref for CpuPrecisionMatrixHandle<'_> {
     }
 }
 
+// Target admission needs one bit and never reports a position. Reduce
+// finite tests without a data-dependent branch per element. Stop at the
+// first failing chunk to bound extra reads on early rejection. No values
+// are combined arithmetically, so signs, NaN payloads and sums are untouched.
+fn contains_nonfinite<T: Copy>(target: &[T], finite: impl Fn(T) -> bool) -> bool {
+    target
+        .chunks(256)
+        .any(|chunk| chunk.iter().fold(false, |bad, &value| bad | !finite(value)))
+}
+
 impl CpuPrecisionMatrix {
     /// Construct an `fp32` or `mixed` matrix from native `f32` input.
     ///
@@ -364,7 +374,7 @@ impl CpuPrecisionMatrix {
             has_nonfinite: column_has_nonfinite,
             finite_ranges: column_finite_ranges,
         } = layout;
-        let target_has_nonfinite = target.iter().any(|value| !value.is_finite());
+        let target_has_nonfinite = contains_nonfinite(&target, f32::is_finite);
         Self {
             profile,
             rows,
@@ -422,7 +432,7 @@ impl CpuPrecisionMatrix {
             has_nonfinite: column_has_nonfinite,
             finite_ranges: column_finite_ranges,
         } = layout;
-        let target_has_nonfinite = target.iter().any(|value| !value.is_finite());
+        let target_has_nonfinite = contains_nonfinite(&target, f64::is_finite);
         Self {
             profile: PrecisionProfile::Fp64,
             rows,
@@ -772,7 +782,7 @@ impl CpuPrecisionMatrix {
                 target_has_nonfinite,
                 ..
             } => {
-                let nonfinite = target.iter().any(|value| !value.is_finite());
+                let nonfinite = contains_nonfinite(&target, f32::is_finite);
                 if require_finite && nonfinite {
                     return Err(OrchestratorError::InvalidPlan(
                         "recipe scoring requires a finite target",
@@ -818,7 +828,7 @@ impl CpuPrecisionMatrix {
                 target_has_nonfinite,
                 ..
             } => {
-                let nonfinite = target.iter().any(|value| !value.is_finite());
+                let nonfinite = contains_nonfinite(&target, f64::is_finite);
                 if require_finite && nonfinite {
                     return Err(OrchestratorError::InvalidPlan(
                         "recipe scoring requires a finite target",
@@ -1130,6 +1140,30 @@ mod tests {
                 "fp64 CPU matrix requires f64 input; f32 input would lose precision"
             )
         );
+    }
+
+    #[test]
+    fn target_finiteness_matches_scalar_at_every_chunk_position() {
+        macro_rules! check {
+            ($t:ident, $nan:expr) => {{
+                let mut values = vec![$t::MAX; 515];
+                for i in 0..values.len() {
+                    values[i] = [-$t::MAX, -0.0, $t::from_bits(1), $t::MIN_POSITIVE][i % 4];
+                    assert!(!contains_nonfinite(&values[..=i], $t::is_finite));
+                }
+                for i in 0..values.len() {
+                    let saved = values[i];
+                    for bad in [$t::INFINITY, $t::NEG_INFINITY, $t::NAN, $t::from_bits($nan)] {
+                        values[i] = bad;
+                        assert!(contains_nonfinite(&values, $t::is_finite));
+                        assert!(contains_nonfinite(&values[..=i], $t::is_finite));
+                    }
+                    values[i] = saved;
+                }
+            }};
+        }
+        check!(f32, 0x7f80_0001);
+        check!(f64, 0x7ff0_0000_0000_0001);
     }
 
     #[test]
