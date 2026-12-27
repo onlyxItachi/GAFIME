@@ -67,17 +67,27 @@ int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
         std::fprintf(stderr, "matrix allocation failed (%d)\n", status);
         return 1;
     }
-    auto upload = [&] {
+    auto upload = [&](uint32_t count) {
         return legacy
-            ? gafime_gpu_matrix_upload(matrix, features.data(), target.data(), rows, kCols)
-            : matrix_upload_f32(matrix, features.data(), target.data(), rows, kCols);
+            ? gafime_gpu_matrix_upload(matrix, features.data(), target.data(), count, kCols)
+            : matrix_upload_f32(matrix, features.data(), target.data(), count, kCols);
     };
     auto update = [&](uint32_t count) {
         return legacy
             ? gafime_gpu_matrix_update_target(matrix, target.data(), count)
             : matrix_update_target_f32(matrix, target.data(), count);
     };
-    status = upload();
+    // The typed ROCm smoke checks this on all three storage profiles.
+    if ((legacy || kMetal) && !graph && !pairs && first_width == 1) {
+        status = update(rows);
+        if (status != GAFIME_STATUS_INVALID_ARGUMENT) {
+            std::fprintf(stderr, "%s ABI 1.%d target before upload rc=%d\n",
+                kName, !legacy, status);
+            release(legacy, matrix);
+            return 1;
+        }
+    }
+    status = upload(rows);
 
     const uint32_t combos[] = {0, 1, 2};
     const uint32_t metrics[] = {GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2};
@@ -180,23 +190,33 @@ int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
             features[i * kCols + 1] = 4.0f * b;
             target[i] = i < 4 ? std::numeric_limits<float>::quiet_NaN() : b;
         }
-        status = upload();
+        status = upload(rows);
         ok = status == GAFIME_STATUS_OK && check(kCols, 1);
         for (uint32_t i = 0; i < rows; ++i) target[i] = (i & 2u) ? -0.5f : 0.5f;
         if (ok) {
             status = update(rows);
             ok = status == GAFIME_STATUS_OK && check(kCols, -1) && check(kCols, -1);
         }
-        // A rejected target must leave the last valid scores intact. Halve
-        // the feature amplitude too, so stale feature moments would give 0.5.
+        // Both wrong-length requests must fail validation without changing
+        // the last valid scores. Require the exact status to catch transfer errors.
         for (float& value : target) value *= -0.5f;
         if (ok) {
             status = update(rows - 1);
             ok = status == GAFIME_STATUS_INVALID_ARGUMENT && check(kCols, -1);
         }
         if (ok) {
-            for (uint32_t i = 0; i < rows; ++i) features[i * kCols + 1] *= 0.5f;
-            status = upload();
+            // Replacing B by A would erase the only nonzero correlation.
+            for (uint32_t i = 0; i < rows; ++i)
+                features[i * kCols + 1] = features[i * kCols];
+            status = upload(rows - 1);
+            ok = status == GAFIME_STATUS_INVALID_ARGUMENT && check(kCols, -1);
+        }
+        if (ok) {
+            // A full overwrite must succeed. Halve the previous amplitude
+            // so stale feature moments would give 0.5.
+            for (uint32_t i = 0; i < rows; ++i)
+                features[i * kCols + 1] = (i & 2u) ? 2.0f : -2.0f;
+            status = upload(rows);
             ok = status == GAFIME_STATUS_OK && check(kCols, 1) && check(kCols, 1);
         }
     }
