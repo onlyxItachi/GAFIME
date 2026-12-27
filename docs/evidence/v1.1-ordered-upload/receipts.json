@@ -1,0 +1,399 @@
+{
+  "pack_source": "23987c1e7cd86f5673a2e9c2a4f50344412109e6",
+  "matrix_source": "29bbc8f2f4797891f5ca1f3bb39d5c40273819e4",
+  "probe": "5e34f32e61cbb86436658e587c090004087ea642e0c87e0351c54e2746f5e826",
+  "host": {
+    "gcc": {
+      "probe": "3f86b9fbba98b526dda24a77ddcbd15eaea1141aaa38014e6dfe95ffb4f6b85c",
+      "runs": [
+        "12a6dd56ba3366faf6fd8819c4be5f11020a19712e116d81301acbcc6e95a111",
+        "16e69daaa9f9f4cdd2dbdd1f39e5663f7cdfe114a8dbf5eec3d48e795dc19a2f"
+      ]
+    },
+    "clang": {
+      "probe": "82b665bea7c120319cbac387826c922612bd8f742115dc6726e4c94525c415c0",
+      "runs": [
+        "4cb9fd6652e6134488c3b53225410bb976b7c9eaa8f4a765cc917792d79f05aa",
+        "ad80ee99068e07802ca5a833f62d2db9d126dd010be75b2c4e254a16b57ae3cf"
+      ]
+    }
+  },
+  "payloads": {
+    "ordered": {
+      "cuda": [
+        {
+          "commit": "06a186ce77ef8ae37bd7e1e958219bc0521c0140",
+          "tree": "a18d1cebd99b3b71cfbebb209f83f33224faab40",
+          "library": "62e38a1339209eafee407b146664b0d9d4c7a18a0b7088b552f81a8bf434d88d"
+        },
+        {
+          "commit": "a3ad6aafdbfab76e54a9c35be4244dce2af63cc2",
+          "tree": "45b0cca2569c158cbb2f2e291c140fadcbbf302b",
+          "library": "cc90ccbf65bfe644de15785b7cae50802b845aa318df01160657a775db1cdadd"
+        }
+      ],
+      "rocm": [
+        {
+          "commit": "06a186ce77ef8ae37bd7e1e958219bc0521c0140",
+          "tree": "a18d1cebd99b3b71cfbebb209f83f33224faab40",
+          "library": "0d8e94dd59264c4a541067e49f6433699ddd9da2d1ec3e0001e63276ad9aa983"
+        },
+        {
+          "commit": "a3ad6aafdbfab76e54a9c35be4244dce2af63cc2",
+          "tree": "45b0cca2569c158cbb2f2e291c140fadcbbf302b",
+          "library": "2e27843f3d603262390d5c13f76d58b01309f81639eace18f7d0dec4190cb045"
+        }
+      ]
+    },
+    "managed": {
+      "rocm": [
+        {
+          "commit": "a3ad6aafdbfab76e54a9c35be4244dce2af63cc2",
+          "tree": "45b0cca2569c158cbb2f2e291c140fadcbbf302b",
+          "library": "2e27843f3d603262390d5c13f76d58b01309f81639eace18f7d0dec4190cb045"
+        },
+        {
+          "commit": "ff5e4c0e048dfffd36ac313064f46251992a4698",
+          "tree": "a830412f8cc7a010786599503a014eb441e3dde8",
+          "library": "ab4ea175d69c9377a0b53b176f7146c549d7d0b69c86638b470db90d74f53d37"
+        }
+      ]
+    },
+    "combined": {
+      "rocm": [
+        {
+          "commit": "06a186ce77ef8ae37bd7e1e958219bc0521c0140",
+          "tree": "a18d1cebd99b3b71cfbebb209f83f33224faab40",
+          "library": "0d8e94dd59264c4a541067e49f6433699ddd9da2d1ec3e0001e63276ad9aa983"
+        },
+        {
+          "commit": "ff5e4c0e048dfffd36ac313064f46251992a4698",
+          "tree": "a830412f8cc7a010786599503a014eb441e3dde8",
+          "library": "ab4ea175d69c9377a0b53b176f7146c549d7d0b69c86638b470db90d74f53d37"
+        }
+      ]
+    }
+  },
+  "processes": [
+    {
+      "group": "ordered",
+      "backend": "cuda",
+      "source": 0,
+      "round": 1,
+      "started_utc": "2026-12-27T21:36:35Z",
+      "governor": "performance",
+      "rss_kib": 277208,
+      "digest": "b300372128c9e11695c8799931ca2497fcafd6f3e1849de4a38d3f9602ca5861"
+    },
+    {
+      "group": "ordered",
+      "backend": "cuda",
+      "source": 1,
+      "round": 1,
+      "started_utc": "2026-12-27T21:36:37Z",
+      "governor": "performance",
+      "rss_kib": 277336,
+      "digest": "72379b205348916fd3ba362c07965dc9cdab87365a5a0776621363744ac4a643"
+    },
+    {
+      "group": "ordered",
+      "backend": "rocm",
+      "source": 0,
+      "round": 1,
+      "started_utc": "2026-12-27T21:36:38Z",
+      "governor": "performance",
+      "rss_kib": 148728,
+      "digest": "747606a317c725228dc125101d7c40c54b954fd6f6cd855e5e6cbc32f593aa29"
+    },
+    {
+      "group": "ordered",
+      "backend": "rocm",
+      "source": 1,
+      "round": 1,
+      "started_utc": "2026-12-27T21:36:41Z",
+      "governor": "performance",
+      "rss_kib": 148748,
+      "digest": "a5c2c449f62921b59e37a88ca9303f6a36886ef98c2d9544f12e4e6e1ad46144"
+    },
+    {
+      "group": "ordered",
+      "backend": "rocm",
+      "source": 1,
+      "round": 2,
+      "started_utc": "2026-12-27T21:36:43Z",
+      "governor": "performance",
+      "rss_kib": 148844,
+      "digest": "faa5b3005f65cca0b8a42e57174c188c315a6e26d72fdc443d29ba421d908d18"
+    },
+    {
+      "group": "ordered",
+      "backend": "rocm",
+      "source": 0,
+      "round": 2,
+      "started_utc": "2026-12-27T21:36:46Z",
+      "governor": "performance",
+      "rss_kib": 148688,
+      "digest": "7a50c6020e99240a4fb2dd9bb93c2f560ed0f1eaef097dcaccf02a82728dbc06"
+    },
+    {
+      "group": "ordered",
+      "backend": "cuda",
+      "source": 1,
+      "round": 2,
+      "started_utc": "2026-12-27T21:36:49Z",
+      "governor": "performance",
+      "rss_kib": 277104,
+      "digest": "f0af0313b89aad376f288d419c2de85fdc3f2a01a714e1f8d35abcb5d4c98d44"
+    },
+    {
+      "group": "ordered",
+      "backend": "cuda",
+      "source": 0,
+      "round": 2,
+      "started_utc": "2026-12-27T21:36:50Z",
+      "governor": "performance",
+      "rss_kib": 277248,
+      "digest": "37afdf8fc740643396be34d85fb490161fce4835cde42aa7cf2089d93d26df37"
+    },
+    {
+      "group": "ordered",
+      "backend": "rocm",
+      "source": 0,
+      "round": 3,
+      "started_utc": "2026-12-27T21:36:51Z",
+      "governor": "performance",
+      "rss_kib": 148796,
+      "digest": "f309c607deeb0b821fc46a85daea2e8f1c98627b5cc19775d068bf1a177de5d4"
+    },
+    {
+      "group": "ordered",
+      "backend": "rocm",
+      "source": 1,
+      "round": 3,
+      "started_utc": "2026-12-27T21:36:54Z",
+      "governor": "performance",
+      "rss_kib": 148736,
+      "digest": "488f0005955af414553b1b4a1bab51687c250c6a80799ace9279ecb9f41780e8"
+    },
+    {
+      "group": "ordered",
+      "backend": "cuda",
+      "source": 0,
+      "round": 3,
+      "started_utc": "2026-12-27T21:36:57Z",
+      "governor": "performance",
+      "rss_kib": 277820,
+      "digest": "226f7a6cfd0bed3bb8c7c47c104a8a066225504470f830cc0f660fa933a50080"
+    },
+    {
+      "group": "ordered",
+      "backend": "cuda",
+      "source": 1,
+      "round": 3,
+      "started_utc": "2026-12-27T21:36:58Z",
+      "governor": "performance",
+      "rss_kib": 278012,
+      "digest": "2201e9803501f3748b9f283c4d33cc7349375d8821c6224da4efd897e9a0c9b6"
+    },
+    {
+      "group": "ordered",
+      "backend": "cuda",
+      "source": 1,
+      "round": 4,
+      "started_utc": "2026-12-27T21:36:59Z",
+      "governor": "performance",
+      "rss_kib": 277772,
+      "digest": "9d3a73f8c3df5327df3cf86e4c988570e690b2e13f4060d117ee0332ffca0910"
+    },
+    {
+      "group": "ordered",
+      "backend": "cuda",
+      "source": 0,
+      "round": 4,
+      "started_utc": "2026-12-27T21:37:01Z",
+      "governor": "performance",
+      "rss_kib": 277744,
+      "digest": "15cdbe48c15b58b24402332d466142f6392b5ce56281a1278799663a84f1c169"
+    },
+    {
+      "group": "ordered",
+      "backend": "rocm",
+      "source": 1,
+      "round": 4,
+      "started_utc": "2026-12-27T21:37:02Z",
+      "governor": "performance",
+      "rss_kib": 148880,
+      "digest": "8dc34cde604baa093435ce0b92dacb2f1cce55a826dc9b7c0e1958f0c6d6eefd"
+    },
+    {
+      "group": "ordered",
+      "backend": "rocm",
+      "source": 0,
+      "round": 4,
+      "started_utc": "2026-12-27T21:37:05Z",
+      "governor": "performance",
+      "rss_kib": 148672,
+      "digest": "548ccb495fd8d143e19abda165486e32ae0f6c7457aac5f3cd6708e08bb2b1db"
+    },
+    {
+      "group": "managed",
+      "backend": "rocm",
+      "source": 0,
+      "round": 1,
+      "started_utc": "2026-12-27T21:40:43Z",
+      "governor": "performance",
+      "rss_kib": 148596,
+      "digest": "4b041a2c89599aaf0f7a3f90f7d318893a7a041e58204b9e52a7c7c5aaadd689"
+    },
+    {
+      "group": "managed",
+      "backend": "rocm",
+      "source": 1,
+      "round": 1,
+      "started_utc": "2026-12-27T21:40:45Z",
+      "governor": "performance",
+      "rss_kib": 140296,
+      "digest": "b8ab36b6458270a2f6cc2d08caa76abf82b1efbdf715b5aad9d4136556b3a888"
+    },
+    {
+      "group": "managed",
+      "backend": "rocm",
+      "source": 1,
+      "round": 2,
+      "started_utc": "2026-12-27T21:40:47Z",
+      "governor": "performance",
+      "rss_kib": 140288,
+      "digest": "17d2fffe09cce36ef3476751ec7983cbe2aa7844bf031a0a6c546069dd7af3dc"
+    },
+    {
+      "group": "managed",
+      "backend": "rocm",
+      "source": 0,
+      "round": 2,
+      "started_utc": "2026-12-27T21:40:49Z",
+      "governor": "performance",
+      "rss_kib": 148684,
+      "digest": "23157f030d7161ba4a61269582d6d94ce31d77a2a4fc01d74e3afb623545588c"
+    },
+    {
+      "group": "managed",
+      "backend": "rocm",
+      "source": 0,
+      "round": 3,
+      "started_utc": "2026-12-27T21:40:52Z",
+      "governor": "performance",
+      "rss_kib": 148812,
+      "digest": "86261dfed86a3372817a41e20132e1089c5356f2efca5ebe011a57787e00a08a"
+    },
+    {
+      "group": "managed",
+      "backend": "rocm",
+      "source": 1,
+      "round": 3,
+      "started_utc": "2026-12-27T21:40:54Z",
+      "governor": "performance",
+      "rss_kib": 140320,
+      "digest": "2a648089edaa09fbccaa6e8026cdd2389ee390bc523cffc2b104cef08362ef1f"
+    },
+    {
+      "group": "managed",
+      "backend": "rocm",
+      "source": 1,
+      "round": 4,
+      "started_utc": "2026-12-27T21:40:56Z",
+      "governor": "performance",
+      "rss_kib": 140392,
+      "digest": "182bfee30fe81937719f619c5bd0a4fdcef860ba788fb562bab69c1876243384"
+    },
+    {
+      "group": "managed",
+      "backend": "rocm",
+      "source": 0,
+      "round": 4,
+      "started_utc": "2026-12-27T21:40:58Z",
+      "governor": "performance",
+      "rss_kib": 148892,
+      "digest": "6b33d586e0cd83cf9d5075c2944e09f0b990a372a7c01c4fd203417d19a55071"
+    },
+    {
+      "group": "combined",
+      "backend": "rocm",
+      "source": 0,
+      "round": 1,
+      "started_utc": "2026-12-27T21:43:07Z",
+      "governor": "performance",
+      "rss_kib": 148652,
+      "digest": "05dd51065a8eed5760208817cfecc5942ede627ae68708be9f2b96c79d957797"
+    },
+    {
+      "group": "combined",
+      "backend": "rocm",
+      "source": 1,
+      "round": 1,
+      "started_utc": "2026-12-27T21:43:10Z",
+      "governor": "performance",
+      "rss_kib": 140288,
+      "digest": "94eae17652525b3d531e645f4d45a030456ed70b2be3c83e207846f1ce5e3ca5"
+    },
+    {
+      "group": "combined",
+      "backend": "rocm",
+      "source": 1,
+      "round": 2,
+      "started_utc": "2026-12-27T21:43:12Z",
+      "governor": "performance",
+      "rss_kib": 140176,
+      "digest": "c13649591beedcb6511e430f6384bb965e07c1a7dd0d16260d02cb7b7d9958e3"
+    },
+    {
+      "group": "combined",
+      "backend": "rocm",
+      "source": 0,
+      "round": 2,
+      "started_utc": "2026-12-27T21:43:14Z",
+      "governor": "performance",
+      "rss_kib": 148732,
+      "digest": "0b7e127d2c0ef9503e674f80d0bbd0153b94a3abdad538cc0f5e557028e2c72f"
+    },
+    {
+      "group": "combined",
+      "backend": "rocm",
+      "source": 0,
+      "round": 3,
+      "started_utc": "2026-12-27T21:43:17Z",
+      "governor": "performance",
+      "rss_kib": 148796,
+      "digest": "886dc798e5995fb034300138d48d39030a076b05927ae317a5edc7e7f93ec393"
+    },
+    {
+      "group": "combined",
+      "backend": "rocm",
+      "source": 1,
+      "round": 3,
+      "started_utc": "2026-12-27T21:43:21Z",
+      "governor": "performance",
+      "rss_kib": 140276,
+      "digest": "60159b9ce688e3607f4ff50e4a117a20b9704e81233100010ce28eea6983667a"
+    },
+    {
+      "group": "combined",
+      "backend": "rocm",
+      "source": 1,
+      "round": 4,
+      "started_utc": "2026-12-27T21:43:23Z",
+      "governor": "performance",
+      "rss_kib": 140368,
+      "digest": "4c00eaaed04c3ab5b7d3089b7c9d76d86a16efb715f833f3ee1c796c21c8449c"
+    },
+    {
+      "group": "combined",
+      "backend": "rocm",
+      "source": 0,
+      "round": 4,
+      "started_utc": "2026-12-27T21:43:25Z",
+      "governor": "performance",
+      "rss_kib": 148960,
+      "digest": "08784cf2143de29b0b579902992b103370ee1747de2666ed6a9e895e8cde17c8"
+    }
+  ]
+}

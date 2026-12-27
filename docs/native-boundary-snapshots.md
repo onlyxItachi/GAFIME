@@ -44,6 +44,27 @@ Therefore a same-size refresh needs no additional device storage. Memory
 preflight stays read-only. Changed descriptor sizes follow the ordinary
 replacement and peak accounting path. Metal has no graph replay route.
 
+## Resident upload and target replacement
+
+The shared host magnitude scan records finiteness separately from the
+largest finite absolute value. The exponent of the latter equals the maximum
+of the finite nonzero exponents. An empty finite nonzero set retains the
+zero sentinel. CUDA and HIP pack independent columns in groups of eight
+without changing row order within a sum. Mixed CUDA stores the mean in
+FP32, mixed HIP retains FP64, and HIP ABI 1.0 multiplies by the rounded
+double reciprocal. Metal keeps its own layout and shares the magnitude rule.
+
+HIP ABI 1.1 computes paired covariance from the resident data. Only the
+legacy finite unary scorer needs separate target and feature moments.
+Replacement refreshes that target without discarding unchanged feature
+moments. A full upload invalidates both. On integrated HIP devices with
+managed storage, the host can write the owned features and means directly.
+Other HIP devices keep staged transfers. Neither route borrows caller data
+after return. Writes invalidate the previous content before changing
+resident values. A failed transfer leaves execution unavailable until a
+successful full upload completes. See the [measured upload and score
+cycles](evidence/v1.1-ordered-upload/README.md).
+
 ## Opt-in developer GPU gate
 
 `v1_architecture_gate.py --include-gpu` requires explicit smoke executables
