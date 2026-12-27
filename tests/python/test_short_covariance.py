@@ -161,3 +161,108 @@ def test_short_covariance_lane_ownership(backend, precision, rows, pairs, graph)
         assert check(1) == original
     finally:
         handle.close()
+
+
+def _masked_spread_inputs(columns, dtype):
+    # Seven copies of 0.1 leave a mean residue in serial fp32 and fp64.
+    # Both axes also vary outside the intersection of their finite rows.
+    flat = np.full(10, 0.1, dtype=dtype)
+    flat[8:] = np.nan, -2
+    varying = flat.copy()
+    varying[6] = np.nextafter(flat[6], dtype(1))
+    directions = np.resize([1, 0, -1], columns)
+    directions[-2] = 0  # A constant next to the last active lane.
+    x = np.full((10, columns), 0.1, dtype=dtype)
+    x[6, directions != 0] = varying[6]
+    x[:8, directions < 0] *= -1
+    # Neighboring lanes keep different rows, including different anchors.
+    x[0, ::2] = np.nan
+    x[7, 1::2] = np.nan
+    x[8] = 3
+    x[9] = np.nan
+    return x, flat, varying, directions
+
+
+@pytest.mark.parametrize("columns", [7, 33])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_masked_spread_fixture(columns, dtype):
+    x, flat, varying, directions = _masked_spread_inputs(columns, dtype)
+    paired = np.isfinite(x) & np.isfinite(varying[:, None])
+    assert (paired.sum(axis=0) == 7).all() and not paired[8:].any()
+    assert (paired[0] != paired[7]).all()
+    assert np.isfinite(x[8]).all() and np.isfinite(flat[9])
+    assert np.add.accumulate(flat[:7])[-1] / dtype(7) != flat[0]
+    assert directions[-1] != 0
+    for column, direction in enumerate(directions):
+        mask = paired[:, column]
+        assert np.ptp(flat[mask]) == 0
+        assert np.ptp(varying[mask]) == np.spacing(flat[0])
+        expected = flat[mask] if direction == 0 else direction * varying[mask]
+        np.testing.assert_array_equal(x[mask, column], expected)
+
+
+@pytest.mark.parametrize("backend", ["cuda", "rocm"])
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+@pytest.mark.parametrize("columns", [7, 33])
+@pytest.mark.parametrize("graph", [False, True])
+def test_short_covariance_masked_spread(backend, precision, columns, graph):
+    if not os.environ.get(f"GAFIME_{backend.upper()}_V1_LIB"):
+        pytest.skip(f"{backend} payload unavailable")
+    from gafime import CompileFlags, ComputeBudget, EngineConfig, GafimeEngine
+
+    dtype = np.float64 if precision == "fp64" else np.float32
+    x, flat, varying, directions = _masked_spread_inputs(columns, dtype)
+    engine = GafimeEngine(
+        EngineConfig(
+            backend=backend,
+            precision=precision,
+            budget=ComputeBudget(
+                max_comb_size=1,
+                max_combinations_per_k=columns,
+                top_features_for_higher_k=0,
+            ),
+            metric_names=("pearson", "r2"),
+            random_seed=201,
+            permutation_tests=0,
+            num_repeats=1,
+        )
+    )
+    # Missing rows force generic covariance even for a unary candidate.
+    handle = engine.compile(x, varying, flags=CompileFlags(graph=graph))
+
+    def check(sign):
+        report = handle.analyze()
+        assert handle.graph_replayed is graph
+        assert report.backend.selected_backend == backend
+        assert report.backend.effective_precision == precision
+        actual = {}
+        for item in report.interactions:
+            (column,) = item.combo
+            assert column not in actual
+            pair = item.metrics["pearson"], item.metrics["r2"]
+            actual[column] = pair
+            expected = sign * directions[column]
+            if expected == 0:
+                assert pair == (0.0, 0.0) and not np.signbit(pair).any()
+            else:
+                # On the paired rows the two varying axes agree up to sign
+                # and a power of two, including in the scaled scorer.
+                tolerance = 1e-6 if precision == "fp32" else 1e-12
+                assert pair == pytest.approx((expected, 1.0), rel=tolerance)
+        assert set(actual) == set(range(columns))
+        return actual
+
+    try:
+        original = check(1)
+        assert check(1) == original
+        handle.update_target(flat)
+        assert not handle.graph_replayed
+        check(0)
+        handle.update_target(np.ldexp(-varying, 600 if precision == "fp64" else 64))
+        assert not handle.graph_replayed
+        check(-1)
+        handle.update_target(varying)
+        assert not handle.graph_replayed
+        assert check(1) == original
+    finally:
+        handle.close()
