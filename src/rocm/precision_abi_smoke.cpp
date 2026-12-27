@@ -16,9 +16,9 @@ constexpr uint32_t kCols = 2;
 constexpr uint32_t kMetricCount = 4;
 constexpr uint32_t kCandidateCount = 2;
 
-int require_status(int status, const char* label) {
-    if (status != GAFIME_STATUS_OK) {
-        std::fprintf(stderr, "%s failed with status %d\n", label, status);
+int require_status(int status, const char* label, int expected = GAFIME_STATUS_OK) {
+    if (status != expected) {
+        std::fprintf(stderr, "%s returned %d, expected %d\n", label, status, expected);
         return 1;
     }
     return 0;
@@ -136,6 +136,83 @@ GafimePrecisionMatrixDesc matrix_desc(uint32_t profile, uint32_t dtype) {
     return desc;
 }
 
+int check_empty_matrix(GafimeGpuMatrix matrix, uint32_t profile,
+                       const void* features, const void* target) {
+    const auto dtype = route_for_profile(profile).storage_dtype;
+    // A correctly typed, full-length target cannot initialize the features.
+    // Invalid upload arguments must not publish a valid generation either.
+    return require_status(matrix_update_target(matrix, dtype, target, kRows),
+                          "target_before_upload", GAFIME_STATUS_INVALID_ARGUMENT) ||
+        require_status(matrix_upload(matrix, dtype, features, target, kRows - 1, kCols),
+                       "short_initial_upload", GAFIME_STATUS_INVALID_ARGUMENT) ||
+        require_status(matrix_update_target(matrix, dtype, target, kRows),
+                       "target_after_rejected_upload", GAFIME_STATUS_INVALID_ARGUMENT);
+}
+
+int run_centering_rounding(bool legacy) {
+    // Compare the *linked* legacy and mixed routes. The first column's
+    // double sum times the rounded reciprocal gives lo after narrowing.
+    // Division followed by narrowing gives hi. Only rows 0 and 2 have a
+    // finite target. Their centered products are 72*scale and 72*mean,
+    // so a one-ULP change flips a Spearman tie into a strict order.
+    constexpr uint64_t rows = 49;
+    constexpr float lo = 0x1.800002p+0f, hi = 0x1.800004p+0f;
+    float x[rows * kCols] = {73.5f, 0, 0x1.26p-17f, 0, 0, -72, 0, 72};
+    float y[rows];
+    for (auto& v : y) v = std::numeric_limits<float>::quiet_NaN();
+    y[0] = 1;
+    y[2] = -1;
+    GafimeGpuMatrix matrix = nullptr;
+    int status;
+    if (legacy) {
+        const GafimeMatrixDesc desc{GAFIME_ABI_VERSION, GAFIME_DTYPE_F32,
+            GAFIME_MATRIX_ROW_MAJOR, 0, rows, kCols, kCols, sizeof(x)};
+        status = gafime_gpu_matrix_alloc(0, &desc, &matrix);
+    } else {
+        auto desc = matrix_desc(GAFIME_PRECISION_MIXED, GAFIME_DTYPE_F32);
+        desc.rows = rows;
+        desc.bytes = sizeof(x);
+        status = matrix_alloc(0, &desc, &matrix);
+    }
+    if (require_status(status, "centering_alloc")) return 1;
+
+    ProtocolFixture fixture;
+    fixture.base.n_samples = rows;
+    fixture.base.max_arity = fixture.chunk.arity = 2;
+    fixture.chunk.combo_count = fixture.chunk.descriptor_count = 1;
+    fixture.base.metric_ids.len = 1;
+    fixture.metrics[0] = GAFIME_METRIC_SPEARMAN;
+    const auto protocol = fixture.precision(GAFIME_PRECISION_MIXED);
+    auto check = [&](float scale, double expected) {
+        x[1] = scale;
+        x[3] = -scale;
+        status = legacy ? gafime_gpu_matrix_upload(matrix, x, y, rows, kCols)
+                        : matrix_upload_f32(matrix, x, y, rows, kCols);
+        if (require_status(status, "centering_upload")) return false;
+        ResultF32 narrow;
+        ResultF64 wide;
+        // Each fixture has two descriptor slots, now one pair.
+        narrow.table.max_arity = wide.table.max_arity = 2;
+        narrow.table.capacity = wide.table.capacity = 1;
+        narrow.table.metric_count = wide.table.metric_count = 1;
+        narrow.values[0] = 2;
+        wide.values[0] = 2;
+        status = legacy ? gafime_gpu_execute(matrix, &fixture.base, &narrow.table)
+                        : execute_f64(matrix, &protocol, &wide.table);
+        if (require_status(status, "centering_execute")) return false;
+        const double score = legacy ? narrow.values[0] : wide.values[0];
+        if ((legacy ? narrow.table.row_count : wide.table.row_count) == 1 &&
+            score == expected) return true;
+        std::fprintf(stderr, "centering ABI 1.%d scale=%a score=%g expected=%g\n",
+            !legacy, static_cast<double>(scale), score, expected);
+        return false;
+    };
+    const bool ok = check(lo, legacy ? 0 : -1) && check(hi, legacy ? 1 : 0);
+    if (legacy) gafime_gpu_matrix_free(matrix);
+    else if (require_status(matrix_free(matrix), "centering_free")) return 1;
+    return !ok;
+}
+
 int run_fp32_and_mixed(
     uint32_t profile,
     const float* features,
@@ -149,6 +226,7 @@ int run_fp32_and_mixed(
     const auto desc = matrix_desc(profile, GAFIME_DTYPE_F32);
     int failed = require_status(
         matrix_alloc(0, &desc, &matrix), "precision_f32_matrix_alloc");
+    if (!failed) failed = check_empty_matrix(matrix, profile, features, target);
     if (!failed) {
         failed = require_status(
             matrix_upload_f32(matrix, features, target, kRows, kCols),
@@ -292,6 +370,7 @@ int run_fp64(
     const auto desc = matrix_desc(GAFIME_PRECISION_FP64, GAFIME_DTYPE_F64);
     int failed = require_status(
         matrix_alloc(0, &desc, &matrix), "precision_fp64_matrix_alloc");
+    if (!failed) failed = check_empty_matrix(matrix, GAFIME_PRECISION_FP64, features, target);
     if (!failed) {
         failed = require_status(
             matrix_upload_f64(matrix, features, target, kRows, kCols),
@@ -785,8 +864,23 @@ int main() {
             "profile_typed_memory_peak_separation");
     }
     if (!failed) {
-        failed = run_spearman_target_rank_cache_lifecycle();
+        // A fresh typed 4x2 handle has no optional rank cache, ranking
+        // scratch or legacy moments. The first unranked call reserves
+        // exactly one set of descriptors and one result table.
+        constexpr auto peak = [](uint64_t storage, uint64_t result) {
+            return kRows * (kCols + 1) * storage
+                + (kCols + kCandidateCount * kMetricCount) * result
+                + (kCandidateCount + kMetricCount) * sizeof(uint32_t);
+        };
+        failed = require_true(
+            fp32_peak == peak(sizeof(float), sizeof(float)) &&
+            mixed_peak == peak(sizeof(float), sizeof(double)) &&
+            fp64_peak == peak(sizeof(double), sizeof(double)),
+            "profile_storage_and_execution_peak");
     }
+    if (!failed) failed = run_centering_rounding(true);
+    if (!failed) failed = run_centering_rounding(false);
+    if (!failed) failed = run_spearman_target_rank_cache_lifecycle();
     if (!failed) {
         failed = run_fixed_mi_overflow<float, float>(GAFIME_PRECISION_FP32);
     }

@@ -13,6 +13,7 @@
 #include "rocm_api.hpp"
 #include "kernels.hpp"
 #include "../common/covariance_policy.hpp"
+#include "../common/feature_major.hpp"
 #include "../common/gpu_abi_impl.hpp"
 #include "../common/gpu_execution_gate.hpp"
 
@@ -972,11 +973,16 @@ bool checked_allocation_bytes(uint64_t count, size_t element_size, size_t* bytes
     return true;
 }
 
-template <typename MatrixT>
-int require_valid_matrix_content(const MatrixT* matrix) {
-    return matrix != nullptr && matrix->content_valid
-        ? GAFIME_STATUS_OK
-        : GAFIME_STATUS_INVALID_ARGUMENT;
+int require_valid_matrix_content(const PrecisionHipMatrix* matrix) {
+    if (matrix == nullptr || !matrix->content_valid || matrix->dispatch == nullptr ||
+        matrix->dispatch->profile != matrix->profile) {
+        return GAFIME_STATUS_INVALID_ARGUMENT;
+    }
+    if (matrix->legacy_abi10 && (matrix->target_stats_profile != matrix->profile ||
+                                matrix->feature_stats_profile != matrix->profile)) {
+        return GAFIME_STATUS_INVALID_ARGUMENT;
+    }
+    return GAFIME_STATUS_OK;
 }
 
 uint64_t parse_gfx_arch(const char* arch) {
@@ -1488,20 +1494,6 @@ private:
     bool owns_replacement_;
 };
 
-void compute_column_means_host(const float* features, uint64_t rows, uint32_t cols, std::vector<float>& means) {
-    means.assign(cols, 0.0f);
-    std::vector<double> sums(cols, 0.0);
-    for (uint64_t row = 0; row < rows; ++row) {
-        for (uint32_t col = 0; col < cols; ++col) {
-            sums[col] += static_cast<double>(features[row * cols + col]);
-        }
-    }
-    const double inv_rows = 1.0 / static_cast<double>(rows);
-    for (uint32_t col = 0; col < cols; ++col) {
-        means[col] = static_cast<float>(sums[col] * inv_rows);
-    }
-}
-
 bool protocol_has_spearman_metric(const GafimeLaunchProtocol* protocol) {
     if (protocol == nullptr || protocol->metric_ids.ptr == nullptr) {
         return false;
@@ -1883,82 +1875,6 @@ int validate_precision_result_sink(
     return GAFIME_STATUS_OK;
 }
 
-template <typename StorageT, typename AccumT>
-void precision_compute_column_means_host(
-    const StorageT* features,
-    uint64_t rows,
-    uint32_t cols,
-    std::vector<AccumT>* means_out
-) {
-    means_out->assign(cols, static_cast<AccumT>(0));
-    for (uint64_t row = 0; row < rows; ++row) {
-        for (uint32_t col = 0; col < cols; ++col) {
-            (*means_out)[col] += static_cast<AccumT>(features[row * cols + col]);
-        }
-    }
-    for (uint32_t col = 0; col < cols; ++col) {
-        // Match Core/CUDA's profile-typed division exactly. Multiplication by
-        // a pre-rounded reciprocal can move the fp32 centering constant by an
-        // ULP, which is enough to change interaction ties and Spearman ranks.
-        (*means_out)[col] /= static_cast<AccumT>(rows);
-    }
-}
-
-template <typename StorageT>
-int precision_update_finite_abs_exponent(int current, StorageT value) {
-    if (!std::isfinite(value) || value == static_cast<StorageT>(0)) {
-        return current;
-    }
-    // Keep magnitude inspection in the profile's storage type.  The exponent
-    // is structural dispatch metadata; it must not widen fp32 values merely
-    // to decide whether a guarded covariance kernel is needed.
-    return std::max(current, std::ilogb(std::fabs(value)));
-}
-
-template <typename StorageT>
-int precision_abs_exponent_host(const StorageT* values, uint64_t length) {
-    int exponent = gafime_gpu_abi::kZeroMagnitudeExponent;
-    for (uint64_t index = 0; index < length; ++index) {
-        exponent = precision_update_finite_abs_exponent(exponent, values[index]);
-    }
-    return exponent;
-}
-
-template <typename StorageT>
-void precision_build_feature_major_host(
-    const StorageT* features,
-    uint64_t rows,
-    uint32_t cols,
-    std::vector<StorageT>* feature_major_out,
-    std::vector<int>* feature_abs_exponents_out,
-    bool* finite_out
-) {
-    feature_major_out->assign(static_cast<size_t>(rows) * cols, static_cast<StorageT>(0));
-    feature_abs_exponents_out->assign(cols, gafime_gpu_abi::kZeroMagnitudeExponent);
-    bool finite = true;
-    for (uint32_t col = 0; col < cols; ++col) {
-        const uint64_t base = static_cast<uint64_t>(col) * rows;
-        for (uint64_t row = 0; row < rows; ++row) {
-            const StorageT value = features[row * cols + col];
-            finite = finite && std::isfinite(value);
-            (*feature_abs_exponents_out)[col] = precision_update_finite_abs_exponent(
-                (*feature_abs_exponents_out)[col], value);
-            (*feature_major_out)[static_cast<size_t>(base + row)] = value;
-        }
-    }
-    *finite_out = finite;
-}
-
-template <typename StorageT>
-bool precision_all_finite_host(const StorageT* values, uint64_t length) {
-    for (uint64_t index = 0; index < length; ++index) {
-        if (!std::isfinite(values[index])) {
-            return false;
-        }
-    }
-    return true;
-}
-
 // ABI 1.0's diagnostic batch remains the internal structural container used by
 // both generations. We conservatively scan every requested descriptor; the
 // shared typed owner keeps this optional path correct for every route.
@@ -2212,30 +2128,38 @@ int ensure_precision_device_capacity(
     return GAFIME_STATUS_OK;
 }
 
-template <typename StorageT, typename AccumT, typename ResultT>
-int precision_refresh_stats(PrecisionHipMatrix* matrix) {
-    const int target_status = hip_status(gafime_rocm_v1::launch_precision_target_stats<StorageT, AccumT>(
-        static_cast<const StorageT*>(matrix->target), matrix->rows,
-        static_cast<gafime_rocm_v1::PrecisionTargetStatsDevice<AccumT>*>(matrix->target_stats),
-        nullptr
-    ));
-    if (target_status != GAFIME_STATUS_OK) {
-        return target_status;
+int finish_precision_transfer(PrecisionHipMatrix* matrix) {
+    // ABI 1.1 covariance reads resident values directly. Complete the copies
+    // before publishing content, without marking unused moments ready.
+    if (!matrix->legacy_abi10) {
+        return hip_status(hipDeviceSynchronize());
     }
-    const int feature_status = hip_status(gafime_rocm_v1::launch_precision_unary_feature_stats<StorageT, AccumT>(
-        static_cast<const StorageT*>(matrix->features), matrix->rows, matrix->cols,
-        static_cast<gafime_rocm_v1::PrecisionUnaryFeatureStatsDevice<AccumT>*>(matrix->feature_stats),
-        nullptr
-    ));
-    if (feature_status != GAFIME_STATUS_OK) {
-        return feature_status;
+    if (matrix->profile != GAFIME_PRECISION_FP32) {
+        return GAFIME_STATUS_INVALID_ARGUMENT;
     }
+    if (matrix->unified_memory) {
+        const int status = hip_status(hipDeviceSynchronize());
+        if (status != GAFIME_STATUS_OK) return status;
+    }
+
+    // The legacy finite unary path needs both moments. Only a full upload
+    // invalidates feature moments, even if its first target is nonfinite.
+    const bool refresh_features = matrix->feature_stats_profile != matrix->profile;
+    int status = hip_status(gafime_rocm_v1::launch_precision_target_stats<float, float>(
+        static_cast<const float*>(matrix->target), matrix->rows,
+        static_cast<gafime_rocm_v1::TargetStatsDevice*>(matrix->target_stats), nullptr));
+    if (status == GAFIME_STATUS_OK && refresh_features) {
+        status = hip_status(gafime_rocm_v1::launch_precision_unary_feature_stats<float, float>(
+            static_cast<const float*>(matrix->features), matrix->rows, matrix->cols,
+            static_cast<gafime_rocm_v1::UnaryFeatureStatsDevice*>(matrix->feature_stats), nullptr));
+    }
+    // Drain the target launch even if the feature launch failed.
     const int sync_status = hip_status(hipDeviceSynchronize());
-    if (sync_status == GAFIME_STATUS_OK) {
-        matrix->target_stats_profile = matrix->profile;
-        matrix->feature_stats_profile = matrix->profile;
-    }
-    return sync_status;
+    if (status != GAFIME_STATUS_OK) return status;
+    if (sync_status != GAFIME_STATUS_OK) return sync_status;
+    matrix->target_stats_profile = matrix->profile;
+    if (refresh_features) matrix->feature_stats_profile = matrix->profile;
+    return GAFIME_STATUS_OK;
 }
 
 template <typename StorageT, typename AccumT, typename ResultT>
@@ -2270,29 +2194,24 @@ int precision_upload_typed(
     auto& resident_features = precision_features_host<StorageT>(matrix);
     auto& resident_target = precision_target_host<StorageT>(matrix);
     auto& resident_means = precision_column_means_host<AccumT>(matrix);
-    std::vector<int> feature_abs_exponents;
-    bool features_are_finite = true;
-    if constexpr (std::is_same_v<StorageT, float> && std::is_same_v<AccumT, float>) {
-        if (matrix->legacy_abi10) {
-            // Frozen ABI 1.0 accumulated host column means in binary64 before
-            // storing binary32.  Keep that one preprocessing difference in the
-            // adapter without giving it a separate resident engine.
-            compute_column_means_host(typed_features, rows, cols, resident_means);
-        } else {
-            precision_compute_column_means_host<StorageT, AccumT>(
-                typed_features, rows, cols, &resident_means);
-        }
-    } else {
-        precision_compute_column_means_host<StorageT, AccumT>(
-            typed_features, rows, cols, &resident_means);
+    std::vector<int> feature_abs_exponents(cols);
+    // Managed allocations are already host-writable. Pack directly into
+    // them instead of retaining a second feature matrix for the lifetime
+    // of the handle. The target snapshot is needed for permutation restore.
+    if (!matrix->unified_memory) {
+        resident_means.resize(cols);
+        resident_features.resize(static_cast<size_t>(feature_count));
     }
-    precision_build_feature_major_host(
-        typed_features, rows, cols, &resident_features, &feature_abs_exponents,
-        &features_are_finite);
     resident_target.assign(typed_target, typed_target + rows);
-    const bool target_is_finite = precision_all_finite_host(typed_target, rows);
-    const int target_abs_exponent = precision_abs_exponent_host(typed_target, rows);
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
+    auto* features_out = matrix->unified_memory ? static_cast<StorageT*>(matrix->features)
+                                                : resident_features.data();
+    auto* means_out = matrix->unified_memory ? static_cast<AccumT*>(matrix->column_means)
+                                             : resident_means.data();
 
+    // Complete all fallible staging allocations before invalidating the
+    // matrix. From the first managed store to successful synchronization,
+    // neither the old nor the new contents are valid for execution.
     matrix->content_valid = false;
     precision_destroy_graph_cache(matrix);
     precision_invalidate_descriptor_cache(matrix);
@@ -2300,32 +2219,38 @@ int precision_upload_typed(
     matrix->spearman_target_ranks_profile = 0;
     matrix->target_stats_profile = 0;
     matrix->feature_stats_profile = 0;
-    status = copy_to_hip_storage(
-        matrix->features, resident_features.data(), feature_bytes, matrix->unified_memory);
+    const auto pack = [&]<typename Sum, bool Legacy = false>() {
+        return gafime_gpu_abi::build_feature_major_host<Sum, Legacy>(
+            typed_features, rows, cols, features_out, means_out, feature_abs_exponents.data());
+    };
+    bool features_are_finite;
+    if constexpr (std::is_same_v<StorageT, float> && std::is_same_v<AccumT, float>) {
+        features_are_finite = matrix->legacy_abi10
+            ? pack.template operator()<double, true>()
+            : pack.template operator()<float>();
+    } else {
+        features_are_finite = pack.template operator()<AccumT>();
+    }
+    if (!matrix->unified_memory) {
+        status = copy_to_hip_storage(matrix->features, features_out, feature_bytes, false);
+    }
     if (status == GAFIME_STATUS_OK) {
         status = copy_to_hip_storage(matrix->target, resident_target.data(), target_bytes, matrix->unified_memory);
     }
-    if (status == GAFIME_STATUS_OK) {
-        status = copy_to_hip_storage(
-            matrix->column_means, resident_means.data(), mean_bytes, matrix->unified_memory);
+    if (status == GAFIME_STATUS_OK && !matrix->unified_memory) {
+        status = copy_to_hip_storage(matrix->column_means, means_out, mean_bytes, false);
     }
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    if (matrix->unified_memory) {
-        status = hip_status(hipDeviceSynchronize());
-        if (status != GAFIME_STATUS_OK) {
-            return status;
-        }
-    }
-    status = precision_refresh_stats<StorageT, AccumT, ResultT>(matrix);
+    status = finish_precision_transfer(matrix);
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
     matrix->features_are_finite = features_are_finite;
-    matrix->target_is_finite = target_is_finite;
+    matrix->target_is_finite = target_magnitude.all_finite;
     matrix->feature_abs_exponents.swap(feature_abs_exponents);
-    matrix->target_abs_exponent = target_abs_exponent;
+    matrix->target_abs_exponent = target_magnitude.exponent();
     matrix->content_valid = true;
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {
@@ -2340,7 +2265,8 @@ int precision_update_target_typed(
     const void* target_host,
     uint64_t rows
 ) try {
-    if (matrix == nullptr || target_host == nullptr || rows != matrix->rows || !matrix->content_valid) {
+    if (target_host == nullptr || require_valid_matrix_content(matrix) != GAFIME_STATUS_OK ||
+        rows != matrix->rows) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
     const auto* typed_target = static_cast<const StorageT*>(target_host);
@@ -2355,8 +2281,7 @@ int precision_update_target_typed(
     }
     auto& resident_target = precision_target_host<StorageT>(matrix);
     resident_target.assign(typed_target, typed_target + rows);
-    const bool target_is_finite = precision_all_finite_host(typed_target, rows);
-    const int target_abs_exponent = precision_abs_exponent_host(typed_target, rows);
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
     matrix->content_valid = false;
     precision_destroy_graph_cache(matrix);
     precision_invalidate_descriptor_cache(matrix);
@@ -2368,18 +2293,12 @@ int precision_update_target_typed(
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    if (matrix->unified_memory) {
-        status = hip_status(hipDeviceSynchronize());
-        if (status != GAFIME_STATUS_OK) {
-            return status;
-        }
-    }
-    status = precision_refresh_stats<StorageT, AccumT, ResultT>(matrix);
+    status = finish_precision_transfer(matrix);
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    matrix->target_is_finite = target_is_finite;
-    matrix->target_abs_exponent = target_abs_exponent;
+    matrix->target_is_finite = target_magnitude.all_finite;
+    matrix->target_abs_exponent = target_magnitude.exponent();
     matrix->content_valid = true;
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {
@@ -2995,9 +2914,7 @@ int precision_execute_typed(
     const GafimeLaunchProtocol* protocol,
     PrecisionResultSink* result
 ) try {
-    if (matrix == nullptr || !matrix->content_valid ||
-        matrix->target_stats_profile != matrix->profile ||
-        matrix->feature_stats_profile != matrix->profile) {
+    if (require_valid_matrix_content(matrix) != GAFIME_STATUS_OK) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
     ScopedHipDevice device(matrix->device_id);
@@ -3308,8 +3225,8 @@ void precision_matrix_free(PrecisionHipMatrix* matrix) {
     static_cast<void>(hipFree(matrix->features));
     static_cast<void>(hipFree(matrix->target));
     static_cast<void>(hipFree(matrix->column_means));
-    static_cast<void>(hipFree(matrix->target_stats));
-    static_cast<void>(hipFree(matrix->feature_stats));
+    if (matrix->target_stats != nullptr) static_cast<void>(hipFree(matrix->target_stats));
+    if (matrix->feature_stats != nullptr) static_cast<void>(hipFree(matrix->feature_stats));
     static_cast<void>(hipFree(matrix->spearman_target_ranks));
     static_cast<void>(hipFree(matrix->metric_values));
     static_cast<void>(hipFree(matrix->combo_indices));
@@ -3373,28 +3290,16 @@ int precision_matrix_alloc(
     size_t feature_bytes = 0;
     size_t target_bytes = 0;
     size_t mean_bytes = 0;
-    size_t target_stats_bytes = 0;
     size_t feature_stats_bytes = 0;
     size_t spearman_target_rank_bytes = 0;
     if (!checked_mul_u64(matrix->rows, matrix->cols, &feature_count) ||
         !checked_allocation_bytes(feature_count, dispatch->storage_bytes, &feature_bytes) ||
         !checked_allocation_bytes(matrix->rows, dispatch->storage_bytes, &target_bytes) ||
         !checked_allocation_bytes(matrix->cols, dispatch->accumulator_bytes, &mean_bytes) ||
-        !checked_allocation_bytes(1, dispatch->accumulator_bytes * 2 + sizeof(uint64_t), &target_stats_bytes) ||
-        !checked_allocation_bytes(
-            matrix->cols, dispatch->accumulator_bytes * 2 + sizeof(uint64_t), &feature_stats_bytes)) {
+        (legacy_abi10 && !checked_allocation_bytes(
+            matrix->cols, sizeof(gafime_rocm_v1::UnaryFeatureStatsDevice), &feature_stats_bytes))) {
         delete matrix;
         return GAFIME_STATUS_OUT_OF_MEMORY;
-    }
-    // The typed statistics structs contain two accumulator fields plus two u32
-    // fields.  Compute their exact size from the selected profile rather than
-    // assuming the legacy float layout.
-    if (dispatch->accumulator_bytes == sizeof(float)) {
-        target_stats_bytes = sizeof(gafime_rocm_v1::PrecisionTargetStatsDevice<float>);
-        feature_stats_bytes = matrix->cols * sizeof(gafime_rocm_v1::PrecisionUnaryFeatureStatsDevice<float>);
-    } else {
-        target_stats_bytes = sizeof(gafime_rocm_v1::PrecisionTargetStatsDevice<double>);
-        feature_stats_bytes = matrix->cols * sizeof(gafime_rocm_v1::PrecisionUnaryFeatureStatsDevice<double>);
     }
     status = allocate_precision_storage(&matrix->features, feature_bytes, matrix->unified_memory);
     if (status == GAFIME_STATUS_OK) {
@@ -3403,10 +3308,12 @@ int precision_matrix_alloc(
     if (status == GAFIME_STATUS_OK) {
         status = allocate_precision_storage(&matrix->column_means, mean_bytes, matrix->unified_memory);
     }
-    if (status == GAFIME_STATUS_OK) {
-        status = allocate_precision_storage(&matrix->target_stats, target_stats_bytes, matrix->unified_memory);
+    // Only the ABI 1.0 cached finite unary scorer reads these moments.
+    if (status == GAFIME_STATUS_OK && legacy_abi10) {
+        status = allocate_precision_storage(
+            &matrix->target_stats, sizeof(gafime_rocm_v1::TargetStatsDevice), matrix->unified_memory);
     }
-    if (status == GAFIME_STATUS_OK) {
+    if (status == GAFIME_STATUS_OK && legacy_abi10) {
         status = allocate_precision_storage(&matrix->feature_stats, feature_stats_bytes, matrix->unified_memory);
     }
     if (status == GAFIME_STATUS_OK &&
@@ -3454,12 +3361,9 @@ uint64_t precision_matrix_resident_device_bytes(const PrecisionHipMatrix* matrix
     add(saturating_mul_u64(matrix->rows, matrix->cols), dispatch->storage_bytes);
     add(matrix->rows, dispatch->storage_bytes);
     add(matrix->cols, dispatch->accumulator_bytes);
-    if (dispatch->accumulator_bytes == sizeof(float)) {
-        add(1, sizeof(gafime_rocm_v1::PrecisionTargetStatsDevice<float>));
-        add(matrix->cols, sizeof(gafime_rocm_v1::PrecisionUnaryFeatureStatsDevice<float>));
-    } else {
-        add(1, sizeof(gafime_rocm_v1::PrecisionTargetStatsDevice<double>));
-        add(matrix->cols, sizeof(gafime_rocm_v1::PrecisionUnaryFeatureStatsDevice<double>));
+    if (matrix->legacy_abi10) {
+        add(1, sizeof(gafime_rocm_v1::TargetStatsDevice));
+        add(matrix->cols, sizeof(gafime_rocm_v1::UnaryFeatureStatsDevice));
     }
     add(
         matrix->spearman_target_rank_capacity,

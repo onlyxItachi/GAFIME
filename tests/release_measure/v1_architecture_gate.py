@@ -2142,6 +2142,10 @@ def check_native_kernel_structure() -> None:
     assert '"-DGAFIME_HIP_PRECISION_PROFILE_MASK=7"' in stage_gpu_payload
     assert '"covariance_policy.hpp"' in stage_gpu_payload
 
+    assert '"feature_major.hpp"' in stage_gpu_payload
+    for launcher in (cuda_launcher, rocm_launcher):
+        assert '#include "../common/feature_major.hpp"' in launcher
+        assert "gafime_gpu_abi::build_feature_major_host<" in launcher
     assert "build_host_resident" in cuda_launcher
     assert "resident.data()" in cuda_launcher
     assert "build_feature_major_host" in rocm_launcher
