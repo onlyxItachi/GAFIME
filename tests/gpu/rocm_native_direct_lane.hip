@@ -7,7 +7,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 
 #ifndef GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API
 #define GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 4
@@ -89,13 +88,9 @@ hipError_t launch_materialize(
     uint32_t arity,
     hipStream_t stream
 ) {
-    if (rows == 0 || candidates == 0 || arity == 0 || arity > 5 ||
-        candidates > std::numeric_limits<unsigned int>::max()) {
-        return hipErrorInvalidValue;
-    }
-    const uint64_t total = rows * static_cast<uint64_t>(candidates);
-    const uint32_t blocks = static_cast<uint32_t>(
-        (total + kThreadsPerBlock - 1u) / kThreadsPerBlock);
+    if (arity == 0 || arity > 5) return hipErrorInvalidValue;
+    const uint32_t blocks = gafime_gpu_abi::hip_item_blocks(rows, candidates, kThreadsPerBlock);
+    if (blocks == 0) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         materialize_candidates_kernel<StorageT>,
         dim3(blocks), dim3(kThreadsPerBlock), 0, stream,
@@ -194,6 +189,7 @@ hipError_t launch_mutual_info_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(candidates, kMiThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::score_mutual_info_chunk_kernel_static<
             StorageT, AccumT, ResultT, Arity, Bins>)),
@@ -282,6 +278,7 @@ hipError_t launch_spearman_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(candidates, kThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::score_spearman_chunk_kernel_static<
             StorageT, AccumT, ResultT, Arity>)),
@@ -334,12 +331,14 @@ hipError_t launch_topk_static(
     uint32_t partial_blocks,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(partial_blocks, kTopKThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::select_topk_partials_kernel_static<
             ResultT, Descending>)),
         dim3(partial_blocks), dim3(kTopKThreadsPerBlock), 0, stream,
         metric_values, candidates, 1, 0, top_k, partial_scores, partial_indices);
-    if (hipGetLastError() != hipSuccess) return hipGetLastError();
+    const hipError_t status = hipGetLastError();
+    if (status != hipSuccess) return status;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::merge_topk_partials_kernel_static<
             ResultT, Descending>)),
@@ -374,9 +373,9 @@ hipError_t launch_selected_rows(
     void* selected_metric_values,
     hipStream_t stream
 ) {
-    const uint64_t total = selected_count;
-    const uint32_t blocks = static_cast<uint32_t>((total + 255u) / 256u);
-    if (blocks == 0) return hipSuccess;
+    if (selected_count == 0) return hipSuccess;
+    const uint32_t blocks = gafime_gpu_abi::hip_item_blocks(selected_count, 1, 256);
+    if (blocks == 0) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
 #if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 2
         HIP_KERNEL_NAME((kernel::precision_kernel::copy_selected_rows_kernel<ResultT>)),
@@ -457,9 +456,8 @@ hipError_t target_ranks(
     uint64_t rows,
     hipStream_t stream
 ) {
-    if (rows == 0 || rows > std::numeric_limits<unsigned int>::max() *
-        static_cast<uint64_t>(kThreadsPerBlock)) return hipErrorInvalidValue;
-    const uint32_t blocks = static_cast<uint32_t>((rows + kThreadsPerBlock - 1) / kThreadsPerBlock);
+    const uint32_t blocks = gafime_gpu_abi::hip_item_blocks(rows, 1, kThreadsPerBlock);
+    if (blocks == 0) return hipErrorInvalidValue;
     switch (profile) {
     case GAFIME_PRECISION_FP32:
         hipLaunchKernelGGL(

@@ -26,6 +26,18 @@ static_assert(hip_grid_x_fits(134'217'727, 32) && !hip_grid_x_fits(134'217'728, 
 static_assert(cuda_grid_x_fits(134'217'728));
 static_assert(!hip_grid_x_fits(4'294'967'297ULL, 32));
 
+// Selected metrics and materialization map one item to each lane. Reject
+// overflow before forming the product, even when it would wrap to two.
+using gafime_gpu_abi::hip_item_blocks;
+static_assert(hip_item_blocks(0, 1, 256) == 0 && hip_item_blocks(1, 0, 256) == 0);
+static_assert(hip_item_blocks(1, 1, 0) == 0 && hip_item_blocks(1, 257, 256) == 2);
+static_assert(hip_item_blocks(4'294'967'040ULL, 1, 256) == 16'777'215);
+static_assert(hip_item_blocks(4'294'967'041ULL, 1, 256) == 0);
+static_assert(hip_item_blocks(256, 16'777'215, 256) == 16'777'215);
+static_assert(hip_item_blocks(256, 16'777'216, 256) == 0);
+static_assert(hip_item_blocks(UINT32_MAX, UINT32_MAX, 256) == 0);
+static_assert(hip_item_blocks(UINT64_MAX / 2 + 2, 2, 256) == 0);
+
 // Check both launcher access patterns at every prefix. The old scan kept
 // inspecting finite magnitudes even after it saw a nonfinite value.
 template <typename T>

@@ -47,7 +47,7 @@ hipError_t launch_precision_interaction_diagnostics(
     if (combo_count == 0) {
         return hipSuccess;
     }
-    if (combo_count > std::numeric_limits<unsigned int>::max()) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) {
         return hipErrorInvalidValue;
     }
     hipLaunchKernelGGL(
@@ -236,6 +236,7 @@ hipError_t launch_precision_mutual_info_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kMiThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::score_mutual_info_chunk_kernel_static<
             StorageT, AccumT, ResultT, Arity, Bins>)),
@@ -347,6 +348,7 @@ hipError_t launch_precision_spearman_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::score_spearman_chunk_kernel_static<
             StorageT, AccumT, ResultT, Arity, MeanT>)),
@@ -417,9 +419,8 @@ hipError_t launch_precision_select_topk(
             grid, block, 0, stream, metric_values, row_count, metric_count,
             primary_metric_index, top_k, partial_scores, partial_indices
         );
-        if (hipGetLastError() != hipSuccess) {
-            return hipGetLastError();
-        }
+        const hipError_t status = hipGetLastError();
+        if (status != hipSuccess) return status;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::merge_topk_partials_kernel_static<ResultT, true>)),
             dim3(1), block, 0, stream, partial_scores, partial_indices,
@@ -431,9 +432,8 @@ hipError_t launch_precision_select_topk(
             grid, block, 0, stream, metric_values, row_count, metric_count,
             primary_metric_index, top_k, partial_scores, partial_indices
         );
-        if (hipGetLastError() != hipSuccess) {
-            return hipGetLastError();
-        }
+        const hipError_t status = hipGetLastError();
+        if (status != hipSuccess) return status;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::merge_topk_partials_kernel_static<ResultT, false>)),
             dim3(1), block, 0, stream, partial_scores, partial_indices,
@@ -452,12 +452,12 @@ hipError_t launch_precision_copy_selected_metric_rows(
     ResultT* selected_metric_values,
     hipStream_t stream
 ) {
-    const uint64_t total = selected_count * metric_count;
-    if (total == 0) {
+    if (selected_count == 0 || metric_count == 0) {
         return hipSuccess;
     }
     constexpr uint32_t kCopyThreads = 256;
-    const uint32_t blocks = static_cast<uint32_t>((total + kCopyThreads - 1) / kCopyThreads);
+    const uint32_t blocks = gafime_gpu_abi::hip_item_blocks(selected_count, metric_count, kCopyThreads);
+    if (blocks == 0) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::copy_selected_rows_kernel<ResultT>)),
         dim3(blocks), dim3(kCopyThreads), 0, stream, metric_values,
@@ -546,6 +546,7 @@ hipError_t launch_mutual_info_chunk(
     hipStream_t stream
 ) {
     if (arity > kTemplateMaxArity) {
+        if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kMiThreadsPerBlock)) return hipErrorInvalidValue;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::legacy_compat::score_mutual_info_chunk_kernel)),
             dim3(static_cast<unsigned int>(combo_count)),
@@ -591,6 +592,7 @@ hipError_t launch_spearman_chunk(
     float* metric_values,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) return hipErrorInvalidValue;
     if (arity > kTemplateMaxArity) {
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::legacy_compat::score_spearman_chunk_kernel)),
@@ -687,7 +689,7 @@ hipError_t launch_precision_spearman_unary_cached_target_ranks(
     if (combo_count == 0) {
         return hipSuccess;
     }
-    if (combo_count > std::numeric_limits<unsigned int>::max()) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) {
         return hipErrorInvalidValue;
     }
     hipLaunchKernelGGL(
