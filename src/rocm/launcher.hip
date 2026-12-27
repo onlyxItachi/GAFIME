@@ -139,9 +139,9 @@ hipError_t launch_precision_continuous_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
-    // Specialize the geometry separately from scaling. Only the long
-    // reduction needs a full workgroup and shared moment buffers.
-    if (n_samples <= static_cast<uint64_t>(kThreadsPerBlock)) {
+    // A single small partial group cannot hide vector-load latency.
+    // Keep the original one-candidate addressing for the smallest chunks.
+    if (n_samples <= static_cast<uint64_t>(kThreadsPerBlock) && combo_count > 3) {
         constexpr uint32_t threads = kShortCovarianceThreads;
         const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
         hipLaunchKernelGGL(
