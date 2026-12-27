@@ -68,8 +68,12 @@ chunk. This applies to both plain launches and graph capture.
 | 1–256 | 7 or more | Packed | Packed |
 | 257 or more | Any | Parallel row reduction per candidate | Parallel row reduction per candidate |
 
-Packed blocks assign one candidate to each of 32 threads. Excess lanes
-return before reading a descriptor. A chunk of 38 candidates uses two
+Packed blocks assign one candidate to each of 32 threads. HIP requires
+[fewer than 2³² work-items per grid dimension](https://rocm.docs.amd.com/projects/HIP/en/develop/doxygen/html/group___execution.html).
+The packed HIP launch rejects a chunk exceeding 4,294,967,264 candidates
+before rounding its lane count up to an unrepresentable grid. This bound
+does not establish feasibility of other kernels or available memory.
+Excess lanes return before reading a descriptor. A chunk of 38 candidates uses two
 packed blocks even though its last block has only six active lanes.
 For short inputs both addressing modes visit paired finite rows in
 increasing order without a barrier. Above 256 rows all lanes in each

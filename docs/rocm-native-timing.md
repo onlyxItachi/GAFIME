@@ -68,9 +68,12 @@ policies. When the selected product header lacks the shared predicate,
 the current direct helper returns `hipErrorNotSupported` for up to six
 candidates at up to 256 rows. Use the canonical payload lane to exercise
 that product's own launcher. Wider short chunks and longer inputs have
-unambiguous grids. The direct helper retains the original launches for
-kernel APIs 1–3. Archived helpers and their timing records remain bound
-to their recorded source revisions.
+unambiguous grids. For the combined-kernel experiments at `5da1530a` and
+`1dee2c54` the API 3 device code accepts both eight and 32 lanes.
+The helper recognizes the serial lane mapping in the selected source
+and refuses short direct timings for both. Use each product's canonical
+payload to reproduce its grid. Other API 1–3 launches and archived
+timings retain their original scope.
 
 Direct Spearman uses the product static rank kernel for every arity;
 the candidate-only cached-unary optimization remains a canonical payload path,

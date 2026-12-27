@@ -114,3 +114,108 @@ def test_metal_install_is_checked_in_the_job_that_executes_it():
     # Later jobs still have a real pip check. They cannot satisfy Metal.
     with pytest.raises(AssertionError):
         gate._check_metal_wheel_install(workflow.replace("python -m pip check", "", 1))
+
+
+def test_short_covariance_checks_both_launch_and_lane_ownership():
+    sources = [
+        (gate.ROOT / path).read_text(encoding="utf-8")
+        for path in (
+            "src/cuda/precision_kernels.cu",
+            "src/rocm/kernels.hip",
+            "src/rocm/launcher.hip",
+            "src/rocm/kernels.hpp",
+            "tests/gpu/rocm_native_direct_lane.hip",
+        )
+    ]
+    gate._check_short_covariance_topology(*sources)
+
+    def reject(file_index, function, before, after):
+        changed = sources.copy()
+        source = changed[file_index]
+        body = (
+            gate._brace_balanced_named_function_body(source, function)
+            if function
+            else source
+        )
+        assert before in body
+        changed[file_index] = source.replace(body, body.replace(before, after, 1), 1)
+        with pytest.raises(AssertionError):
+            gate._check_short_covariance_topology(*changed)
+
+    cuda = "continuous_serial_kernel"
+    hip = "score_continuous_chunk_kernel_static"
+    for index, function in ((0, cuda), (1, hip)):
+        reject(index, function, "combo_row >= combo_count", "combo_row > combo_count")
+        reject(index, function, "combo_row * metric_count", "blockIdx.x * metric_count")
+        reject(index, function, "descriptor_offset + combo_row", "combo_row")
+        reject(index, function, "row = 0; row < n_samples", "row = 1; row < n_samples")
+    reject(0, cuda, "++serial_count;", "if (threadIdx.x != 0) return; ++serial_count;")
+    reject(1, hip, "++serial_count;", "__syncthreads(); ++serial_count;")
+    reject(1, hip, "combo_row = Packed", "combo_row = Scaled")
+    reject(1, hip, "Packed || n_samples <=", "Packed && n_samples <=")
+    reject(1, hip, "Packed || n_samples <=", "Packed || n_samples <")
+    reject(1, hip, "if constexpr (!Packed)", "if constexpr (Packed)")
+    reject(1, hip, "if (threadIdx.x != 0) return;", "")
+    reject(1, hip, "if (threadIdx.x != 0)", "if (threadIdx.x == 0)")
+    reject(
+        1, hip, "uint64_t local_count", "if (threadIdx.x) return; uint64_t local_count"
+    )
+    reject(1, None, "bool Scaled, bool Packed", "bool Packed, bool Scaled")
+    reject(1, hip, "row += blockDim.x", "++row")
+    reject(1, hip, ": blockIdx.x;", ": threadIdx.x;")
+    cuda_launch = "launch_continuous_erased"
+    reject(0, cuda_launch, "blocks, threads,", "blocks, 1,")
+    reject(0, cuda_launch, "threads = 32;", "threads = 8;")
+    reject(0, cuda_launch, "scaled != 0u", "scaled == 0u")
+    launch = "launch_precision_continuous_static"
+    policy = "use_packed_covariance"
+    reject(0, None, "kThreads = gafime_cuda_v1::kThreadsPerBlock;", "kThreads = 128;")
+    reject(
+        0,
+        cuda_launch,
+        "descriptor_offset,\n                combo_count,",
+        "descriptor_offset, combo_count + 1,",
+    )
+    reject(0, cuda_launch, "n_samples <=", "n_samples <")
+    reject(2, launch, "(n_samples, combo_count)", "(combo_count, n_samples)")
+    reject(
+        3,
+        None,
+        "use_packed_covariance(uint64_t n_samples, uint64_t combo_count)",
+        "use_packed_covariance(uint64_t combo_count, uint64_t n_samples)",
+    )
+    reject(3, policy, "n_samples <=", "n_samples <")
+    reject(3, policy, "&& combo_count > 6", "|| combo_count > 6")
+    reject(3, policy, "combo_count > 6", "combo_count >= 6")
+    reject(3, policy, "combo_count > 6", "combo_count > 7")
+    reject(3, policy, "combo_count > 6", "combo_count % 32 > 6")
+    for index, function in ((0, cuda_launch), (2, launch)):
+        reject(
+            index,
+            function,
+            " + (combo_count % threads != 0)",
+            " /* + (combo_count % threads != 0) */",
+        )
+    for index, function in ((2, launch), (4, "launch_continuous_static")):
+        reject(
+            index,
+            function,
+            "blocks > UINT32_MAX / threads",
+            "blocks >= UINT32_MAX / threads",
+        )
+    reject(2, launch, "dim3(threads)", "dim3(kThreadsPerBlock)")
+    reject(2, launch, "dim3(kThreadsPerBlock)", "dim3(kShortCovarianceThreads)")
+    reject(2, launch, "Scaled, true>", "Scaled, false>")
+    reject(2, launch, "Scaled, false>", "false, Scaled>")
+    reject(3, None, "kShortCovarianceThreads = 32;", "kShortCovarianceThreads = 8;")
+    reject(3, None, "kThreadsPerBlock = 256;", "kThreadsPerBlock = 32;")
+    direct = "launch_continuous_static"
+    reject(4, direct, "GAFIME_ROCM_AMBIGUOUS_SHORT_GRID", "OTHER_GRID")
+    reject(4, direct, "(rows, candidates)", "(candidates, rows)")
+    reject(4, direct, "candidates <= 6", "candidates < 6")
+    reject(4, direct, "return hipErrorNotSupported;", "return hipSuccess;")
+    reject(4, direct, " + (candidates % threads != 0)", "")
+    reject(4, direct, "Arity, false, true>", "Arity, false, false>")
+    reject(4, direct, "Arity, false, false>", "Arity, false, true>")
+    reject(4, direct, "dim3(threads)", "dim3(kThreadsPerBlock)")
+    reject(4, direct, "dim3(kThreadsPerBlock)", "dim3(kShortCovarianceThreads)")

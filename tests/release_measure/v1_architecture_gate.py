@@ -2943,6 +2943,9 @@ def _check_short_covariance_topology(
         "if (combo_row >= combo_count) { return; } "
         "const uint32_t* combo = combo_indices + descriptor_offset + combo_row *"
     )
+    assert "constexpr int kThreads = gafime_cuda_v1::kThreadsPerBlock;" in code(
+        cuda_kernels
+    )
     cuda = code(cuda_kernels, "continuous_serial_kernel")
     cuda_prefix = f"const uint64_t combo_row = {lane}; {guarded} arity;"
     assert cuda.startswith(cuda_prefix)
@@ -3001,7 +3004,12 @@ def _check_short_covariance_topology(
             f"{condition} {{ continuous_kernel{types}<<< "
             "combo_count, policy.threads_per_block, 0, stream >>>"
         )
-        assert short in launch[start:end] and long in launch[end:]
+        inputs = (
+            "(static_cast<const Storage*>(features), static_cast<const Storage*>(target), "
+            "static_cast<const Storage*>(means), combos, n_samples, arity, descriptor_offset, "
+            "combo_count, metric_ids, metric_count, static_cast<Result*>(metric_values));"
+        )
+        assert short + inputs in launch[start:end] and long + inputs in launch[end:]
 
     # The compile-time HIP mode must match its grid. Inverting the two
     # arguments can silently change scaling as well as lane ownership.
@@ -3020,6 +3028,7 @@ def _check_short_covariance_topology(
         "if (use_packed_covariance(n_samples, combo_count)) { "
         "constexpr uint32_t threads = kShortCovarianceThreads; "
         f"const uint64_t blocks = {ceiling}; "
+        "if (blocks > UINT32_MAX / threads) return hipErrorInvalidValue; "
         f"{hip_call('true', 'blocks', 'threads')} }} else {{ "
         f"{hip_call('false', 'combo_count', 'kThreadsPerBlock')} }} "
         "return hipGetLastError();"
@@ -3041,9 +3050,12 @@ def _check_short_covariance_topology(
         "if (packed && candidates <= 6) return hipErrorNotSupported; #endif "
         "if (packed) { constexpr uint32_t threads = kShortCovarianceThreads; "
         f"const uint64_t blocks = {ceiling.replace('combo_count', 'candidates')}; "
+        "if (blocks > UINT32_MAX / threads) return hipErrorInvalidValue; "
         f"hipLaunchKernelGGL( {specialization}, true>)), "
         f"dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream, {args} "
-        f"return hipGetLastError(); }} #endif hipLaunchKernelGGL( {api} "
+        "return hipGetLastError(); } #elif defined(GAFIME_ROCM_AMBIGUOUS_SHORT_GRID) "
+        "if (rows <= static_cast<uint64_t>(kThreadsPerBlock)) return hipErrorNotSupported; "
+        f"#endif hipLaunchKernelGGL( {api} "
         f"{specialization}, false>)), #else {specialization}>)), #endif "
         "dim3(static_cast<unsigned int>(candidates)), dim3(kThreadsPerBlock), 0, stream, "
         f"{args} return hipGetLastError();"

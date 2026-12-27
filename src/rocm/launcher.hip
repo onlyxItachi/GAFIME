@@ -143,6 +143,8 @@ hipError_t launch_precision_continuous_static(
     if (use_packed_covariance(n_samples, combo_count)) {
         constexpr uint32_t threads = kShortCovarianceThreads;
         const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
+        // HIP requires grid.x * block.x < 2^32, including unused lanes.
+        if (blocks > UINT32_MAX / threads) return hipErrorInvalidValue;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
                 StorageT, AccumT, ResultT, Arity, Scaled, true>)),

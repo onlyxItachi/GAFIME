@@ -127,6 +127,7 @@ hipError_t launch_continuous_static(
     if (packed) {
         constexpr uint32_t threads = kShortCovarianceThreads;
         const uint64_t blocks = candidates / threads + (candidates % threads != 0);
+        if (blocks > UINT32_MAX / threads) return hipErrorInvalidValue;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
                 StorageT, AccumT, ResultT, Arity, false, true>)),
@@ -135,6 +136,8 @@ hipError_t launch_continuous_static(
             metric_values);
         return hipGetLastError();
     }
+#elif defined(GAFIME_ROCM_AMBIGUOUS_SHORT_GRID)
+    if (rows <= static_cast<uint64_t>(kThreadsPerBlock)) return hipErrorNotSupported;
 #endif
     hipLaunchKernelGGL(
 #if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 4
