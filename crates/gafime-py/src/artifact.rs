@@ -242,7 +242,7 @@ impl PyCompiledContinuousArtifact {
             };
             // Core can adopt the acquired target directly when no second
             // resident matrix needs an owned copy of the same values.
-            let has_mirror = state.significance_matrix.is_some();
+            let has_mirror = state.host_significance.is_some();
             match (&mut state.backend, &mut target) {
                 (CompiledContinuousBackend::Cpu { matrix }, PrecisionTarget::F32(target)) => matrix
                     .replace_target_f32(core_target_for_primary(target, has_mirror))
@@ -281,18 +281,17 @@ impl PyCompiledContinuousArtifact {
             .state
             .as_mut()
             .ok_or_else(|| PyValueError::new_err("compiled artifact is closed"))?;
-        if let Some(significance_matrix) = &mut state.significance_matrix {
+        if let Some(host) = &mut state.host_significance {
             let replacement = match target {
-                PrecisionTarget::F32(target) => significance_matrix.replace_target_f32(target),
-                PrecisionTarget::F64(target) => significance_matrix.replace_target_f64(target),
+                PrecisionTarget::F32(target) => CpuPrecisionValues::F32(target),
+                PrecisionTarget::F64(target) => CpuPrecisionValues::F64(target),
             };
-            if let Err(error) = replacement {
-                // The primary resident matrix has already accepted this target.
-                // If the significance matrix cannot advance to the same target
-                // revision, retire the artifact before returning the error.
+            if let Err(error) = host.replace_target(replacement) {
+                // The primary matrix has committed. Never reuse a stale host
+                // target for permutations or a stale bootstrap matrix.
                 self.state = None;
                 self.closed = true;
-                return Err(PyErr::from(PyBoundaryError::from(error)));
+                return Err(PyErr::from(error));
             }
         }
         let run = match prepare_screened_continuous_execution(
@@ -669,8 +668,8 @@ impl PyCompiledContinuousArtifact {
     /// Resident-session reuse: swap the target in place and re-analyze without
     /// re-uploading the features. On GPU the resident device matrix keeps its
     /// feature buffers and only `y` is refreshed (the permutation/repeat pattern);
-    /// on CPU the held matrix's target is replaced. The host significance matrix
-    /// (GPU runs) is updated too so a subsequent analyze scores against the new y.
+    /// on CPU the held matrix's target is replaced. Any retained host target
+    /// or bootstrap matrix advances to the same revision before the next run.
     fn update_target(&mut self, target: &Bound<'_, PyAny>) -> PyResult<()> {
         let target = PrecisionTarget::extract(self.config.precision, target)?;
         self.replace_target(target)
@@ -723,15 +722,15 @@ fn precision_name(precision: PrecisionProfile) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gafime_cpu::precision::{CpuPrecisionMatrix, CpuPrecisionSlice};
+    use gafime_cpu::precision::CpuPrecisionSlice;
     use gafime_types::{
         GAFIME_BACKEND_CUDA, GAFIME_BACKEND_METAL, GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2,
     };
 
-    use crate::continuous::continuous_config_for_cpu;
+    use crate::continuous::{continuous_config_for_cpu, HostSignificance};
 
-    fn target_pointer(matrix: &CpuPrecisionMatrix) -> *const () {
-        match matrix.target() {
+    fn target_pointer(target: CpuPrecisionSlice<'_>) -> *const () {
+        match target {
             CpuPrecisionSlice::F32(target) => target.as_ptr().cast(),
             CpuPrecisionSlice::F64(target) => target.as_ptr().cast(),
         }
@@ -760,7 +759,8 @@ mod tests {
                     let CompiledContinuousBackend::Cpu { matrix } = &state.backend else {
                         panic!("expected a Core resident matrix");
                     };
-                    state.significance_matrix = Some(matrix.clone());
+                    state.host_significance =
+                        Some(HostSignificance::Bootstrap(Box::new(matrix.clone())));
                 }
                 let replacement = if precision == PrecisionProfile::Fp64 {
                     PrecisionTarget::F64(vec![4.0, 3.0, 2.0, 1.0])
@@ -776,18 +776,18 @@ mod tests {
                 let CompiledContinuousBackend::Cpu { matrix } = &state.backend else {
                     panic!("expected a Core resident matrix");
                 };
-                if let Some(mirror) = &state.significance_matrix {
-                    assert_ne!(target_pointer(matrix), acquired);
-                    assert_eq!(target_pointer(mirror), acquired);
+                if let Some(mirror) = &state.host_significance {
+                    assert_ne!(target_pointer(matrix.target()), acquired);
+                    assert_eq!(target_pointer(mirror.target()), acquired);
                     match (matrix.target(), mirror.target()) {
                         (CpuPrecisionSlice::F32(a), CpuPrecisionSlice::F32(b)) => assert_eq!(a, b),
                         (CpuPrecisionSlice::F64(a), CpuPrecisionSlice::F64(b)) => assert_eq!(a, b),
                         _ => panic!("Core target widths differ across the resident matrices"),
                     }
                 } else {
-                    assert_eq!(target_pointer(matrix), acquired);
+                    assert_eq!(target_pointer(matrix.target()), acquired);
                 }
-                let current = target_pointer(matrix);
+                let current = target_pointer(matrix.target());
                 let wrong_len = if precision == PrecisionProfile::Fp64 {
                     PrecisionTarget::F64(vec![0.0; 3])
                 } else {
@@ -801,9 +801,9 @@ mod tests {
                 let CompiledContinuousBackend::Cpu { matrix } = &live.backend else {
                     panic!("expected a Core resident matrix");
                 };
-                assert_eq!(target_pointer(matrix), current);
-                if let Some(mirror) = &live.significance_matrix {
-                    assert_eq!(target_pointer(mirror), acquired);
+                assert_eq!(target_pointer(matrix.target()), current);
+                if let Some(mirror) = &live.host_significance {
+                    assert_eq!(target_pointer(mirror.target()), acquired);
                 }
             }
         }
@@ -975,19 +975,27 @@ mod tests {
             vec![4.0, 8.0],
         )
         .unwrap();
-        let mut artifact = compile_continuous_cpu_rows(
-            config,
-            4,
-            1,
-            vec![1.0, 2.0, 4.0, 8.0],
-            vec![2.0, 3.0, 5.0, 9.0],
-        )
-        .unwrap();
-        artifact.state.as_mut().unwrap().significance_matrix = Some(mirror);
-        let result = artifact.replace_target(PrecisionTarget::F32(vec![5.0, 2.0, 1.0, 4.0]));
-        assert!(result.is_err());
-        assert!(artifact.closed);
-        assert!(artifact.state.is_none());
+        for host in [
+            HostSignificance::Bootstrap(Box::new(mirror)),
+            HostSignificance::Permutation {
+                cols: 1,
+                target: CpuPrecisionValues::F64(vec![0.0; 4]),
+            },
+        ] {
+            let mut artifact = compile_continuous_cpu_rows(
+                config.clone(),
+                4,
+                1,
+                vec![1.0, 2.0, 4.0, 8.0],
+                vec![2.0, 3.0, 5.0, 9.0],
+            )
+            .unwrap();
+            artifact.state.as_mut().unwrap().host_significance = Some(host);
+            let result = artifact.replace_target(PrecisionTarget::F32(vec![5.0, 2.0, 1.0, 4.0]));
+            assert!(result.is_err());
+            assert!(artifact.closed);
+            assert!(artifact.state.is_none());
+        }
     }
 
     #[test]
