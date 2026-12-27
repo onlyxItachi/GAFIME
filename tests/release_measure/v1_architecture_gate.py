@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import hashlib
 import importlib.util
 import os
@@ -264,10 +265,21 @@ def _skip_rust_comment_or_literal(text: str, offset: int) -> int:
         newline = text.find("\n", offset + 2)
         return len(text) if newline < 0 else newline + 1
     if text.startswith("/*", offset):
-        end = text.find("*/", offset + 2)
-        if end < 0:
-            raise AssertionError("unterminated Rust block comment")
-        return end + 2
+        # Rust permits nested block comments.
+        depth = 1
+        index = offset + 2
+        while index < len(text):
+            if text.startswith("/*", index):
+                depth += 1
+                index += 2
+            elif text.startswith("*/", index):
+                depth -= 1
+                index += 2
+                if depth == 0:
+                    return index
+            else:
+                index += 1
+        raise AssertionError("unterminated Rust block comment")
     # Rust raw strings permit r"...", r#"..."#, etc.
     if offset < len(text) and text[offset] == "r":
         index = offset + 1
@@ -1234,6 +1246,159 @@ def check_native_numerical_build_flags() -> None:
     ), "Metal shader compilation must disable default fast math"
 
 
+def _layout_code(source: str, skip: Callable[[str, int], int]) -> str:
+    # Ignore calls and even whole definitions quoted in comments or diagnostics.
+    code = []
+    i = 0
+    while i < len(source):
+        end = skip(source, i)
+        if end == i:
+            code.append(source[i])
+            i += 1
+        else:
+            code.append(" ")
+            i = end
+    return " ".join("".join(code).split()).replace("( ", "(").replace(" )", ")")
+
+
+def _check_fixed_mi_stripes(source: str) -> None:
+    """Follow the shared bounds and counting helpers in the current Core layout."""
+    source = _layout_code(source, _skip_rust_comment_or_literal)
+
+    def ordered(function: str, *markers: str) -> str:
+        body = _require_rust_function_markers(source, function, *markers)
+        positions = [body.index(marker) for marker in markers]
+        assert positions == sorted(positions), (
+            f"{function} has out-of-order MI operations"
+        )
+        return body
+
+    ordered(
+        "finite_pair_bounds",
+        "for (&a, &b) in x.iter().zip(y)",
+        "if finite(a) && finite(b)",
+        "bounds.all_finite = false;",
+    )
+    for dtype in ("f32", "f64"):
+        # Both callers compute one set of paired bounds before counting.
+        # Wide groups share the bounds even when a group has no finite pairs.
+        bounds = f"bounds_{dtype}(x, y, known)"
+        ordered(
+            f"bounds_{dtype}", "finite_pair_bounds(x, y, known,", f"{dtype}::is_finite"
+        )
+        ordered(
+            f"fill_{dtype}",
+            f"let Some(bounds) = {bounds} else {{ return false; }};",
+            f"count_{dtype}(x, y, bins, scratch, stripe_rows, &bounds);",
+        )
+        wide = ordered(
+            f"wide_{dtype}",
+            f"let bounds = {bounds}?;",
+            "wide_joint(",
+            f"count_{dtype}(x, y, bins, scratch, STRIPE_ROWS, &bounds);",
+        )
+        assert wide.count(f"bounds_{dtype}(") == 1
+
+        # Scratch is cleared once per group, outside the paired stripe loop.
+        loop = "for (x, y) in x.chunks(stripe_rows).zip(y.chunks(stripe_rows)) {"
+        body = ordered(
+            f"count_{dtype}",
+            "let (min_x, max_x) = bounds.x;",
+            "let (min_y, max_y) = bounds.y;",
+            "clear_fixed_histograms(hist_x, hist_y, joint);",
+            loop,
+        )
+        assert body.count("clear_fixed_histograms(") == 1
+        assert f"bounds_{dtype}(" not in body
+        start = body.index(loop) + len(loop) - 1
+        end = _matching_rust_delimiter(body, start, "{", "}")
+        stripe = body[start + 1 : end]
+        if dtype == "f32":
+            assert (
+                "crate::simd::accumulate_fixed_bin_histogram2d(x, y, bounds.all_finite,"
+                in stripe
+            )
+        else:
+            assert "bounds.all_finite || (a.is_finite() && b.is_finite())" in stripe
+            assert "fixed_bin_f64((a - min_x) * inv_x, bins)" in stripe
+            assert "fixed_bin_f64((b - min_y) * inv_y, bins)" in stripe
+            assert "joint[i * bins + j] += 1;" in stripe
+
+
+def _check_metal_descriptor_reuse(launcher: str) -> None:
+    """A storage hit still needs current partition metadata before encoding."""
+    code = _layout_code(launcher, _skip_c_like_comment_or_literal)
+    resident = "metal_descriptor_storage_resident(matrix, protocol)"
+    _require_function_markers(
+        code,
+        "metal_protocol_descriptors_cacheable",
+        "GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL",
+        "descriptor_generation != 0",
+    )
+    _require_function_markers(
+        code,
+        "metal_descriptor_storage_resident",
+        "metal_protocol_descriptors_cacheable(protocol)",
+        "matrix->descriptor_generation == descriptor_generation",
+        "matrix->descriptor_chunk_count == protocol->chunk_count",
+    )
+    preflight = _require_function_markers(
+        code, "metal_execution_peak_device_bytes", resident
+    )
+    assert "metal_refresh_chunk_layout(" not in preflight
+    execute = _require_function_markers(
+        code,
+        "metal_execute_shared",
+        f"const bool storage_resident = {resident};",
+        "if (storage_resident) { if (!metal_refresh_chunk_layout(matrix, protocol, chunk_bytes)) "
+        "{ return GAFIME_STATUS_DEVICE_ERROR; }",
+        "computeCommandEncoder",
+    )
+    assert execute.index("metal_refresh_chunk_layout(") < execute.index(
+        "computeCommandEncoder"
+    )
+    _require_function_markers(
+        code,
+        "metal_refresh_chunk_layout",
+        "saved.arity == chunk.arity",
+        "saved.descriptor_offset == chunk.descriptor_offset",
+        "saved.combo_count == chunk.combo_count",
+        "saved.global_row_offset == chunk.combo_row_offset",
+        "saved.mi_bins == metal_mi_bins_for_chunk(protocol, chunk)",
+        "metal_launch_chunk(matrix, protocol, chunk)",
+        "std::memcpy(slot, &refreshed, sizeof(refreshed))",
+    )
+
+
+def _check_metal_wheel_install(workflow: str) -> None:
+    """Find the actual wheel install in the Metal execution step."""
+    job = re.search(r"(?ms)^  metal_macos:[ \t]*$(.*?)(?=^  \S|\Z)", workflow)
+    assert job, "missing Metal validation job"
+    required = {
+        "--only-binary=polars,polars-runtime-32",
+        "numpy",
+        "wheelhouse/gafime-*.whl",
+    }
+    for step in _workflow_run_scalars(job.group(1)):
+        installed = checked = False
+        for line in step.replace("\\\n", " ").splitlines():
+            command = line.partition("#")[0].split()
+            if command[:4] == ["python", "-m", "pip", "install"]:
+                installed |= set(command[4:]) == required
+            elif command == ["python", "-m", "pip", "check"]:
+                checked = installed
+            elif (
+                command[:1] == ["python"]
+                and "--execute-metal" in command
+                and command[1].strip('"').endswith("/installed_payload_smoke.py")
+            ):
+                assert checked, (
+                    "install NumPy and the local wheel, then run pip check before Metal"
+                )
+                return
+    raise AssertionError("missing installed Metal execution")
+
+
 def check_native_kernel_structure() -> None:
     simd_root = ROOT / "crates" / "gafime-cpu" / "src" / "simd"
     simd_mod_text = (simd_root / "mod.rs").read_text()
@@ -1386,6 +1551,7 @@ def check_native_kernel_structure() -> None:
     fixed_mi_f32_body = _require_rust_function_markers(
         cpu_precision_kernels,
         "fill_fixed_histogram_f32",
+        "return fixed_mi_stripes::fill_f32(x, y, bins, scratch, stripe_rows, ranges);",
         "resize_fixed_histograms(hist_x, hist_y, joint, bins);",
         "crate::simd::fixed_bin_histogram2d(",
     )
@@ -1399,6 +1565,7 @@ def check_native_kernel_structure() -> None:
     fixed_mi_f64_body = _require_rust_function_markers(
         cpu_precision_kernels,
         "fill_fixed_histogram_f64",
+        "return fixed_mi_stripes::fill_f64(x, y, bins, scratch, stripe_rows, ranges);",
         "resize_fixed_histograms(hist_x, hist_y, joint, bins);",
         "clear_fixed_histograms(hist_x, hist_y, joint);",
         "for (&x_value, &y_value)",
@@ -1411,24 +1578,7 @@ def check_native_kernel_structure() -> None:
     striped_mi = (
         ROOT / "crates/gafime-cpu/src/kernels/precision/fixed_mi_stripes.rs"
     ).read_text(encoding="utf-8")
-    for function, update in (
-        ("fill_f32", "crate::simd::accumulate_fixed_bin_histogram2d"),
-        ("fill_f64", "fixed_bin_f64"),
-    ):
-        striped_body = _require_rust_function_markers(
-            striped_mi,
-            function,
-            "finite_pair_bounds",
-            "clear_fixed_histograms",
-            "x.chunks(stripe_rows)",
-            update,
-        )
-        assert (
-            striped_body.index("finite_pair_bounds")
-            < striped_body.index("clear_fixed_histograms")
-            < striped_body.index("x.chunks(stripe_rows)")
-            < striped_body.index(update)
-        )
+    _check_fixed_mi_stripes(striped_mi)
     assert "simd::fixed_bin_indices(&x_values" not in kernels_text
     assert "Vec::with_capacity(rows)" not in kernels_text
     histogram_avx2 = histogram_text.split("unsafe fn fixed_bin_histogram2d_avx2", 1)[
@@ -1600,7 +1750,10 @@ def check_native_kernel_structure() -> None:
         assert "GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL" in launcher_text, name
         assert "GAFIME_GPU_DEVICE_FLAG_IMMUTABLE_PROTOCOL" in launcher_text, name
         assert "GAFIME_GPU_DEVICE_FLAG_DESCRIPTOR_GENERATION" in launcher_text, name
-        assert "descriptors_resident" in launcher_text, name
+        if name == "metal":
+            _check_metal_descriptor_reuse(launcher_text)
+        else:
+            assert "descriptors_resident" in launcher_text, name
         assert (
             "invalidate_precision_descriptors" in launcher_text
             if name == "cuda"
@@ -2736,10 +2889,7 @@ def check_native_kernel_structure() -> None:
         '"$METAL_BASELINE_VENV/bin/python" -m pip install numpy "$METAL_BASELINE_WHEELHOUSE"/gafime-*.whl'
         in (metal_beast_workflow)
     )
-    assert (
-        "python -m pip install numpy wheelhouse/gafime-*.whl"
-        in native_validation_workflow
-    )
+    _check_metal_wheel_install(native_validation_workflow)
     assert "GAFIME_CUDA_MI_ACCUMULATION_MODE" not in contract_workflow
     assert 'precision: str = "mixed"' in python_config
     assert "storage_dtype: str" not in python_config
