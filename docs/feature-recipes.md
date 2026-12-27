@@ -393,9 +393,11 @@ signals in reusable scratch.
 
 An uncentered identity recipe with no final transform can score its
 resident column directly when the cached finiteness fact covers every row.
-The transpose records that fact alongside the minimum and maximum finite
-values in the selected storage precision. This path avoids building a copy
-of the column as a candidate signal. If any value is nonfinite, ordinary
+Resident construction records this fact alongside the minimum and maximum
+finite values in the selected storage precision. An exact-capacity, owned
+single column is already in resident order and can provide that storage.
+The snapshot still owns the data independently of the Python caller. Direct scoring avoids a second copy of the column as a candidate
+signal. If any value is nonfinite, ordinary
 evaluation still determines and reports the first invalid row.
 When every recipe can score its resident column directly, compilation
 skips the signal scratch reservation. Groups containing other recipes

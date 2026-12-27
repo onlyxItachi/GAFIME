@@ -108,7 +108,7 @@ COPY_LEDGER = {
         "owned storage grows as rows arrive without a separate row-count query",
     ],
     "resident_execution": [
-        "Core converts owned row-major acquisition into a second owned column-major allocation/transpose",
+        "Core transposes owned row-major inputs into a second allocation except when reusing an exact-capacity owned single column",
         "GPU upload/device storage is additional to host acquisition, not zero-copy",
         "host originals for GPU significance or target-dependent generated families can remain retained where required",
     ],
