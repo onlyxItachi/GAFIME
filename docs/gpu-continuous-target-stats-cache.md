@@ -60,7 +60,10 @@ upload also invalidates graph caches.
 
 The generic CUDA and HIP Pearson/R2 scorers choose a grid from the input
 row count before finite filtering and the candidate count in each validated
-chunk. This applies to both plain launches and graph capture.
+chunk. This applies to both plain launches and graph capture. The HIP
+column covers fixed arities 1 through 5. For higher arities the ABI 1.0
+compatibility kernel still reduces rows across a whole block at every
+input size.
 
 | Input rows | Candidates in chunk | CUDA | HIP |
 |---|---|---|---|
