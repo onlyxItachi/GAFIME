@@ -319,6 +319,16 @@ impl Deref for CpuPrecisionMatrixHandle<'_> {
     }
 }
 
+// Target admission needs one bit and never reports a position. Reduce
+// finite tests without a data-dependent branch per element. Stop at the
+// first failing chunk to bound extra reads on early rejection. No values
+// are combined arithmetically, so signs, NaN payloads and sums are untouched.
+fn contains_nonfinite<T: Copy>(target: &[T], finite: impl Fn(T) -> bool) -> bool {
+    target
+        .chunks(256)
+        .any(|chunk| chunk.iter().fold(false, |bad, &value| bad | !finite(value)))
+}
+
 impl CpuPrecisionMatrix {
     /// Construct an `fp32` or `mixed` matrix from native `f32` input.
     ///
@@ -337,7 +347,12 @@ impl CpuPrecisionMatrix {
             ));
         }
         let (rows_usize, cols_usize) = validate_shape(rows, cols, features.len(), target.len())?;
+        // A single column is already in resident order. Reuse its allocation
+        // only when doing so cannot retain spare input capacity.
+        let adopt = cols_usize == 1 && features.capacity() == rows_usize;
         let layout = match profile {
+            PrecisionProfile::Fp32 if adopt => projected_fp32(rows_usize, features),
+            PrecisionProfile::Mixed if adopt => projected_mixed(rows_usize, features),
             PrecisionProfile::Fp32 => transpose_f32_fp32(rows_usize, cols_usize, &features),
             PrecisionProfile::Mixed => transpose_f32_mixed(rows_usize, cols_usize, &features),
             PrecisionProfile::Fp64 => unreachable!("fp64 was rejected before storage construction"),
@@ -359,7 +374,7 @@ impl CpuPrecisionMatrix {
             has_nonfinite: column_has_nonfinite,
             finite_ranges: column_finite_ranges,
         } = layout;
-        let target_has_nonfinite = target.iter().any(|value| !value.is_finite());
+        let target_has_nonfinite = contains_nonfinite(&target, f32::is_finite);
         Self {
             profile,
             rows,
@@ -395,8 +410,12 @@ impl CpuPrecisionMatrix {
             let target = target.into_iter().map(|value| value as f32).collect();
             return Self::from_row_major_f32(profile, rows, cols, features, target);
         }
-        let layout = wide_layout::transpose_wide(rows_usize, cols_usize, &features)
-            .unwrap_or_else(|| transpose_f64(rows_usize, cols_usize, &features));
+        let layout = if cols_usize == 1 && features.capacity() == rows_usize {
+            projected_fp64(rows_usize, features)
+        } else {
+            wide_layout::transpose_wide(rows_usize, cols_usize, &features)
+                .unwrap_or_else(|| transpose_f64(rows_usize, cols_usize, &features))
+        };
         Ok(Self::from_f64_layout(rows, cols, layout, target))
     }
 
@@ -413,7 +432,7 @@ impl CpuPrecisionMatrix {
             has_nonfinite: column_has_nonfinite,
             finite_ranges: column_finite_ranges,
         } = layout;
-        let target_has_nonfinite = target.iter().any(|value| !value.is_finite());
+        let target_has_nonfinite = contains_nonfinite(&target, f64::is_finite);
         Self {
             profile: PrecisionProfile::Fp64,
             rows,
@@ -763,7 +782,7 @@ impl CpuPrecisionMatrix {
                 target_has_nonfinite,
                 ..
             } => {
-                let nonfinite = target.iter().any(|value| !value.is_finite());
+                let nonfinite = contains_nonfinite(&target, f32::is_finite);
                 if require_finite && nonfinite {
                     return Err(OrchestratorError::InvalidPlan(
                         "recipe scoring requires a finite target",
@@ -809,7 +828,7 @@ impl CpuPrecisionMatrix {
                 target_has_nonfinite,
                 ..
             } => {
-                let nonfinite = target.iter().any(|value| !value.is_finite());
+                let nonfinite = contains_nonfinite(&target, f64::is_finite);
                 if require_finite && nonfinite {
                     return Err(OrchestratorError::InvalidPlan(
                         "recipe scoring requires a finite target",
@@ -1121,6 +1140,102 @@ mod tests {
                 "fp64 CPU matrix requires f64 input; f32 input would lose precision"
             )
         );
+    }
+
+    #[test]
+    fn target_finiteness_matches_scalar_at_every_chunk_position() {
+        macro_rules! check {
+            ($t:ident, $nan:expr) => {{
+                let mut values = vec![$t::MAX; 515];
+                for i in 0..values.len() {
+                    values[i] = [-$t::MAX, -0.0, $t::from_bits(1), $t::MIN_POSITIVE][i % 4];
+                    assert!(!contains_nonfinite(&values[..=i], $t::is_finite));
+                }
+                for i in 0..values.len() {
+                    let saved = values[i];
+                    for bad in [$t::INFINITY, $t::NEG_INFINITY, $t::NAN, $t::from_bits($nan)] {
+                        values[i] = bad;
+                        assert!(contains_nonfinite(&values, $t::is_finite));
+                        assert!(contains_nonfinite(&values[..=i], $t::is_finite));
+                    }
+                    values[i] = saved;
+                }
+            }};
+        }
+        check!(f32, 0x7f80_0001);
+        check!(f64, 0x7ff0_0000_0000_0001);
+    }
+
+    #[test]
+    fn owned_column_matches_transpose_without_retaining_spare_capacity() {
+        macro_rules! check {
+            ($ty:ident, $storage:ident, $lane:ident, $build:ident, $transpose:ident) => {{
+                let profile = PrecisionProfile::$lane;
+                // The allocation can fit three rows even when the input cannot.
+                let mut short = vec![1.0; 3];
+                short.truncate(2);
+                assert!(CpuPrecisionMatrix::$build(profile, 3, 1, short, vec![1.0; 3]).is_err());
+                assert!(
+                    CpuPrecisionMatrix::$build(profile, 3, 1, vec![1.0; 3], vec![1.0; 2]).is_err()
+                );
+                let inputs: &[&[$ty]] = &[
+                    &[16_777_216.0, 1.0, -16_777_216.0],
+                    &[-0.0, 0.0, -0.0],
+                    &[$ty::from_bits(1), -$ty::MIN_POSITIVE, 1.0],
+                    &[$ty::MAX, $ty::MAX],
+                    &[4.0, $ty::NAN, -3.0, $ty::INFINITY],
+                    &[$ty::NEG_INFINITY, $ty::NEG_INFINITY],
+                ];
+                for &values in inputs {
+                    let n = values.len();
+                    let expected = $transpose(n, 1, values);
+                    for spare in [0, 8] {
+                        let mut x = Vec::with_capacity(n + spare);
+                        x.extend_from_slice(values);
+                        let y = vec![1.0; n];
+                        let (xp, yp) = (x.as_ptr(), y.as_ptr());
+                        let matrix =
+                            CpuPrecisionMatrix::$build(profile, n as u64, 1, x, y).unwrap();
+                        let CpuMatrixStorage::$storage {
+                            columns,
+                            target,
+                            column_means,
+                            column_centered_abs_max,
+                            column_finite_ranges,
+                            column_has_nonfinite,
+                            ..
+                        } = matrix.storage
+                        else {
+                            panic!("unexpected column storage")
+                        };
+                        assert_eq!(columns.as_ptr() == xp, spare == 0);
+                        assert_eq!(columns.capacity(), n);
+                        assert_eq!(target.as_ptr(), yp);
+                        assert!(columns
+                            .iter()
+                            .map(|v| v.to_bits())
+                            .eq(values.iter().map(|v| v.to_bits())));
+                        let (mean, reference) = (column_means[0], expected.means[0]);
+                        assert!(
+                            mean.to_bits() == reference.to_bits()
+                                || mean.is_nan() && reference.is_nan()
+                        );
+                        assert_eq!(
+                            column_centered_abs_max[0].to_bits(),
+                            expected.centered_abs_max[0].to_bits()
+                        );
+                        assert_eq!(
+                            column_finite_ranges[0].map($ty::to_bits),
+                            expected.finite_ranges[0].map($ty::to_bits)
+                        );
+                        assert_eq!(column_has_nonfinite, expected.has_nonfinite);
+                    }
+                }
+            }};
+        }
+        check!(f32, F32, Fp32, from_row_major_f32, transpose_f32_fp32);
+        check!(f32, F32, Mixed, from_row_major_f32, transpose_f32_mixed);
+        check!(f64, F64, Fp64, from_row_major_f64, transpose_f64);
     }
 
     #[test]

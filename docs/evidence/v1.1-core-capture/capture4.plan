@@ -1,0 +1,8 @@
+capture-r1-0d59e790 cpu 0.05 2.3 98 bash ops/stats-one.sh capture-r1-0d59e790 0d59e790
+capture-r1-abcbaa18 cpu 0.05 2.3 98 bash ops/stats-one.sh capture-r1-abcbaa18 abcbaa18
+capture-r2-abcbaa18 cpu 0.05 2.3 98 bash ops/stats-one.sh capture-r2-abcbaa18 abcbaa18
+capture-r2-0d59e790 cpu 0.05 2.3 98 bash ops/stats-one.sh capture-r2-0d59e790 0d59e790
+capture-r3-abcbaa18 cpu 0.05 2.3 98 bash ops/stats-one.sh capture-r3-abcbaa18 abcbaa18
+capture-r3-0d59e790 cpu 0.05 2.3 98 bash ops/stats-one.sh capture-r3-0d59e790 0d59e790
+capture-r4-0d59e790 cpu 0.05 2.3 98 bash ops/stats-one.sh capture-r4-0d59e790 0d59e790
+capture-r4-abcbaa18 cpu 0.05 2.3 98 bash ops/stats-one.sh capture-r4-abcbaa18 abcbaa18

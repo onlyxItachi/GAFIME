@@ -11,3 +11,5 @@ docs/evidence/v1.1-core-resampling.jsonl text eol=lf
 docs/evidence/v1.1-pearson-ties/*.json text eol=lf
 docs/evidence/v1.1-cuda-permutation-ties.csv text eol=lf
 tests/gpu/experiments/check_installed_pearson_ties.py text eol=lf
+# Match the compact allocation and target-scan receipt digest on Windows.
+docs/evidence/v1.1-core-owned/streams.jsonl text eol=lf
