@@ -13,3 +13,7 @@ docs/evidence/v1.1-cuda-permutation-ties.csv text eol=lf
 tests/gpu/experiments/check_installed_pearson_ties.py text eol=lf
 # Match the compact allocation and target-scan receipt digest on Windows.
 docs/evidence/v1.1-core-owned/streams.jsonl text eol=lf
+# Raw SHA-256 inputs to the Core ranked selection replay.
+tests/release_measure/time_ranked_selection.py text eol=lf
+docs/evidence/v1.1-ranked-selection/*.json text eol=lf
+docs/evidence/v1.1-ranked-selection/*.jsonl text eol=lf
