@@ -1321,6 +1321,43 @@ pub(crate) fn bounded_ranked_indices(
         }
     }
 
+    // For short prefixes, shifting at most one 512-byte block of indices
+    // is cheap even when every row improves the score. A max heap instead
+    // re-evaluates several multi-metric keys at every level in this case.
+    // Bound this branch by a constant, never by the number of input rows.
+    let value_at = |row| rank_value_at(table, metric_ids, row, metric_index);
+    if !candidates.is_empty() && limit <= 64 {
+        selected.sort_unstable_by(|&left, &right| compare(left, right));
+        let last = limit - 1;
+        let mut worst = value_at(selected[last]);
+        for row in candidates {
+            let Some(value) = value_at(row) else {
+                continue;
+            };
+            let better = |other, key| {
+                compare_ranked_keys(table, (row, Some(value)), (other, key), descending).is_lt()
+            };
+            if !better(selected[last], worst) {
+                continue;
+            }
+            // The old last row will be displaced. Check for a new best
+            // first so a run of improving scores takes constant key work.
+            let index = if last == 0 || better(selected[0], value_at(selected[0])) {
+                0
+            } else {
+                1 + selected[1..last].partition_point(|&i| !better(i, value_at(i)))
+            };
+            selected.copy_within(index..last, index + 1);
+            selected[index] = row;
+            worst = if index == last {
+                Some(value)
+            } else {
+                value_at(selected[last])
+            };
+        }
+        return selected;
+    }
+
     // Remaining rows imply we filled the prefix and have a root.
     if !candidates.is_empty() {
         for root in (0..limit / 2).rev() {
@@ -1328,7 +1365,6 @@ pub(crate) fn bounded_ranked_indices(
         }
         // Most incoming rows cannot beat the cutoff. Evaluate each such
         // row only once, including when the score spans several metrics.
-        let value_at = |row| rank_value_at(table, metric_ids, row, metric_index);
         let mut worst = value_at(selected[0]);
         for row in candidates {
             let Some(value) = value_at(row) else {
