@@ -10,7 +10,7 @@ one backend, omitting old everywhere for a two-way run.
 
 Use --launch-grid before either subcommand for the separate fixed geometry
 trial. Run all six arm orders in GRID_ORDER. Here old, off and on are one,
-32 in one kernel and 32 in a short-only ROCm kernel. Long inputs are controls.
+32 per group, and 32 except at most three candidates in a chunk.
 
 Each wall sample (ns) ends at synchronous public API return. Compilation
 includes unary screening after a device probe. Plain analyze reuses that
@@ -55,8 +55,8 @@ CASES = {
 
 GRID_SOURCES = {
     "old": "06a186ce77ef8ae37bd7e1e958219bc0521c0140",
-    "off": "1dee2c5443300ec8b5c5c14bafe8b98fdcc26353",
-    "on": "46a06c1ddce14f279c522b14cf0376d2a3890e3d",
+    "off": "46a06c1ddce14f279c522b14cf0376d2a3890e3d",
+    "on": "6ccdf958e4acb8e150cb5f1addc238b757b4f9af",
 }
 GRID_ORDER = (
     "old off on",
@@ -68,6 +68,11 @@ GRID_ORDER = (
 )
 GRID_CASES = {
     "one": (256, 2, 2),
+    "triad": (256, 3, 2),
+    "four": (256, 4, 2),
+    "five": (256, 5, 2),
+    "six": (256, 6, 2),
+    "tiny_rows": (16, 3, 2),
     "tail": (255, 7, 2),
     "block": (256, 16, 2),
     "serial_pairs": CASES["serial_pairs"],
