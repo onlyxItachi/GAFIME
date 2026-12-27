@@ -1,6 +1,9 @@
 // Exercise the linked device payload. The descriptor arrays and their generation
 // stay fixed while the caller changes only how the launch reads those arrays.
 #include "precision_abi_smoke_adapter.hpp"
+#ifdef GAFIME_TEST_CUDA_PARTITION
+#include <cuda_runtime_api.h>
+#endif
 
 #include <cmath>
 #include <cstdint>
@@ -427,6 +430,19 @@ int metal_mi_hints(bool legacy) {
 }  // namespace
 
 int main() {
+#ifdef GAFIME_TEST_CUDA_PARTITION
+    int count = 0;
+    const auto status = cudaGetDeviceCount(&count);
+    if (status == cudaErrorNoDevice || status == cudaErrorInsufficientDriver ||
+        (status == cudaSuccess && count == 0)) {
+        std::fprintf(stderr, "CUDA device unavailable, cannot execute partition replay\n");
+        return 77;
+    }
+    if (status != cudaSuccess) {
+        std::fprintf(stderr, "cudaGetDeviceCount failed: %s\n", cudaGetErrorString(status));
+        return 1;
+    }
+#endif
     GafimeGpuDeviceInfo device{};
     if (gafime_gpu_device_info(kDevice, &device) != GAFIME_STATUS_OK ||
         device.backend_kind != kBackend || device.device_id != kDevice ||
