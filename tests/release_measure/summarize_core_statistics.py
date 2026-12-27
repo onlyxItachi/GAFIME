@@ -33,10 +33,15 @@ def jsonl(rows):
 def load(directory=EVIDENCE):
     """Reconstruct in the runner's field order. Verify even the unused baseline."""
     manifest = json.loads((directory / "receipts.json").read_text())
+    return read_samples(directory, manifest, list(schedule()))
+
+
+def read_samples(directory, manifest, expected_runs):
+    """Replay a complete time_core_statistics.py series against its own checksums."""
     cases = manifest["cases"]
     if len(cases) != 192 or len({json.dumps(c["case"]) for c in cases}) != 192:
         raise ValueError("expected 192 distinct cases")
-    if [r["run"] for r in manifest["runs"]] != list(schedule()):
+    if [r["run"] for r in manifest["runs"]] != expected_runs:
         raise ValueError("unexpected run order")
 
     records = {}
@@ -50,7 +55,7 @@ def load(directory=EVIDENCE):
             if run["rc"] or not previous_finish <= run["guard_start"] < run["guard_finish"]:
                 raise ValueError(f"{name}: check process status and guard times")
             previous_finish = run["guard_finish"]
-            revision = name.split("-")[1]
+            revision = name.rsplit("-", 1)[1]
             build = manifest["builds"][revision]
             if not build["source"].startswith(revision):
                 raise ValueError(f"{name}: inconsistent revision")
@@ -93,6 +98,12 @@ def group(case):
     return n, shape + ("-resampled" if mode else "")
 
 
+def process_times(processes, i, phase):
+    """Each process contributes one reading, or its median of five warm calls."""
+    samples = [run[i][phase] for run in processes]
+    return [median(times) for times in samples] if phase == "ns" else samples
+
+
 def comparisons(records):
     """Keep separate baseline processes for the two campaigns."""
     for series, arms in SERIES.items():
@@ -108,10 +119,9 @@ def comparisons(records):
             for phase in ("ns", "first_ns", "compile_ns", "replace_ns", "after_replace_ns"):
                 if phase not in case:
                     continue
-                values = {}
-                for arm, processes in by_arm.items():
-                    samples = [run[i][phase] for run in processes]
-                    values[arm] = median(map(median, samples) if phase == "ns" else samples)
+                values = {
+                    arm: median(process_times(runs, i, phase)) for arm, runs in by_arm.items()
+                }
                 for arm in arms[1:]:
                     yield series, arm, i, phase, values["A"], values[arm], values["A"] / values[arm]
 

@@ -1131,3 +1131,241 @@ def test_pull_generation_and_cross_thread_target_replacement():
         next(pending)
     with pytest.raises(RuntimeError, match="closed"):
         compiled.batches()
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_recipe_array_snapshots_preserve_row_semantics_and_lifetimes(precision):
+    dtype = np.float64 if precision == "fp64" else np.float32
+    X = np.asarray([[1, -0.0], [4, 1], [7, 3], [8, 5], [16, 6]], dtype=dtype)
+    y = np.asarray([1, 5, 7, -3, 2], dtype=dtype)
+    names = ["a", "b"]
+    recipes = [
+        FeatureRecipe((FeatureTerm("a", center=True),)),
+        FeatureRecipe((FeatureTerm("b"),)),
+        FeatureRecipe((FeatureTerm("b", "inverse"),)),
+    ]
+    metrics = ("pearson", "mutual_info", "spearman")
+    kwargs = dict(metrics=metrics, precision=precision)
+    expected = score_recipes(X.tolist(), y.tolist(), names, recipes, **kwargs)
+    assert score_recipes(X, y, names, recipes, **kwargs) == expected
+    # Preserve every signed zero and fitted mean through standalone application.
+    identity = FittedRecipe(recipes[1], (None,), precision=precision)
+    assert (
+        np.array(identity.apply(X, names), dtype=dtype).tobytes() == X[:, 1].tobytes()
+    )
+    update = y[::-1].copy()
+    changed = score_recipes(X.tolist(), update.tolist(), names, recipes, **kwargs)
+    with compile_recipes(X, y, names, recipes, **kwargs) as compiled:
+        X.fill(np.nan)
+        y.fill(np.nan)
+        assert compiled.analyze() == expected
+        with pytest.raises(ValueError, match="finite target"):
+            compiled.replace_target(y)
+        assert compiled.analyze() == expected
+        update.flags.writeable = False
+        compiled.replace_target(update)
+        update.flags.writeable = True
+        update.fill(np.inf)
+        assert compiled.analyze() == changed
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_array_layout_and_custom_iteration_compatibility(precision):
+    dtype = np.dtype("f8" if precision == "fp64" else "f4")
+    x = np.arange(16, dtype=dtype).reshape(8, 2)
+    y = np.arange(8, dtype=dtype)
+    names = ["a", "b"]
+    family = [FeatureRecipe((FeatureTerm("a", center=True),))]
+    raw = bytearray(x.nbytes + 1)
+    unaligned = np.frombuffer(raw, offset=1, dtype=dtype).reshape(x.shape)
+    unaligned[:] = x
+    opposite = dtype.newbyteorder("S")
+    x.flags.writeable = False
+    for src, target in [
+        (x, y),
+        (unaligned, y),
+        (x[::-1], y[::-1]),
+        (x.astype(opposite), y.astype(opposite)),
+        (np.asfortranarray(x), y),
+        (x.astype(np.int32), y.astype(np.int32)),
+    ]:
+        assert score_recipes(
+            src, target, names, family, precision=precision
+        ) == score_recipes(
+            src.tolist(), target.tolist(), names, family, precision=precision
+        )
+
+    class IteratorWins(np.ndarray):
+        def __iter__(self):
+            yield self[0]
+            raise LookupError("the caller owns iteration")
+
+    for src, target in [(x.view(IteratorWins), y), (x, y.view(IteratorWins))]:
+        with pytest.raises(LookupError, match="caller owns"):
+            score_recipes(src, target, names, family, precision=precision)
+
+
+def test_dense_recipe_limits_precede_target_read_and_conversion_overflow():
+    class Unreadable:
+        def __iter__(self):
+            pytest.fail("target read before admission")
+
+    family = [FeatureRecipe((FeatureTerm("x"),))]
+    config = EngineConfig(
+        backend="core", precision="mixed", budget=ComputeBudget(max_comb_size=1)
+    )
+    X = np.arange(9, dtype=np.float32).reshape(9, 1)
+    with pytest.raises(ValueError, match="projection_bytes budget exceeded"):
+        compile_discovery(
+            X, Unreadable(), ["x"], family, config=config, projection_bytes=32
+        )
+    # The wider source must retain the checked conversion route.
+    wide = X.astype(np.float64)
+    wide[0, 0] = np.nextafter(float(np.finfo(np.float32).max), np.inf)
+    with pytest.raises(ValueError, match="outside fp32 range"):
+        score_recipes(wide, Unreadable(), ["x"], family, precision="mixed")
+
+
+@pytest.mark.parametrize(
+    ("precision", "source"),
+    [("mixed", "f8"), ("fp32", "f8"), ("fp64", "f4"), ("fp32", "f4"), ("fp64", "f8")],
+)
+def test_recipe_array_chunk_edges_and_export_lifetimes(precision, source):
+    import gc
+    import weakref
+
+    # Cross a chunk boundary inside a row, then again in the target.
+    X = (np.arange(8195 * 3, dtype=source) % 97).reshape(-1, 3).copy()
+    X[0, 0] = -0.0
+    X[2730, 2] = 1 + 2**-24
+    y = np.arange(8195, dtype=source) % 19
+    names = ["a", "b", "c"]
+    family = [FeatureRecipe((FeatureTerm(name),)) for name in names]
+    expected = score_recipes(X.tolist(), y.tolist(), names, family, precision=precision)
+    for index, recipe in enumerate(family):
+        out = FittedRecipe(recipe, (None,), precision=precision).apply(X, names)
+        dtype = "f8" if precision == "fp64" else "f4"
+        assert (
+            np.asarray(out, dtype=dtype).tobytes()
+            == X[:, index].astype(dtype).tobytes()
+        )
+
+    with compile_recipes(X, y, names, family, precision=precision) as resident:
+        old = [weakref.ref(a) for a in (X, y)]
+        del X, y
+        gc.collect()
+        assert all(ref() is None for ref in old)
+        assert resident.analyze() == expected
+        replacement = np.ones(8195, dtype=source)
+        replacement[8192] = np.nan
+        ref = weakref.ref(replacement)
+        with pytest.raises(ValueError, match="finite target"):
+            resident.replace_target(replacement)
+        del replacement
+        gc.collect()
+        assert ref() is None
+        assert resident.analyze() == expected
+
+
+def test_recipe_array_rejects_late_overflow_and_retains_first_error():
+    x = np.ones((8200, 1), dtype=np.float64)
+    y = np.arange(len(x), dtype=np.float64)
+    y[8192] = np.nextafter(float(np.finfo(np.float32).max), np.inf)
+    family = [FeatureRecipe((FeatureTerm("x"),))]
+    with pytest.raises(ValueError, match="y contains a value outside fp32 range"):
+        compile_recipes(x, y, ["x"], family, precision="mixed")
+    x[0, 0] = y[8192]
+    cfg = EngineConfig(
+        backend="core", precision="fp32", budget=ComputeBudget(max_comb_size=1)
+    )
+    with pytest.raises(ValueError, match="X contains a value outside fp32 range"):
+        compile_discovery(x, y, ["x"], family, config=cfg, projection_bytes=64)
+
+
+@pytest.mark.parametrize("value", [np.array(1.0), np.array(1), np.array("a")])
+def test_zero_dimensional_recipe_arrays_keep_iterator_errors(value):
+    family = [FeatureRecipe((FeatureTerm("x"),))]
+    with pytest.raises(ValueError, match="X must be an iterable numeric sequence"):
+        score_recipes(value, [1], ["x"], family)
+    with pytest.raises(TypeError, match="iteration over a 0-d array"):
+        score_recipes([[1]], value, ["x"], family)
+    with compile_recipes([[1], [2]], [1, 2], ["x"], family) as resident:
+        before = resident.analyze()
+        with pytest.raises(TypeError, match="iteration over a 0-d array"):
+            resident.replace_target(value)
+        assert resident.analyze() == before
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_recipe_singleton_axes_convert_across_storage_widths(precision):
+    # Exercise both directions of conversion. NumPy can normalize a singleton
+    # axis's zero stride on export, so check public results for the views.
+    source, storage = (
+        (np.float32, np.float64) if precision == "fp64" else (np.float64, np.float32)
+    )
+    values = np.array([1 + 3 * 2**-24, -0.0, 3.0], dtype=source)
+    column = values[:, None]
+    y = np.array([1, 2, 3], dtype=source)
+    family = [FeatureRecipe((FeatureTerm("x"),))]
+    expected = score_recipes(
+        column.tolist(), y.tolist(), ["x"], family, precision=precision
+    )
+    assert score_recipes(column, y, ["x"], family, precision=precision) == expected
+    with compile_recipes(column, y, ["x"], family, precision=precision) as compiled:
+        assert compiled.analyze() == expected
+    config = EngineConfig(
+        backend="core", precision=precision, budget=ComputeBudget(max_comb_size=1)
+    )
+    with compile_discovery(column, y, ["x"], family, config=config) as discovery:
+        assert discovery.fitted == (expected[0].fitted,)
+
+    row = values[None, :]
+    names = ["x", "b", "c"]
+    fitted = FittedRecipe(family[0], (None,), precision=precision)
+    assert fitted.apply(row, names) == [float(storage(values[0]))]
+    target = np.array(2.0, dtype=source)[None]
+    reference = score_recipes(
+        row.tolist(), target.tolist(), names, family, precision=precision
+    )
+    with compile_recipes(row, target, names, family, precision=precision) as compiled:
+        assert compiled.analyze() == reference
+        pending = compiled.batches()
+        compiled.replace_target(np.broadcast_to(np.array(3.0, dtype=source), (1,)))
+        with pytest.raises(RuntimeError, match="target changed"):
+            next(pending)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_recipe_singleton_axes_keep_conversion_errors_and_target(precision):
+    def same_failure(call, array, message):
+        with pytest.raises(ValueError, match=message) as reference:
+            call(array.tolist())
+        with pytest.raises(ValueError) as actual:
+            call(array)
+        assert actual.value.args == reference.value.args
+
+    source = np.float32 if precision == "fp64" else np.float64
+    recipe = FeatureRecipe((FeatureTerm("x"),))
+    fitted = FittedRecipe(recipe, (None,), precision=precision)
+    failures = [(np.nan, "at row 1", "finite target")]
+    if precision != "fp64":
+        overflow = np.nextafter(float(np.finfo(np.float32).max), np.inf)
+        failures.append(
+            (
+                overflow,
+                "X contains a value outside fp32",
+                "y contains a value outside fp32",
+            )
+        )
+
+    with compile_recipes(
+        [[1.0]], [2.0], ["x"], [recipe], precision=precision
+    ) as compiled:
+        before = compiled.analyze()
+        pending = compiled.batches()
+        for value, x_error, y_error in failures:
+            column = np.array([1.0, value], dtype=source)[:, None]
+            same_failure(lambda x: fitted.apply(x, ["x"]), column, x_error)
+            target = np.array(value, dtype=source)[None]
+            same_failure(compiled.replace_target, target, y_error)
+        assert next(pending) == compiled.analyze() == before

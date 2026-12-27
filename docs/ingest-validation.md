@@ -116,9 +116,14 @@ frame and both projected views after acquisition, before resident construction.
 The prepared input contains no foreign frame or iterator. These releases do not
 promise that the source allocator immediately returns freed pages to the OS.
 
-The acquisition buffer is row-major. The existing Core constructor copies it
-into column-major compute storage; both may coexist during construction. GPU
-upload, adaptive-family originals/expansion and host significance storage can
+Core normally transposes row-major acquisition into a separate column-major
+allocation. Both buffers can coexist during construction. For one column
+the layouts coincide. Core can then reuse an owned vector of the required
+storage type if its capacity exactly equals the validated row count. Spare
+capacity or multiple columns take the ordinary conversion path. Foreign
+buffers still require an owned snapshot.
+
+GPU upload, adaptive-family originals/expansion and host significance storage can
 require further copies. File parsing and resident cache retention also affect
 peak memory. These are justified stages to measure, not a one-copy claim.
 
