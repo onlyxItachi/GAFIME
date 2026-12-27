@@ -1296,6 +1296,27 @@ fn sift_ranked_root(
     indices[root] = row;
 }
 
+// Full reports can contain two already-ranked runs, for example tied
+// unary scores followed by tied pair scores. A single rotation suffices
+// only when the second run precedes the entire first one under the full
+// score, candidate ID and row comparator. Never allocate a merge buffer.
+fn order_ranked_runs(
+    indices: &mut [usize],
+    compare: &impl Fn(usize, usize) -> std::cmp::Ordering,
+) -> bool {
+    let Some(break_at) = indices.windows(2).position(|w| compare(w[0], w[1]).is_gt()) else {
+        return true;
+    };
+    let split = break_at + 1;
+    if !compare(indices[indices.len() - 1], indices[0]).is_lt()
+        || !indices[split..].is_sorted_by(|&a, &b| compare(a, b).is_lt())
+    {
+        return false;
+    }
+    indices.rotate_left(split);
+    true
+}
+
 pub(crate) fn bounded_ranked_indices(
     table: &impl ResultTableView,
     metric_ids: &[u32],
@@ -1355,6 +1376,10 @@ pub(crate) fn bounded_ranked_indices(
                 value_at(selected[last])
             };
         }
+        return selected;
+    }
+
+    if candidates.is_empty() && order_ranked_runs(&mut selected, &compare) {
         return selected;
     }
 

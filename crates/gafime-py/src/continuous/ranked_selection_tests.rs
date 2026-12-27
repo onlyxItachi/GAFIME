@@ -50,6 +50,11 @@ impl ResultTableView for Rows<'_> {
 }
 
 fn check_all_prefixes(scores: &[[f64; 4]], ids: &[u64]) {
+    let limits: Vec<_> = (0..=ids.len()).chain([usize::MAX]).collect();
+    check_prefixes(scores, ids, &limits);
+}
+
+fn check_prefixes(scores: &[[f64; 4]], ids: &[u64], limits: &[usize]) {
     let narrow: Vec<f32> = scores.as_flattened().iter().map(|&v| v as f32).collect();
     for values in [
         MetricValuesRef::F32(&narrow),
@@ -83,7 +88,7 @@ fn check_all_prefixes(scores: &[[f64; 4]], ids: &[u64]) {
                     order.then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
                 });
                 let full: Vec<usize> = ranked.iter().map(|item| item.2).collect();
-                for limit in (0..=ids.len()).chain([usize::MAX]) {
+                for &limit in limits {
                     let selected =
                         bounded_ranked_indices(&table, &METRICS, metric, descending, limit);
                     assert_eq!(
@@ -127,4 +132,36 @@ fn increasing_decreasing_and_equal_scores_match_every_prefix() {
     let ordered: Vec<_> = (0..65).map(|i| [f64::from(i) / 64.0; 4]).collect();
     check_all_prefixes(&ordered, &ids);
     check_all_prefixes(&[[0.0; 4]; 65], &ids);
+}
+
+#[test]
+fn full_population_requires_disjoint_ordered_runs_to_rotate() {
+    let compare = |a: usize, b: usize| a.cmp(&b);
+    let mut rotated = [3, 4, 5, 0, 1, 2];
+    assert!(order_ranked_runs(&mut rotated, &compare));
+    assert_eq!(rotated, [0, 1, 2, 3, 4, 5]);
+    for original in [[2, 3, 5, 0, 1, 4], [3, 4, 5, 1, 0, 2]] {
+        let mut overlapping = original;
+        assert!(!order_ranked_runs(&mut overlapping, &compare));
+        assert_eq!(overlapping, original);
+    }
+}
+
+#[test]
+fn cutoff_and_large_prefixes_match_full_order_for_runs_and_ties() {
+    const N: usize = 1025;
+    let limits = [63, 64, 65, N / 2, N - 1, N, N + 1];
+    let ids: Vec<_> = (0..N as u64).collect();
+    let increasing: Vec<_> = ids.iter().map(|&i| [i as f64 / 1024.0; 4]).collect();
+    check_prefixes(&increasing, &ids, &limits);
+    // Unary then pair rows, in opposite orders for signed ascending
+    // Pearson and the descending default. Equal IDs reach the row tie.
+    let mut scores = vec![[0.0; 4]; N];
+    scores[..71].fill([1.0; 4]);
+    check_prefixes(&scores, &[0; N], &limits);
+    // The second run now overlaps the first. A score-only rotation
+    // would put some of the equal rows in the wrong order.
+    scores[N - 3] = [f64::NAN; 4];
+    scores[N - 2..].fill([1.0; 4]);
+    check_prefixes(&scores, &[0; N], &limits);
 }
