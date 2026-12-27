@@ -10,7 +10,7 @@ one backend, omitting old everywhere for a two-way run.
 
 Use --launch-grid before either subcommand for the separate fixed geometry
 trial. Run all six arm orders in GRID_ORDER. Here old, off and on are one,
-eight and 32 independent candidates per short block. Long inputs are controls.
+32 in one kernel and 32 in a short-only ROCm kernel. Long inputs are controls.
 
 Each wall sample (ns) ends at synchronous public API return. Compilation
 includes unary screening after a device probe. Plain analyze reuses that
@@ -55,8 +55,8 @@ CASES = {
 
 GRID_SOURCES = {
     "old": "06a186ce77ef8ae37bd7e1e958219bc0521c0140",
-    "off": "8ab66188529b46e1b41424675507291d85fdac82",
-    "on": "1dee2c5443300ec8b5c5c14bafe8b98fdcc26353",
+    "off": "1dee2c5443300ec8b5c5c14bafe8b98fdcc26353",
+    "on": "46a06c1ddce14f279c522b14cf0376d2a3890e3d",
 }
 GRID_ORDER = (
     "old off on",
@@ -226,6 +226,7 @@ def source(arm, commit, grid):
 
 
 def run(args):
+    require(not args.launch_grid or args.backend == "rocm", "split trial is HIP only")
     from gafime import gafime_py
 
     start = time_ns()
