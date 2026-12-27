@@ -2759,26 +2759,174 @@ def check_native_kernel_structure() -> None:
     assert "8 * args.bins * args.bins" in cpu_mi_perf
 
 
+def _check_short_covariance_topology(
+    cuda_kernels: str,
+    rocm_kernels: str,
+    rocm_launcher: str,
+    rocm_header: str,
+    rocm_direct: str,
+) -> None:
+    """Check both short addressing modes and the block-wide row reduction."""
+
+    def code(source: str, function: str | None = None) -> str:
+        body = (
+            _brace_balanced_named_function_body(source, function)
+            if function
+            else source
+        )
+        tokens = []
+        i = 0
+        while i < len(body):
+            end = _skip_c_like_comment_or_literal(body, i)
+            if end != i:
+                tokens.append(" ")
+                i = end
+                continue
+            tokens.append(body[i])
+            i += 1
+        return " ".join("".join(tokens).split())
+
+    # Partial packed blocks must reject excess lanes before descriptor reads.
+    # HIP's unpacked mode uses a uniform descriptor for both tiny and long inputs.
+    lane = "static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x"
+    guarded = (
+        "if (combo_row >= combo_count) { return; } "
+        "const uint32_t* combo = combo_indices + descriptor_offset + combo_row *"
+    )
+    cuda = code(cuda_kernels, "continuous_serial_kernel")
+    cuda_prefix = f"const uint64_t combo_row = {lane}; {guarded} arity;"
+    assert cuda.startswith(cuda_prefix)
+    header = code(rocm_header)
+    assert "constexpr int kThreadsPerBlock = 256;" in header
+    assert "constexpr uint32_t kShortCovarianceThreads = 32;" in header
+    policy = "GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY"
+    assert (
+        f"#define {policy} 1 "
+        "constexpr bool use_packed_covariance(uint64_t n_samples, uint64_t combo_count) { "
+        "return n_samples <= static_cast<uint64_t>(kThreadsPerBlock) && combo_count > 6;"
+        " }"
+    ) in header
+    kernel = "score_continuous_chunk_kernel_static"
+    signature = f"bool Scaled, bool Packed> __global__ void {kernel}("
+    assert signature in header and signature in code(rocm_kernels)
+    hip = code(rocm_kernels, kernel)
+    prefix = (
+        f"const uint64_t combo_row = Packed ? {lane} : blockIdx.x; "
+        f"{guarded} Arity; "
+        "if (Packed || n_samples <= static_cast<uint64_t>(kThreadsPerBlock)) {"
+    )
+    tiny = "if constexpr (!Packed) { if (threadIdx.x != 0) return; }"
+    hip_prefix = f"{prefix} {tiny} "
+    assert hip.startswith(hip_prefix)
+    end = _matching_c_like_delimiter(hip, len(prefix) - 1, "{", "}")
+    assert hip[:end].endswith("return; ")
+    # Only the descriptor guard, tiny lane guard and completed serial path
+    # may return. A lane dropping out of the parallel path can deadlock it.
+    assert len(re.findall(r"\breturn\b", hip)) == 3
+    parallel = "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)"
+    assert hip[end:].count(parallel) == 3
+    for short, index, r2 in (
+        (cuda[len(cuda_prefix) :], "metric_index", "finalize_r2"),
+        (hip[len(hip_prefix) : end], "metric_idx", "precision_finalize_r2"),
+    ):
+        assert "threadIdx" not in short
+        assert not re.search(r"__shared__|__sync|__shfl|__ballot|wave_reduce", short)
+        # The optional magnitude pass, sum and covariance all visit rows in order.
+        assert short.count("for (uint64_t row = 0; row < n_samples; ++row)") == 3
+        output = f"metric_values[combo_row * metric_count + {index}]"
+        assert f"GAFIME_METRIC_PEARSON) {{ {output} = pearson;" in short
+        assert f"GAFIME_METRIC_R2) {{ {output} = {r2}(pearson);" in short
+
+    ceiling = "combo_count / threads + (combo_count % threads != 0)"
+    launch = code(cuda_kernels, "launch_continuous_erased")
+    branch = "if (n_samples <= static_cast<uint64_t>(kThreads)) {"
+    bounds = f"constexpr uint32_t threads = 32; const uint64_t blocks = {ceiling};"
+    assert f"{branch} {bounds}" in launch
+    start = launch.index(branch) + len(branch) - 1
+    end = _matching_c_like_delimiter(launch, start, "{", "}")
+    for condition, scaled in (("if (scaled != 0u)", "true"), ("else", "false")):
+        types = f"<Storage, Accumulation, Result, {scaled}>"
+        short = f"{condition} {{ continuous_serial_kernel{types}<<< blocks, threads, 0, stream >>>"
+        long = (
+            f"{condition} {{ continuous_kernel{types}<<< "
+            "combo_count, policy.threads_per_block, 0, stream >>>"
+        )
+        assert short in launch[start:end] and long in launch[end:]
+
+    # The compile-time HIP mode must match its grid. Inverting the two
+    # arguments can silently change scaling as well as lane ownership.
+    def hip_call(packed: str, blocks: str, threads: str) -> str:
+        return (
+            "hipLaunchKernelGGL( HIP_KERNEL_NAME((kernel::precision_kernel::"
+            "score_continuous_chunk_kernel_static< StorageT, AccumT, ResultT, "
+            f"Arity, Scaled, {packed}>)), "
+            f"dim3(static_cast<unsigned int>({blocks})), dim3({threads}), 0, stream, "
+            "features, target, column_means, combo_indices, n_samples, descriptor_offset, "
+            "combo_count, metric_ids, metric_count, metric_values );"
+        )
+
+    launch = code(rocm_launcher, "launch_precision_continuous_static")
+    assert launch == (
+        "if (use_packed_covariance(n_samples, combo_count)) { "
+        "constexpr uint32_t threads = kShortCovarianceThreads; "
+        f"const uint64_t blocks = {ceiling}; "
+        f"{hip_call('true', 'blocks', 'threads')} }} else {{ "
+        f"{hip_call('false', 'combo_count', 'kThreadsPerBlock')} }} "
+        "return hipGetLastError();"
+    )
+
+    # The direct benchmark links the selected product's kernels without its
+    # launcher. Earlier API 4 headers cannot identify the tiny-grid policy.
+    direct = code(rocm_direct, "launch_continuous_static")
+    api = "#if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 4"
+    specialization = (
+        f"HIP_KERNEL_NAME((kernel::precision_kernel::{kernel}< "
+        "StorageT, AccumT, ResultT, Arity, false"
+    )
+    args = "features, target, means, combos, rows, 0, candidates, metric_ids, 1, metric_values);"
+    assert direct == (
+        f"{api} #ifdef {policy} "
+        "const bool packed = use_packed_covariance(rows, candidates); #else "
+        "const bool packed = rows <= static_cast<uint64_t>(kThreadsPerBlock); "
+        "if (packed && candidates <= 6) return hipErrorNotSupported; #endif "
+        "if (packed) { constexpr uint32_t threads = kShortCovarianceThreads; "
+        f"const uint64_t blocks = {ceiling.replace('combo_count', 'candidates')}; "
+        f"hipLaunchKernelGGL( {specialization}, true>)), "
+        f"dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream, {args} "
+        f"return hipGetLastError(); }} #endif hipLaunchKernelGGL( {api} "
+        f"{specialization}, false>)), #else {specialization}>)), #endif "
+        "dim3(static_cast<unsigned int>(candidates)), dim3(kThreadsPerBlock), 0, stream, "
+        f"{args} return hipGetLastError();"
+    )
+
+
 def check_gpu_precision_execution_topology(
     cuda_kernels: str,
     cuda_launcher: str,
     rocm_kernels: str,
     rocm_launcher: str,
+    rocm_header: str,
     metal_shader: str,
     metal_launcher: str,
 ) -> None:
     """Pin the production device topology to the operations that own it.
 
     These assertions deliberately inspect canonical precision operations, not
-    the ABI-1.0 compatibility kernels.  Candidate work must remain independent
-    at the CUDA/HIP grid or Metal threadgroup level.  The device kernels then
-    use lanes/threads for row work where the numerical contract permits it.
+    the ABI-1.0 compatibility kernels. Candidate work must remain independent.
+    Device kernels distribute rows across lanes where numerical order permits.
     """
 
     cuda_candidate_launch = "combo_count, policy.threads_per_block, 0, stream"
 
-    # CUDA: each canonical metric body owns one candidate block.  The general
-    # paths distribute sample work across the block and reduce it locally.
+    _check_short_covariance_topology(
+        cuda_kernels,
+        rocm_kernels,
+        rocm_launcher,
+        rocm_header,
+        (ROOT / "tests/gpu/rocm_native_direct_lane.hip").read_text(encoding="utf-8"),
+    )
+
+    # General CUDA paths distribute rows across one block per candidate.
     _require_function_markers(
         cuda_kernels,
         "continuous_unary_kernel",
@@ -2786,17 +2934,6 @@ def check_gpu_precision_execution_topology(
         "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)",
         "__shared__ Accumulation covariance[kThreads]",
     )
-    cuda_serial = _require_function_markers(
-        cuda_kernels,
-        "continuous_serial_kernel",
-        "const uint64_t combo_row = blockIdx.x;",
-        "threadIdx.x != 0",
-        "for (uint64_t row = 0; row < n_samples; ++row)",
-    )
-    # Deliberate deterministic short-input lane-0 exception: every candidate
-    # still owns an independent block.  This is not a claim that every sample
-    # loop is uniformly parallel for every input size.
-    assert "metric_values[combo_row * metric_count" in cuda_serial
     _require_function_markers(
         cuda_kernels,
         "continuous_kernel",
@@ -2943,7 +3080,7 @@ def check_gpu_precision_execution_topology(
         "cudaGraphLaunch",
     )
 
-    # ROCm: canonical fixed-arity kernels use one workgroup per candidate.
+    # ROCm: the remaining fixed-arity kernels use one workgroup per candidate.
     _require_function_markers(
         rocm_kernels,
         "score_continuous_unary_all_finite_chunk_kernel",
@@ -2951,18 +3088,6 @@ def check_gpu_precision_execution_topology(
         "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)",
         "__shared__ AccumT sxy[kThreadsPerBlock]",
     )
-    rocm_serial = _require_function_markers(
-        rocm_kernels,
-        "score_continuous_chunk_kernel_static",
-        "const uint64_t combo_row = blockIdx.x;",
-        "n_samples <= static_cast<uint64_t>(kThreadsPerBlock)",
-        "threadIdx.x != 0",
-        "for (uint64_t row = 0; row < n_samples; ++row)",
-        "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)",
-    )
-    # As on CUDA, the short-vector lane-0 reduction is intentional numerical
-    # ordering, while candidate blocks remain independent production work.
-    assert "metric_values[combo_row * metric_count" in rocm_serial
     _require_function_markers(
         rocm_kernels,
         "score_mutual_info_chunk_kernel_static",
@@ -2980,7 +3105,6 @@ def check_gpu_precision_execution_topology(
     )
     for function, threads in (
         ("launch_precision_continuous_unary_all_finite", "kThreadsPerBlock"),
-        ("launch_precision_continuous_static", "kThreadsPerBlock"),
         ("launch_precision_mutual_info_static", "kMiThreadsPerBlock"),
         ("launch_precision_spearman_static", "kThreadsPerBlock"),
     ):
@@ -3308,6 +3432,7 @@ def check_native_abi_and_reduce_scale_structure() -> None:
         cuda_launcher,
         rocm_kernels,
         rocm_launcher,
+        (ROOT / "src" / "rocm" / "kernels.hpp").read_text(),
         metal_shader,
         metal_launcher,
     )

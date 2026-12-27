@@ -9,7 +9,7 @@
 #include <limits>
 
 #ifndef GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API
-#define GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 3
+#define GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 4
 #endif
 
 namespace {
@@ -115,9 +115,35 @@ hipError_t launch_continuous_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
+#if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 4
+#ifdef GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY
+    const bool packed = use_packed_covariance(rows, candidates);
+#else
+    // Historical split kernels share a signature but their launchers pack
+    // above zero, three or six candidates. Reject ambiguous direct timings.
+    const bool packed = rows <= static_cast<uint64_t>(kThreadsPerBlock);
+    if (packed && candidates <= 6) return hipErrorNotSupported;
+#endif
+    if (packed) {
+        constexpr uint32_t threads = kShortCovarianceThreads;
+        const uint64_t blocks = candidates / threads + (candidates % threads != 0);
+        hipLaunchKernelGGL(
+            HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
+                StorageT, AccumT, ResultT, Arity, false, true>)),
+            dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream,
+            features, target, means, combos, rows, 0, candidates, metric_ids, 1,
+            metric_values);
+        return hipGetLastError();
+    }
+#endif
     hipLaunchKernelGGL(
+#if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 4
+        HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
+            StorageT, AccumT, ResultT, Arity, false, false>)),
+#else
         HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
             StorageT, AccumT, ResultT, Arity, false>)),
+#endif
         dim3(static_cast<unsigned int>(candidates)), dim3(kThreadsPerBlock), 0, stream,
         features, target, means, combos, rows, 0, candidates, metric_ids, 1,
         metric_values);

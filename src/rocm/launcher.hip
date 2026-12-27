@@ -140,13 +140,25 @@ hipError_t launch_precision_continuous_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
-    hipLaunchKernelGGL(
-        HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
-            StorageT, AccumT, ResultT, Arity, Scaled>)),
-        dim3(static_cast<unsigned int>(combo_count)), dim3(kThreadsPerBlock), 0, stream,
-        features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_ids, metric_count, metric_values
-    );
+    if (use_packed_covariance(n_samples, combo_count)) {
+        constexpr uint32_t threads = kShortCovarianceThreads;
+        const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
+        hipLaunchKernelGGL(
+            HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
+                StorageT, AccumT, ResultT, Arity, Scaled, true>)),
+            dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream,
+            features, target, column_means, combo_indices, n_samples, descriptor_offset,
+            combo_count, metric_ids, metric_count, metric_values
+        );
+    } else {
+        hipLaunchKernelGGL(
+            HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
+                StorageT, AccumT, ResultT, Arity, Scaled, false>)),
+            dim3(static_cast<unsigned int>(combo_count)), dim3(kThreadsPerBlock), 0, stream,
+            features, target, column_means, combo_indices, n_samples, descriptor_offset,
+            combo_count, metric_ids, metric_count, metric_values
+        );
+    }
     return hipGetLastError();
 }
 

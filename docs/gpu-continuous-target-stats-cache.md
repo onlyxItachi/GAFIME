@@ -56,6 +56,40 @@ internal permutation shuffles run inside the existing permutation
 operation and do not constitute external target updates. Full matrix
 upload also invalidates graph caches.
 
+## Generic covariance launches
+
+The generic CUDA and HIP Pearson/R2 scorers choose a grid from the input
+row count before finite filtering and the candidate count in each validated
+chunk. This applies to both plain launches and graph capture.
+
+| Input rows | Candidates in chunk | CUDA | HIP |
+|---|---|---|---|
+| 1–256 | 1–6 | Packed | One 256-thread block per candidate, lane zero scores |
+| 1–256 | 7 or more | Packed | Packed |
+| 257 or more | Any | Parallel row reduction per candidate | Parallel row reduction per candidate |
+
+Packed blocks assign one candidate to each of 32 threads. Excess lanes
+return before reading a descriptor. A chunk of 38 candidates uses two
+packed blocks even though its last block has only six active lanes.
+For short inputs both addressing modes visit paired finite rows in
+increasing order without a barrier. Above 256 rows all lanes in each
+block participate in the reduction, even with only six candidates or
+only 256 finite pairs.
+
+The [HIP launch predicate](../src/rocm/kernels.hpp) selects packed
+addressing independently of moment scaling. These choices preserve the
+[paired spread rules](precision-contract.md#pearson-and-r²-spread-on-accelerators),
+the cached unary scorer and the GPU C ABI. The
+[score tests](../tests/python/test_short_covariance.py) cover six and
+seven candidates, partial blocks, graph replay and target replacement
+using distinct orthogonal scores.
+
+The threshold is a scheduling choice. Its effect on latency depends on
+the workload and device. The [gfx1150 resource record](evidence/v1.1-rocm-short-covariance.md)
+describes three earlier binaries, including the split build that packed
+every short chunk. Its register and shared storage counts apply only to
+those binaries.
+
 ## Local Evidence
 
 Temporary C ABI benchmark shape:
