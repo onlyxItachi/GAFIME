@@ -344,12 +344,21 @@ if(GAFIME_ROCM_BUILD_BENCHMARKS)
         "copy_selected_rows_kernel" GAFIME_ROCM_BENCHMARK_NEW_KERNEL_API_OFFSET)
     string(FIND "${GAFIME_ROCM_BENCHMARK_PRODUCT_HEADER_TEXT}"
         "legacy_nonfinite" GAFIME_ROCM_BENCHMARK_MI_POLICY_OFFSET)
+    string(FIND "${GAFIME_ROCM_BENCHMARK_PRODUCT_HEADER_TEXT}"
+        "kShortCovarianceThreads" GAFIME_ROCM_BENCHMARK_SPLIT_COVARIANCE_OFFSET)
     if(GAFIME_ROCM_BENCHMARK_NEW_KERNEL_API_OFFSET EQUAL -1)
         set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 1)
     elseif(GAFIME_ROCM_BENCHMARK_MI_POLICY_OFFSET GREATER -1)
         set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 2)
+    elseif(GAFIME_ROCM_BENCHMARK_SPLIT_COVARIANCE_OFFSET GREATER -1)
+        set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 4)
     else()
         set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 3)
+        # The two combined-kernel trials share one device source but
+        # differ in their host grid. Only the canonical payload knows it.
+        file(STRINGS "${GAFIME_ROCM_BENCHMARK_PRODUCT_SOURCE}"
+            GAFIME_ROCM_AMBIGUOUS_SHORT_GRID
+            REGEX "combo_row[ \t]*=[ \t]*serial" LIMIT_COUNT 1)
     endif()
 
     set(GAFIME_ROCM_NATIVE_TIMING_SOURCE
@@ -381,6 +390,11 @@ if(GAFIME_ROCM_BUILD_BENCHMARKS)
             GAFIME_NATIVE_TRUSTED_GIT_VERSION="${GAFIME_ROCM_BENCHMARK_GIT_VERSION}"
         )
         if(include_product_kernels)
+            if(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API EQUAL 3 AND
+               GAFIME_ROCM_AMBIGUOUS_SHORT_GRID)
+                target_compile_definitions(${target_name} PRIVATE
+                    GAFIME_ROCM_AMBIGUOUS_SHORT_GRID=1)
+            endif()
             target_compile_definitions(${target_name} PRIVATE
                 GAFIME_ROCM_NATIVE_TIMING_LINKED_PRODUCT_ROOT="${GAFIME_ROCM_BENCHMARK_PRODUCT_ROOT}"
                 GAFIME_ROCM_NATIVE_TIMING_LINKED_PRODUCT_COMMIT="${GAFIME_ROCM_BENCHMARK_PRODUCT_COMMIT}"

@@ -8,6 +8,10 @@ one backend, omitting old everywhere for a two-way run.
   python -I -B /abs/time_covariance.py run cuda off 1 CORE_SHA FILE.whl DSO_SHA > 1-off.json
   python -I -B /abs/time_covariance.py compare /abs/receipts/*.json
 
+Use --launch-grid before either subcommand for the separate fixed geometry
+trial. Run all six arm orders in GRID_ORDER. Here old, off and on are one,
+32 per group, and 32 except at most six candidates in a chunk.
+
 Each wall sample (ns) ends at synchronous public API return. Compilation
 includes unary screening after a device probe. Plain analyze reuses that
 table and scores the higher arities. First includes cold diagnostics.
@@ -49,6 +53,44 @@ CASES = {
 }
 
 
+GRID_SOURCES = {
+    "old": "06a186ce77ef8ae37bd7e1e958219bc0521c0140",
+    "off": "46a06c1ddce14f279c522b14cf0376d2a3890e3d",
+    "on": "145f9eea875f6584a7917aa3720d0f634495bc5c",
+}
+GRID_ORDER = (
+    "old off on",
+    "on off old",
+    "off on old",
+    "old on off",
+    "on old off",
+    "off old on",
+)
+GRID_CASES = {
+    "one": (256, 2, 2),
+    "triad": (256, 3, 2),
+    "four": (256, 4, 2),
+    "five": (256, 5, 2),
+    "six": (256, 6, 2),
+    "low_four": (32, 4, 2),
+    "mid_four": (128, 4, 2),
+    "near_four": (233, 4, 2),
+    "near_five": (233, 5, 2),
+    "combo_multi": (239, 4, 3),
+    "six_generic": (257, 4, 2),
+    "tiny_rows": (16, 3, 2),
+    "tail": (255, 7, 2),
+    "block": (256, 16, 2),
+    "serial_pairs": CASES["serial_pairs"],
+    "serial_triples": CASES["serial_triples"],
+    "short_wide": (8, 64, 2),
+    "wide": (256, 64, 2),
+    "scaled_serial": CASES["scaled_serial"],
+    "over": (257, 32, 2),
+    "generic_pairs": CASES["generic_pairs"],
+}
+
+
 def digest(data):
     return sha256(data).hexdigest()
 
@@ -58,8 +100,8 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def inputs(case, profile):
-    rows, cols, _ = CASES[case]
+def inputs(case, profile, shape):
+    rows, cols, _ = shape
     dtype = np.float64 if profile == "fp64" else np.float32
     rng = np.random.default_rng(201)
     x = rng.integers(-128, 129, (rows, cols)).astype(dtype) / 64
@@ -140,11 +182,11 @@ def check_mappings(native, payload):
     require(mapped == expected, "unexpected executable mappings")
 
 
-def measure(backend, profile, case, native, payload):
+def measure(backend, profile, case, native, payload, shape):
     from gafime import ComputeBudget, EngineConfig, compile
 
-    x, y = inputs(case, profile)
-    _, cols, arity = CASES[case]
+    x, y = inputs(case, profile, shape)
+    _, cols, arity = shape
     family = {c for k in range(1, arity + 1) for c in combinations(range(cols), k)}
     cfg = EngineConfig(
         backend=backend,
@@ -183,7 +225,10 @@ def measure(backend, profile, case, native, payload):
     return dict(ns=ns, proof=[digest(x), digest(y), *proofs[0]])
 
 
-def source(arm, commit):
+def source(arm, commit, grid):
+    if grid:
+        require(GRID_SOURCES[arm] == commit, "unexpected launch grid source")
+        return
     expected = {"off": OFF, "old": OLD}.get(arm)
     require(re.fullmatch("[0-9a-f]{40}", commit), "expected full payload commit")
     require(
@@ -192,10 +237,13 @@ def source(arm, commit):
 
 
 def run(args):
+    require(not args.launch_grid or args.backend == "rocm", "split trial is HIP only")
     from gafime import gafime_py
 
     start = time_ns()
-    source(args.arm, args.payload)
+    source(args.arm, args.payload, args.launch_grid)
+    shapes = GRID_CASES if args.launch_grid else CASES
+    affinity = sorted(os.sched_getaffinity(0))
     native = Path(gafime_py.__file__).resolve()
     payload = Path(os.environ[f"GAFIME_{args.backend.upper()}_V1_LIB"]).resolve(
         strict=True
@@ -238,15 +286,19 @@ def run(args):
         backend=args.backend,
         profiles=args.profiles,
         device=runtime["device"],
-        shapes=CASES,
+        shapes=shapes,
         cpus=sorted(os.sched_getaffinity(0)),
         env={k: os.getenv(k) for k in env},
     )
     cases = {
-        f"{p}/{c}": measure(args.backend, p, c, native, payload)
+        f"{p}/{c}": measure(args.backend, p, c, native, payload, shape)
         for p in args.profiles
-        for c in CASES
+        for c, shape in shapes.items()
     }
+    require(
+        affinity == common["cpus"] == sorted(os.sched_getaffinity(0)),
+        "CPU affinity drift",
+    )
     require(artifact["sha256"] == digest(payload.read_bytes()), "payload changed")
     return dict(
         common=common,
@@ -260,21 +312,27 @@ def run(args):
     )
 
 
-def compare(records):
+def compare(records, grid=False):
+    shapes = GRID_CASES if grid else CASES
+    groups = GRID_ORDER if grid else ORDER
     records.sort(key=lambda r: r["start_ns"])
-    arms = ("old", "off", "on") if len(records) == 12 else ("off", "on")
+    arms = ("old", "off", "on") if grid or len(records) == 12 else ("off", "on")
     order = [
-        (i, a) for i, group in enumerate(ORDER, 1) for a in group.split() if a in arms
+        (i, a) for i, group in enumerate(groups, 1) for a in group.split() if a in arms
     ]
     require([(r["pair"], r["arm"]) for r in records] == order, "wrong process order")
     require(len({r["pid"] for r in records}) == len(order), "need fresh processes")
     first = records[0]
+    require(
+        first["common"]["shapes"] == {k: list(v) for k, v in shapes.items()},
+        "unexpected grid",
+    )
     profiles = first["common"]["profiles"]
     require(
         first["common"]["core"] == CORE and profiles and set(profiles) <= set(PROFILES),
         "unknown Core or precision",
     )
-    names = [f"{p}/{c}" for p in profiles for c in CASES]
+    names = [f"{p}/{c}" for p in profiles for c in shapes]
     last, artifacts = 0, {}
     for r in records:
         require(
@@ -283,7 +341,7 @@ def compare(records):
         )
         last = r["end_ns"]
         arm, artifact = r["arm"], r["artifact"]
-        source(arm, artifact["source"])
+        source(arm, artifact["source"], grid)
         require(artifacts.setdefault(arm, artifact) == artifact, "payload drift")
         require(list(r["cases"]) == names, "missing or reordered case")
         for name, case in r["cases"].items():
@@ -317,11 +375,12 @@ def compare(records):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--launch-grid", action="store_true")
     modes = cli.add_subparsers(dest="mode", required=True)
     one = modes.add_parser("run")
     one.add_argument("backend", choices=("cuda", "rocm"))
     one.add_argument("arm", choices=("old", "off", "on"))
-    one.add_argument("pair", type=int, choices=range(1, 5))
+    one.add_argument("pair", type=int, choices=range(1, 7))
     one.add_argument("core")
     one.add_argument("wheel", type=Path)
     one.add_argument("payload")
@@ -329,10 +388,13 @@ def main():
     modes.add_parser("compare").add_argument("files", nargs="+", type=Path)
     args = cli.parse_args()
     if args.mode == "run":
+        require(args.launch_grid or args.pair <= 4, "unexpected round")
         require(len(set(args.profiles)) == len(args.profiles), "duplicate profile")
         result = run(args)
     else:
-        result = compare([json.loads(p.read_bytes()) for p in args.files])
+        result = compare(
+            [json.loads(p.read_bytes()) for p in args.files], args.launch_grid
+        )
     print(json.dumps(result, allow_nan=False))
 
 

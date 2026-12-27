@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import hashlib
 import importlib.util
 import os
@@ -264,10 +265,21 @@ def _skip_rust_comment_or_literal(text: str, offset: int) -> int:
         newline = text.find("\n", offset + 2)
         return len(text) if newline < 0 else newline + 1
     if text.startswith("/*", offset):
-        end = text.find("*/", offset + 2)
-        if end < 0:
-            raise AssertionError("unterminated Rust block comment")
-        return end + 2
+        # Rust permits nested block comments.
+        depth = 1
+        index = offset + 2
+        while index < len(text):
+            if text.startswith("/*", index):
+                depth += 1
+                index += 2
+            elif text.startswith("*/", index):
+                depth -= 1
+                index += 2
+                if depth == 0:
+                    return index
+            else:
+                index += 1
+        raise AssertionError("unterminated Rust block comment")
     # Rust raw strings permit r"...", r#"..."#, etc.
     if offset < len(text) and text[offset] == "r":
         index = offset + 1
@@ -1234,6 +1246,159 @@ def check_native_numerical_build_flags() -> None:
     ), "Metal shader compilation must disable default fast math"
 
 
+def _layout_code(source: str, skip: Callable[[str, int], int]) -> str:
+    # Ignore calls and even whole definitions quoted in comments or diagnostics.
+    code = []
+    i = 0
+    while i < len(source):
+        end = skip(source, i)
+        if end == i:
+            code.append(source[i])
+            i += 1
+        else:
+            code.append(" ")
+            i = end
+    return " ".join("".join(code).split()).replace("( ", "(").replace(" )", ")")
+
+
+def _check_fixed_mi_stripes(source: str) -> None:
+    """Follow the shared bounds and counting helpers in the current Core layout."""
+    source = _layout_code(source, _skip_rust_comment_or_literal)
+
+    def ordered(function: str, *markers: str) -> str:
+        body = _require_rust_function_markers(source, function, *markers)
+        positions = [body.index(marker) for marker in markers]
+        assert positions == sorted(positions), (
+            f"{function} has out-of-order MI operations"
+        )
+        return body
+
+    ordered(
+        "finite_pair_bounds",
+        "for (&a, &b) in x.iter().zip(y)",
+        "if finite(a) && finite(b)",
+        "bounds.all_finite = false;",
+    )
+    for dtype in ("f32", "f64"):
+        # Both callers compute one set of paired bounds before counting.
+        # Wide groups share the bounds even when a group has no finite pairs.
+        bounds = f"bounds_{dtype}(x, y, known)"
+        ordered(
+            f"bounds_{dtype}", "finite_pair_bounds(x, y, known,", f"{dtype}::is_finite"
+        )
+        ordered(
+            f"fill_{dtype}",
+            f"let Some(bounds) = {bounds} else {{ return false; }};",
+            f"count_{dtype}(x, y, bins, scratch, stripe_rows, &bounds);",
+        )
+        wide = ordered(
+            f"wide_{dtype}",
+            f"let bounds = {bounds}?;",
+            "wide_joint(",
+            f"count_{dtype}(x, y, bins, scratch, STRIPE_ROWS, &bounds);",
+        )
+        assert wide.count(f"bounds_{dtype}(") == 1
+
+        # Scratch is cleared once per group, outside the paired stripe loop.
+        loop = "for (x, y) in x.chunks(stripe_rows).zip(y.chunks(stripe_rows)) {"
+        body = ordered(
+            f"count_{dtype}",
+            "let (min_x, max_x) = bounds.x;",
+            "let (min_y, max_y) = bounds.y;",
+            "clear_fixed_histograms(hist_x, hist_y, joint);",
+            loop,
+        )
+        assert body.count("clear_fixed_histograms(") == 1
+        assert f"bounds_{dtype}(" not in body
+        start = body.index(loop) + len(loop) - 1
+        end = _matching_rust_delimiter(body, start, "{", "}")
+        stripe = body[start + 1 : end]
+        if dtype == "f32":
+            assert (
+                "crate::simd::accumulate_fixed_bin_histogram2d(x, y, bounds.all_finite,"
+                in stripe
+            )
+        else:
+            assert "bounds.all_finite || (a.is_finite() && b.is_finite())" in stripe
+            assert "fixed_bin_f64((a - min_x) * inv_x, bins)" in stripe
+            assert "fixed_bin_f64((b - min_y) * inv_y, bins)" in stripe
+            assert "joint[i * bins + j] += 1;" in stripe
+
+
+def _check_metal_descriptor_reuse(launcher: str) -> None:
+    """A storage hit still needs current partition metadata before encoding."""
+    code = _layout_code(launcher, _skip_c_like_comment_or_literal)
+    resident = "metal_descriptor_storage_resident(matrix, protocol)"
+    _require_function_markers(
+        code,
+        "metal_protocol_descriptors_cacheable",
+        "GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL",
+        "descriptor_generation != 0",
+    )
+    _require_function_markers(
+        code,
+        "metal_descriptor_storage_resident",
+        "metal_protocol_descriptors_cacheable(protocol)",
+        "matrix->descriptor_generation == descriptor_generation",
+        "matrix->descriptor_chunk_count == protocol->chunk_count",
+    )
+    preflight = _require_function_markers(
+        code, "metal_execution_peak_device_bytes", resident
+    )
+    assert "metal_refresh_chunk_layout(" not in preflight
+    execute = _require_function_markers(
+        code,
+        "metal_execute_shared",
+        f"const bool storage_resident = {resident};",
+        "if (storage_resident) { if (!metal_refresh_chunk_layout(matrix, protocol, chunk_bytes)) "
+        "{ return GAFIME_STATUS_DEVICE_ERROR; }",
+        "computeCommandEncoder",
+    )
+    assert execute.index("metal_refresh_chunk_layout(") < execute.index(
+        "computeCommandEncoder"
+    )
+    _require_function_markers(
+        code,
+        "metal_refresh_chunk_layout",
+        "saved.arity == chunk.arity",
+        "saved.descriptor_offset == chunk.descriptor_offset",
+        "saved.combo_count == chunk.combo_count",
+        "saved.global_row_offset == chunk.combo_row_offset",
+        "saved.mi_bins == metal_mi_bins_for_chunk(protocol, chunk)",
+        "metal_launch_chunk(matrix, protocol, chunk)",
+        "std::memcpy(slot, &refreshed, sizeof(refreshed))",
+    )
+
+
+def _check_metal_wheel_install(workflow: str) -> None:
+    """Find the actual wheel install in the Metal execution step."""
+    job = re.search(r"(?ms)^  metal_macos:[ \t]*$(.*?)(?=^  \S|\Z)", workflow)
+    assert job, "missing Metal validation job"
+    required = {
+        "--only-binary=polars,polars-runtime-32",
+        "numpy",
+        "wheelhouse/gafime-*.whl",
+    }
+    for step in _workflow_run_scalars(job.group(1)):
+        installed = checked = False
+        for line in step.replace("\\\n", " ").splitlines():
+            command = line.partition("#")[0].split()
+            if command[:4] == ["python", "-m", "pip", "install"]:
+                installed |= set(command[4:]) == required
+            elif command == ["python", "-m", "pip", "check"]:
+                checked = installed
+            elif (
+                command[:1] == ["python"]
+                and "--execute-metal" in command
+                and command[1].strip('"').endswith("/installed_payload_smoke.py")
+            ):
+                assert checked, (
+                    "install NumPy and the local wheel, then run pip check before Metal"
+                )
+                return
+    raise AssertionError("missing installed Metal execution")
+
+
 def check_native_kernel_structure() -> None:
     simd_root = ROOT / "crates" / "gafime-cpu" / "src" / "simd"
     simd_mod_text = (simd_root / "mod.rs").read_text()
@@ -1386,6 +1551,7 @@ def check_native_kernel_structure() -> None:
     fixed_mi_f32_body = _require_rust_function_markers(
         cpu_precision_kernels,
         "fill_fixed_histogram_f32",
+        "return fixed_mi_stripes::fill_f32(x, y, bins, scratch, stripe_rows, ranges);",
         "resize_fixed_histograms(hist_x, hist_y, joint, bins);",
         "crate::simd::fixed_bin_histogram2d(",
     )
@@ -1399,6 +1565,7 @@ def check_native_kernel_structure() -> None:
     fixed_mi_f64_body = _require_rust_function_markers(
         cpu_precision_kernels,
         "fill_fixed_histogram_f64",
+        "return fixed_mi_stripes::fill_f64(x, y, bins, scratch, stripe_rows, ranges);",
         "resize_fixed_histograms(hist_x, hist_y, joint, bins);",
         "clear_fixed_histograms(hist_x, hist_y, joint);",
         "for (&x_value, &y_value)",
@@ -1411,24 +1578,7 @@ def check_native_kernel_structure() -> None:
     striped_mi = (
         ROOT / "crates/gafime-cpu/src/kernels/precision/fixed_mi_stripes.rs"
     ).read_text(encoding="utf-8")
-    for function, update in (
-        ("fill_f32", "crate::simd::accumulate_fixed_bin_histogram2d"),
-        ("fill_f64", "fixed_bin_f64"),
-    ):
-        striped_body = _require_rust_function_markers(
-            striped_mi,
-            function,
-            "finite_pair_bounds",
-            "clear_fixed_histograms",
-            "x.chunks(stripe_rows)",
-            update,
-        )
-        assert (
-            striped_body.index("finite_pair_bounds")
-            < striped_body.index("clear_fixed_histograms")
-            < striped_body.index("x.chunks(stripe_rows)")
-            < striped_body.index(update)
-        )
+    _check_fixed_mi_stripes(striped_mi)
     assert "simd::fixed_bin_indices(&x_values" not in kernels_text
     assert "Vec::with_capacity(rows)" not in kernels_text
     histogram_avx2 = histogram_text.split("unsafe fn fixed_bin_histogram2d_avx2", 1)[
@@ -1600,7 +1750,10 @@ def check_native_kernel_structure() -> None:
         assert "GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL" in launcher_text, name
         assert "GAFIME_GPU_DEVICE_FLAG_IMMUTABLE_PROTOCOL" in launcher_text, name
         assert "GAFIME_GPU_DEVICE_FLAG_DESCRIPTOR_GENERATION" in launcher_text, name
-        assert "descriptors_resident" in launcher_text, name
+        if name == "metal":
+            _check_metal_descriptor_reuse(launcher_text)
+        else:
+            assert "descriptors_resident" in launcher_text, name
         assert (
             "invalidate_precision_descriptors" in launcher_text
             if name == "cuda"
@@ -2740,10 +2893,7 @@ def check_native_kernel_structure() -> None:
         '"$METAL_BASELINE_VENV/bin/python" -m pip install numpy "$METAL_BASELINE_WHEELHOUSE"/gafime-*.whl'
         in (metal_beast_workflow)
     )
-    assert (
-        "python -m pip install numpy wheelhouse/gafime-*.whl"
-        in native_validation_workflow
-    )
+    _check_metal_wheel_install(native_validation_workflow)
     assert "GAFIME_CUDA_MI_ACCUMULATION_MODE" not in contract_workflow
     assert 'precision: str = "mixed"' in python_config
     assert "storage_dtype: str" not in python_config
@@ -2759,26 +2909,186 @@ def check_native_kernel_structure() -> None:
     assert "8 * args.bins * args.bins" in cpu_mi_perf
 
 
+def _check_short_covariance_topology(
+    cuda_kernels: str,
+    rocm_kernels: str,
+    rocm_launcher: str,
+    rocm_header: str,
+    rocm_direct: str,
+) -> None:
+    """Check both short addressing modes and the block-wide row reduction."""
+
+    def code(source: str, function: str | None = None) -> str:
+        body = (
+            _brace_balanced_named_function_body(source, function)
+            if function
+            else source
+        )
+        tokens = []
+        i = 0
+        while i < len(body):
+            end = _skip_c_like_comment_or_literal(body, i)
+            if end != i:
+                tokens.append(" ")
+                i = end
+                continue
+            tokens.append(body[i])
+            i += 1
+        return " ".join("".join(tokens).split())
+
+    # Partial packed blocks must reject excess lanes before descriptor reads.
+    # HIP's unpacked mode uses a uniform descriptor for both tiny and long inputs.
+    lane = "static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x"
+    guarded = (
+        "if (combo_row >= combo_count) { return; } "
+        "const uint32_t* combo = combo_indices + descriptor_offset + combo_row *"
+    )
+    assert "constexpr int kThreads = gafime_cuda_v1::kThreadsPerBlock;" in code(
+        cuda_kernels
+    )
+    cuda = code(cuda_kernels, "continuous_serial_kernel")
+    cuda_prefix = f"const uint64_t combo_row = {lane}; {guarded} arity;"
+    assert cuda.startswith(cuda_prefix)
+    header = code(rocm_header)
+    assert "constexpr int kThreadsPerBlock = 256;" in header
+    assert "constexpr uint32_t kShortCovarianceThreads = 32;" in header
+    policy = "GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY"
+    assert (
+        f"#define {policy} 1 "
+        "constexpr bool use_packed_covariance(uint64_t n_samples, uint64_t combo_count) { "
+        "return n_samples <= static_cast<uint64_t>(kThreadsPerBlock) && combo_count > 6;"
+        " }"
+    ) in header
+    kernel = "score_continuous_chunk_kernel_static"
+    signature = f"bool Scaled, bool Packed> __global__ void {kernel}("
+    assert signature in header and signature in code(rocm_kernels)
+    hip = code(rocm_kernels, kernel)
+    prefix = (
+        f"const uint64_t combo_row = Packed ? {lane} : blockIdx.x; "
+        f"{guarded} Arity; "
+        "if (Packed || n_samples <= static_cast<uint64_t>(kThreadsPerBlock)) {"
+    )
+    tiny = "if constexpr (!Packed) { if (threadIdx.x != 0) return; }"
+    hip_prefix = f"{prefix} {tiny} "
+    assert hip.startswith(hip_prefix)
+    end = _matching_c_like_delimiter(hip, len(prefix) - 1, "{", "}")
+    assert hip[:end].endswith("return; ")
+    # Only the descriptor guard, tiny lane guard and completed serial path
+    # may return. A lane dropping out of the parallel path can deadlock it.
+    assert len(re.findall(r"\breturn\b", hip)) == 3
+    parallel = "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)"
+    assert hip[end:].count(parallel) == 3
+    for short, index, r2 in (
+        (cuda[len(cuda_prefix) :], "metric_index", "finalize_r2"),
+        (hip[len(hip_prefix) : end], "metric_idx", "precision_finalize_r2"),
+    ):
+        assert "threadIdx" not in short
+        assert not re.search(r"__shared__|__sync|__shfl|__ballot|wave_reduce", short)
+        # The optional magnitude pass, sum and covariance all visit rows in order.
+        assert short.count("for (uint64_t row = 0; row < n_samples; ++row)") == 3
+        output = f"metric_values[combo_row * metric_count + {index}]"
+        assert f"GAFIME_METRIC_PEARSON) {{ {output} = pearson;" in short
+        assert f"GAFIME_METRIC_R2) {{ {output} = {r2}(pearson);" in short
+
+    ceiling = "combo_count / threads + (combo_count % threads != 0)"
+    launch = code(cuda_kernels, "launch_continuous_erased")
+    branch = "if (n_samples <= static_cast<uint64_t>(kThreads)) {"
+    bounds = f"constexpr uint32_t threads = 32; const uint64_t blocks = {ceiling};"
+    assert f"{branch} {bounds}" in launch
+    start = launch.index(branch) + len(branch) - 1
+    end = _matching_c_like_delimiter(launch, start, "{", "}")
+    for condition, scaled in (("if (scaled != 0u)", "true"), ("else", "false")):
+        types = f"<Storage, Accumulation, Result, {scaled}>"
+        short = f"{condition} {{ continuous_serial_kernel{types}<<< blocks, threads, 0, stream >>>"
+        long = (
+            f"{condition} {{ continuous_kernel{types}<<< "
+            "combo_count, policy.threads_per_block, 0, stream >>>"
+        )
+        inputs = (
+            "(static_cast<const Storage*>(features), static_cast<const Storage*>(target), "
+            "static_cast<const Storage*>(means), combos, n_samples, arity, descriptor_offset, "
+            "combo_count, metric_ids, metric_count, static_cast<Result*>(metric_values));"
+        )
+        assert short + inputs in launch[start:end] and long + inputs in launch[end:]
+
+    # The compile-time HIP mode must match its grid. Inverting the two
+    # arguments can silently change scaling as well as lane ownership.
+    def hip_call(packed: str, blocks: str, threads: str) -> str:
+        return (
+            "hipLaunchKernelGGL( HIP_KERNEL_NAME((kernel::precision_kernel::"
+            "score_continuous_chunk_kernel_static< StorageT, AccumT, ResultT, "
+            f"Arity, Scaled, {packed}>)), "
+            f"dim3(static_cast<unsigned int>({blocks})), dim3({threads}), 0, stream, "
+            "features, target, column_means, combo_indices, n_samples, descriptor_offset, "
+            "combo_count, metric_ids, metric_count, metric_values );"
+        )
+
+    launch = code(rocm_launcher, "launch_precision_continuous_static")
+    assert launch == (
+        "if (use_packed_covariance(n_samples, combo_count)) { "
+        "constexpr uint32_t threads = kShortCovarianceThreads; "
+        f"const uint64_t blocks = {ceiling}; "
+        "if (blocks > UINT32_MAX / threads) return hipErrorInvalidValue; "
+        f"{hip_call('true', 'blocks', 'threads')} }} else {{ "
+        f"{hip_call('false', 'combo_count', 'kThreadsPerBlock')} }} "
+        "return hipGetLastError();"
+    )
+
+    # The direct benchmark links the selected product's kernels without its
+    # launcher. Earlier API 4 headers cannot identify the tiny-grid policy.
+    direct = code(rocm_direct, "launch_continuous_static")
+    api = "#if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 4"
+    specialization = (
+        f"HIP_KERNEL_NAME((kernel::precision_kernel::{kernel}< "
+        "StorageT, AccumT, ResultT, Arity, false"
+    )
+    args = "features, target, means, combos, rows, 0, candidates, metric_ids, 1, metric_values);"
+    assert direct == (
+        f"{api} #ifdef {policy} "
+        "const bool packed = use_packed_covariance(rows, candidates); #else "
+        "const bool packed = rows <= static_cast<uint64_t>(kThreadsPerBlock); "
+        "if (packed && candidates <= 6) return hipErrorNotSupported; #endif "
+        "if (packed) { constexpr uint32_t threads = kShortCovarianceThreads; "
+        f"const uint64_t blocks = {ceiling.replace('combo_count', 'candidates')}; "
+        "if (blocks > UINT32_MAX / threads) return hipErrorInvalidValue; "
+        f"hipLaunchKernelGGL( {specialization}, true>)), "
+        f"dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream, {args} "
+        "return hipGetLastError(); } #elif defined(GAFIME_ROCM_AMBIGUOUS_SHORT_GRID) "
+        "if (rows <= static_cast<uint64_t>(kThreadsPerBlock)) return hipErrorNotSupported; "
+        f"#endif hipLaunchKernelGGL( {api} "
+        f"{specialization}, false>)), #else {specialization}>)), #endif "
+        "dim3(static_cast<unsigned int>(candidates)), dim3(kThreadsPerBlock), 0, stream, "
+        f"{args} return hipGetLastError();"
+    )
+
+
 def check_gpu_precision_execution_topology(
     cuda_kernels: str,
     cuda_launcher: str,
     rocm_kernels: str,
     rocm_launcher: str,
+    rocm_header: str,
     metal_shader: str,
     metal_launcher: str,
 ) -> None:
     """Pin the production device topology to the operations that own it.
 
     These assertions deliberately inspect canonical precision operations, not
-    the ABI-1.0 compatibility kernels.  Candidate work must remain independent
-    at the CUDA/HIP grid or Metal threadgroup level.  The device kernels then
-    use lanes/threads for row work where the numerical contract permits it.
+    the ABI-1.0 compatibility kernels. Candidate work must remain independent.
+    Device kernels distribute rows across lanes where numerical order permits.
     """
 
     cuda_candidate_launch = "combo_count, policy.threads_per_block, 0, stream"
 
-    # CUDA: each canonical metric body owns one candidate block.  The general
-    # paths distribute sample work across the block and reduce it locally.
+    _check_short_covariance_topology(
+        cuda_kernels,
+        rocm_kernels,
+        rocm_launcher,
+        rocm_header,
+        (ROOT / "tests/gpu/rocm_native_direct_lane.hip").read_text(encoding="utf-8"),
+    )
+
+    # General CUDA paths distribute rows across one block per candidate.
     _require_function_markers(
         cuda_kernels,
         "continuous_unary_kernel",
@@ -2786,17 +3096,6 @@ def check_gpu_precision_execution_topology(
         "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)",
         "__shared__ Accumulation covariance[kThreads]",
     )
-    cuda_serial = _require_function_markers(
-        cuda_kernels,
-        "continuous_serial_kernel",
-        "const uint64_t combo_row = blockIdx.x;",
-        "threadIdx.x != 0",
-        "for (uint64_t row = 0; row < n_samples; ++row)",
-    )
-    # Deliberate deterministic short-input lane-0 exception: every candidate
-    # still owns an independent block.  This is not a claim that every sample
-    # loop is uniformly parallel for every input size.
-    assert "metric_values[combo_row * metric_count" in cuda_serial
     _require_function_markers(
         cuda_kernels,
         "continuous_kernel",
@@ -2943,7 +3242,7 @@ def check_gpu_precision_execution_topology(
         "cudaGraphLaunch",
     )
 
-    # ROCm: canonical fixed-arity kernels use one workgroup per candidate.
+    # ROCm: the remaining fixed-arity kernels use one workgroup per candidate.
     _require_function_markers(
         rocm_kernels,
         "score_continuous_unary_all_finite_chunk_kernel",
@@ -2951,18 +3250,6 @@ def check_gpu_precision_execution_topology(
         "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)",
         "__shared__ AccumT sxy[kThreadsPerBlock]",
     )
-    rocm_serial = _require_function_markers(
-        rocm_kernels,
-        "score_continuous_chunk_kernel_static",
-        "const uint64_t combo_row = blockIdx.x;",
-        "n_samples <= static_cast<uint64_t>(kThreadsPerBlock)",
-        "threadIdx.x != 0",
-        "for (uint64_t row = 0; row < n_samples; ++row)",
-        "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)",
-    )
-    # As on CUDA, the short-vector lane-0 reduction is intentional numerical
-    # ordering, while candidate blocks remain independent production work.
-    assert "metric_values[combo_row * metric_count" in rocm_serial
     _require_function_markers(
         rocm_kernels,
         "score_mutual_info_chunk_kernel_static",
@@ -2980,7 +3267,6 @@ def check_gpu_precision_execution_topology(
     )
     for function, threads in (
         ("launch_precision_continuous_unary_all_finite", "kThreadsPerBlock"),
-        ("launch_precision_continuous_static", "kThreadsPerBlock"),
         ("launch_precision_mutual_info_static", "kMiThreadsPerBlock"),
         ("launch_precision_spearman_static", "kThreadsPerBlock"),
     ):
@@ -3308,6 +3594,7 @@ def check_native_abi_and_reduce_scale_structure() -> None:
         cuda_launcher,
         rocm_kernels,
         rocm_launcher,
+        (ROOT / "src" / "rocm" / "kernels.hpp").read_text(),
         metal_shader,
         metal_launcher,
     )

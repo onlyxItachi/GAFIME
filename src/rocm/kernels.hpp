@@ -10,6 +10,7 @@
 namespace gafime_rocm_v1 {
 
 constexpr int kThreadsPerBlock = 256;
+constexpr uint32_t kShortCovarianceThreads = 32;
 constexpr int kMiThreadsPerBlock = kThreadsPerBlock;
 constexpr int kTopKThreadsPerBlock = kThreadsPerBlock;
 constexpr uint32_t kTopKMaxPartialBlocks = 4096;
@@ -18,6 +19,13 @@ constexpr uint32_t kMaxMutualInfoBins = 96;
 constexpr uint64_t kSpearmanTargetRankCacheMinSamples = 128;
 constexpr uint64_t kSpearmanTargetRankCacheMaxSamples = 4096;
 constexpr uint64_t kSpearmanTargetRankCacheMinUnaryCandidates = 2;
+
+// The direct benchmark links this header without the product launcher.
+// Earlier split kernels had the same signature but different short grids.
+#define GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY 1
+constexpr bool use_packed_covariance(uint64_t n_samples, uint64_t combo_count) {
+    return n_samples <= static_cast<uint64_t>(kThreadsPerBlock) && combo_count > 6;
+}
 
 // Only ABI 1.0 allocates and accounts for these FP32 moments. It
 // refreshes them for finite, unscaled unary covariance. ABI 1.1
@@ -112,7 +120,8 @@ __global__ void interaction_diagnostics_kernel(
     uint32_t* flags
 );
 
-template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity, bool Scaled>
+template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity,
+          bool Scaled, bool Packed>
 __global__ void score_continuous_chunk_kernel_static(
     const StorageT* features,
     const StorageT* target,
