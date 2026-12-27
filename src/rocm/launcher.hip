@@ -93,6 +93,7 @@ hipError_t launch_precision_unary_feature_stats(
     PrecisionUnaryFeatureStatsDevice<AccumT>* feature_stats,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(n_features, kThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME(kernel::precision_kernel::unary_feature_stats_kernel<StorageT, AccumT>),
         dim3(n_features), dim3(kThreadsPerBlock), 0, stream,
@@ -116,6 +117,7 @@ hipError_t launch_precision_continuous_unary_all_finite(
     ResultT* metric_values,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_unary_all_finite_chunk_kernel<
             StorageT, AccumT, ResultT>)),
@@ -143,8 +145,7 @@ hipError_t launch_precision_continuous_static(
     if (use_packed_covariance(n_samples, combo_count)) {
         constexpr uint32_t threads = kShortCovarianceThreads;
         const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
-        // HIP requires grid.x * block.x < 2^32, including unused lanes.
-        if (blocks > UINT32_MAX / threads) return hipErrorInvalidValue;
+        if (!gafime_gpu_abi::hip_grid_x_fits(blocks, threads)) return hipErrorInvalidValue;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
                 StorageT, AccumT, ResultT, Arity, Scaled, true>)),
@@ -153,6 +154,7 @@ hipError_t launch_precision_continuous_static(
             combo_count, metric_ids, metric_count, metric_values
         );
     } else {
+        if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) return hipErrorInvalidValue;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
                 StorageT, AccumT, ResultT, Arity, Scaled, false>)),
@@ -491,6 +493,7 @@ hipError_t launch_continuous_chunk(
     static_cast<void>(target_stats);
     static_cast<void>(feature_stats);
     if (arity > kTemplateMaxArity) {
+        if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) return hipErrorInvalidValue;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::legacy_compat::score_continuous_chunk_kernel)),
             dim3(static_cast<unsigned int>(combo_count)),

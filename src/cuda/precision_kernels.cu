@@ -1,4 +1,5 @@
 #include "precision_kernels.cuh"
+#include "../common/covariance_policy.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -1509,6 +1510,7 @@ cudaError_t launch_feature_stats_erased(
     const void* features, uint64_t n_samples, uint32_t n_features, void* feature_stats,
     const CudaKernelLaunchPolicy& policy, cudaStream_t stream
 ) {
+    if (!gafime_gpu_abi::cuda_grid_x_fits(n_features)) return cudaErrorInvalidConfiguration;
     unary_feature_stats_kernel<StorageFor<Profile>, AccumulationFor<Profile>><<<
         n_features, policy.threads_per_block, 0, stream
     >>>(static_cast<const StorageFor<Profile>*>(features), n_samples, n_features,
@@ -1541,6 +1543,7 @@ cudaError_t launch_continuous_unary_erased(
     uint32_t metric_count, void* metric_values, const CudaKernelLaunchPolicy& policy,
     cudaStream_t stream
 ) {
+    if (!gafime_gpu_abi::cuda_grid_x_fits(combo_count)) return cudaErrorInvalidConfiguration;
     continuous_unary_kernel<StorageFor<Profile>, AccumulationFor<Profile>, ResultFor<Profile>><<<
         combo_count, policy.threads_per_block, 0, stream
     >>>(
@@ -1572,6 +1575,7 @@ cudaError_t launch_continuous_erased(
         // row order. The short kernel has no block-wide communication.
         constexpr uint32_t threads = 32;
         const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
+        if (!gafime_gpu_abi::cuda_grid_x_fits(blocks)) return cudaErrorInvalidConfiguration;
         if (scaled != 0u) {
             continuous_serial_kernel<Storage, Accumulation, Result, true><<<
                 blocks, threads, 0, stream
@@ -1585,6 +1589,8 @@ cudaError_t launch_continuous_erased(
                 static_cast<const Storage*>(means), combos, n_samples, arity, descriptor_offset,
                 combo_count, metric_ids, metric_count, static_cast<Result*>(metric_values));
         }
+    } else if (!gafime_gpu_abi::cuda_grid_x_fits(combo_count)) {
+        return cudaErrorInvalidConfiguration;
     } else if (scaled != 0u) {
         continuous_kernel<Storage, Accumulation, Result, true><<<
             combo_count, policy.threads_per_block, 0, stream

@@ -125,6 +125,7 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
             "src/rocm/launcher.hip",
             "src/rocm/kernels.hpp",
             "tests/gpu/rocm_native_direct_lane.hip",
+            "src/common/covariance_policy.hpp",
         )
     ]
     gate._check_short_covariance_topology(*sources)
@@ -196,13 +197,37 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
             " + (combo_count % threads != 0)",
             " /* + (combo_count % threads != 0) */",
         )
-    for index, function in ((2, launch), (4, "launch_continuous_static")):
+    reject(5, "cuda_grid_x_fits", "blocks <= INT32_MAX", "blocks <= UINT32_MAX")
+    reject(5, "hip_grid_x_fits", "blocks <= UINT32_MAX", "blocks < UINT32_MAX")
+    reject(5, "hip_grid_x_fits", " / threads", "")
+    reject(5, "hip_grid_x_fits", "threads != 0 && ", "")
+    for helper in ("cuda_grid_x_fits", "hip_grid_x_fits"):
+        reject(5, None, f"{helper}(uint64_t blocks", f"{helper}(uint32_t blocks")
+        reject(5, helper, "blocks != 0 && ", "")
+    reject(0, cuda_launch, "cuda_grid_x_fits(blocks)", "cuda_grid_x_fits(combo_count)")
+    for function, count in (
+        (cuda_launch, "combo_count"),
+        ("launch_feature_stats_erased", "n_features"),
+        ("launch_continuous_unary_erased", "combo_count"),
+    ):
+        reject(0, function, f"cuda_grid_x_fits({count})", "cuda_grid_x_fits(1)")
+    for index, function, count in (
+        (2, launch, "combo_count"),
+        (4, "launch_continuous_static", "candidates"),
+    ):
         reject(
             index,
             function,
-            "blocks > UINT32_MAX / threads",
-            "blocks >= UINT32_MAX / threads",
+            "hip_grid_x_fits(blocks, threads)",
+            f"hip_grid_x_fits({count}, threads)",
         )
+        reject(index, function, f"hip_grid_x_fits({count},", "hip_grid_x_fits(1,")
+    for function in (
+        "launch_precision_unary_feature_stats",
+        "launch_precision_continuous_unary_all_finite",
+        "launch_continuous_chunk",
+    ):
+        reject(2, function, ", kThreadsPerBlock))", ", 1))")
     reject(2, launch, "dim3(threads)", "dim3(kThreadsPerBlock)")
     reject(2, launch, "dim3(kThreadsPerBlock)", "dim3(kShortCovarianceThreads)")
     reject(2, launch, "Scaled, true>", "Scaled, false>")

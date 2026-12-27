@@ -3,6 +3,7 @@
 #include "kernels.hpp"
 
 #include "gafime_gpu_abi.hpp"
+#include "../../src/common/covariance_policy.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -127,7 +128,7 @@ hipError_t launch_continuous_static(
     if (packed) {
         constexpr uint32_t threads = kShortCovarianceThreads;
         const uint64_t blocks = candidates / threads + (candidates % threads != 0);
-        if (blocks > UINT32_MAX / threads) return hipErrorInvalidValue;
+        if (!gafime_gpu_abi::hip_grid_x_fits(blocks, threads)) return hipErrorInvalidValue;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
                 StorageT, AccumT, ResultT, Arity, false, true>)),
@@ -139,6 +140,7 @@ hipError_t launch_continuous_static(
 #elif defined(GAFIME_ROCM_AMBIGUOUS_SHORT_GRID)
     if (rows <= static_cast<uint64_t>(kThreadsPerBlock)) return hipErrorNotSupported;
 #endif
+    if (!gafime_gpu_abi::hip_grid_x_fits(candidates, kThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
 #if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 4
         HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<

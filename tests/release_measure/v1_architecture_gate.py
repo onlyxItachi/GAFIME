@@ -2915,6 +2915,7 @@ def _check_short_covariance_topology(
     rocm_launcher: str,
     rocm_header: str,
     rocm_direct: str,
+    covariance_policy: str,
 ) -> None:
     """Check both short addressing modes and the block-wide row reduction."""
 
@@ -2990,13 +2991,60 @@ def _check_short_covariance_topology(
         assert f"GAFIME_METRIC_PEARSON) {{ {output} = pearson;" in short
         assert f"GAFIME_METRIC_R2) {{ {output} = {r2}(pearson);" in short
 
+    # grid.x is a block count. HSA's work-item limit also includes the
+    # unused lanes of the final block. Guard before any dim3 narrowing.
+    dimensions = code(covariance_policy)
+    assert (
+        "constexpr bool cuda_grid_x_fits(uint64_t blocks) { "
+        "return blocks != 0 && blocks <= INT32_MAX; }"
+    ) in dimensions
+    assert (
+        "constexpr bool hip_grid_x_fits(uint64_t blocks, uint32_t threads) { "
+        "return blocks != 0 && threads != 0 && blocks <= UINT32_MAX / threads; }"
+    ) in dimensions
+
+    def hip_guard(blocks: str, threads: str = "kThreadsPerBlock") -> str:
+        return (
+            f"if (!gafime_gpu_abi::hip_grid_x_fits({blocks}, {threads})) "
+            "return hipErrorInvalidValue;"
+        )
+
+    def cuda_guard(blocks: str) -> str:
+        return (
+            f"if (!gafime_gpu_abi::cuda_grid_x_fits({blocks})) "
+            "return cudaErrorInvalidConfiguration;"
+        )
+
+    for blocks, cuda_function, hip_function in (
+        (
+            "n_features",
+            "launch_feature_stats_erased",
+            "launch_precision_unary_feature_stats",
+        ),
+        (
+            "combo_count",
+            "launch_continuous_unary_erased",
+            "launch_precision_continuous_unary_all_finite",
+        ),
+    ):
+        assert code(cuda_kernels, cuda_function).startswith(cuda_guard(blocks))
+        assert code(rocm_launcher, hip_function).startswith(hip_guard(blocks))
+    assert (
+        "if (arity > kTemplateMaxArity) { "
+        f"{hip_guard('combo_count')} hipLaunchKernelGGL("
+    ) in code(rocm_launcher, "launch_continuous_chunk")
+
     ceiling = "combo_count / threads + (combo_count % threads != 0)"
     launch = code(cuda_kernels, "launch_continuous_erased")
     branch = "if (n_samples <= static_cast<uint64_t>(kThreads)) {"
     bounds = f"constexpr uint32_t threads = 32; const uint64_t blocks = {ceiling};"
-    assert f"{branch} {bounds}" in launch
+    assert f"{branch} {bounds} {cuda_guard('blocks')} if (scaled != 0u)" in launch
     start = launch.index(branch) + len(branch) - 1
     end = _matching_c_like_delimiter(launch, start, "{", "}")
+    assert launch[end:].startswith(
+        "} else if (!gafime_gpu_abi::cuda_grid_x_fits(combo_count)) { "
+        "return cudaErrorInvalidConfiguration; } else if (scaled != 0u)"
+    )
     for condition, scaled in (("if (scaled != 0u)", "true"), ("else", "false")):
         types = f"<Storage, Accumulation, Result, {scaled}>"
         short = f"{condition} {{ continuous_serial_kernel{types}<<< blocks, threads, 0, stream >>>"
@@ -3028,8 +3076,9 @@ def _check_short_covariance_topology(
         "if (use_packed_covariance(n_samples, combo_count)) { "
         "constexpr uint32_t threads = kShortCovarianceThreads; "
         f"const uint64_t blocks = {ceiling}; "
-        "if (blocks > UINT32_MAX / threads) return hipErrorInvalidValue; "
+        f"{hip_guard('blocks', 'threads')} "
         f"{hip_call('true', 'blocks', 'threads')} }} else {{ "
+        f"{hip_guard('combo_count')} "
         f"{hip_call('false', 'combo_count', 'kThreadsPerBlock')} }} "
         "return hipGetLastError();"
     )
@@ -3050,12 +3099,12 @@ def _check_short_covariance_topology(
         "if (packed && candidates <= 6) return hipErrorNotSupported; #endif "
         "if (packed) { constexpr uint32_t threads = kShortCovarianceThreads; "
         f"const uint64_t blocks = {ceiling.replace('combo_count', 'candidates')}; "
-        "if (blocks > UINT32_MAX / threads) return hipErrorInvalidValue; "
+        f"{hip_guard('blocks', 'threads')} "
         f"hipLaunchKernelGGL( {specialization}, true>)), "
         f"dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream, {args} "
         "return hipGetLastError(); } #elif defined(GAFIME_ROCM_AMBIGUOUS_SHORT_GRID) "
         "if (rows <= static_cast<uint64_t>(kThreadsPerBlock)) return hipErrorNotSupported; "
-        f"#endif hipLaunchKernelGGL( {api} "
+        f"#endif {hip_guard('candidates')} hipLaunchKernelGGL( {api} "
         f"{specialization}, false>)), #else {specialization}>)), #endif "
         "dim3(static_cast<unsigned int>(candidates)), dim3(kThreadsPerBlock), 0, stream, "
         f"{args} return hipGetLastError();"
@@ -3086,6 +3135,7 @@ def check_gpu_precision_execution_topology(
         rocm_launcher,
         rocm_header,
         (ROOT / "tests/gpu/rocm_native_direct_lane.hip").read_text(encoding="utf-8"),
+        (ROOT / "src/common/covariance_policy.hpp").read_text(encoding="utf-8"),
     )
 
     # General CUDA paths distribute rows across one block per candidate.
