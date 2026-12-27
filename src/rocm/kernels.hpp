@@ -10,6 +10,7 @@
 namespace gafime_rocm_v1 {
 
 constexpr int kThreadsPerBlock = 256;
+constexpr uint32_t kShortCovarianceThreads = 32;
 constexpr int kMiThreadsPerBlock = kThreadsPerBlock;
 constexpr int kTopKThreadsPerBlock = kThreadsPerBlock;
 constexpr uint32_t kTopKMaxPartialBlocks = 4096;
@@ -114,7 +115,8 @@ __global__ void interaction_diagnostics_kernel(
     uint32_t* flags
 );
 
-template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity, bool Scaled>
+template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity,
+          bool Scaled, bool Serial>
 __global__ void score_continuous_chunk_kernel_static(
     const StorageT* features,
     const StorageT* target,

@@ -1086,7 +1086,8 @@ __global__ void score_continuous_unary_all_finite_chunk_kernel(
     }
 }
 
-template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity, bool Scaled>
+template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity,
+          bool Scaled, bool Serial>
 __global__ void score_continuous_chunk_kernel_static(
     const StorageT* features,
     const StorageT* target,
@@ -1099,10 +1100,9 @@ __global__ void score_continuous_chunk_kernel_static(
     uint32_t metric_count,
     ResultT* metric_values
 ) {
-    // All lanes agree on the launch geometry. Short rows use one
-    // independent candidate per lane, with no barriers on that path.
-    const bool serial = n_samples <= static_cast<uint64_t>(kThreadsPerBlock);
-    const uint64_t combo_row = serial
+    // A partial group may exit lane by lane only in the serial specialization.
+    // Every lane in the block reduction must agree on the candidate and guard.
+    const uint64_t combo_row = Serial
         ? static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x
         : blockIdx.x;
     if (combo_row >= combo_count) {
@@ -1110,7 +1110,7 @@ __global__ void score_continuous_chunk_kernel_static(
     }
     const uint32_t* combo = combo_indices + descriptor_offset + combo_row * Arity;
 
-    if (serial) {
+    if constexpr (Serial) {
         AccumT serial_scale_x = static_cast<AccumT>(0);
         AccumT serial_scale_y = static_cast<AccumT>(0);
         if constexpr (Scaled) {
@@ -2118,17 +2118,21 @@ __global__ void copy_selected_rows_kernel(
             uint64_t, uint64_t, const uint32_t*, uint32_t, RESULT*);
 
 #define GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE( \
-    STORAGE, ACCUM, RESULT, ARITY, SCALED) \
+    STORAGE, ACCUM, RESULT, ARITY, SCALED, SERIAL) \
     template __global__ void precision_kernel::score_continuous_chunk_kernel_static< \
-        STORAGE, ACCUM, RESULT, ARITY, SCALED>( \
+        STORAGE, ACCUM, RESULT, ARITY, SCALED, SERIAL>( \
             const STORAGE*, const STORAGE*, const ACCUM*, const uint32_t*, uint64_t, \
             uint64_t, uint64_t, const uint32_t*, uint32_t, RESULT*);
 
 #define GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS(STORAGE, ACCUM, RESULT, ARITY) \
     GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE( \
-        STORAGE, ACCUM, RESULT, ARITY, false) \
+        STORAGE, ACCUM, RESULT, ARITY, false, false) \
     GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE( \
-        STORAGE, ACCUM, RESULT, ARITY, true)
+        STORAGE, ACCUM, RESULT, ARITY, false, true) \
+    GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE( \
+        STORAGE, ACCUM, RESULT, ARITY, true, false) \
+    GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE( \
+        STORAGE, ACCUM, RESULT, ARITY, true, true)
 
 #define GAFIME_HIP_INSTANTIATE_PRECISION_SPEARMAN(STORAGE, ACCUM, RESULT, ARITY) \
     template __global__ void precision_kernel::score_spearman_chunk_kernel_static< \

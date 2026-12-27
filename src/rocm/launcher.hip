@@ -139,17 +139,27 @@ hipError_t launch_precision_continuous_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
-    const bool serial = n_samples <= static_cast<uint64_t>(kThreadsPerBlock);
-    const uint32_t threads = serial ? 32u : kThreadsPerBlock;
-    const uint64_t blocks = serial ? combo_count / threads + (combo_count % threads != 0)
-                                   : combo_count;
-    hipLaunchKernelGGL(
-        HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
-            StorageT, AccumT, ResultT, Arity, Scaled>)),
-        dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream,
-        features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_ids, metric_count, metric_values
-    );
+    // Specialize the geometry separately from scaling. Only the long
+    // reduction needs a full workgroup and shared moment buffers.
+    if (n_samples <= static_cast<uint64_t>(kThreadsPerBlock)) {
+        constexpr uint32_t threads = kShortCovarianceThreads;
+        const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
+        hipLaunchKernelGGL(
+            HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
+                StorageT, AccumT, ResultT, Arity, Scaled, true>)),
+            dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream,
+            features, target, column_means, combo_indices, n_samples, descriptor_offset,
+            combo_count, metric_ids, metric_count, metric_values
+        );
+    } else {
+        hipLaunchKernelGGL(
+            HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
+                StorageT, AccumT, ResultT, Arity, Scaled, false>)),
+            dim3(static_cast<unsigned int>(combo_count)), dim3(kThreadsPerBlock), 0, stream,
+            features, target, column_means, combo_indices, n_samples, descriptor_offset,
+            combo_count, metric_ids, metric_count, metric_values
+        );
+    }
     return hipGetLastError();
 }
 
