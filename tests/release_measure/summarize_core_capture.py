@@ -3,13 +3,24 @@
 import argparse
 import csv
 from hashlib import sha256
+import importlib.util
 import json
+from pathlib import Path
 from statistics import median
 import sys
 
-import summarize_core_statistics as order
+# Resolve the recorded helper next to this script, including under python -I.
+spec = importlib.util.spec_from_file_location(
+    "summarize_core_statistics",
+    Path(__file__).resolve().with_name("summarize_core_statistics.py"),
+)
+if spec is None or spec.loader is None:
+    raise ImportError("the Core ordering reader is unavailable")
+order = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(order)
 
 EVIDENCE = order.EVIDENCE.with_name("v1.1-core-capture")
+RECEIPT_SHA256 = "fb06f0981a0ee36444b1822216b454c20eceb0b1afe0ef8beff2320b9f24ddf8"
 BASE, CAPTURE = "0d59e790", "abcbaa18"
 RUNS = [
     f"capture-r{i}-{rev}"
@@ -27,8 +38,10 @@ def verified_text(path, digest):
 
 
 def load(directory=EVIDENCE):
-    manifest = json.loads((directory / "receipts.json").read_text())
-    previous = json.loads(verified_text(order.EVIDENCE / "receipts.json", manifest["order_sha256"]))
+    manifest = json.loads(verified_text(directory / "receipts.json", RECEIPT_SHA256))
+    previous = json.loads(
+        verified_text(order.EVIDENCE / "receipts.json", manifest["order_sha256"])
+    )
     # Only the runner environment and ordered case/output dictionary are shared.
     manifest.update(common=previous["common"], cases=previous["cases"])
     for key in ("wheel", "extension"):
@@ -40,7 +53,9 @@ def load(directory=EVIDENCE):
         raise ValueError("unexpected measurement plan")
     budget = verified_text(directory / "budget.jsonl", manifest["budget_sha256"])
     events = [e for e in map(json.loads, budget.splitlines()) if e["event"] != "sample"]
-    for run, start, finish in zip(manifest["runs"], events[::2], events[1::2], strict=True):
+    for run, start, finish in zip(
+        manifest["runs"], events[::2], events[1::2], strict=True
+    ):
         name = run["run"]
         if (
             start["name"] != name
@@ -56,7 +71,9 @@ def load(directory=EVIDENCE):
 
 def cells(records):
     """Compare process medians by case. Keep pairwise wins as a separate count."""
-    groups = [[records[f"capture-r{i}-{rev}"] for i in range(1, 5)] for rev in (BASE, CAPTURE)]
+    groups = [
+        [records[f"capture-r{i}-{rev}"] for i in range(1, 5)] for rev in (BASE, CAPTURE)
+    ]
     for i, row in enumerate(groups[0][0]):
         family, n = row["case"][:2]
         for phase in ("compile_ns", "replace_ns", "first_ns", "ns", "after_replace_ns"):
@@ -103,7 +120,9 @@ def raw(manifest, records, filename):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     options = parser.add_mutually_exclusive_group()
-    options.add_argument("--cells", action="store_true", help="emit per-case comparisons as CSV")
+    options.add_argument(
+        "--cells", action="store_true", help="emit per-case comparisons as CSV"
+    )
     options.add_argument(
         "--raw",
         choices=[f"{name}.{ext}" for name in RUNS for ext in ("jsonl", "time", "meta")],
@@ -116,7 +135,9 @@ def main():
         sys.stdout.buffer.write(raw(manifest, records, args.raw))
     elif args.cells:
         writer = csv.writer(sys.stdout, lineterminator="\n")
-        writer.writerow("family rows case phase base_ns capture_ns ratio paired_wins".split())
+        writer.writerow(
+            "family rows case phase base_ns capture_ns ratio paired_wins".split()
+        )
         writer.writerows(cells(records))
     else:
         summarize(manifest, records)

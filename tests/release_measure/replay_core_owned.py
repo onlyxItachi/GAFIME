@@ -170,7 +170,7 @@ def replay(payload, emit=None):
     if emit is not None:
         if selected is None:
             raise ValueError("unknown measurement stream")
-        sys.stdout.write(selected)
+        sys.stdout.buffer.write(selected.encode("utf-8"))
     return results
 
 

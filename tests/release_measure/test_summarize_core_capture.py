@@ -1,7 +1,10 @@
 """Exercise the archived installed recipe measurements without importing GAFIME."""
 
 from hashlib import sha256
+import json
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -22,7 +25,8 @@ def test_reconstructs_measurements_and_sidecars():
     # Original GNU time and meta bytes in process order, removing only the
     # local directory from each meta file's final checksum line.
     assert (
-        sidecars.hexdigest() == "415bf081b25715bf517b586562682f8a11dc11888c2c06a8cd255e92f76cdede"
+        sidecars.hexdigest()
+        == "415bf081b25715bf517b586562682f8a11dc11888c2c06a8cd255e92f76cdede"
     )
 
 
@@ -38,12 +42,30 @@ def test_pairing_and_phase_boundaries():
     assert sum(v[3] for (_, phase), v in cells.items() if phase == "replace_ns") == 647
 
 
-@pytest.mark.parametrize("file", ["samples.csv", "capture4.plan", "budget.jsonl"])
+def test_isolated_reader_preserves_archived_bytes():
+    data = subprocess.check_output(
+        [sys.executable, "-I", "-B", study.__file__, "--raw", study.RUNS[0] + ".jsonl"]
+    )
+    assert sha256(data).hexdigest() == study.load()[0]["runs"][0]["sha256"]
+
+
+@pytest.mark.parametrize(
+    "file", ["samples.csv", "capture4.plan", "budget.jsonl", "receipts.json"]
+)
 def test_rejects_modified_receipt(tmp_path: Path, file: str):
     for path in study.EVIDENCE.iterdir():
         data = path.read_bytes()
         if path.name == file:
-            data = data.replace(b"73779,", b"73778,", 1) if file == "samples.csv" else data + b"\n"
+            if file == "receipts.json":
+                manifest = json.loads(data)
+                manifest["builds"][study.CAPTURE]["tree"] = "f" * 40
+                data = json.dumps(manifest).encode()
+            else:
+                data = (
+                    data.replace(b"73779,", b"73778,", 1)
+                    if file == "samples.csv"
+                    else data + b"\n"
+                )
         (tmp_path / path.name).write_bytes(data)
     with pytest.raises(ValueError, match="mismatch"):
         study.load(tmp_path)

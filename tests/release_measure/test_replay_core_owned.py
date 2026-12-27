@@ -3,10 +3,25 @@
 from collections import Counter
 from hashlib import sha256
 import json
+from io import BytesIO, TextIOWrapper
+import sys
 
 import pytest
 
 import replay_core_owned as study
+
+
+def test_raw_preserves_lf_with_windows_text_stdout(monkeypatch):
+    stream = TextIOWrapper(
+        BytesIO(), encoding="utf-8", newline="\r\n", write_through=True
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", stream)
+        study.load(emit=27)
+    record = json.loads(
+        (study.EVIDENCE / "streams.jsonl").read_bytes().splitlines()[26]
+    )
+    assert sha256(stream.buffer.getvalue()).hexdigest() == record["sha256"]
 
 
 def test_distinct_phases_keep_every_control_and_exclude_native_trial_zero(capsys):
