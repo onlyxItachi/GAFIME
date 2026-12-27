@@ -161,6 +161,24 @@ of that template. A clone starts cold. Successful replacement drops the order
 and range together. A rejected target leaves both intact. Permutations and
 bootstrap samples derive their own paired populations.
 
+In fixed and adaptively screened continuous Core maxT, each permutation
+owns the order of its own shuffled target. The first complete candidate
+needing it can publish ranks for Spearman, labels for adaptive MI, or both.
+Only rows from the complete population in the original draw order qualify.
+Any missing pair, including a nonfinite interaction, uses the local paired
+calculation. Fixed-width MI keeps its estimator. Each draw discards the
+order before returning its maxima. The serial candidate loop shares no
+order with another draw, the resident matrix or a bootstrap repeat.
+
+The additional retained vectors across one request's simultaneous draws
+use at most 16 MiB. Divide that budget by the smaller of the permutation
+count and the 32-draw batch limit. A target needs one byte per label and
+four bytes per rank in `fp32` or eight in `mixed` and `fp64`. Over-budget
+draws keep per-candidate ordering. The limit excludes transient scoring
+scratch and other independent requests. The [installed comparison driver](../tests/release_measure/time_draw_axes.py)
+checks every shuffled family against a separate analysis with significance
+disabled.
+
 Typed Core MI computes its correction and final score from counts and
 marginals over all contributing pairs. If a count could exceed `u32::MAX`,
 the adaptive path uses wide counts and the fixed-width path accumulates
