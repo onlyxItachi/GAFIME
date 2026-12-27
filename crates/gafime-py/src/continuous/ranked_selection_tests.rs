@@ -148,6 +148,36 @@ fn full_population_requires_disjoint_ordered_runs_to_rotate() {
 }
 
 #[test]
+fn interrupted_runs_reconsider_the_first_break_after_wraps_and_skips() {
+    let ids = [7; 241];
+    let limits = [65, 67, 96];
+    let mut scores: Vec<_> = (0..241).map(|i| [f64::from(i) / 256.0; 4]).collect();
+    for i in [3, 86, 172] {
+        scores[i] = [f64::NAN; 4];
+    }
+    check_prefixes(&scores, &ids, &limits);
+    // Descending, the last row beats the cutoff but is no new best.
+    scores[240] = [230.5 / 256.0; 4];
+    check_prefixes(&scores, &ids, &limits);
+    // Ascending, a late improvement interrupts a long series of rejects.
+    scores[233] = [1.5 / 256.0; 4];
+    check_prefixes(&scores, &ids, &limits);
+}
+
+#[test]
+fn near_full_prefixes_straddle_the_logarithmic_tail_budget() {
+    let ids = [0; 72];
+    let mut scores = [[0.0; 4]; 72];
+    scores[..19].fill([1.0; 4]);
+    scores[65..].fill([0.5; 4]);
+    // K=65 leaves 5, 6 or 7 replacements. Ascending order requires
+    // rotating the two initial runs before inserting the middle scores.
+    for n in 70..=72 {
+        check_prefixes(&scores[..n], &ids[..n], &[64, 65, 66]);
+    }
+}
+
+#[test]
 fn cutoff_and_large_prefixes_match_full_order_for_runs_and_ties() {
     const N: usize = 1025;
     let limits = [63, 64, 65, N / 2, N - 1, N, N + 1];

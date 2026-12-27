@@ -1261,12 +1261,14 @@ pub(crate) fn compare_ranked_rows(
     compare_ranked_keys(table, (left, left_value), (right, right_value), descending)
 }
 
+type RankedKey = (usize, Option<PrecisionRankValue>);
+
 // Share the complete ordering with full and subset ranking. Only the score
 // direction changes. Equal candidate IDs still resolve by source row.
 fn compare_ranked_keys(
     table: &impl ResultTableView,
-    (left, left_value): (usize, Option<PrecisionRankValue>),
-    (right, right_value): (usize, Option<PrecisionRankValue>),
+    (left, left_value): RankedKey,
+    (right, right_value): RankedKey,
     descending: bool,
 ) -> std::cmp::Ordering {
     compare_rank_values(left_value, right_value, descending)
@@ -1317,6 +1319,55 @@ fn order_ranked_runs(
     true
 }
 
+// A prefix already in rank order only needs its worst key to reject
+// later rows. A reversed prefix instead has the worst row first. Each
+// successive new best displaces that row and moves the start of the
+// reversed run forward by one. On interruption the same K indices are
+// still the best K seen so far, in arbitrary storage order for heapify.
+fn consume_ranked_run(
+    selected: &mut [usize],
+    remaining: &mut std::ops::Range<usize>,
+    key: impl Fn(usize) -> RankedKey,
+    better: impl Fn(RankedKey, RankedKey) -> bool,
+) -> bool {
+    debug_assert!(selected.len() >= 2);
+    let mut boundary = key(selected[1]);
+    let improving = better(boundary, key(selected[0]));
+    for &row in &selected[2..] {
+        let next = key(row);
+        if better(next, boundary) != improving {
+            return false;
+        }
+        boundary = next;
+    }
+
+    let mut oldest = 0;
+    for row in remaining.clone() {
+        let next = key(row);
+        if next.1.is_none() {
+            continue;
+        }
+        if better(next, boundary) != improving {
+            // The heap must consider this row as well as the rest.
+            remaining.start = row;
+            return false;
+        }
+        if improving {
+            selected[oldest] = row;
+            oldest += 1;
+            if oldest == selected.len() {
+                oldest = 0;
+            }
+            boundary = next;
+        }
+    }
+    if improving {
+        selected.rotate_left(oldest);
+        selected.reverse();
+    }
+    true
+}
+
 pub(crate) fn bounded_ranked_indices(
     table: &impl ResultTableView,
     metric_ids: &[u32],
@@ -1342,13 +1393,19 @@ pub(crate) fn bounded_ranked_indices(
         }
     }
 
-    // For short prefixes, shifting at most one 512-byte block of indices
-    // is cheap even when every row improves the score. A max heap instead
-    // re-evaluates several multi-metric keys at every level in this case.
-    // Bound this branch by a constant, never by the number of input rows.
+    // Limit the cost of moving indices in either dimension. A short
+    // prefix shifts at most 63 indices per accepted row. A short tail
+    // shifts at most K * floor(log2 K) in total, so ordering a nearly
+    // complete population never needs a heap followed by another sort.
     let value_at = |row| rank_value_at(table, metric_ids, row, metric_index);
-    if !candidates.is_empty() && limit <= 64 {
-        selected.sort_unstable_by(|&left, &right| compare(left, right));
+    let short_tail = candidates.len() <= limit.ilog2() as usize;
+    if limit <= 64 || short_tail {
+        if !short_tail || !order_ranked_runs(&mut selected, &compare) {
+            selected.sort_unstable_by(|&left, &right| compare(left, right));
+        }
+        if candidates.is_empty() {
+            return selected;
+        }
         let last = limit - 1;
         let mut worst = value_at(selected[last]);
         for row in candidates {
@@ -1379,33 +1436,34 @@ pub(crate) fn bounded_ranked_indices(
         return selected;
     }
 
-    if candidates.is_empty() && order_ranked_runs(&mut selected, &compare) {
+    if consume_ranked_run(
+        &mut selected,
+        &mut candidates,
+        |row| (row, value_at(row)),
+        |a, b| compare_ranked_keys(table, a, b, descending).is_lt(),
+    ) {
         return selected;
     }
 
-    // Remaining rows imply we filled the prefix and have a root.
-    if !candidates.is_empty() {
-        for root in (0..limit / 2).rev() {
-            sift_ranked_root(&mut selected, root, &compare);
-        }
-        // Most incoming rows cannot beat the cutoff. Evaluate each such
-        // row only once, including when the score spans several metrics.
-        let mut worst = value_at(selected[0]);
-        for row in candidates {
-            let Some(value) = value_at(row) else {
-                continue;
+    for root in (0..limit / 2).rev() {
+        sift_ranked_root(&mut selected, root, &compare);
+    }
+    // Most incoming rows cannot beat the cutoff. Evaluate each such
+    // row only once, including when the score spans several metrics.
+    let mut worst = value_at(selected[0]);
+    for row in candidates {
+        let Some(value) = value_at(row) else {
+            continue;
+        };
+        if compare_ranked_keys(table, (row, Some(value)), (selected[0], worst), descending).is_lt()
+        {
+            selected[0] = row;
+            sift_ranked_root(&mut selected, 0, &compare);
+            worst = if selected[0] == row {
+                Some(value)
+            } else {
+                value_at(selected[0])
             };
-            if compare_ranked_keys(table, (row, Some(value)), (selected[0], worst), descending)
-                .is_lt()
-            {
-                selected[0] = row;
-                sift_ranked_root(&mut selected, 0, &compare);
-                worst = if selected[0] == row {
-                    Some(value)
-                } else {
-                    value_at(selected[0])
-                };
-            }
         }
     }
     // Every index is unique and the final tie-break is the index itself.
