@@ -1,6 +1,9 @@
 // Exercise the linked device payload. The descriptor arrays and their generation
 // stay fixed while the caller changes only how the launch reads those arrays.
 #include "precision_abi_smoke_adapter.hpp"
+#ifdef GAFIME_TEST_CUDA_PARTITION
+#include <cuda_runtime_api.h>
+#endif
 
 #include <cmath>
 #include <cstdint>
@@ -15,9 +18,10 @@ using namespace gafime_precision_smoke;
 constexpr uint32_t kCols = 3;
 constexpr uint32_t kDevice = 0;
 constexpr uint32_t kBackend = GAFIME_PARTITION_BACKEND;
-static_assert(kBackend == GAFIME_BACKEND_METAL || kBackend == GAFIME_BACKEND_ROCM);
+static_assert(kBackend == GAFIME_BACKEND_METAL || kBackend == GAFIME_BACKEND_ROCM ||
+              kBackend == GAFIME_BACKEND_CUDA);
 constexpr bool kMetal = kBackend == GAFIME_BACKEND_METAL;
-constexpr const char* kName = kMetal ? "Metal" : "ROCm";
+constexpr const char* kName = kMetal ? "Metal" : (kBackend == GAFIME_BACKEND_CUDA ? "CUDA" : "ROCm");
 
 int allocate(bool legacy, uint32_t rows, uint32_t cols, GafimeGpuMatrix* matrix) {
     if (legacy) {
@@ -228,6 +232,181 @@ int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
     return ok ? 0 : 1;
 }
 
+enum class ShortCase { ScaledUnary, MaskedUnary, MaskedPair };
+
+int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
+    constexpr uint32_t columns = 13, paired = 64, rows = paired + 1;
+    const bool masked = mode != ShortCase::ScaledUnary;
+    const bool pairs = mode == ShortCase::MaskedPair;
+    const uint32_t arity = pairs ? 2u : 1u;
+    const uint32_t stride = pairs ? columns + 1 : columns;
+    constexpr float missing = std::numeric_limits<float>::quiet_NaN();
+    float features[rows * (columns + 1)]{}, target[rows]{}, expected[columns]{};
+    uint32_t combos[2 * columns]{};
+    for (uint32_t j = 0; j < columns; ++j) {
+        combos[j * arity] = columns - 1 - j;
+        if (pairs) combos[j * arity + 1] = columns;
+    }
+    if (masked) {
+        // Seven paired rows. Opposite copies at missing targets give every
+        // left operand mean zero. The last column has marginal mean two,
+        // so its paired factor is -1 (zero under incorrect paired centering,
+        // +1 without centering). Means include all rows, so pair features
+        // must stay finite, even at a missing target. Only the unary case
+        // can additionally mask a finite target with missing features.
+        for (auto& value : target) value = missing;
+        if (pairs) {
+            for (uint32_t i = 14; i < rows; ++i) features[i * stride + columns] = 2.0f;
+        } else {
+            target[14] = -2.0f;
+            for (uint32_t j = 0; j < columns; ++j) features[14 * stride + j] = missing;
+        }
+        for (uint32_t i = 0; i < 14; i += 2) {
+            target[i] = i == 12 ? std::nextafter(0.1f, 1.0f) : 0.1f;
+            for (uint32_t j = 0; j < columns; ++j) {
+                const float direction = 1.0f - static_cast<float>(j % 3);
+                const float x = direction == 0.0f ? 0.1f : direction * target[i];
+                features[i * stride + j] = x;
+                features[(i + 1) * stride + j] = -x;
+                expected[j] = pairs ? -direction : direction;
+            }
+            if (pairs) {
+                features[i * stride + columns] = 1.0f;
+                features[(i + 1) * stride + columns] = 3.0f;
+            }
+        }
+    } else {
+        // Last target row forces generic unary covariance on both ABIs.
+        // Flipping j balanced pairs of signs gives r = 1 - 4*j/64 in
+        // column j. All thirteen scores and their squares are exact in fp32.
+        target[paired] = missing;
+        for (uint32_t i = 0; i < paired; ++i) {
+            target[i] = (i & 1u) ? 1.0f : -1.0f;
+            for (uint32_t j = 0; j < columns; ++j) {
+                // Column six crosses the split. Its square overflows without
+                // scaling, so retaining per-chunk modes on a storage hit fails.
+                const float amplitude = j == 6 ? 0x1p66f : 1.0f;
+                features[i * stride + j] = amplitude * (i < 2 * j ? -target[i] : target[i]);
+                expected[j] = 1.0f - static_cast<float>(j) / 16.0f;
+            }
+        }
+    }
+    GafimeGpuMatrix matrix = nullptr;
+    int status = allocate(legacy, rows, stride, &matrix);
+    if (status != GAFIME_STATUS_OK) {
+        std::fprintf(stderr, "%s short partition allocation rc=%d\n", kName, status);
+        return 1;
+    }
+    status = legacy ? gafime_gpu_matrix_upload(matrix, features, target, rows, stride)
+                    : matrix_upload_f32(matrix, features, target, rows, stride);
+
+    const uint32_t metrics[] = {GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2};
+    GafimeArityChunk chunks[2]{};
+    GafimeLaunchProtocol base{};
+    base.abi_version = GAFIME_ABI_VERSION;
+    base.backend_kind = kBackend;
+    base.flags = GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL |
+        (graph ? GAFIME_LAUNCH_FLAG_GRAPH : 0u);
+    base.max_arity = arity;
+    base.family_count = 1;
+    base.n_samples = rows;
+    base.n_features = stride;
+    base.combo_indices = {combos, columns * arity};
+    base.metric_ids = {metrics, 2};
+    base.chunks = chunks;
+    base.chunk_count = 2;
+    base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 119;
+    GafimePrecisionLaunchProtocol typed{};
+    typed.abi_version = GAFIME_PRECISION_ABI_VERSION;
+    typed.profile = GAFIME_PRECISION_FP32;
+    typed.base = &base;
+
+    uint64_t expected_peak = 0;
+    auto check = [&](uint32_t width, float sign = 1.0f) {
+        for (uint32_t j = 0; j < 2; ++j) {
+            auto& chunk = chunks[j];
+            chunk.local_chunk_id = j;
+            chunk.family = GAFIME_FAMILY_CONTINUOUS;
+            chunk.arity = arity;
+            chunk.combo_count = chunk.descriptor_count = j == 0 ? width : columns - width;
+            chunk.combo_row_offset = j == 0 ? 0 : width;
+            chunk.descriptor_offset = chunk.combo_row_offset * arity;
+        }
+        uint64_t peak = 0;
+        status = legacy ? gafime_gpu_execution_memory_peak(matrix, &base, &peak)
+                        : execution_memory_peak(matrix, &typed, &peak);
+        if (expected_peak == 0) expected_peak = peak;
+        if (status != GAFIME_STATUS_OK || peak == 0 || peak != expected_peak) {
+            std::fprintf(stderr, "split=%u peak=%llu expected=%llu\n", width,
+                static_cast<unsigned long long>(peak), static_cast<unsigned long long>(expected_peak));
+            return false;
+        }
+        uint32_t indices[2 * columns]{}, ranks[columns]{}, families[columns]{}, flags[columns]{};
+        uint64_t ids[columns]{};
+        float values[2 * columns];
+        // An unwritten score must not pass the constant-target check.
+        for (auto& value : values) value = missing;
+        GafimeResultTable out{};
+        out.abi_version = GAFIME_ABI_VERSION;
+        out.max_arity = arity;
+        out.metric_count = 2;
+        out.capacity = columns;
+        out.combo_indices = indices;
+        out.metric_values = values;
+        out.ranks = ranks;
+        out.families = families;
+        out.candidate_ids = ids;
+        out.row_flags = flags;
+        status = legacy ? gafime_gpu_execute(matrix, &base, &out)
+                        : execute_f32(matrix, &typed, &out);
+        if (status != GAFIME_STATUS_OK || out.row_count != columns ||
+            ((out.flags & GAFIME_RESULT_FLAG_GRAPH_REPLAYED) != 0) != graph) {
+            std::fprintf(stderr, "split=%u rows=%llu flags=%u\n", width,
+                static_cast<unsigned long long>(out.row_count), out.flags);
+            return false;
+        }
+        for (uint32_t row = 0; row < columns; ++row) {
+            const uint32_t start = row * arity;
+            const float r = sign * expected[combos[start]];
+            if (ids[row] != row || indices[start] != combos[start] ||
+                (pairs && indices[start + 1] != columns) ||
+                families[row] != GAFIME_FAMILY_CONTINUOUS ||
+                (r == 0.0f && (std::signbit(values[2 * row]) ||
+                               std::signbit(values[2 * row + 1]))) ||
+                values[2 * row] != r || values[2 * row + 1] != r * r) {
+                std::fprintf(stderr, "split=%u row=%u column=%u r=%g r2=%g expected r=%g\n",
+                    width, row, indices[start], values[2 * row], values[2 * row + 1], r);
+                return false;
+            }
+        }
+        return true;
+    };
+    // Reuse the same generation and descriptor buffers through both
+    // 6+7 and 7+6. On HIP only the seven-candidate chunk uses packed lanes.
+    bool ok = status == GAFIME_STATUS_OK &&
+        check(6) && check(6) && check(7) && check(7) && check(6);
+    if (ok && masked) {
+        // Keep every descriptor fixed while switching from one ULP of
+        // target spread to none, then restore the difference at large scale.
+        auto update = [&] {
+            status = legacy ? gafime_gpu_matrix_update_target(matrix, target, rows)
+                            : matrix_update_target_f32(matrix, target, rows);
+            return status == GAFIME_STATUS_OK;
+        };
+        target[12] = 0.1f;
+        ok = update() && check(6, 0) && check(6, 0);
+        target[12] = std::nextafter(0.1f, 1.0f);
+        for (auto& value : target) value *= -0x1p70f;
+        ok = ok && update() && check(7, -1) && check(7, -1);
+    }
+    if (!release(legacy, matrix)) ok = false;
+    if (!ok) {
+        std::fprintf(stderr, "%s ABI 1.%d graph=%d masked=%d arity=%u short partition rc=%d\n",
+            kName, !legacy, graph, masked, arity, status);
+    }
+    return ok ? 0 : 1;
+}
+
 int metal_mi_hints(bool legacy) {
     // X == Y, each of the 64 levels equally frequent. Vary only the hint
     // index, leaving every uploaded array and every buffer size unchanged.
@@ -314,6 +493,19 @@ int metal_mi_hints(bool legacy) {
 }  // namespace
 
 int main() {
+#ifdef GAFIME_TEST_CUDA_PARTITION
+    int count = 0;
+    const auto status = cudaGetDeviceCount(&count);
+    if (status == cudaErrorNoDevice || status == cudaErrorInsufficientDriver ||
+        (status == cudaSuccess && count == 0)) {
+        std::fprintf(stderr, "CUDA device unavailable, cannot execute partition replay\n");
+        return 77;
+    }
+    if (status != cudaSuccess) {
+        std::fprintf(stderr, "cudaGetDeviceCount failed: %s\n", cudaGetErrorString(status));
+        return 1;
+    }
+#endif
     GafimeGpuDeviceInfo device{};
     if (gafime_gpu_device_info(kDevice, &device) != GAFIME_STATUS_OK ||
         device.backend_kind != kBackend || device.device_id != kDevice ||
@@ -331,6 +523,13 @@ int main() {
         }
         for (bool graph : {false, true}) {
             if (kMetal && graph) continue;  // Metal does not implement graph replay.
+            if (!kMetal) {
+                for (auto mode : {ShortCase::ScaledUnary, ShortCase::MaskedUnary,
+                                  ShortCase::MaskedPair}) {
+                    failed += short_covariance_partition(legacy, graph, mode);
+                    ++cases;
+                }
+            }
             for (bool pairs : {false, true}) {
                 for (uint32_t width : {1u, 2u}) {
                     failed += exercise(legacy, graph, pairs, width);

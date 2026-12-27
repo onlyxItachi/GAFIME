@@ -47,7 +47,7 @@ hipError_t launch_precision_interaction_diagnostics(
     if (combo_count == 0) {
         return hipSuccess;
     }
-    if (combo_count > std::numeric_limits<unsigned int>::max()) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) {
         return hipErrorInvalidValue;
     }
     hipLaunchKernelGGL(
@@ -93,6 +93,7 @@ hipError_t launch_precision_unary_feature_stats(
     PrecisionUnaryFeatureStatsDevice<AccumT>* feature_stats,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(n_features, kThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME(kernel::precision_kernel::unary_feature_stats_kernel<StorageT, AccumT>),
         dim3(n_features), dim3(kThreadsPerBlock), 0, stream,
@@ -116,6 +117,7 @@ hipError_t launch_precision_continuous_unary_all_finite(
     ResultT* metric_values,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_unary_all_finite_chunk_kernel<
             StorageT, AccumT, ResultT>)),
@@ -140,13 +142,27 @@ hipError_t launch_precision_continuous_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
-    hipLaunchKernelGGL(
-        HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
-            StorageT, AccumT, ResultT, Arity, Scaled>)),
-        dim3(static_cast<unsigned int>(combo_count)), dim3(kThreadsPerBlock), 0, stream,
-        features, target, column_means, combo_indices, n_samples, descriptor_offset,
-        combo_count, metric_ids, metric_count, metric_values
-    );
+    if (use_packed_covariance(n_samples, combo_count)) {
+        constexpr uint32_t threads = kShortCovarianceThreads;
+        const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
+        if (!gafime_gpu_abi::hip_grid_x_fits(blocks, threads)) return hipErrorInvalidValue;
+        hipLaunchKernelGGL(
+            HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
+                StorageT, AccumT, ResultT, Arity, Scaled, true>)),
+            dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream,
+            features, target, column_means, combo_indices, n_samples, descriptor_offset,
+            combo_count, metric_ids, metric_count, metric_values
+        );
+    } else {
+        if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) return hipErrorInvalidValue;
+        hipLaunchKernelGGL(
+            HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
+                StorageT, AccumT, ResultT, Arity, Scaled, false>)),
+            dim3(static_cast<unsigned int>(combo_count)), dim3(kThreadsPerBlock), 0, stream,
+            features, target, column_means, combo_indices, n_samples, descriptor_offset,
+            combo_count, metric_ids, metric_count, metric_values
+        );
+    }
     return hipGetLastError();
 }
 
@@ -220,6 +236,7 @@ hipError_t launch_precision_mutual_info_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kMiThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::score_mutual_info_chunk_kernel_static<
             StorageT, AccumT, ResultT, Arity, Bins>)),
@@ -331,6 +348,7 @@ hipError_t launch_precision_spearman_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::score_spearman_chunk_kernel_static<
             StorageT, AccumT, ResultT, Arity, MeanT>)),
@@ -401,9 +419,8 @@ hipError_t launch_precision_select_topk(
             grid, block, 0, stream, metric_values, row_count, metric_count,
             primary_metric_index, top_k, partial_scores, partial_indices
         );
-        if (hipGetLastError() != hipSuccess) {
-            return hipGetLastError();
-        }
+        const hipError_t status = hipGetLastError();
+        if (status != hipSuccess) return status;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::merge_topk_partials_kernel_static<ResultT, true>)),
             dim3(1), block, 0, stream, partial_scores, partial_indices,
@@ -415,9 +432,8 @@ hipError_t launch_precision_select_topk(
             grid, block, 0, stream, metric_values, row_count, metric_count,
             primary_metric_index, top_k, partial_scores, partial_indices
         );
-        if (hipGetLastError() != hipSuccess) {
-            return hipGetLastError();
-        }
+        const hipError_t status = hipGetLastError();
+        if (status != hipSuccess) return status;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::merge_topk_partials_kernel_static<ResultT, false>)),
             dim3(1), block, 0, stream, partial_scores, partial_indices,
@@ -436,12 +452,12 @@ hipError_t launch_precision_copy_selected_metric_rows(
     ResultT* selected_metric_values,
     hipStream_t stream
 ) {
-    const uint64_t total = selected_count * metric_count;
-    if (total == 0) {
+    if (selected_count == 0 || metric_count == 0) {
         return hipSuccess;
     }
     constexpr uint32_t kCopyThreads = 256;
-    const uint32_t blocks = static_cast<uint32_t>((total + kCopyThreads - 1) / kCopyThreads);
+    const uint32_t blocks = gafime_gpu_abi::hip_item_blocks(selected_count, metric_count, kCopyThreads);
+    if (blocks == 0) return hipErrorInvalidValue;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::copy_selected_rows_kernel<ResultT>)),
         dim3(blocks), dim3(kCopyThreads), 0, stream, metric_values,
@@ -477,6 +493,7 @@ hipError_t launch_continuous_chunk(
     static_cast<void>(target_stats);
     static_cast<void>(feature_stats);
     if (arity > kTemplateMaxArity) {
+        if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) return hipErrorInvalidValue;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::legacy_compat::score_continuous_chunk_kernel)),
             dim3(static_cast<unsigned int>(combo_count)),
@@ -529,6 +546,7 @@ hipError_t launch_mutual_info_chunk(
     hipStream_t stream
 ) {
     if (arity > kTemplateMaxArity) {
+        if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kMiThreadsPerBlock)) return hipErrorInvalidValue;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::legacy_compat::score_mutual_info_chunk_kernel)),
             dim3(static_cast<unsigned int>(combo_count)),
@@ -574,6 +592,7 @@ hipError_t launch_spearman_chunk(
     float* metric_values,
     hipStream_t stream
 ) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) return hipErrorInvalidValue;
     if (arity > kTemplateMaxArity) {
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::legacy_compat::score_spearman_chunk_kernel)),
@@ -670,7 +689,7 @@ hipError_t launch_precision_spearman_unary_cached_target_ranks(
     if (combo_count == 0) {
         return hipSuccess;
     }
-    if (combo_count > std::numeric_limits<unsigned int>::max()) {
+    if (!gafime_gpu_abi::hip_grid_x_fits(combo_count, kThreadsPerBlock)) {
         return hipErrorInvalidValue;
     }
     hipLaunchKernelGGL(
@@ -1963,6 +1982,14 @@ int precision_interaction_diagnostics_typed(
     int status = validate_precision_interaction_diagnostics(matrix, diagnostics, &scan_plan);
     if (status != GAFIME_STATUS_OK) return status;
     if (diagnostics->row_count == 0) return GAFIME_STATUS_OK;
+    const uint64_t scan_count = static_cast<uint64_t>(scan_plan.output_rows.size());
+    if (scan_count > std::numeric_limits<unsigned int>::max()) {
+        return GAFIME_STATUS_INVALID_ARGUMENT;
+    }
+    if (scan_count != 0 && !gafime_gpu_abi::hip_grid_x_fits(
+            scan_count, gafime_rocm_v1::kThreadsPerBlock)) {
+        return GAFIME_STATUS_DEVICE_ERROR;
+    }
     // Validation is intentionally read-only. Freeze the accepted legacy
     // descriptor before clearing caller-owned results; scan_plan already owns
     // every combo index needed below, so no extra copy is needed on the
@@ -1975,16 +2002,12 @@ int precision_interaction_diagnostics_typed(
         uint64_t{0});
     std::fill_n(
         diagnostics->flags, static_cast<size_t>(diagnostics->row_count), uint32_t{0});
-    if (scan_plan.output_rows.empty()) return GAFIME_STATUS_OK;
-    if (scan_plan.output_rows.size() > std::numeric_limits<unsigned int>::max()) {
-        return GAFIME_STATUS_INVALID_ARGUMENT;
-    }
+    if (scan_count == 0) return GAFIME_STATUS_OK;
     ScopedHipDevice device(matrix->device_id);
     status = hip_status(device.status());
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    const uint64_t scan_count = static_cast<uint64_t>(scan_plan.output_rows.size());
     uint64_t scan_combo_index_count = 0;
     if (!checked_mul_u64(
             scan_count, static_cast<uint64_t>(diagnostics->max_arity),
@@ -2711,10 +2734,11 @@ int precision_execute_score_kernels(
             ? precision_launch_legacy_score_kernels(matrix, protocol, nullptr)
             : precision_launch_score_kernels<StorageT, AccumT, ResultT>(
                 matrix, protocol, nullptr);
-        if (status == GAFIME_STATUS_OK) {
-            status = hip_status(hipDeviceSynchronize());
-        }
-        return status;
+        // A later metric or chunk may fail after earlier kernels started.
+        // The next caller can immediately overwrite managed descriptors
+        // or targets on the host. Drain before releasing the matrix gate.
+        const int sync_status = hip_status(hipDeviceSynchronize());
+        return status == GAFIME_STATUS_OK ? sync_status : status;
     }
     if (matrix->graph_stream == nullptr) {
         const int stream_status = hip_status(hipStreamCreateWithFlags(
@@ -3006,6 +3030,12 @@ int precision_execute_typed(
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
+    // Complete fallible host allocations before launching either pass.
+    size_t selected_index_bytes = 0;
+    if (!checked_allocation_bytes(output_rows, sizeof(uint32_t), &selected_index_bytes)) {
+        return GAFIME_STATUS_OUT_OF_MEMORY;
+    }
+    std::vector<uint32_t> selected_indices(static_cast<size_t>(output_rows), UINT32_MAX);
     status = hip_status(gafime_rocm_v1::launch_precision_select_topk<ResultT>(
         static_cast<const ResultT*>(matrix->metric_values), total_rows,
         static_cast<uint32_t>(protocol->metric_ids.len), precision_primary_metric_index(protocol),
@@ -3014,13 +3044,10 @@ int precision_execute_typed(
         partial_blocks, nullptr
     ));
     if (status != GAFIME_STATUS_OK) {
+        // The merge may have failed with the partials still in flight.
+        static_cast<void>(hipDeviceSynchronize());
         return status;
     }
-    size_t selected_index_bytes = 0;
-    if (!checked_allocation_bytes(output_rows, sizeof(uint32_t), &selected_index_bytes)) {
-        return GAFIME_STATUS_OUT_OF_MEMORY;
-    }
-    std::vector<uint32_t> selected_indices(static_cast<size_t>(output_rows), UINT32_MAX);
     status = copy_from_hip_storage(
         selected_indices.data(), matrix->selected_indices, selected_index_bytes, matrix->unified_memory);
     if (status != GAFIME_STATUS_OK) {
@@ -3048,6 +3075,7 @@ int precision_execute_typed(
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
+    std::vector<ResultT> selected_values(static_cast<size_t>(selected_metric_count));
     status = hip_status(gafime_rocm_v1::launch_precision_copy_selected_metric_rows<ResultT>(
         static_cast<const ResultT*>(matrix->metric_values), matrix->selected_indices,
         selected_count, static_cast<uint32_t>(protocol->metric_ids.len),
@@ -3056,7 +3084,6 @@ int precision_execute_typed(
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    std::vector<ResultT> selected_values(static_cast<size_t>(selected_metric_count));
     status = copy_from_hip_storage(
         selected_values.data(), matrix->selected_metric_values, selected_metric_bytes,
         matrix->unified_memory);

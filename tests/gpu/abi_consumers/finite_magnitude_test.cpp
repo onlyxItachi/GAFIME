@@ -10,6 +10,34 @@
 
 namespace {
 
+// Launch limits are block counts. Exercise both covariance grids without
+// allocating inputs or submitting an invalid launch to a device.
+using gafime_gpu_abi::cuda_grid_x_fits;
+using gafime_gpu_abi::hip_grid_x_fits;
+static_assert(!cuda_grid_x_fits(0) && cuda_grid_x_fits(1));
+static_assert(cuda_grid_x_fits(2'147'483'647) && !cuda_grid_x_fits(2'147'483'648ULL));
+static_assert(!cuda_grid_x_fits(4'294'967'297ULL) && !cuda_grid_x_fits(UINT64_MAX));
+static_assert(!hip_grid_x_fits(0, 256) && !hip_grid_x_fits(1, 0));
+static_assert(hip_grid_x_fits(1, 256) && hip_grid_x_fits(16'777'215, 256));
+static_assert(!hip_grid_x_fits(16'777'216, 256) && !hip_grid_x_fits(UINT64_MAX, 256));
+// 4,294,967,264 candidates fill the last admissible packed HIP grid.
+// One more candidate would round up to exactly 2^32 work-items.
+static_assert(hip_grid_x_fits(134'217'727, 32) && !hip_grid_x_fits(134'217'728, 32));
+static_assert(cuda_grid_x_fits(134'217'728));
+static_assert(!hip_grid_x_fits(4'294'967'297ULL, 32));
+
+// Selected metrics and materialization map one item to each lane. Reject
+// overflow before forming the product, even when it would wrap to two.
+using gafime_gpu_abi::hip_item_blocks;
+static_assert(hip_item_blocks(0, 1, 256) == 0 && hip_item_blocks(1, 0, 256) == 0);
+static_assert(hip_item_blocks(1, 1, 0) == 0 && hip_item_blocks(1, 257, 256) == 2);
+static_assert(hip_item_blocks(4'294'967'040ULL, 1, 256) == 16'777'215);
+static_assert(hip_item_blocks(4'294'967'041ULL, 1, 256) == 0);
+static_assert(hip_item_blocks(256, 16'777'215, 256) == 16'777'215);
+static_assert(hip_item_blocks(256, 16'777'216, 256) == 0);
+static_assert(hip_item_blocks(UINT32_MAX, UINT32_MAX, 256) == 0);
+static_assert(hip_item_blocks(UINT64_MAX / 2 + 2, 2, 256) == 0);
+
 // Check both launcher access patterns at every prefix. The old scan kept
 // inspecting finite magnitudes even after it saw a nonfinite value.
 template <typename T>

@@ -1086,7 +1086,8 @@ __global__ void score_continuous_unary_all_finite_chunk_kernel(
     }
 }
 
-template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity, bool Scaled>
+template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity,
+          bool Scaled, bool Packed>
 __global__ void score_continuous_chunk_kernel_static(
     const StorageT* features,
     const StorageT* target,
@@ -1099,20 +1100,21 @@ __global__ void score_continuous_chunk_kernel_static(
     uint32_t metric_count,
     ResultT* metric_values
 ) {
-    const uint64_t combo_row = blockIdx.x;
+    // A partial group may exit lane by lane only in the packed specialization.
+    // Every lane in the block reduction must agree on the candidate and guard.
+    const uint64_t combo_row = Packed
+        ? static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x
+        : blockIdx.x;
     if (combo_row >= combo_count) {
         return;
     }
     const uint32_t* combo = combo_indices + descriptor_offset + combo_row * Arity;
 
-    // A reduction tree provides no occupancy benefit for a sub-block input,
-    // and it changes the row order for nearly constant generated features.
-    // Match Core's deterministic row order for both precision modes.  The
-    // optional magnitude scan does not change the subsequent two-pass
-    // mean/covariance order used by the serial path.
-    if (n_samples <= static_cast<uint64_t>(kThreadsPerBlock)) {
-        if (threadIdx.x != 0) {
-            return;
+    if (Packed || n_samples <= static_cast<uint64_t>(kThreadsPerBlock)) {
+        // On a tiny ungrouped launch, retain wave-uniform addressing
+        // while preserving the same serial arithmetic as packed lanes.
+        if constexpr (!Packed) {
+            if (threadIdx.x != 0) return;
         }
         AccumT serial_scale_x = static_cast<AccumT>(0);
         AccumT serial_scale_y = static_cast<AccumT>(0);
@@ -2119,17 +2121,21 @@ template __global__ void precision_kernel::unary_feature_stats_kernel<float, flo
             uint64_t, uint64_t, const uint32_t*, uint32_t, RESULT*);
 
 #define GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE( \
-    STORAGE, ACCUM, RESULT, ARITY, SCALED) \
+    STORAGE, ACCUM, RESULT, ARITY, SCALED, SERIAL) \
     template __global__ void precision_kernel::score_continuous_chunk_kernel_static< \
-        STORAGE, ACCUM, RESULT, ARITY, SCALED>( \
+        STORAGE, ACCUM, RESULT, ARITY, SCALED, SERIAL>( \
             const STORAGE*, const STORAGE*, const ACCUM*, const uint32_t*, uint64_t, \
             uint64_t, uint64_t, const uint32_t*, uint32_t, RESULT*);
 
 #define GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS(STORAGE, ACCUM, RESULT, ARITY) \
     GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE( \
-        STORAGE, ACCUM, RESULT, ARITY, false) \
+        STORAGE, ACCUM, RESULT, ARITY, false, false) \
     GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE( \
-        STORAGE, ACCUM, RESULT, ARITY, true)
+        STORAGE, ACCUM, RESULT, ARITY, false, true) \
+    GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE( \
+        STORAGE, ACCUM, RESULT, ARITY, true, false) \
+    GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE( \
+        STORAGE, ACCUM, RESULT, ARITY, true, true)
 
 #define GAFIME_HIP_INSTANTIATE_PRECISION_SPEARMAN(STORAGE, ACCUM, RESULT, ARITY) \
     template __global__ void precision_kernel::score_spearman_chunk_kernel_static< \
