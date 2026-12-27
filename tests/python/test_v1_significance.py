@@ -703,6 +703,46 @@ _GPU_MAXT_PROFILES = [
 
 
 @pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
+@pytest.mark.parametrize("screen", [11, 12])
+def test_device_bootstrap_reuses_observed_permutation_rows(backend, precision, screen):
+    payload_env = f"GAFIME_{backend.upper()}_V1_LIB"
+    if not os.environ.get(payload_env):
+        pytest.skip(f"{payload_env} is not configured")
+
+    # Duplicate columns create ties. Keep 65 rows from either a fixed
+    # family or a target-dependent shortlist, beyond the short prefix.
+    rng = random.Random(83)
+    X = [[float(rng.randrange(11)) for _ in range(11)] for _ in range(48)]
+    for row in X:
+        row.append(row[0])
+    y = [row[3] - row[8] + 0.25 * row[2] for row in X]
+    cfg = EngineConfig(
+        backend=backend,
+        precision=precision,
+        metric_names=("pearson", "r2"),
+        permutation_tests=3,
+        num_repeats=3,
+        random_seed=201,
+        significance_top_n=65,
+        budget=ComputeBudget(
+            max_comb_size=2,
+            max_combinations_per_k=100,
+            top_features_for_higher_k=screen,
+            keep_in_vram=False,
+        ),
+    )
+    combined = GafimeEngine(cfg).analyze(X, y)
+    nulls = GafimeEngine(replace(cfg, num_repeats=1)).analyze(X, y)
+    stability = GafimeEngine(replace(cfg, permutation_tests=0)).analyze(X, y)
+    assert len(combined.permutations) == len(combined.stability) == 65
+    assert len({item.candidate_id for item in combined.permutations}) == 65
+    assert list(combined.permutations) == list(nulls.permutations)
+    assert list(combined.stability) == list(stability.stability)
+    for perm, stable in zip(combined.permutations, combined.stability, strict=True):
+        assert (perm.candidate_id, perm.combo) == (stable.candidate_id, stable.combo)
+
+
+@pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
 def test_gpu_adaptive_maxt_matches_exhaustive_same_device_oracle(backend, precision):
     payload_env = f"GAFIME_{backend.upper()}_V1_LIB"
     if not os.environ.get(payload_env):
