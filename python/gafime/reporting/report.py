@@ -548,10 +548,12 @@ class NativeContinuousInteractions(SequenceABC):
     ) -> "NativeContinuousInteractions":
         """Return a lazy deterministically ranked view.
 
-        ``metric_name=None`` uses the report's established primary metric.
+        With the shipped native report, ``metric_name=None`` ranks by the
+        largest finite metric, using absolute Pearson and Spearman values.
+        An explicit metric uses the signed value. Rows without a finite
+        score for this request are excluded. Ties use ascending candidate
+        identity, then source row, in both directions.
         Unknown metric names and negative limits raise :class:`ValueError`.
-        Non-finite scores sort behind finite scores; native candidate identity
-        supplies the deterministic tie order.
         """
 
         if limit is not None and limit < 0:
