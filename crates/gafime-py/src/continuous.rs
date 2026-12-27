@@ -1824,6 +1824,28 @@ fn update_ranked_plan_maxima<T: HostSignificanceScalar>(
     Ok(())
 }
 
+/// The draw's freshly screened family is either split or complete. A
+/// complete plan already includes its unary rows, even when it was chosen
+/// solely to stay within the unranked host storage budget.
+fn update_draw_maxima<T: HostSignificanceScalar>(
+    backend: &CompiledContinuousBackend,
+    draw: &PreparedContinuousRun,
+    metric_ids: &[u32],
+    maxima: &mut [T],
+) -> Result<(), PyBoundaryError> {
+    let plan = if let Some(screened) = &draw.screened {
+        update_table_maxima::<T>(&screened.unary_table, metric_ids, maxima)?;
+        &screened.higher
+    } else {
+        draw.primary.as_ref().ok_or_else(|| {
+            PyBoundaryError::InvalidInput(
+                "adaptive GPU significance did not produce a draw plan".to_string(),
+            )
+        })?
+    };
+    update_ranked_plan_maxima::<T>(backend, plan, metric_ids, maxima)
+}
+
 pub(crate) fn execute_device_decision_path_null_maxima(
     config: &EngineConfig,
     rows: u64,
@@ -2022,18 +2044,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
                     cols,
                     &state.backend,
                 )?;
-                let screened = run.screened.as_ref().ok_or_else(|| {
-                    PyBoundaryError::InvalidInput(
-                        "adaptive GPU significance did not produce a screened plan".to_string(),
-                    )
-                })?;
-                update_table_maxima::<T>(&screened.unary_table, metric_ids, &mut maxima)?;
-                update_ranked_plan_maxima::<T>(
-                    &state.backend,
-                    &screened.higher,
-                    metric_ids,
-                    &mut maxima,
-                )?;
+                update_draw_maxima::<T>(&state.backend, &run, metric_ids, &mut maxima)?;
             } else {
                 update_ranked_plan_maxima::<T>(
                     &state.backend,
@@ -2685,6 +2696,73 @@ mod tests {
 
         assert_eq!(bytes, 720_000_000);
         assert!(bytes > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn complete_draw_can_fit_when_split_storage_exceeds_the_budget() {
+        use gafime_orchestrator::plan::combos::unranked_candidate_storage_bytes;
+        // All 5200 features are screened. There are enough distinct
+        // pairs to reach this cap. Do the admission arithmetic only.
+        let (u, h) = (5200, 13_417_000);
+        assert!(u * (u - 1) / 2 >= h);
+        let p = PrecisionProfile::Fp32;
+        let complete = unranked_candidate_storage_bytes(u + h, u + 2 * h, 2, 1, p);
+        let split = screened_candidate_storage_bytes(p, u, 2 * h, u + h, 2, 1, 0);
+        assert!(complete <= DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+        assert!(split > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn split_and_complete_draws_retain_the_same_unary_and_pair_extrema() {
+        // Use the actual Core ranked executor at small scale. A bootstrap
+        // request retains both representations of the same screened plan.
+        for pair_wins in [false, true] {
+            let mut config = EngineConfig {
+                backend_kind: GAFIME_BACKEND_CPU,
+                precision: PrecisionProfile::Fp64,
+                metric_ids: vec![GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2],
+                num_repeats: 2,
+                permutation_tests: 0,
+                ..EngineConfig::default()
+            };
+            config.budget.max_comb_size = 2;
+            config.budget.max_combinations_per_k = 8;
+            config.budget.top_features_for_higher_k = 2;
+            let mut features = vec![];
+            let mut target = vec![];
+            for i in 0..8 {
+                let [a, b, c] = [1, 2, 4].map(|mask| if i & mask == 0 { -1. } else { 1. });
+                features.extend([a, b, c]);
+                target.push(if pair_wins {
+                    -2. * a * b + 0.25 * a + 0.125 * b
+                } else {
+                    -2. * a - b
+                });
+            }
+            let input = OwnedNumericInput::F64 { features, target };
+            let state = build_continuous_state(&config, 8, 3, input).unwrap();
+            let mut draw =
+                prepare_screened_continuous_execution(&config, 8, 3, &state.backend).unwrap();
+            assert!(draw.screened.is_some());
+            let mut split = [f64::NEG_INFINITY; 2];
+            let mut complete = split;
+            update_draw_maxima(&state.backend, &draw, &config.metric_ids, &mut split).unwrap();
+            let direct = PreparedContinuousRun::direct(draw.primary.take().unwrap());
+            update_draw_maxima(&state.backend, &direct, &config.metric_ids, &mut complete).unwrap();
+            assert_eq!(complete, split);
+            let expected = 4.
+                / if pair_wins {
+                    4. + 0.25 * 0.25 + 0.125 * 0.125
+                } else {
+                    5.
+                };
+            assert!((split[0] * split[0] - expected).abs() < 1e-13);
+            assert!((split[1] - expected).abs() < 1e-13);
+            let empty = PreparedContinuousRun::empty(2);
+            assert!(
+                update_draw_maxima(&state.backend, &empty, &config.metric_ids, &mut split).is_err()
+            );
+        }
     }
 
     #[test]
