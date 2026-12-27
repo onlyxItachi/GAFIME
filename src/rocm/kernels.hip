@@ -2103,14 +2103,12 @@ __global__ void copy_selected_rows_kernel(
 // Emit every precision route into one ROCm payload.  The CMake target has no
 // build-time precision selector: fp32, mixed, and fp64 are all concrete HIP
 // specialisations selected through the ABI-1.1 dispatch table.
-#define GAFIME_HIP_INSTANTIATE_PRECISION_STATS(STORAGE, ACCUM) \
-    template __global__ void precision_kernel::target_stats_kernel<STORAGE, ACCUM>( \
-        const STORAGE*, uint64_t, PrecisionTargetStatsDevice<ACCUM>*); \
-    template __global__ void precision_kernel::unary_feature_stats_kernel<STORAGE, ACCUM>( \
-        const STORAGE*, uint64_t, uint32_t, PrecisionUnaryFeatureStatsDevice<ACCUM>*); \
-    template __global__ void precision_kernel::interaction_diagnostics_kernel<STORAGE, ACCUM>( \
-        const STORAGE*, const STORAGE*, const ACCUM*, const uint32_t*, uint64_t, uint32_t, \
-        uint64_t*, uint32_t*);
+// Only ABI 1.0 uses cached moments. ABI 1.1 evaluates even the unary
+// covariance from its own storage and does not allocate these buffers.
+template __global__ void precision_kernel::target_stats_kernel<float, float>(
+    const float*, uint64_t, PrecisionTargetStatsDevice<float>*);
+template __global__ void precision_kernel::unary_feature_stats_kernel<float, float>(
+    const float*, uint64_t, uint32_t, PrecisionUnaryFeatureStatsDevice<float>*);
 
 #define GAFIME_HIP_INSTANTIATE_PRECISION_UNARY_ALL_FINITE(STORAGE, ACCUM, RESULT) \
     template __global__ void precision_kernel::score_continuous_unary_all_finite_chunk_kernel< \
@@ -2177,7 +2175,9 @@ __global__ void copy_selected_rows_kernel(
         const RESULT*, const uint32_t*, uint64_t, uint32_t, RESULT*);
 
 #define GAFIME_HIP_INSTANTIATE_PRECISION_PROFILE(STORAGE, ACCUM, RESULT) \
-    GAFIME_HIP_INSTANTIATE_PRECISION_STATS(STORAGE, ACCUM) \
+    template __global__ void precision_kernel::interaction_diagnostics_kernel<STORAGE, ACCUM>( \
+        const STORAGE*, const STORAGE*, const ACCUM*, const uint32_t*, uint64_t, uint32_t, \
+        uint64_t*, uint32_t*); \
     GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS(STORAGE, ACCUM, RESULT, 1) \
     GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS(STORAGE, ACCUM, RESULT, 2) \
     GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS(STORAGE, ACCUM, RESULT, 3) \
@@ -2240,7 +2240,6 @@ GAFIME_HIP_INSTANTIATE_PRECISION_RANKING(double)
 #undef GAFIME_HIP_INSTANTIATE_PRECISION_SPEARMAN_WITH_MEAN
 #undef GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS
 #undef GAFIME_HIP_INSTANTIATE_PRECISION_CONTINUOUS_MODE
-#undef GAFIME_HIP_INSTANTIATE_PRECISION_STATS
 #undef GAFIME_HIP_INSTANTIATE_PRECISION_UNARY_ALL_FINITE
 
 #undef GAFIME_HIP_FORCEINLINE

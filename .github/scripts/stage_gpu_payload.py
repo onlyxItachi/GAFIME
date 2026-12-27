@@ -498,6 +498,7 @@ def stage_payload(
         )
     common_source_names = (
         "covariance_policy.hpp",
+        "feature_major.hpp",
         "gafime_gpu_abi.hpp",
         "gafime_gpu_internal_abi.hpp",
         "gpu_abi_impl.hpp",
