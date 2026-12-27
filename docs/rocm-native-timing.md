@@ -57,7 +57,12 @@ forecast, Pearson/R2/MI/Spearman, top-k plus selected-row gather, result
 visibility/readback, and host report construction. The direct helper also
 times a common-harness target-rank preparation and materialization helper; its
 metric/ranking/gather operations are launched from the exact clean product
-source. Direct Spearman uses the product static rank kernel for every arity;
+source. The direct Pearson/R2 lane uses the product's unscaled kernel.
+For products with separate short and block specializations, the helper
+uses the same row cutoff and thread count as the product launcher.
+The common harness detects the kernel signature from the selected
+product header so older products retain their original direct launch.
+Direct Spearman uses the product static rank kernel for every arity;
 the candidate-only cached-unary optimization remains a canonical payload path,
 not a direct-lane substitute. The fp32 route stores/reduces/returns float;
 mixed stores float input but reduces/returns double; fp64 uses double

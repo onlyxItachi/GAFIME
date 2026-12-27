@@ -56,6 +56,28 @@ internal permutation shuffles run inside the existing permutation
 operation and do not constitute external target updates. Full matrix
 upload also invalidates graph caches.
 
+## Generic covariance launches
+
+For at most 256 rows the generic CUDA and HIP Pearson/R2 scorers visit
+paired finite rows in increasing order for each candidate. A group of
+32 threads scores up to 32 candidates. Each lane checks its candidate
+index before reading the descriptor. A partial group needs no barrier.
+The group width is independent of the device's native wave size.
+
+Above 256 rows each candidate uses a full block and the existing parallel
+row reduction. HIP selects the serial or block specialization at launch,
+independently of the decision to scale the moments. Both paths preserve
+the [paired spread rules](precision-contract.md#pearson-and-r²-spread-on-accelerators).
+These choices leave the cached unary scorer and the GPU C ABI unchanged.
+
+The [score tests](../tests/python/test_short_covariance.py) exercise the
+row cutoff and partial groups with distinct orthogonal candidate scores,
+replay and target replacement. Grouping reduces the number of blocks for
+wide chunks. A single candidate still requires a launch and a serial
+row traversal, so its latency needs separate measurement. See the
+[gfx1150 kernel resources](evidence/v1.1-rocm-short-covariance.md)
+for register counts, static shared storage and the single-pair case.
+
 ## Local Evidence
 
 Temporary C ABI benchmark shape:

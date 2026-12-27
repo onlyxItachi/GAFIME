@@ -122,6 +122,7 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
             "cuda/precision_kernels.cu",
             "rocm/kernels.hip",
             "rocm/launcher.hip",
+            "rocm/kernels.hpp",
         )
     ]
     gate._check_short_covariance_topology(*sources)
@@ -129,7 +130,11 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
     def reject(file_index, function, before, after):
         changed = sources.copy()
         source = changed[file_index]
-        body = gate._brace_balanced_named_function_body(source, function)
+        body = (
+            gate._brace_balanced_named_function_body(source, function)
+            if function
+            else source
+        )
         assert before in body
         changed[file_index] = source.replace(body, body.replace(before, after, 1), 1)
         with pytest.raises(AssertionError):
@@ -140,16 +145,29 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
     for index, function in ((0, cuda), (1, hip)):
         reject(index, function, "combo_row >= combo_count", "combo_row > combo_count")
         reject(index, function, "combo_row * metric_count", "blockIdx.x * metric_count")
+        reject(index, function, "descriptor_offset + combo_row", "combo_row")
+        reject(index, function, "row = 0; row < n_samples", "row = 1; row < n_samples")
     reject(0, cuda, "++serial_count;", "if (threadIdx.x != 0) return; ++serial_count;")
-    reject(1, hip, "if (serial) {", "if (serial) { __syncthreads();")
+    reject(1, hip, "++serial_count;", "__syncthreads(); ++serial_count;")
+    reject(1, hip, "if constexpr (Serial)", "if constexpr (Scaled)")
+    reject(1, hip, "row += blockDim.x", "++row")
     reject(1, hip, ": blockIdx.x;", ": threadIdx.x;")
-    reject(0, "launch_continuous_erased", "blocks, threads,", "blocks, 1,")
+    cuda_launch = "launch_continuous_erased"
+    reject(0, cuda_launch, "blocks, threads,", "blocks, 1,")
+    reject(0, cuda_launch, "threads = 32;", "threads = 8;")
+    reject(0, cuda_launch, "scaled != 0u", "scaled == 0u")
     launch = "launch_precision_continuous_static"
-    reject(2, launch, "n_samples <=", "n_samples <")
-    reject(
-        2,
-        launch,
-        " + (combo_count % threads != 0)",
-        " /* + (combo_count % threads != 0) */",
-    )
+    for index, function in ((0, cuda_launch), (2, launch)):
+        reject(index, function, "n_samples <=", "n_samples <")
+        reject(
+            index,
+            function,
+            " + (combo_count % threads != 0)",
+            " /* + (combo_count % threads != 0) */",
+        )
     reject(2, launch, "dim3(threads)", "dim3(kThreadsPerBlock)")
+    reject(2, launch, "dim3(kThreadsPerBlock)", "dim3(kShortCovarianceThreads)")
+    reject(2, launch, "Scaled, true>", "Scaled, false>")
+    reject(2, launch, "Scaled, false>", "false, Scaled>")
+    reject(3, None, "kShortCovarianceThreads = 32;", "kShortCovarianceThreads = 8;")
+    reject(3, None, "kThreadsPerBlock = 256;", "kThreadsPerBlock = 32;")

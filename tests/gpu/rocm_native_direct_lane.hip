@@ -9,7 +9,7 @@
 #include <limits>
 
 #ifndef GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API
-#define GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 3
+#define GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 4
 #endif
 
 namespace {
@@ -115,9 +115,29 @@ hipError_t launch_continuous_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
+#if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 4
+    // The direct lane links the selected product kernels without launcher.hip.
+    // Match that product's short-input row order and lane ownership.
+    if (rows <= static_cast<uint64_t>(kThreadsPerBlock)) {
+        constexpr uint32_t threads = kShortCovarianceThreads;
+        const uint64_t blocks = candidates / threads + (candidates % threads != 0);
+        hipLaunchKernelGGL(
+            HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
+                StorageT, AccumT, ResultT, Arity, false, true>)),
+            dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream,
+            features, target, means, combos, rows, 0, candidates, metric_ids, 1,
+            metric_values);
+        return hipGetLastError();
+    }
+#endif
     hipLaunchKernelGGL(
+#if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 4
+        HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
+            StorageT, AccumT, ResultT, Arity, false, false>)),
+#else
         HIP_KERNEL_NAME((kernel::precision_kernel::score_continuous_chunk_kernel_static<
             StorageT, AccumT, ResultT, Arity, false>)),
+#endif
         dim3(static_cast<unsigned int>(candidates)), dim3(kThreadsPerBlock), 0, stream,
         features, target, means, combos, rows, 0, candidates, metric_ids, 1,
         metric_values);
