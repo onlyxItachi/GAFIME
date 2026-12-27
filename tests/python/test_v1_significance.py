@@ -703,16 +703,18 @@ _GPU_MAXT_PROFILES = [
 
 
 @pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
-@pytest.mark.parametrize("screen", [11, 12])
-def test_device_bootstrap_reuses_observed_permutation_rows(backend, precision, screen):
+@pytest.mark.parametrize(("arity", "columns", "screen"), [(1, 72, 0), (2, 12, 11), (2, 12, 12)])
+def test_device_bootstrap_reuses_observed_permutation_rows(
+    backend, precision, arity, columns, screen
+):
     payload_env = f"GAFIME_{backend.upper()}_V1_LIB"
     if not os.environ.get(payload_env):
         pytest.skip(f"{payload_env} is not configured")
 
-    # Duplicate columns create ties. Keep 65 rows from either a fixed
-    # family or a target-dependent shortlist, beyond the short prefix.
+    # Only unary dispatches to the fixed path. Screening all 12 columns
+    # still uses the adaptive protocol. Duplicate columns create ties.
     rng = random.Random(83)
-    X = [[float(rng.randrange(11)) for _ in range(11)] for _ in range(48)]
+    X = [[float(rng.randrange(11)) for _ in range(columns - 1)] for _ in range(48)]
     for row in X:
         row.append(row[0])
     y = [row[3] - row[8] + 0.25 * row[2] for row in X]
@@ -725,7 +727,7 @@ def test_device_bootstrap_reuses_observed_permutation_rows(backend, precision, s
         random_seed=201,
         significance_top_n=65,
         budget=ComputeBudget(
-            max_comb_size=2,
+            max_comb_size=arity,
             max_combinations_per_k=100,
             top_features_for_higher_k=screen,
             keep_in_vram=False,
