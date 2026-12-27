@@ -4,6 +4,11 @@ Use the same script and affinity in fresh alternating wheel processes. The
 selection clocks stop at API return, including Python result construction.
 A native ranked_indices call includes making its Python list. No clock
 includes checking the result or traversing the lazy interaction rows.
+
+--cutoffs adds K=63, 64, 65 and population minus one to the historical
+1, 50, half and full controls. Use --reverse in both processes of a
+reversed pair to reverse workload, query and API order. Compare cells by
+shape, precision, metric, direction and K, independently of traversal.
 """
 
 import argparse
@@ -41,7 +46,9 @@ def inputs(shape, width, precision):
     elif shape == "ties":
         features = np.tile(target[:, None], (1, width))
     else:
-        features = np.random.default_rng(203).integers(-128, 129, size=(len(target), width))
+        features = np.random.default_rng(203).integers(
+            -128, 129, size=(len(target), width)
+        )
     return features.astype(dtype), target
 
 
@@ -64,14 +71,16 @@ def times(call, key, expected, repeats):
         result = call()
         ns = perf_counter_ns() - start
         if key(result) != expected:
-            raise RuntimeError("report changed or selected indices disagree with full sort")
+            raise RuntimeError(
+                "report changed or selected indices disagree with full sort"
+            )
         del result
         if i:
             elapsed.append(ns)
     return elapsed
 
 
-def measure(shape, precision, width, repeats):
+def measure(shape, precision, width, repeats, *, cutoffs=False, reverse=False):
     from gafime import ComputeBudget, EngineConfig, GafimeEngine
 
     features, target = inputs(shape, width, precision)
@@ -113,7 +122,9 @@ def measure(shape, precision, width, repeats):
 
         score_hash = digest(snapshot(report))
         del report
-        analyze_ns = times(handle.analyze, lambda r: digest(snapshot(r)), score_hash, repeats)
+        analyze_ns = times(
+            handle.analyze, lambda r: digest(snapshot(r)), score_hash, repeats
+        )
         report = handle.analyze()
         scores = snapshot(report)
         if digest(scores) != score_hash:
@@ -126,24 +137,51 @@ def measure(shape, precision, width, repeats):
         table = np.asarray(scores).reshape(count, len(metrics))
         if shape == "increasing" and not np.all(np.diff(table[:, 0]) > 0):
             raise RuntimeError("expected strictly increasing unary scores")
+        if shape == "ties" and not (
+            np.all(table[:width] == 1) and np.all(table[width:] == 0)
+        ):
+            raise RuntimeError("expected two disjoint runs of tied scores")
+        limits = (1, 50, count // 2, count)
+        if cutoffs:
+            limits = (1, 50, 63, 64, 65, count // 2, count - 1, count)
+        queries = ((None, True), (0, False))
+        if reverse:
+            limits, queries = limits[::-1], queries[::-1]
         selection = []
-        for metric_index, descending in ((None, True), (0, False)):
+        for metric_index, descending in queries:
             metric = None if metric_index is None else metrics[metric_index]
             order = reference(table, ids, metric_index, descending)
-            for k in (1, 50, count // 2, count):
+            if (
+                view.ranked(metric_name=metric, descending=descending).native_indices
+                != order
+            ):
+                raise RuntimeError("unbounded ranking disagrees with full sort")
+            for k in limits:
                 prefix = order[:k]
-                public = partial(view.top_k, k, metric_name=metric, descending=descending)
-                raw = partial(
-                    native.ranked_indices, metric_index=metric_index, descending=descending, limit=k
+                public = partial(
+                    view.top_k, k, metric_name=metric, descending=descending
                 )
+                raw = partial(
+                    native.ranked_indices,
+                    metric_index=metric_index,
+                    descending=descending,
+                    limit=k,
+                )
+                clocks = (
+                    ("public_ns", public, lambda v: v.native_indices),
+                    ("native_ns", raw, tuple),
+                )
+                samples = {
+                    name: times(call, key, prefix, repeats)
+                    for name, call, key in (clocks[::-1] if reverse else clocks)
+                }
                 selection.append(
                     dict(
                         k=k,
                         metric=metric,
                         descending=descending,
                         indices=digest(np.asarray(prefix, dtype="<u8").tobytes()),
-                        public_ns=times(public, lambda v: v.native_indices, prefix, repeats),
-                        native_ns=times(raw, tuple, prefix, repeats),
+                        **samples,
                     )
                 )
         return dict(
@@ -172,11 +210,15 @@ def main():
     parser.add_argument("--precision", nargs="+", choices=PROFILES, default=["mixed"])
     parser.add_argument("--shape", nargs="+", choices=SHAPES, default=SHAPES)
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--cutoffs", action="store_true")
+    parser.add_argument("--reverse", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch("[a-f0-9]{40}", args.source) or args.repeats < 1:
         parser.error("need a full commit identity and positive repeats")
     if not 16 <= args.width <= 512:
-        parser.error("use width 16..512 for distinct limits and a bounded quadratic baseline")
+        parser.error(
+            "use width 16..512 for distinct limits and a bounded quadratic baseline"
+        )
     native = Path(gafime_py.__file__).resolve()
     if not native.is_relative_to(Path(sys.prefix).resolve()):
         raise RuntimeError("expected an installed module")
@@ -190,13 +232,24 @@ def main():
         runner=digest(Path(__file__).read_bytes()),
         python=sys.version.split()[0],
         numpy=np.__version__,
-        cpu=sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
+        cpu=sorted(os.sched_getaffinity(0))
+        if hasattr(os, "sched_getaffinity")
+        else None,
         rayon=os.environ.get("RAYON_NUM_THREADS"),
+        cutoffs=args.cutoffs,
+        reverse=args.reverse,
     )
-    for precision in args.precision:
-        for shape in args.shape:
-            result = measure(shape, precision, args.width, args.repeats)
-            print(json.dumps(dict(**identity, **result)), flush=True)
+    workloads = [(p, s) for p in args.precision for s in args.shape]
+    for precision, shape in reversed(workloads) if args.reverse else workloads:
+        result = measure(
+            shape,
+            precision,
+            args.width,
+            args.repeats,
+            cutoffs=args.cutoffs,
+            reverse=args.reverse,
+        )
+        print(json.dumps(dict(**identity, **result)), flush=True)
 
 
 if __name__ == "__main__":
