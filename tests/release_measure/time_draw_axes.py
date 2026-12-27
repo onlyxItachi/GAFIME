@@ -17,6 +17,11 @@ For a short check use --rows 128 --shape fixed screen missing partial overflow
 --metrics rank mi joint --draws 1 --repeats 1 --resident. To exercise the
 joint budget boundary, compare --precision mixed --shape fixed --metrics joint
 --draws 32 at --rows 58254 and --rows 58255 in separate processes.
+
+Use --bootstrap 1 for overflow with --metrics all. The public stability API
+rejects nonfinite bootstrap summaries. For expected covariance failures the
+oracle records NaN coordinates in the observed table and the rows corresponding
+to the checked counts. The raw table digest still covers every score byte.
 """
 
 import argparse
@@ -139,7 +144,7 @@ def fixture(rows, profile, shape):
     return x, y
 
 
-def snapshot(report, config, width):
+def snapshot(report, config, width, shape):
     raw, dims = report.interactions.metric_snapshot()
     require(
         report.backend.selected_backend == "core"
@@ -150,11 +155,57 @@ def snapshot(report, config, width):
         "unexpected execution scope",
     )
     table = np.asarray(raw).reshape(dims)
-    require(np.isfinite(table).all(), "nonfinite score")
+    if shape != "overflow":
+        require(np.isfinite(table).all(), "nonfinite score")
+        return table
+
+    # All four columns survive screening, but their order can change per draw.
+    # One extreme column overflows the covariance in its own reduction width.
+    # Two overflow the pointwise product instead, so those rows are filtered.
+    # Mixed widens the moments, preserving every remaining covariance.
+    rows = list(report.interactions)
+    combos = [tuple(sorted(row.combo)) for row in rows]
+    family = {c for k in (1, 2) for c in itertools.combinations(range(4), k)}
+    require(len(rows) == width and set(combos) == family, "wrong overflow family")
+    expected_nan = np.zeros_like(table, dtype=bool)
+    for i, (row, combo) in enumerate(zip(rows, combos)):
+        require(set(row.metrics) == set(config.metric_names), "wrong metric fields")
+        require(
+            row.precision_diagnostics_available
+            and not row.source_nonfinite
+            and row.interaction_overflow_rows == (2 if combo == (0, 1) else 0),
+            "wrong overflow diagnosis",
+        )
+        if config.precision != "mixed" and len({0, 1}.intersection(combo)) == 1:
+            expected_nan[i] = [m in ("pearson", "r2") for m in config.metric_names]
+    public = [[row.metrics[m] for m in config.metric_names] for row in rows]
+    require(
+        not np.isinf(table).any()
+        and np.array_equal(np.isnan(table), expected_nan)
+        and np.array_equal(table, public, equal_nan=True),
+        "wrong overflow score classification",
+    )
     return table
 
 
-def verify_draws(config, x, y, observed, width, digest):
+def report_key(report, table, tools):
+    if np.isnan(table).any():
+        # Only validated interaction NaNs get a JSON tag. The pinned helper
+        # still rejects nonfinite p-values, stability or other report fields.
+        rows = [
+            replace(
+                row,
+                metrics={
+                    m: "NaN" if np.isnan(v) else v for m, v in row.metrics.items()
+                },
+            )
+            for row in report.interactions
+        ]
+        report = replace(report, interactions=rows)
+    return tools["report_key"](report)
+
+
+def verify_draws(config, x, y, observed, width, shape, digest):
     # A separate no-significance handle re-screens against every shuffled y.
     # Reduce all its candidates, including those absent from the observed plan.
     if config.permutation_tests == 0:
@@ -163,10 +214,15 @@ def verify_draws(config, x, y, observed, width, digest):
     signed = [m in ("pearson", RANK) for m in metrics]
 
     def strengths(report):
-        table = snapshot(report, config, width)
-        return np.where(signed, np.abs(table), table)
+        table = snapshot(report, config, width, shape)
+        values = np.where(signed, np.abs(table), table)
+        values[~np.isfinite(table)] = -np.inf
+        return values
 
     scores = strengths(observed)
+    # The public significance shortlist omits all-nonfinite rows. A retained
+    # nonfinite metric has strength -inf, so every draw counts against it.
+    selected = np.flatnonzero(np.isfinite(scores).any(axis=1)).tolist()
     control = GafimeEngine(replace(config, permutation_tests=0, num_repeats=1))
     handle = control.compile(x, y)
     maxima = []
@@ -177,24 +233,58 @@ def verify_draws(config, x, y, observed, width, digest):
     finally:
         handle.close()
     maxima = np.asarray(maxima)
-    counts = (maxima[:, None, :] >= scores).sum(axis=0)
+    counts = (maxima[:, None, :] >= scores[selected]).sum(axis=0)
     expected = (counts + 1).astype(scores.dtype) / scores.dtype.type(len(maxima) + 1)
-    by_id = {row.candidate_id: i for i, row in enumerate(observed.interactions)}
-    require(len(by_id) == width, "duplicate candidate")
+    ids = [row.candidate_id for row in observed.interactions]
+    require(len(set(ids)) == width, "duplicate candidate")
+    by_id = {ids[i]: k for k, i in enumerate(selected)}
     require(
-        {p.candidate_id for p in observed.permutations} == set(by_id),
-        "missing permutation",
+        len(observed.permutations) == len(selected)
+        and {p.candidate_id for p in observed.permutations} == set(by_id),
+        "wrong permutation shortlist",
     )
     for row in observed.permutations:
-        i = by_id[row.candidate_id]
+        k = by_id[row.candidate_id]
+        i = selected[k]
         require(row.combo == observed.interactions[i].combo, "wrong candidate")
+        require(set(row.p_values) == set(metrics), "wrong permutation fields")
         for j, name in enumerate(metrics):
             require(
-                row.p_values[name] == float(expected[i, j]), f"maxT mismatch {i} {name}"
+                row.p_values[name] == float(expected[k, j]), f"maxT mismatch {i} {name}"
             )
-    return dict(
+    passed = expected <= scores.dtype.type(config.permutation_p_threshold)
+    if config.num_repeats > 1:
+        # For a joint decision the reported stability and recomputed p-value
+        # must pass on the same cell. This does not reconstruct bootstrap draws.
+        stable = {r.candidate_id: r for r in observed.stability}
+        require(
+            len(observed.stability) == len(selected) and stable.keys() == by_id.keys(),
+            "wrong stability shortlist",
+        )
+        limit = scores.dtype.type(config.stability_std_threshold)
+        for k, i in enumerate(selected):
+            row = stable[ids[i]]
+            require(row.combo == observed.interactions[i].combo, "wrong stability row")
+            for j, name in enumerate(metrics):
+                passed[k, j] &= (
+                    np.isfinite(scores[i, j])
+                    and scores[i, j] != 0
+                    and row.metrics_mean[name] != 0
+                    and row.metrics_std[name] <= limit
+                )
+    require(
+        observed.decision.signal_detected == bool(passed.any()),
+        "wrong permutation decision",
+    )
+    oracle = dict(
         maxima=digest(maxima.data), counts=counts.tolist(), checked=expected.size
     )
+    if not np.isfinite(scores).all():
+        oracle.update(
+            nan_scores=np.argwhere(~np.isfinite(scores)).tolist(),
+            selected_rows=selected,
+        )
+    return oracle
 
 
 def measure(args, tools, profile, shape, label):
@@ -223,16 +313,17 @@ def measure(args, tools, profile, shape, label):
     case = [profile, shape, label, args.rows, args.draws, args.bootstrap]
 
     def key(report):
-        table = snapshot(report, config, width)
+        table = snapshot(report, config, width, shape)
+        selected = int(np.isfinite(table).any(axis=1).sum())
         require(
-            len(report.permutations) == (width if args.draws else 0)
-            and len(report.stability) == (width if args.bootstrap > 1 else 0),
+            len(report.permutations) == (selected if args.draws else 0)
+            and len(report.stability) == (selected if args.bootstrap > 1 else 0),
             "missing or unexpected significance",
         )
         return [
             digest(table.data),
-            tools["report_key"](report),
-            digest(json.dumps(report.warnings).encode()),
+            report_key(report, table, tools),
+            digest(json.dumps(report.warnings, allow_nan=False).encode()),
         ]
 
     engine = GafimeEngine(config)
@@ -241,9 +332,6 @@ def measure(args, tools, profile, shape, label):
     eager = engine.analyze(x, y)
     eager_ns = perf_counter_ns() - start
     expected = key(eager)
-    if shape == "overflow":
-        pair = next(r for r in eager.interactions if set(r.combo) == {0, 1})
-        require(pair.interaction_overflow_rows == 2, "missing partial overflow")
     start = perf_counter_ns()
     handle = engine.compile(x, y)
     compile_ns = perf_counter_ns() - start
@@ -307,7 +395,7 @@ def measure(args, tools, profile, shape, label):
         compile_ns=compile_ns,
         axis_bytes=axis_bytes,
         eligible=0 < slots * axis_bytes <= 16 * 1024 * 1024 and shape != "missing",
-        oracle=verify_draws(config, x, y, eager, width, digest),
+        oracle=verify_draws(config, x, y, eager, width, shape, digest),
         peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
     )
 
