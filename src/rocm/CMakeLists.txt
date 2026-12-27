@@ -344,13 +344,17 @@ if(GAFIME_ROCM_BUILD_BENCHMARKS)
         "copy_selected_rows_kernel" GAFIME_ROCM_BENCHMARK_NEW_KERNEL_API_OFFSET)
     string(FIND "${GAFIME_ROCM_BENCHMARK_PRODUCT_HEADER_TEXT}"
         "legacy_nonfinite" GAFIME_ROCM_BENCHMARK_MI_POLICY_OFFSET)
-    string(FIND "${GAFIME_ROCM_BENCHMARK_PRODUCT_HEADER_TEXT}"
-        "kShortCovarianceThreads" GAFIME_ROCM_BENCHMARK_SPLIT_COVARIANCE_OFFSET)
+    # A comment or a use site in an intermediate trial is not an API
+    # declaration. Select the split wrapper only for the product constant.
+    file(STRINGS "${GAFIME_ROCM_BENCHMARK_PRODUCT_HEADER}"
+        GAFIME_ROCM_BENCHMARK_SPLIT_COVARIANCE
+        REGEX "^[ \t]*constexpr[ \t]+uint32_t[ \t]+kShortCovarianceThreads[ \t]*="
+        LIMIT_COUNT 1)
     if(GAFIME_ROCM_BENCHMARK_NEW_KERNEL_API_OFFSET EQUAL -1)
         set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 1)
     elseif(GAFIME_ROCM_BENCHMARK_MI_POLICY_OFFSET GREATER -1)
         set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 2)
-    elseif(GAFIME_ROCM_BENCHMARK_SPLIT_COVARIANCE_OFFSET GREATER -1)
+    elseif(GAFIME_ROCM_BENCHMARK_SPLIT_COVARIANCE)
         set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 4)
     else()
         set(GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 3)
