@@ -1,0 +1,201 @@
+{
+  "sha256": {
+    "samples.csv": "c69fed08df5c59195ae14d7de0cca7924e2d372fd0035929cda3bcb111cfade3",
+    "pairs.csv": "79dcd81194293bade4cf517bed195d6b2d4b13f1a52d3d466ddb6334d901d27e",
+    "joined": "34d45c3608157f42a2e0a0f350e21ae4c19634fd573a8198e0b86283ac7efabf",
+    "chronological": "ea0133dba2539f384b341445aa3dc69456434da0614105a52768eb05e0ee6da1",
+    "summary": "58786130cf2fd4496eb2a5022b8613b85753a116e7eacb459d0a845adc3804e2",
+    "reader": "130b254c4689fbc39d366fdd5499ab794e2b048910fbc86e350320d78cb35c41"
+  },
+  "wheel_filename": "gafime-1.0.0-cp315-cp315-manylinux_2_34_x86_64.whl",
+  "builds": {
+    "A": {
+      "source": "4c087046a780a9cc8c4ed417f79b52405a7aa1dd",
+      "tree": "81abada1b6b741718b4e834e84f5221b7e3d0676",
+      "wheel_sha256": "19feb7dd2f79b339ab50995a2f78067ca91864d12ba970a6344c60defab2de65",
+      "native": "e55e001e0271111515ea385b28d4f7209eeb98c76329fcebbf91ff6445a13f6a"
+    },
+    "B": {
+      "source": "88868ac3d7164b135e37c30b08d87c779715e468",
+      "tree": "62ee81b52f54cb2e68d540a5adeae4c39cf6fee8",
+      "wheel_sha256": "1ad0ce51d9a6d38181b855b452b8e441ea8f88fc7bc277dd2c3542fd4d75cd3a",
+      "native": "d7aa534f7fff1decd8ad6e6a886c82cbc124ab1eb54d9a1c02b2037b49e2f2c6"
+    }
+  },
+  "common": {
+    "columns": 8,
+    "binary": null,
+    "samples": 3,
+    "runner": "264b2a6a581154098a37188eb0d0ed6b7ad6d169fd07cc90e096926e62ae4f6f",
+    "cpu": [
+      2,
+      3
+    ],
+    "rayon": "2",
+    "python": "3.15.3",
+    "numpy": "2.5.5"
+  },
+  "cases": {
+    "fp32-full": {
+      "rows": 32769,
+      "arity": 3,
+      "precision": "fp32",
+      "permutations": 3,
+      "bootstrap": 3,
+      "top": 80,
+      "x": "cc1e523c637b0a0da75d4ad7872112efe134b7fc7ef378b605e53614958c8ca8",
+      "y": "1a4c158a81f47d51895c17254dd5fbd0adc82474d0d0ff92bd2a61d2c6ad2fd3",
+      "family": 92,
+      "selected": 80,
+      "output": "4e6c3a037078e9615b2b32f7b22bbec882851863c3a80be7d18b52ec2faccfdc"
+    },
+    "fp32-long": {
+      "rows": 131079,
+      "arity": 3,
+      "precision": "fp32",
+      "permutations": 0,
+      "bootstrap": 3,
+      "top": 80,
+      "x": "528cffdd05550cde9b4e5c9702a90f5419862ca1b76e1951b048ca6ee2d2a2e6",
+      "y": "9b332e3e960c7a1b3c47c0c558726dec9c128f5ead353cb23ec98c134c13c14e",
+      "family": 92,
+      "selected": 80,
+      "output": "bfa1a6c8747771d873dc06e1ff38a70a329e3673a234c1281ab1b8699a2385ce"
+    },
+    "fp32-unary": {
+      "rows": 65537,
+      "arity": 1,
+      "precision": "fp32",
+      "permutations": 0,
+      "bootstrap": 3,
+      "top": 8,
+      "x": "5f0f559575dbc78bf425f989d17a681881c9fdb25354b78c048b0b2a35069e3f",
+      "y": "a7254e0866e18469468c781e19af25616c4aa0427cbf54bd2d1b95bf4b133062",
+      "family": 8,
+      "selected": 8,
+      "output": "d762281f7b5642004a2e4cbad4614ddcd8aa12e75c3c59377ce4f692ccba713e"
+    },
+    "fp64-full": {
+      "rows": 32769,
+      "arity": 3,
+      "precision": "fp64",
+      "permutations": 3,
+      "bootstrap": 3,
+      "top": 80,
+      "x": "cc1e523c637b0a0da75d4ad7872112efe134b7fc7ef378b605e53614958c8ca8",
+      "y": "1a4c158a81f47d51895c17254dd5fbd0adc82474d0d0ff92bd2a61d2c6ad2fd3",
+      "family": 92,
+      "selected": 80,
+      "output": "c69d505ef23c1b4ae454b4d4d99e4ccc19c2d1f147790f9d064d4c6dce63a7f4"
+    },
+    "fp64-long": {
+      "rows": 131079,
+      "arity": 3,
+      "precision": "fp64",
+      "permutations": 0,
+      "bootstrap": 3,
+      "top": 80,
+      "x": "528cffdd05550cde9b4e5c9702a90f5419862ca1b76e1951b048ca6ee2d2a2e6",
+      "y": "9b332e3e960c7a1b3c47c0c558726dec9c128f5ead353cb23ec98c134c13c14e",
+      "family": 92,
+      "selected": 80,
+      "output": "42e23da39551dd91694993b98dbdb92ed1ad0c0396739a9d78b59b78bc1836b7"
+    },
+    "fp64-unary": {
+      "rows": 65537,
+      "arity": 1,
+      "precision": "fp64",
+      "permutations": 0,
+      "bootstrap": 3,
+      "top": 8,
+      "x": "5f0f559575dbc78bf425f989d17a681881c9fdb25354b78c048b0b2a35069e3f",
+      "y": "a7254e0866e18469468c781e19af25616c4aa0427cbf54bd2d1b95bf4b133062",
+      "family": 8,
+      "selected": 8,
+      "output": "751c8070c9e5dc677225ad64232e29991820a203464490403f870ced024919e4"
+    },
+    "mixed-full": {
+      "rows": 32769,
+      "arity": 3,
+      "precision": "mixed",
+      "permutations": 3,
+      "bootstrap": 3,
+      "top": 80,
+      "x": "cc1e523c637b0a0da75d4ad7872112efe134b7fc7ef378b605e53614958c8ca8",
+      "y": "1a4c158a81f47d51895c17254dd5fbd0adc82474d0d0ff92bd2a61d2c6ad2fd3",
+      "family": 92,
+      "selected": 80,
+      "output": "34055650823d7b457caa555944262b4bba5e286692bc5275cf91cd5a84ab7b55"
+    },
+    "mixed-long": {
+      "rows": 131079,
+      "arity": 3,
+      "precision": "mixed",
+      "permutations": 0,
+      "bootstrap": 3,
+      "top": 80,
+      "x": "528cffdd05550cde9b4e5c9702a90f5419862ca1b76e1951b048ca6ee2d2a2e6",
+      "y": "9b332e3e960c7a1b3c47c0c558726dec9c128f5ead353cb23ec98c134c13c14e",
+      "family": 92,
+      "selected": 80,
+      "output": "4bb1d104e7f44ba6b6d156e432f759f52975946d56d3525ef0df79c30099daad"
+    },
+    "mixed-ref": {
+      "rows": 32769,
+      "arity": 3,
+      "precision": "mixed",
+      "permutations": 1,
+      "bootstrap": 1,
+      "top": 80,
+      "x": "cc1e523c637b0a0da75d4ad7872112efe134b7fc7ef378b605e53614958c8ca8",
+      "y": "1a4c158a81f47d51895c17254dd5fbd0adc82474d0d0ff92bd2a61d2c6ad2fd3",
+      "family": 92,
+      "selected": 80,
+      "output": "ef7f65dc6a2ec1f04f0a2ca61263feea764ad3389f59a67125c0fcaeda933a5f"
+    },
+    "mixed-unary": {
+      "rows": 65537,
+      "arity": 1,
+      "precision": "mixed",
+      "permutations": 0,
+      "bootstrap": 3,
+      "top": 8,
+      "x": "5f0f559575dbc78bf425f989d17a681881c9fdb25354b78c048b0b2a35069e3f",
+      "y": "a7254e0866e18469468c781e19af25616c4aa0427cbf54bd2d1b95bf4b133062",
+      "family": 8,
+      "selected": 8,
+      "output": "f1fa3d469ca913d664f11096318561757321b7b2d48b12dca9b0ba16a25684a7"
+    }
+  },
+  "field_order": [
+    "source",
+    "rows",
+    "columns",
+    "arity",
+    "binary",
+    "precision",
+    "permutations",
+    "bootstrap",
+    "top",
+    "samples",
+    "runner",
+    "native",
+    "cpu",
+    "rayon",
+    "python",
+    "numpy",
+    "x",
+    "y",
+    "family",
+    "selected",
+    "initial_kib",
+    "eager_ns",
+    "output",
+    "eager_kib",
+    "compile_ns",
+    "first_ns",
+    "warmup_ns",
+    "ns",
+    "peak_kib"
+  ]
+}
