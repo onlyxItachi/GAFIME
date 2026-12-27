@@ -117,12 +117,13 @@ def test_metal_default_fast_math_must_be_disabled_on_compile_command(
 def test_short_covariance_checks_both_launch_and_lane_ownership():
     gate = _load_check("v1_architecture_gate")
     sources = [
-        (gate.ROOT / "src" / path).read_text(encoding="utf-8")
+        (gate.ROOT / path).read_text(encoding="utf-8")
         for path in (
-            "cuda/precision_kernels.cu",
-            "rocm/kernels.hip",
-            "rocm/launcher.hip",
-            "rocm/kernels.hpp",
+            "src/cuda/precision_kernels.cu",
+            "src/rocm/kernels.hip",
+            "src/rocm/launcher.hip",
+            "src/rocm/kernels.hpp",
+            "tests/gpu/rocm_native_direct_lane.hip",
         )
     ]
     gate._check_short_covariance_topology(*sources)
@@ -149,7 +150,16 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
         reject(index, function, "row = 0; row < n_samples", "row = 1; row < n_samples")
     reject(0, cuda, "++serial_count;", "if (threadIdx.x != 0) return; ++serial_count;")
     reject(1, hip, "++serial_count;", "__syncthreads(); ++serial_count;")
-    reject(1, hip, "if constexpr (Serial)", "if constexpr (Scaled)")
+    reject(1, hip, "combo_row = Packed", "combo_row = Scaled")
+    reject(1, hip, "Packed || n_samples <=", "Packed && n_samples <=")
+    reject(1, hip, "Packed || n_samples <=", "Packed || n_samples <")
+    reject(1, hip, "if constexpr (!Packed)", "if constexpr (Packed)")
+    reject(1, hip, "if (threadIdx.x != 0) return;", "")
+    reject(1, hip, "if (threadIdx.x != 0)", "if (threadIdx.x == 0)")
+    reject(
+        1, hip, "uint64_t local_count", "if (threadIdx.x) return; uint64_t local_count"
+    )
+    reject(1, None, "bool Scaled, bool Packed", "bool Packed, bool Scaled")
     reject(1, hip, "row += blockDim.x", "++row")
     reject(1, hip, ": blockIdx.x;", ": threadIdx.x;")
     cuda_launch = "launch_continuous_erased"
@@ -157,8 +167,21 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
     reject(0, cuda_launch, "threads = 32;", "threads = 8;")
     reject(0, cuda_launch, "scaled != 0u", "scaled == 0u")
     launch = "launch_precision_continuous_static"
+    policy = "use_packed_covariance"
+    reject(0, cuda_launch, "n_samples <=", "n_samples <")
+    reject(2, launch, "(n_samples, combo_count)", "(combo_count, n_samples)")
+    reject(
+        3,
+        None,
+        "use_packed_covariance(uint64_t n_samples, uint64_t combo_count)",
+        "use_packed_covariance(uint64_t combo_count, uint64_t n_samples)",
+    )
+    reject(3, policy, "n_samples <=", "n_samples <")
+    reject(3, policy, "&& combo_count > 6", "|| combo_count > 6")
+    reject(3, policy, "combo_count > 6", "combo_count >= 6")
+    reject(3, policy, "combo_count > 6", "combo_count > 7")
+    reject(3, policy, "combo_count > 6", "combo_count % 32 > 6")
     for index, function in ((0, cuda_launch), (2, launch)):
-        reject(index, function, "n_samples <=", "n_samples <")
         reject(
             index,
             function,
@@ -171,3 +194,12 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
     reject(2, launch, "Scaled, false>", "false, Scaled>")
     reject(3, None, "kShortCovarianceThreads = 32;", "kShortCovarianceThreads = 8;")
     reject(3, None, "kThreadsPerBlock = 256;", "kThreadsPerBlock = 32;")
+    direct = "launch_continuous_static"
+    reject(4, direct, "(rows, candidates)", "(candidates, rows)")
+    reject(4, direct, "candidates <= 6", "candidates < 6")
+    reject(4, direct, "return hipErrorNotSupported;", "return hipSuccess;")
+    reject(4, direct, " + (candidates % threads != 0)", "")
+    reject(4, direct, "Arity, false, true>", "Arity, false, false>")
+    reject(4, direct, "Arity, false, false>", "Arity, false, true>")
+    reject(4, direct, "dim3(threads)", "dim3(kThreadsPerBlock)")
+    reject(4, direct, "dim3(kThreadsPerBlock)", "dim3(kShortCovarianceThreads)")

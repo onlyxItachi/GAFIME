@@ -15,6 +15,11 @@ def _orthogonal_candidates(rows, pairs, dtype):
     if pairs == 1:
         masks = [1, 2]
         coefficients = [1, 2, 5]
+    elif pairs <= 6:
+        # Keeping seven unary descriptors would raise the per-arity budget
+        # to seven and miss the last unpacked HIP pair chunk.
+        masks = [1, 2, 4, 8]
+        coefficients = [*range(1, 10), 19]
     elif pairs <= 21:
         masks = [1 << bit for bit in range(7)]
         coefficients = [*range(1, 28), 134]
@@ -37,9 +42,24 @@ def _orthogonal_candidates(rows, pairs, dtype):
     return x, y, {key: weight / norm for key, weight in weights.items()}
 
 
-@pytest.mark.parametrize(("rows", "pairs"), [(8, 1), (129, 7), (257, 65)])
+@pytest.mark.parametrize(
+    ("rows", "pairs"),
+    [
+        (8, 1),
+        (129, 7),
+        (256, 6),
+        (256, 7),
+        (256, 38),
+        (256, 39),
+        (257, 6),
+        (257, 7),
+        (257, 65),
+    ],
+)
 def test_short_covariance_oracle(rows, pairs):
     x, y, expected = _orthogonal_candidates(rows, pairs, np.float32)
+    columns = x.shape[1]
+    assert min(math.comb(columns, 2), max(columns, pairs)) == pairs
     valid = np.isfinite(y)
     candidates = np.stack([x[valid][:, key].prod(axis=1) for key in expected])
     np.testing.assert_array_equal(candidates.sum(axis=1), 0)
@@ -59,6 +79,10 @@ def test_short_covariance_oracle(rows, pairs):
     [
         (8, 1, True),
         (256, 1, False),
+        (256, 6, False),
+        (256, 6, True),
+        (256, 7, False),
+        (256, 7, True),
         (129, 7, False),
         (256, 8, False),
         (256, 9, True),
@@ -67,10 +91,16 @@ def test_short_covariance_oracle(rows, pairs):
         (256, 31, True),
         (256, 32, False),
         (256, 33, True),
+        (256, 38, True),  # A six-lane tail remains part of a packed chunk.
+        (256, 39, True),
         (256, 63, False),
         (256, 64, True),
         (256, 65, False),
-        (257, 17, False),  # Block-wide reduction just past the cutoff.
+        # One missing target leaves 256 pairs of finite values. The row
+        # cutoff still uses the entire input and requires a block reduction.
+        (257, 6, True),
+        (257, 7, True),
+        (257, 17, False),
         (257, 65, True),
     ],
 )

@@ -2756,9 +2756,13 @@ def check_native_kernel_structure() -> None:
 
 
 def _check_short_covariance_topology(
-    cuda_kernels: str, rocm_kernels: str, rocm_launcher: str, rocm_header: str
+    cuda_kernels: str,
+    rocm_kernels: str,
+    rocm_launcher: str,
+    rocm_header: str,
+    rocm_direct: str,
 ) -> None:
-    """Short candidates own lanes. Only the long path can require a full block."""
+    """Check both short addressing modes and the block-wide row reduction."""
 
     def code(source: str, function: str | None = None) -> str:
         body = (
@@ -2778,33 +2782,50 @@ def _check_short_covariance_topology(
             i += 1
         return " ".join("".join(tokens).split())
 
-    # Partial final blocks must return before descriptor reads. The HIP
-    # kernel also hosts the long reduction, with one block per descriptor.
+    # Partial packed blocks must reject excess lanes before descriptor reads.
+    # HIP's unpacked mode uses a uniform descriptor for both tiny and long inputs.
     lane = "static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x"
     guarded = (
         "if (combo_row >= combo_count) { return; } "
         "const uint32_t* combo = combo_indices + descriptor_offset + combo_row *"
     )
     cuda = code(cuda_kernels, "continuous_serial_kernel")
-    assert cuda.startswith(f"const uint64_t combo_row = {lane}; {guarded} arity;")
+    cuda_prefix = f"const uint64_t combo_row = {lane}; {guarded} arity;"
+    assert cuda.startswith(cuda_prefix)
     header = code(rocm_header)
     assert "constexpr int kThreadsPerBlock = 256;" in header
     assert "constexpr uint32_t kShortCovarianceThreads = 32;" in header
-    hip = code(rocm_kernels, "score_continuous_chunk_kernel_static")
+    policy = "GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY"
+    assert (
+        f"#define {policy} 1 "
+        "constexpr bool use_packed_covariance(uint64_t n_samples, uint64_t combo_count) { "
+        "return n_samples <= static_cast<uint64_t>(kThreadsPerBlock) && combo_count > 6;"
+        " }"
+    ) in header
+    kernel = "score_continuous_chunk_kernel_static"
+    signature = f"bool Scaled, bool Packed> __global__ void {kernel}("
+    assert signature in header and signature in code(rocm_kernels)
+    hip = code(rocm_kernels, kernel)
     prefix = (
-        f"const uint64_t combo_row = Serial ? {lane} : blockIdx.x; "
-        f"{guarded} Arity; if constexpr (Serial) {{"
+        f"const uint64_t combo_row = Packed ? {lane} : blockIdx.x; "
+        f"{guarded} Arity; "
+        "if (Packed || n_samples <= static_cast<uint64_t>(kThreadsPerBlock)) {"
     )
-    assert hip.startswith(prefix)
+    tiny = "if constexpr (!Packed) { if (threadIdx.x != 0) return; }"
+    hip_prefix = f"{prefix} {tiny} "
+    assert hip.startswith(hip_prefix)
     end = _matching_c_like_delimiter(hip, len(prefix) - 1, "{", "}")
     assert hip[:end].endswith("return; ")
+    # Only the descriptor guard, tiny lane guard and completed serial path
+    # may return. A lane dropping out of the parallel path can deadlock it.
+    assert len(re.findall(r"\breturn\b", hip)) == 3
     parallel = "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)"
     assert hip[end:].count(parallel) == 3
     for short, index, r2 in (
-        (cuda, "metric_index", "finalize_r2"),
-        (hip[:end], "metric_idx", "precision_finalize_r2"),
+        (cuda[len(cuda_prefix) :], "metric_index", "finalize_r2"),
+        (hip[len(hip_prefix) : end], "metric_idx", "precision_finalize_r2"),
     ):
-        assert short.count("threadIdx") == 1
+        assert "threadIdx" not in short
         assert not re.search(r"__shared__|__sync|__shfl|__ballot|wave_reduce", short)
         # The optional magnitude pass, sum and covariance all visit rows in order.
         assert short.count("for (uint64_t row = 0; row < n_samples; ++row)") == 3
@@ -2830,11 +2851,11 @@ def _check_short_covariance_topology(
 
     # The compile-time HIP mode must match its grid. Inverting the two
     # arguments can silently change scaling as well as lane ownership.
-    def hip_call(serial: str, blocks: str, threads: str) -> str:
+    def hip_call(packed: str, blocks: str, threads: str) -> str:
         return (
             "hipLaunchKernelGGL( HIP_KERNEL_NAME((kernel::precision_kernel::"
             "score_continuous_chunk_kernel_static< StorageT, AccumT, ResultT, "
-            f"Arity, Scaled, {serial}>)), "
+            f"Arity, Scaled, {packed}>)), "
             f"dim3(static_cast<unsigned int>({blocks})), dim3({threads}), 0, stream, "
             "features, target, column_means, combo_indices, n_samples, descriptor_offset, "
             "combo_count, metric_ids, metric_count, metric_values );"
@@ -2842,12 +2863,36 @@ def _check_short_covariance_topology(
 
     launch = code(rocm_launcher, "launch_precision_continuous_static")
     assert launch == (
-        "if (n_samples <= static_cast<uint64_t>(kThreadsPerBlock)) { "
+        "if (use_packed_covariance(n_samples, combo_count)) { "
         "constexpr uint32_t threads = kShortCovarianceThreads; "
         f"const uint64_t blocks = {ceiling}; "
         f"{hip_call('true', 'blocks', 'threads')} }} else {{ "
         f"{hip_call('false', 'combo_count', 'kThreadsPerBlock')} }} "
         "return hipGetLastError();"
+    )
+
+    # The direct benchmark links the selected product's kernels without its
+    # launcher. Earlier API 4 headers cannot identify the tiny-grid policy.
+    direct = code(rocm_direct, "launch_continuous_static")
+    api = "#if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 4"
+    specialization = (
+        f"HIP_KERNEL_NAME((kernel::precision_kernel::{kernel}< "
+        "StorageT, AccumT, ResultT, Arity, false"
+    )
+    args = "features, target, means, combos, rows, 0, candidates, metric_ids, 1, metric_values);"
+    assert direct == (
+        f"{api} #ifdef {policy} "
+        "const bool packed = use_packed_covariance(rows, candidates); #else "
+        "const bool packed = rows <= static_cast<uint64_t>(kThreadsPerBlock); "
+        "if (packed && candidates <= 6) return hipErrorNotSupported; #endif "
+        "if (packed) { constexpr uint32_t threads = kShortCovarianceThreads; "
+        f"const uint64_t blocks = {ceiling.replace('combo_count', 'candidates')}; "
+        f"hipLaunchKernelGGL( {specialization}, true>)), "
+        f"dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream, {args} "
+        f"return hipGetLastError(); }} #endif hipLaunchKernelGGL( {api} "
+        f"{specialization}, false>)), #else {specialization}>)), #endif "
+        "dim3(static_cast<unsigned int>(candidates)), dim3(kThreadsPerBlock), 0, stream, "
+        f"{args} return hipGetLastError();"
     )
 
 
@@ -2870,7 +2915,11 @@ def check_gpu_precision_execution_topology(
     cuda_candidate_launch = "combo_count, policy.threads_per_block, 0, stream"
 
     _check_short_covariance_topology(
-        cuda_kernels, rocm_kernels, rocm_launcher, rocm_header
+        cuda_kernels,
+        rocm_kernels,
+        rocm_launcher,
+        rocm_header,
+        (ROOT / "tests/gpu/rocm_native_direct_lane.hip").read_text(encoding="utf-8"),
     )
 
     # General CUDA paths distribute rows across one block per candidate.
