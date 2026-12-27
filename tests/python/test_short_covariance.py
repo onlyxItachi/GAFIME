@@ -8,11 +8,36 @@ import numpy as np
 import pytest
 
 
-def _orthogonal_candidates(rows, pairs, dtype):
+def _require_payload(backend):
+    # In required mode let the explicit backend resolve an installed wheel
+    # even when no path was exported. Discovery and runtime errors must fail.
+    if os.environ.get("GAFIME_REQUIRE_SHORT_COVARIANCE") == "1":
+        return
+    if not os.environ.get(f"GAFIME_{backend.upper()}_V1_LIB"):
+        pytest.skip(f"{backend} payload unavailable")
+
+
+def _replace_and_check(handle, target, check, sign, graph):
+    handle.update_target(target)
+    assert not handle.graph_replayed
+    scores = check(sign)
+    if graph:
+        # The flag confirms execution, not whether a graph was recaptured.
+        assert check(sign) == scores
+    return scores
+
+
+def _orthogonal_candidates(rows, pairs, dtype, max_arity):
     # Walsh signs multiply by XOR of their masks. All unary and pair masks
     # are distinct and nonzero, so the columns and products are orthogonal.
     # The four extra masks give 66 pairs in a period of just 256 rows.
-    if pairs == 1:
+    if max_arity > 2:
+        # Use every nonempty subset of six or seven independent signs. The
+        # oracle includes even products outside the requested arity cap.
+        masks = [1 << bit for bit in range(pairs)]
+        size = 1 << pairs
+        coefficients = [*range(1, size - 1), 3 * size // 2 - 1]
+    elif pairs == 1:
         masks = [1, 2]
         coefficients = [1, 2, 5]
     elif pairs <= 6:
@@ -32,7 +57,8 @@ def _orthogonal_candidates(rows, pairs, dtype):
     x = np.zeros((rows, len(masks)), dtype=dtype)
     for column, mask in enumerate(masks):
         x[:valid, column] = [(-1) ** (row & mask).bit_count() for row in range(valid)]
-    keys = [key for k in (1, 2) for key in combinations(range(len(masks)), k)]
+    arities = range(1, len(masks) + 1) if max_arity > 2 else (1, 2)
+    keys = [key for k in arities for key in combinations(range(len(masks)), k)]
     # All weights differ and sum to a power of two. The peak occurs at
     # row zero, so the scaled route still receives exact dyadic inputs.
     weights = dict(zip(keys, coefficients, strict=True))
@@ -43,21 +69,23 @@ def _orthogonal_candidates(rows, pairs, dtype):
 
 
 @pytest.mark.parametrize(
-    ("rows", "pairs"),
+    ("rows", "pairs", "max_arity"),
     [
-        (8, 1),
-        (129, 7),
-        (256, 6),
-        (256, 7),
-        (256, 38),
-        (256, 39),
-        (257, 6),
-        (257, 7),
-        (257, 65),
+        (8, 1, 2),
+        (129, 7, 2),
+        (256, 6, 2),
+        (256, 7, 2),
+        (256, 38, 2),
+        (256, 39, 2),
+        (257, 6, 2),
+        (257, 7, 2),
+        (257, 65, 2),
+        (65, 6, 5),
+        (129, 7, 5),
     ],
 )
-def test_short_covariance_oracle(rows, pairs):
-    x, y, expected = _orthogonal_candidates(rows, pairs, np.float32)
+def test_short_covariance_oracle(rows, pairs, max_arity):
+    x, y, expected = _orthogonal_candidates(rows, pairs, np.float32, max_arity)
     columns = x.shape[1]
     assert min(math.comb(columns, 2), max(columns, pairs)) == pairs
     valid = np.isfinite(y)
@@ -75,48 +103,58 @@ def test_short_covariance_oracle(rows, pairs):
 @pytest.mark.parametrize("backend", ["cuda", "rocm"])
 @pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
 @pytest.mark.parametrize(
-    ("rows", "pairs", "graph"),
+    ("rows", "pairs", "graph", "max_arity"),
     [
-        (8, 1, True),
-        (256, 1, False),
-        (256, 6, False),
-        (256, 6, True),
-        (256, 7, False),
-        (256, 7, True),
-        (129, 7, False),
-        (256, 8, False),
-        (256, 9, True),
-        (255, 16, False),
-        (256, 17, True),
-        (256, 31, True),
-        (256, 32, False),
-        (256, 33, True),
-        (256, 38, True),  # A six-lane tail remains part of a packed chunk.
-        (256, 39, True),
-        (256, 63, False),
-        (256, 64, True),
-        (256, 65, False),
+        (8, 1, False, 2),
+        (8, 1, True, 2),
+        (256, 1, False, 2),
+        (256, 6, False, 2),
+        (256, 6, True, 2),
+        (256, 7, False, 2),
+        (256, 7, True, 2),
+        (129, 7, False, 2),
+        (256, 8, False, 2),
+        (256, 9, True, 2),
+        (255, 16, False, 2),
+        (256, 17, True, 2),
+        (256, 31, True, 2),
+        (256, 32, False, 2),
+        (256, 33, True, 2),
+        (256, 38, True, 2),  # A six-lane tail remains part of a packed chunk.
+        (256, 39, True, 2),
+        (256, 63, False, 2),
+        (256, 64, True, 2),
+        (256, 65, False, 2),
         # One missing target leaves 256 pairs of finite values. The row
         # cutoff still uses the entire input and requires a block reduction.
-        (257, 6, True),
-        (257, 7, True),
-        (257, 17, False),
-        (257, 65, True),
+        (257, 6, True, 2),
+        (257, 7, True, 2),
+        (257, 17, False, 2),
+        (257, 65, True, 2),
+        # At each arity through five, six and seven candidates straddle
+        # the HIP packing threshold. ABI 1.1 result tables cap arity at five.
+        (65, 6, False, 5),
+        (65, 6, True, 5),
+        (129, 7, False, 5),
+        (129, 7, True, 5),
     ],
 )
-def test_short_covariance_lane_ownership(backend, precision, rows, pairs, graph):
-    if not os.environ.get(f"GAFIME_{backend.upper()}_V1_LIB"):
-        pytest.skip(f"{backend} payload unavailable")
+def test_short_covariance_lane_ownership(
+    backend, precision, rows, pairs, graph, max_arity
+):
+    _require_payload(backend)
     from gafime import CompileFlags, ComputeBudget, EngineConfig, GafimeEngine
 
     x, y, expected = _orthogonal_candidates(
-        rows, pairs, np.float64 if precision == "fp64" else np.float32
+        rows, pairs, np.float64 if precision == "fp64" else np.float32, max_arity
     )
     # Pair descriptors force the generic route even on fully finite inputs.
     # Graph requests place them after the unary descriptors.
     columns = x.shape[1]
+    # Keep the graph replay control separate from permutation target swaps.
+    draws = 3 if rows == 8 and not graph else 0
     budget = ComputeBudget(
-        max_comb_size=2,
+        max_comb_size=max_arity,
         max_combinations_per_k=max(columns, pairs),
         top_features_for_higher_k=columns,
     )
@@ -127,7 +165,7 @@ def test_short_covariance_lane_ownership(backend, precision, rows, pairs, graph)
             budget=budget,
             metric_names=("pearson", "r2"),
             random_seed=201,
-            permutation_tests=0,
+            permutation_tests=draws,
             num_repeats=1,
         )
     )
@@ -146,35 +184,50 @@ def test_short_covariance_lane_ownership(backend, precision, rows, pairs, graph)
             actual[key] = item.metrics["pearson"], item.metrics["r2"]
             tolerance = 1e-6 if precision == "fp32" else 1e-12
             assert actual[key] == pytest.approx((score, score**2), rel=tolerance)
-        assert sum(len(key) == 1 for key in actual) == columns
-        assert len(actual) == columns + pairs
+        for arity in range(1, max_arity + 1):
+            count = min(math.comb(columns, arity), budget.max_combinations_per_k)
+            assert sum(len(key) == arity for key in actual) == count
+        assert all(len(key) <= max_arity for key in actual)
+        if draws:
+            # Seed 201 gives maximum absolute dot products 40, 12, 24
+            # against observed 8, 16, 40. All norms agree across draws.
+            # The first null ties the pair, even after signed rescaling.
+            p = {(0,): 1.0, (1,): 0.75, (0, 1): 0.5}
+            assert len(report.permutations) == len(p)
+            assert {
+                tuple(sorted(item.combo)): item.p_values for item in report.permutations
+            } == {key: {"pearson": value, "r2": value} for key, value in p.items()}
         return actual
 
     try:
         original = check(1)
         assert check(1) == original
-        handle.update_target(np.ldexp(-y, 600 if precision == "fp64" else 64))
-        assert not handle.graph_replayed
-        assert check(-1).keys() == original.keys()
-        handle.update_target(y)
-        assert not handle.graph_replayed
-        assert check(1) == original
+        scaled = np.ldexp(-y, 600 if precision == "fp64" else 64)
+        assert (
+            _replace_and_check(handle, scaled, check, -1, graph).keys()
+            == original.keys()
+        )
+        assert _replace_and_check(handle, y, check, 1, graph) == original
     finally:
         handle.close()
 
 
-def _masked_spread_inputs(columns, dtype):
+def _masked_spread_inputs(rows, columns, dtype):
     # Seven copies of 0.1 leave a mean residue in serial fp32 and fp64.
     # Both axes also vary outside the intersection of their finite rows.
-    flat = np.full(10, 0.1, dtype=dtype)
-    flat[8:] = np.nan, -2
+    flat = np.full(rows, np.nan, dtype=dtype)
+    flat[:8] = 0.1
+    flat[9] = -2
+    # Put the sole variation in the second stripe of the 257-row control.
+    tip = 6 if rows == 10 else 256
+    flat[tip], flat[6] = flat[6], flat[tip]
     varying = flat.copy()
-    varying[6] = np.nextafter(flat[6], dtype(1))
+    varying[tip] = np.nextafter(flat[tip], dtype(1))
     directions = np.resize([1, 0, -1], columns)
     directions[-2] = 0  # A constant next to the last active lane.
-    x = np.full((10, columns), 0.1, dtype=dtype)
-    x[6, directions != 0] = varying[6]
-    x[:8, directions < 0] *= -1
+    x = np.repeat(flat[:, None], columns, axis=1)
+    x[tip, directions != 0] = varying[tip]
+    x[:, directions < 0] *= -1
     # Neighboring lanes keep different rows, including different anchors.
     x[0, ::2] = np.nan
     x[7, 1::2] = np.nan
@@ -183,15 +236,15 @@ def _masked_spread_inputs(columns, dtype):
     return x, flat, varying, directions
 
 
-@pytest.mark.parametrize("columns", [7, 33])
+@pytest.mark.parametrize(("rows", "columns"), [(10, 6), (10, 7), (10, 33), (257, 7)])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_masked_spread_fixture(columns, dtype):
-    x, flat, varying, directions = _masked_spread_inputs(columns, dtype)
+def test_masked_spread_fixture(rows, columns, dtype):
+    x, flat, varying, directions = _masked_spread_inputs(rows, columns, dtype)
     paired = np.isfinite(x) & np.isfinite(varying[:, None])
-    assert (paired.sum(axis=0) == 7).all() and not paired[8:].any()
+    assert (paired.sum(axis=0) == 7).all() and not paired[8:10].any()
     assert (paired[0] != paired[7]).all()
     assert np.isfinite(x[8]).all() and np.isfinite(flat[9])
-    assert np.add.accumulate(flat[:7])[-1] / dtype(7) != flat[0]
+    assert np.add.accumulate(flat[paired[:, 0]])[-1] / dtype(7) != flat[0]
     assert directions[-1] != 0
     for column, direction in enumerate(directions):
         mask = paired[:, column]
@@ -203,15 +256,14 @@ def test_masked_spread_fixture(columns, dtype):
 
 @pytest.mark.parametrize("backend", ["cuda", "rocm"])
 @pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
-@pytest.mark.parametrize("columns", [7, 33])
+@pytest.mark.parametrize(("rows", "columns"), [(10, 6), (10, 7), (10, 33), (257, 7)])
 @pytest.mark.parametrize("graph", [False, True])
-def test_short_covariance_masked_spread(backend, precision, columns, graph):
-    if not os.environ.get(f"GAFIME_{backend.upper()}_V1_LIB"):
-        pytest.skip(f"{backend} payload unavailable")
+def test_short_covariance_masked_spread(backend, precision, rows, columns, graph):
+    _require_payload(backend)
     from gafime import CompileFlags, ComputeBudget, EngineConfig, GafimeEngine
 
     dtype = np.float64 if precision == "fp64" else np.float32
-    x, flat, varying, directions = _masked_spread_inputs(columns, dtype)
+    x, flat, varying, directions = _masked_spread_inputs(rows, columns, dtype)
     engine = GafimeEngine(
         EngineConfig(
             backend=backend,
@@ -255,14 +307,9 @@ def test_short_covariance_masked_spread(backend, precision, columns, graph):
     try:
         original = check(1)
         assert check(1) == original
-        handle.update_target(flat)
-        assert not handle.graph_replayed
-        check(0)
-        handle.update_target(np.ldexp(-varying, 600 if precision == "fp64" else 64))
-        assert not handle.graph_replayed
-        check(-1)
-        handle.update_target(varying)
-        assert not handle.graph_replayed
-        assert check(1) == original
+        _replace_and_check(handle, flat, check, 0, graph)
+        scaled = np.ldexp(-varying, 600 if precision == "fp64" else 64)
+        _replace_and_check(handle, scaled, check, -1, graph)
+        assert _replace_and_check(handle, varying, check, 1, graph) == original
     finally:
         handle.close()
