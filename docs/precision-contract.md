@@ -262,6 +262,21 @@ precision policy. Different profiles are not required to return identical
 numbers, but each must satisfy its declared arithmetic and stable candidate
 identity/order contract.
 
+### Pearson and R² spread on accelerators
+
+Use the **paired finite rows** of the actual materialized interaction and
+target, before covariance normalization. An empty population, one pair or
+one constant axis gives positive zero for both metrics when the moments are
+finite. Signed zeros compare equal. A one-ULP difference in storage is real
+variation. The arithmetic can still round its variance to zero under the
+selected profile. Do not apply a tolerance to decide constancy or compare
+against a rounded mean. A full-column constancy test is sufficient for the
+cached unary path only when both inputs are complete.
+
+Keep arithmetic failures visible. A nonfinite second moment or covariance
+continues to produce NaN even if the opposite input is constant. The
+[correlation and ranking rules](contract.md) still apply.
+
 ### Spearman spread on accelerators
 
 Decide whether each axis varies over its own candidate's **paired finite

@@ -764,6 +764,15 @@ struct HipMatrixHeader {
     uint64_t magic;
 };
 
+// Descriptor generation identifies the uploaded index and metric arrays.
+// A launch can group those same indices into different covariance chunks.
+struct PrecisionCovarianceChunk {
+    uint32_t arity;
+    uint32_t scaled;
+    uint64_t descriptor_offset;
+    uint64_t combo_count;
+};
+
 struct PrecisionGraphChunkShape {
     uint32_t arity;
     uint32_t family;
@@ -864,7 +873,7 @@ struct PrecisionHipMatrix : HipMatrixHeader {
     uint64_t descriptor_metric_id_len;
     std::vector<int> feature_abs_exponents;
     int target_abs_exponent;
-    std::vector<uint8_t> covariance_modes;
+    std::vector<PrecisionCovarianceChunk> covariance_layout;
 
     hipStream_t graph_stream;
     hipGraph_t graph;
@@ -1586,7 +1595,7 @@ void precision_invalidate_descriptor_cache(PrecisionHipMatrix* matrix) {
     matrix->descriptor_combo_len = 0;
     matrix->descriptor_metric_id_len = 0;
     matrix->descriptor_profile = 0;
-    matrix->covariance_modes.clear();
+    matrix->covariance_layout.clear();
 }
 
 bool precision_spearman_target_rank_cache_eligible(
@@ -1666,8 +1675,7 @@ bool precision_descriptors_resident(
     return immutable && generation != 0 && matrix->descriptor_profile == matrix->profile &&
         matrix->descriptor_generation == generation &&
         matrix->descriptor_combo_len == protocol->combo_indices.len &&
-        matrix->descriptor_metric_id_len == protocol->metric_ids.len &&
-        matrix->covariance_modes.size() == protocol->chunk_count;
+        matrix->descriptor_metric_id_len == protocol->metric_ids.len;
 }
 
 uint32_t precision_mi_bins_for_chunk(
@@ -2390,16 +2398,32 @@ bool precision_has_covariance_metric(const GafimeLaunchProtocol* protocol) {
     return false;
 }
 
-std::vector<uint8_t> precision_covariance_modes_for_protocol(
+bool precision_covariance_layout_matches(
     const PrecisionHipMatrix* matrix,
     const GafimeLaunchProtocol* protocol
 ) {
-    std::vector<uint8_t> modes(protocol->chunk_count, 0);
-    if (!precision_has_covariance_metric(protocol)) {
-        return modes;
+    if (matrix->covariance_layout.size() != protocol->chunk_count) return false;
+    for (uint32_t index = 0; index < protocol->chunk_count; ++index) {
+        const auto& saved = matrix->covariance_layout[index];
+        const auto& chunk = protocol->chunks[index];
+        if (saved.arity != chunk.arity ||
+            saved.descriptor_offset != chunk.descriptor_offset ||
+            saved.combo_count != chunk.combo_count) return false;
     }
+    return true;
+}
+
+std::vector<PrecisionCovarianceChunk> precision_covariance_layout_for_protocol(
+    const PrecisionHipMatrix* matrix,
+    const GafimeLaunchProtocol* protocol
+) {
+    std::vector<PrecisionCovarianceChunk> layout;
+    layout.reserve(protocol->chunk_count);
+    const bool has_covariance = precision_has_covariance_metric(protocol);
     for (uint32_t chunk_index = 0; chunk_index < protocol->chunk_count; ++chunk_index) {
         const GafimeArityChunk& chunk = protocol->chunks[chunk_index];
+        layout.push_back({chunk.arity, 0u, chunk.descriptor_offset, chunk.combo_count});
+        if (!has_covariance) continue;
         for (uint64_t row = 0; row < chunk.combo_count; ++row) {
             const uint64_t descriptor =
                 chunk.descriptor_offset + row * static_cast<uint64_t>(chunk.arity);
@@ -2409,12 +2433,12 @@ std::vector<uint8_t> precision_covariance_modes_for_protocol(
                 chunk.arity);
             if (gafime_gpu_abi::covariance_requires_scaled_path(
                     matrix->rows, feature_exponent, matrix->target_abs_exponent)) {
-                modes[chunk_index] = 1;
+                layout.back().scaled = 1u;
                 break;
             }
         }
     }
-    return modes;
+    return layout;
 }
 
 int precision_launch_legacy_score_kernels(
@@ -2423,7 +2447,7 @@ int precision_launch_legacy_score_kernels(
     hipStream_t stream
 ) {
     if (matrix == nullptr || !matrix->legacy_abi10 ||
-        matrix->covariance_modes.size() != protocol->chunk_count) {
+        matrix->covariance_layout.size() != protocol->chunk_count) {
         return GAFIME_STATUS_DEVICE_ERROR;
     }
     const auto* features = static_cast<const float*>(matrix->features);
@@ -2458,7 +2482,7 @@ int precision_launch_legacy_score_kernels(
                 chunk.combo_count,
                 matrix->features_are_finite ? 1u : 0u,
                 matrix->target_is_finite ? 1u : 0u,
-                matrix->covariance_modes[chunk_index],
+                matrix->covariance_layout[chunk_index].scaled,
                 matrix->metric_ids,
                 metric_count,
                 output,
@@ -2530,7 +2554,7 @@ int precision_launch_score_kernels(
         : nullptr;
     auto* values = static_cast<ResultT*>(matrix->metric_values);
     const uint32_t metric_count = static_cast<uint32_t>(protocol->metric_ids.len);
-    if (matrix->covariance_modes.size() != protocol->chunk_count) {
+    if (matrix->covariance_layout.size() != protocol->chunk_count) {
         return GAFIME_STATUS_DEVICE_ERROR;
     }
     for (uint32_t chunk_index = 0; chunk_index < protocol->chunk_count; ++chunk_index) {
@@ -2540,7 +2564,7 @@ int precision_launch_score_kernels(
         if (precision_has_covariance_metric(protocol)) {
             status = hip_status(gafime_rocm_v1::launch_precision_continuous<StorageT, AccumT, ResultT>(
                 features, target, means, matrix->combo_indices, matrix->rows, chunk.arity,
-                chunk.descriptor_offset, chunk.combo_count, matrix->covariance_modes[chunk_index],
+                chunk.descriptor_offset, chunk.combo_count, matrix->covariance_layout[chunk_index].scaled,
                 matrix->metric_ids, metric_count, output, stream
             ));
             if (status != GAFIME_STATUS_OK) {
@@ -2606,8 +2630,8 @@ uint64_t precision_metric_signature(
         mix(chunk.metric_mask);
         mix(chunk.family);
         mix(precision_mi_bins_for_chunk(protocol, chunk));
-        mix(chunk_index < matrix->covariance_modes.size()
-            ? matrix->covariance_modes[chunk_index]
+        mix(chunk_index < matrix->covariance_layout.size()
+            ? matrix->covariance_layout[chunk_index].scaled
             : std::numeric_limits<uint32_t>::max());
     }
     return hash;
@@ -2617,11 +2641,17 @@ int precision_prepare_descriptors(
     PrecisionHipMatrix* matrix,
     const GafimeLaunchProtocol* protocol
 ) {
-    if (precision_descriptors_resident(matrix, protocol)) {
+    const bool resident = precision_descriptors_resident(matrix, protocol);
+    if (resident && precision_covariance_layout_matches(matrix, protocol)) {
         return GAFIME_STATUS_OK;
     }
-    std::vector<uint8_t> next_covariance_modes =
-        precision_covariance_modes_for_protocol(matrix, protocol);
+    // Publish a complete layout only after construction succeeds. Both
+    // eager dispatch and graph matching must see the new partition.
+    auto next_layout = precision_covariance_layout_for_protocol(matrix, protocol);
+    if (resident) {
+        matrix->covariance_layout.swap(next_layout);
+        return GAFIME_STATUS_OK;
+    }
     size_t combo_bytes = 0;
     size_t metric_id_bytes = 0;
     if (!checked_allocation_bytes(protocol->combo_indices.len, sizeof(uint32_t), &combo_bytes) ||
@@ -2659,7 +2689,7 @@ int precision_prepare_descriptors(
     }
     combo_reservation.commit(&matrix->combo_indices, &matrix->combo_capacity);
     metric_reservation.commit(&matrix->metric_ids, &matrix->metric_id_capacity);
-    matrix->covariance_modes.swap(next_covariance_modes);
+    matrix->covariance_layout.swap(next_layout);
     // Even an uncached upload belongs to this profile and covariance-mode
     // identity. A zero generation means it cannot be reused, not that its
     // profile-specialized ownership is ambiguous.
@@ -2690,7 +2720,7 @@ bool precision_graph_shape_matches(
         matrix->graph_profile != matrix->profile ||
         matrix->graph_chunk_count != protocol->chunk_count ||
         matrix->graph_chunk_shapes.size() != protocol->chunk_count ||
-        matrix->covariance_modes.size() != protocol->chunk_count ||
+        matrix->covariance_layout.size() != protocol->chunk_count ||
         matrix->graph_combo_len != protocol->combo_indices.len ||
         matrix->graph_metric_id_len != protocol->metric_ids.len ||
         matrix->graph_metric_value_count != metric_value_count ||
@@ -2704,7 +2734,7 @@ bool precision_graph_shape_matches(
         const GafimeArityChunk& chunk = protocol->chunks[chunk_index];
         const PrecisionGraphChunkShape& shape = matrix->graph_chunk_shapes[chunk_index];
         if (shape.arity != chunk.arity || shape.family != chunk.family ||
-            shape.scaled_covariance != matrix->covariance_modes[chunk_index] ||
+            shape.scaled_covariance != matrix->covariance_layout[chunk_index].scaled ||
             shape.descriptor_offset != chunk.descriptor_offset ||
             shape.combo_count != chunk.combo_count ||
             shape.mi_bins != precision_mi_bins_for_chunk(protocol, chunk)) {
@@ -2726,7 +2756,7 @@ int precision_store_graph_shape(
         shapes.push_back(PrecisionGraphChunkShape{
             chunk.arity,
             chunk.family,
-            matrix->covariance_modes[chunk_index],
+            matrix->covariance_layout[chunk_index].scaled,
             chunk.descriptor_offset,
             chunk.combo_count,
             precision_mi_bins_for_chunk(protocol, chunk),
