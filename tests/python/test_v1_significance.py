@@ -703,7 +703,9 @@ _GPU_MAXT_PROFILES = [
 
 
 @pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
-@pytest.mark.parametrize(("arity", "columns", "screen"), [(1, 72, 0), (2, 12, 11), (2, 12, 12)])
+@pytest.mark.parametrize(
+    ("arity", "columns", "screen"), [(1, 72, 0), (2, 12, 11), (2, 12, 12)]
+)
 def test_device_bootstrap_reuses_observed_permutation_rows(
     backend, precision, arity, columns, screen
 ):
