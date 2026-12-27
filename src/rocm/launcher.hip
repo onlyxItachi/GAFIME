@@ -2195,12 +2195,33 @@ int precision_upload_typed(
     auto& resident_target = precision_target_host<StorageT>(matrix);
     auto& resident_means = precision_column_means_host<AccumT>(matrix);
     std::vector<int> feature_abs_exponents(cols);
-    resident_means.resize(cols);
-    resident_features.resize(static_cast<size_t>(feature_count));
+    // Managed allocations are already host-writable. Pack directly into
+    // them instead of retaining a second feature matrix for the lifetime
+    // of the handle. The target snapshot is needed for permutation restore.
+    if (!matrix->unified_memory) {
+        resident_means.resize(cols);
+        resident_features.resize(static_cast<size_t>(feature_count));
+    }
+    resident_target.assign(typed_target, typed_target + rows);
+    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
+    auto* features_out = matrix->unified_memory ? static_cast<StorageT*>(matrix->features)
+                                                : resident_features.data();
+    auto* means_out = matrix->unified_memory ? static_cast<AccumT*>(matrix->column_means)
+                                             : resident_means.data();
+
+    // Complete all fallible staging allocations before invalidating the
+    // matrix. From the first managed store to successful synchronization,
+    // neither the old nor the new contents are valid for execution.
+    matrix->content_valid = false;
+    precision_destroy_graph_cache(matrix);
+    precision_invalidate_descriptor_cache(matrix);
+    matrix->spearman_target_ranks_ready = false;
+    matrix->spearman_target_ranks_profile = 0;
+    matrix->target_stats_profile = 0;
+    matrix->feature_stats_profile = 0;
     const auto pack = [&]<typename Sum, bool Legacy = false>() {
         return gafime_gpu_abi::build_feature_major_host<Sum, Legacy>(
-            typed_features, rows, cols, resident_features.data(),
-            resident_means.data(), feature_abs_exponents.data());
+            typed_features, rows, cols, features_out, means_out, feature_abs_exponents.data());
     };
     bool features_are_finite;
     if constexpr (std::is_same_v<StorageT, float> && std::is_same_v<AccumT, float>) {
@@ -2210,24 +2231,14 @@ int precision_upload_typed(
     } else {
         features_are_finite = pack.template operator()<AccumT>();
     }
-    resident_target.assign(typed_target, typed_target + rows);
-    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
-
-    matrix->content_valid = false;
-    precision_destroy_graph_cache(matrix);
-    precision_invalidate_descriptor_cache(matrix);
-    matrix->spearman_target_ranks_ready = false;
-    matrix->spearman_target_ranks_profile = 0;
-    matrix->target_stats_profile = 0;
-    matrix->feature_stats_profile = 0;
-    status = copy_to_hip_storage(
-        matrix->features, resident_features.data(), feature_bytes, matrix->unified_memory);
+    if (!matrix->unified_memory) {
+        status = copy_to_hip_storage(matrix->features, features_out, feature_bytes, false);
+    }
     if (status == GAFIME_STATUS_OK) {
         status = copy_to_hip_storage(matrix->target, resident_target.data(), target_bytes, matrix->unified_memory);
     }
-    if (status == GAFIME_STATUS_OK) {
-        status = copy_to_hip_storage(
-            matrix->column_means, resident_means.data(), mean_bytes, matrix->unified_memory);
+    if (status == GAFIME_STATUS_OK && !matrix->unified_memory) {
+        status = copy_to_hip_storage(matrix->column_means, means_out, mean_bytes, false);
     }
     if (status != GAFIME_STATUS_OK) {
         return status;
