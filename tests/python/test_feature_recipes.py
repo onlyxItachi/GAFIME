@@ -1294,3 +1294,78 @@ def test_zero_dimensional_recipe_arrays_keep_iterator_errors(value):
         with pytest.raises(TypeError, match="iteration over a 0-d array"):
             resident.replace_target(value)
         assert resident.analyze() == before
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_recipe_singleton_axes_convert_across_storage_widths(precision):
+    # Exercise both directions of conversion. NumPy can normalize a singleton
+    # axis's zero stride on export, so check public results for the views.
+    source, storage = (
+        (np.float32, np.float64) if precision == "fp64" else (np.float64, np.float32)
+    )
+    values = np.array([1 + 3 * 2**-24, -0.0, 3.0], dtype=source)
+    column = values[:, None]
+    y = np.array([1, 2, 3], dtype=source)
+    family = [FeatureRecipe((FeatureTerm("x"),))]
+    expected = score_recipes(
+        column.tolist(), y.tolist(), ["x"], family, precision=precision
+    )
+    assert score_recipes(column, y, ["x"], family, precision=precision) == expected
+    with compile_recipes(column, y, ["x"], family, precision=precision) as compiled:
+        assert compiled.analyze() == expected
+    config = EngineConfig(
+        backend="core", precision=precision, budget=ComputeBudget(max_comb_size=1)
+    )
+    with compile_discovery(column, y, ["x"], family, config=config) as discovery:
+        assert discovery.fitted == (expected[0].fitted,)
+
+    row = values[None, :]
+    names = ["x", "b", "c"]
+    fitted = FittedRecipe(family[0], (None,), precision=precision)
+    assert fitted.apply(row, names) == [float(storage(values[0]))]
+    target = np.array(2.0, dtype=source)[None]
+    reference = score_recipes(
+        row.tolist(), target.tolist(), names, family, precision=precision
+    )
+    with compile_recipes(row, target, names, family, precision=precision) as compiled:
+        assert compiled.analyze() == reference
+        pending = compiled.batches()
+        compiled.replace_target(np.broadcast_to(np.array(3.0, dtype=source), (1,)))
+        with pytest.raises(RuntimeError, match="target changed"):
+            next(pending)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_recipe_singleton_axes_keep_conversion_errors_and_target(precision):
+    def same_failure(call, array, message):
+        with pytest.raises(ValueError, match=message) as reference:
+            call(array.tolist())
+        with pytest.raises(ValueError) as actual:
+            call(array)
+        assert actual.value.args == reference.value.args
+
+    source = np.float32 if precision == "fp64" else np.float64
+    recipe = FeatureRecipe((FeatureTerm("x"),))
+    fitted = FittedRecipe(recipe, (None,), precision=precision)
+    failures = [(np.nan, "at row 1", "finite target")]
+    if precision != "fp64":
+        overflow = np.nextafter(float(np.finfo(np.float32).max), np.inf)
+        failures.append(
+            (
+                overflow,
+                "X contains a value outside fp32",
+                "y contains a value outside fp32",
+            )
+        )
+
+    with compile_recipes(
+        [[1.0]], [2.0], ["x"], [recipe], precision=precision
+    ) as compiled:
+        before = compiled.analyze()
+        pending = compiled.batches()
+        for value, x_error, y_error in failures:
+            column = np.array([1.0, value], dtype=source)[:, None]
+            same_failure(lambda x: fitted.apply(x, ["x"]), column, x_error)
+            target = np.array(value, dtype=source)[None]
+            same_failure(compiled.replace_target, target, y_error)
+        assert next(pending) == compiled.analyze() == before
