@@ -194,79 +194,71 @@ pub(crate) fn build_continuous_state(
     if requires_gpu_budget_preflight(config) {
         preflight_screened_continuous_execution(config, rows, cols)?;
     }
-    let needs_significance = config.permutation_tests > 0 || config.num_repeats > 1;
-    // For GPU runs that still need CPU-side significance, build the host copy by
-    // MOVING the ingest buffers into CpuMatrix after device upload borrows them.
-    // CUDA payloads exposing the optional permutation p-value ABI can skip that
-    // copy only for static families without bootstrap stability. Adaptive search
-    // must retain the host matrix until the ABI can re-screen each permutation.
-    let (backend, significance_matrix) =
+    let (backend, host_significance) =
         match config.backend_kind {
             GAFIME_BACKEND_CPU => {
                 let matrix = cpu_matrix_from_input(precision, rows, cols, input)?;
                 (CompiledContinuousBackend::Cpu { matrix }, None)
             }
-            GAFIME_BACKEND_CUDA => {
+            GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM | GAFIME_BACKEND_METAL => {
                 let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
+                // Upload synchronously borrows both acquired buffers. Only bootstrap
+                // samples X on the host. Host-driven maxT ranks on the GPU.
                 upload_precision_matrix(&matrix, &input)?;
-                let use_device_pvalues = needs_significance
-                    && device_permutation_pvalues_are_valid(
-                        config,
-                        cols,
-                        backend.supports_precision_permutation_pvalues(precision),
-                    );
-                let significance_matrix =
-                    if needs_significance && (!use_device_pvalues || config.num_repeats > 1) {
-                        Some(cpu_matrix_from_input(precision, rows, cols, input)?)
-                    } else {
-                        None
-                    };
-                (
-                    CompiledContinuousBackend::Cuda {
-                        backend: RefCell::new(backend),
-                        matrix,
-                    },
-                    significance_matrix,
-                )
-            }
-            GAFIME_BACKEND_ROCM => {
-                let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
-                upload_precision_matrix(&matrix, &input)?;
-                let significance_matrix = if needs_significance {
-                    Some(cpu_matrix_from_input(precision, rows, cols, input)?)
-                } else {
-                    None
+                let supports_pvalues = config.backend_kind == GAFIME_BACKEND_CUDA
+                    && (config.permutation_tests > 0 || config.num_repeats > 1)
+                    && backend.supports_precision_permutation_pvalues(precision);
+                let host = gpu_host_significance(config, rows, cols, input, supports_pvalues)?;
+                let backend = RefCell::new(backend);
+                let compiled = match config.backend_kind {
+                    GAFIME_BACKEND_CUDA => CompiledContinuousBackend::Cuda { backend, matrix },
+                    GAFIME_BACKEND_ROCM => CompiledContinuousBackend::Rocm { backend, matrix },
+                    GAFIME_BACKEND_METAL => CompiledContinuousBackend::Metal { backend, matrix },
+                    _ => unreachable!("matched a GPU backend"),
                 };
-                (
-                    CompiledContinuousBackend::Rocm {
-                        backend: RefCell::new(backend),
-                        matrix,
-                    },
-                    significance_matrix,
-                )
-            }
-            GAFIME_BACKEND_METAL => {
-                let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
-                upload_precision_matrix(&matrix, &input)?;
-                let significance_matrix = if needs_significance {
-                    Some(cpu_matrix_from_input(precision, rows, cols, input)?)
-                } else {
-                    None
-                };
-                (
-                    CompiledContinuousBackend::Metal {
-                        backend: RefCell::new(backend),
-                        matrix,
-                    },
-                    significance_matrix,
-                )
+                (compiled, host)
             }
             _ => return Err(PyBoundaryError::UnsupportedFeature(
                 "continuous v1 execution currently supports CPU, explicit CUDA, ROCm, and Metal"
                     .to_string(),
             )),
         };
-    prepare_continuous_state(config, rows, cols, backend, significance_matrix)
+    prepare_continuous_state(config, rows, cols, backend, host_significance)
+}
+
+fn gpu_host_significance(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    input: OwnedNumericInput,
+    supports_pvalues: bool,
+) -> Result<Option<HostSignificance>, PyBoundaryError> {
+    if config.num_repeats > 1 {
+        let matrix = cpu_matrix_from_input(config.precision, rows, cols, input)?;
+        return Ok(Some(HostSignificance::Bootstrap(Box::new(matrix))));
+    }
+    if config.permutation_tests == 0
+        || (config.backend_kind == GAFIME_BACKEND_CUDA
+            && device_permutation_pvalues_are_valid(config, cols, supports_pvalues))
+    {
+        return Ok(None);
+    }
+    validate_shape(rows, cols, input.feature_len(), input.target_len())?;
+    let target = match (config.precision, input) {
+        (
+            PrecisionProfile::Fp32 | PrecisionProfile::Mixed,
+            OwnedNumericInput::F32 { target, .. },
+        ) => CpuPrecisionValues::F32(target),
+        (PrecisionProfile::Fp64, OwnedNumericInput::F64 { target, .. }) => {
+            CpuPrecisionValues::F64(target)
+        }
+        _ => {
+            return Err(PyBoundaryError::InvalidInput(
+                "GPU permutation target storage does not match resident precision".into(),
+            ))
+        }
+    };
+    Ok(Some(HostSignificance::Permutation { cols, target }))
 }
 
 pub(crate) fn prepare_continuous_state(
@@ -274,11 +266,11 @@ pub(crate) fn prepare_continuous_state(
     rows: u64,
     cols: u32,
     backend: CompiledContinuousBackend,
-    significance_matrix: Option<CpuPrecisionMatrix>,
+    host_significance: Option<HostSignificance>,
 ) -> Result<ContinuousRunState, PyBoundaryError> {
     let run = prepare_screened_continuous_execution(config, rows, cols, &backend)?;
     Ok(ContinuousRunState {
-        significance_matrix,
+        host_significance,
         backend,
         primary: run.primary,
         screened: run.screened,
@@ -1581,7 +1573,7 @@ fn precision_values_slice(values: &CpuPrecisionValues) -> CpuPrecisionSlice<'_> 
 }
 
 fn permutation_target_precision(
-    target: &CpuPrecisionValues,
+    target: CpuPrecisionSlice<'_>,
     base_seed: u64,
     permutation_index: u32,
 ) -> CpuPrecisionValues {
@@ -1590,10 +1582,10 @@ fn permutation_target_precision(
         ^ u64::from(permutation_index).wrapping_mul(0xD1B5_4A32_D192_ED03);
     let seed = splitmix64(&mut state);
     match target {
-        CpuPrecisionValues::F32(values) => {
+        CpuPrecisionSlice::F32(values) => {
             CpuPrecisionValues::F32(shuffle_precision_values(values, seed))
         }
-        CpuPrecisionValues::F64(values) => {
+        CpuPrecisionSlice::F64(values) => {
             CpuPrecisionValues::F64(shuffle_precision_values(values, seed))
         }
     }
@@ -1942,7 +1934,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues(
         return Ok(None);
     }
     require_device_ranking(&state.backend)?;
-    if state.significance_matrix.is_none() {
+    if state.host_significance.is_none() {
         return Err(PyBoundaryError::InvalidInput(
             "GPU significance requires the retained host target".to_string(),
         ));
@@ -1986,7 +1978,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
     table: &PrecisionOwnedResultTable,
     adaptive_search: bool,
 ) -> Result<Option<Vec<SignificanceEntry>>, PyBoundaryError> {
-    let host_matrix = state.significance_matrix.as_ref().ok_or_else(|| {
+    let host = state.host_significance.as_ref().ok_or_else(|| {
         PyBoundaryError::InvalidInput(
             "GPU significance requires the retained host target".to_string(),
         )
@@ -2003,12 +1995,11 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
             || PyBoundaryError::InvalidInput("significance metric row out of range".to_string()),
         )?);
     }
-    let original_target = match host_matrix.target() {
-        CpuPrecisionSlice::F32(target) => CpuPrecisionValues::F32(target.to_vec()),
-        CpuPrecisionSlice::F64(target) => CpuPrecisionValues::F64(target.to_vec()),
-    };
-    let rows = host_matrix.rows();
-    let cols = host_matrix.cols();
+    // The host target is immutable throughout replay. Each draw shuffles
+    // private storage, and the restore uploads this exact observed slice.
+    let original_target = host.target();
+    let rows = original_target.len() as u64;
+    let cols = host.cols();
     let mut permutation_config = config.clone();
     permutation_config.permutation_tests = 0;
     permutation_config.num_repeats = 1;
@@ -2018,7 +2009,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
         let mut counts = vec![0u32; observed_flat.len()];
         for permutation_index in 0..config.permutation_tests {
             let target = permutation_target_precision(
-                &original_target,
+                original_target,
                 config.random_seed,
                 permutation_index,
             );
@@ -2064,8 +2055,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
         }
         Ok(counts)
     })();
-    let restore_result =
-        update_gpu_target(&state.backend, precision_values_slice(&original_target));
+    let restore_result = update_gpu_target(&state.backend, original_target);
     let counts = match (permutation_result, restore_result) {
         (Ok(counts), Ok(())) => counts,
         (Err(error), Ok(())) => return Err(error),
@@ -2273,9 +2263,13 @@ fn compute_cpu_significance(
         CompiledContinuousBackend::Cpu { matrix } => matrix,
         CompiledContinuousBackend::Cuda { .. }
         | CompiledContinuousBackend::Rocm { .. }
-        | CompiledContinuousBackend::Metal { .. } => match &state.significance_matrix {
-            Some(matrix) => matrix,
-            None => return Ok(Vec::new()),
+        | CompiledContinuousBackend::Metal { .. } => match &state.host_significance {
+            Some(HostSignificance::Bootstrap(matrix)) => matrix.as_ref(),
+            _ => {
+                return Err(PyBoundaryError::InvalidInput(
+                    "GPU bootstrap requires the retained host matrix".into(),
+                ))
+            }
         },
     };
     let row_count = table.row_count();
@@ -2537,8 +2531,55 @@ impl CompiledContinuousBackend {
     }
 }
 
+/// GPU-side scoring needs host features only for bootstrap stability.
+/// Keep the larger matrix out of the ordinary replay state.
+pub(crate) enum HostSignificance {
+    Permutation {
+        cols: u32,
+        target: CpuPrecisionValues,
+    },
+    Bootstrap(Box<CpuPrecisionMatrix>),
+}
+
+impl HostSignificance {
+    pub(crate) fn target(&self) -> CpuPrecisionSlice<'_> {
+        match self {
+            Self::Permutation { target, .. } => precision_values_slice(target),
+            Self::Bootstrap(matrix) => matrix.target(),
+        }
+    }
+
+    fn cols(&self) -> u32 {
+        match self {
+            Self::Permutation { cols, .. } => *cols,
+            Self::Bootstrap(matrix) => matrix.cols(),
+        }
+    }
+
+    pub(crate) fn replace_target(
+        &mut self,
+        next: CpuPrecisionValues,
+    ) -> Result<(), PyBoundaryError> {
+        match self {
+            Self::Permutation { target, .. } => {
+                if next.len() != target.len() || next.dtype() != target.dtype() {
+                    return Err(PyBoundaryError::InvalidInput(
+                        "GPU permutation target length or storage changed".into(),
+                    ));
+                }
+                *target = next;
+            }
+            Self::Bootstrap(matrix) => match next {
+                CpuPrecisionValues::F32(target) => matrix.replace_target_f32(target)?,
+                CpuPrecisionValues::F64(target) => matrix.replace_target_f64(target)?,
+            },
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct ContinuousRunState {
-    pub(crate) significance_matrix: Option<CpuPrecisionMatrix>,
+    pub(crate) host_significance: Option<HostSignificance>,
     pub(crate) backend: CompiledContinuousBackend,
     pub(crate) primary: Option<PreparedContinuousExecution>,
     screened: Option<ScreenedContinuousExecution>,
@@ -2910,6 +2951,116 @@ mod tests {
         let state = compiled.state.as_mut().unwrap();
         state.replace_plans(replacement);
         assert!(state.interaction_diagnostics_cache.is_none());
+    }
+
+    #[test]
+    fn gpu_host_significance_owns_only_what_the_route_reads() {
+        let mut config = EngineConfig {
+            backend_kind: GAFIME_BACKEND_CUDA,
+            precision: PrecisionProfile::Fp32,
+            permutation_tests: 1,
+            num_repeats: 1,
+            ..Default::default()
+        };
+        config.budget.max_comb_size = 1;
+        config.budget.max_combinations_per_k = 2;
+        config.budget.top_features_for_higher_k = 2;
+        let input = || OwnedNumericInput::F32 {
+            features: vec![1.0, 3.0, 2.0, 4.0],
+            target: vec![-0.0, 1.0],
+        };
+        let host = |cfg: &EngineConfig, supports| {
+            gpu_host_significance(cfg, 2, 2, input(), supports).unwrap()
+        };
+        // Only the static CUDA ABI can skip the host target during permutations.
+        assert!(host(&config, true).is_none());
+        assert!(gpu_host_significance(&config, 3, 2, input(), false).is_err());
+        let wrong_width = EngineConfig {
+            precision: PrecisionProfile::Fp64,
+            ..config.clone()
+        };
+        assert!(gpu_host_significance(&wrong_width, 2, 2, input(), false).is_err());
+        assert!(matches!(
+            host(&config, false),
+            Some(HostSignificance::Permutation { .. })
+        ));
+        for backend in [
+            GAFIME_BACKEND_ROCM,
+            GAFIME_BACKEND_METAL,
+            GAFIME_BACKEND_CUDA,
+        ] {
+            config.backend_kind = backend;
+            for arity in [1, 2] {
+                config.budget.max_comb_size = arity;
+                config.num_repeats = 1;
+                config.permutation_tests = 0;
+                assert!(host(&config, false).is_none());
+                config.permutation_tests = 1;
+                if backend != GAFIME_BACKEND_CUDA || arity == 2 {
+                    assert!(matches!(
+                        host(&config, true),
+                        Some(HostSignificance::Permutation { .. })
+                    ));
+                }
+                config.num_repeats = 2;
+                for draws in [0, 1] {
+                    config.permutation_tests = draws;
+                    let Some(HostSignificance::Bootstrap(matrix)) = host(&config, true) else {
+                        panic!("bootstrap lost its host features");
+                    };
+                    assert_eq!(
+                        *matrix,
+                        cpu_matrix_from_input(config.precision, 2, 2, input()).unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_permutation_target_moves_without_changing_storage_bits() {
+        macro_rules! check {
+            ($precision:ident, $storage:ident, $ty:ty, $bits:expr, $access:ident) => {{
+                let config = EngineConfig {
+                    backend_kind: GAFIME_BACKEND_ROCM,
+                    precision: PrecisionProfile::$precision,
+                    permutation_tests: 2,
+                    num_repeats: 1,
+                    ..Default::default()
+                };
+                let target = vec![-0.0, <$ty>::from_bits($bits), <$ty>::INFINITY, 1.0];
+                let expected = target.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                let original = target.as_ptr();
+                let input = OwnedNumericInput::$storage {
+                    features: vec![0.0; 12],
+                    target,
+                };
+                let mut host = gpu_host_significance(&config, 4, 3, input, false)
+                    .unwrap()
+                    .unwrap();
+                assert!(matches!(host, HostSignificance::Permutation { .. }));
+                assert_eq!(host.cols(), 3);
+                let observed = host.target().$access().unwrap();
+                assert_eq!(observed.as_ptr(), original);
+                assert_eq!(
+                    observed.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    expected
+                );
+                assert!(host
+                    .replace_target(CpuPrecisionValues::$storage(vec![0.0; 3]))
+                    .is_err());
+                assert_eq!(host.target().$access().unwrap().as_ptr(), original);
+                let next = vec![3.0, 2.0, 1.0, -0.0];
+                let replacement = next.as_ptr();
+                host.replace_target(CpuPrecisionValues::$storage(next))
+                    .unwrap();
+                assert_eq!(host.target().$access().unwrap().as_ptr(), replacement);
+                assert_eq!(host.target().$access().unwrap()[3].to_bits(), expected[0]);
+            }};
+        }
+        check!(Fp32, F32, f32, 0x7fc0_0042, as_f32);
+        check!(Mixed, F32, f32, 0x7fc0_0042, as_f32);
+        check!(Fp64, F64, f64, 0x7ff8_0000_0000_0042, as_f64);
     }
 
     #[test]

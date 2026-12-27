@@ -869,6 +869,75 @@ def _assert_device_maxt_matches_full_draws(backend, precision, X, y):
 
 
 @pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
+@pytest.mark.parametrize("repeats", [1, 3])
+def test_gpu_maxt_replaces_and_restores_the_owned_target(backend, precision, repeats):
+    payload_env = f"GAFIME_{backend.upper()}_V1_LIB"
+    if not os.environ.get(payload_env):
+        pytest.skip(f"{payload_env} is not configured")
+
+    # A and B are balanced binary columns. Shuffling A once gives B, so
+    # the maxT null ties the perfect observed score exactly. After replacing
+    # A with B, its shuffle misses both columns and their centered product.
+    # A stale host target would still give p=1 instead of 1/2.
+    seed = 41
+    a = np.tile([-1.0, 1.0], 32)
+    b = np.array(_permutation_target(a, seed, 0))
+    draw = _permutation_target(b, seed, 0)
+    features = np.column_stack((a, b))
+    assert max(abs(np.corrcoef(x, draw)[0, 1]) for x in (a, b, a * b)) < 0.9
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        metric_names=("pearson",),
+        permutation_tests=1,
+        num_repeats=repeats,
+        random_seed=seed,
+        significance_top_n=3,
+        budget=ComputeBudget(
+            max_comb_size=2,
+            max_combinations_per_k=2,
+            top_features_for_higher_k=2,
+            keep_in_vram=False,
+        ),
+    )
+    supplied = a.copy()
+    handle = gafime_compile(features, supplied, config=config)
+    try:
+        supplied[:] = b
+        first = handle.analyze()
+        handle.update_target(supplied)
+        supplied[:] = a
+        changed = handle.analyze()
+        repeated = handle.analyze()
+        handle.update_target(supplied)
+        restored = handle.analyze()
+    finally:
+        handle.close()
+
+    for report, combo, expected in (
+        (first, (0,), 1.0),
+        (changed, (1,), 0.5),
+        (repeated, (1,), 0.5),
+        (restored, (0,), 1.0),
+    ):
+        assert report.backend.selected_backend == backend
+        assert report.backend.effective_precision == precision
+        assert len(report.permutations) == 3
+        assert report.permutations[0].combo == combo
+        assert report.permutations[0].p_values["pearson"] == expected
+        assert len(report.stability) == (3 if repeats > 1 else 0)
+    for before, after in ((first, restored), (changed, repeated)):
+        assert list(before.interactions) == list(after.interactions)
+        assert list(before.permutations) == list(after.permutations)
+        assert list(before.stability) == list(after.stability)
+    if repeats > 1:
+        control = GafimeEngine(replace(config, permutation_tests=0)).analyze(
+            features, b
+        )
+        assert list(changed.stability) == list(control.stability)
+
+
+@pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)
 def test_gpu_static_maxt_preserves_observed_metrics_and_resident_target(
     backend, precision
 ):
