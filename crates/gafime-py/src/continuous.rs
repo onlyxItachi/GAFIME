@@ -1228,7 +1228,9 @@ fn compute_significance(
             let stability = compute_cpu_significance(
                 &stability_config,
                 metric_ids,
-                significance_top_n,
+                // Both producers already selected rows from this observed table.
+                // Bootstrap the very same rows, including the original tie order.
+                || significance.iter().map(|entry| entry.row).collect(),
                 runtime_cache_counters,
                 state,
                 table,
@@ -1241,7 +1243,7 @@ fn compute_significance(
     compute_cpu_significance(
         config,
         metric_ids,
-        significance_top_n,
+        || significance_order(table, metric_ids, significance_top_n),
         runtime_cache_counters,
         state,
         table,
@@ -1662,17 +1664,20 @@ fn merge_significance_stability(
             "device permutation and host stability rows differ in length".to_string(),
         ));
     }
-    for entry in permutation {
-        let stable = stability
-            .iter()
-            .find(|candidate| candidate.row == entry.row)
-            .ok_or_else(|| {
-                PyBoundaryError::InvalidInput(
-                    "device permutation row is missing from host stability".to_string(),
-                )
-            })?;
-        entry.means.clone_from(&stable.means);
-        entry.stds.clone_from(&stable.stds);
+    // The host checks the returned candidate IDs in input order. Validate
+    // the positional join before transferring any statistic buffers.
+    if permutation
+        .iter()
+        .zip(&stability)
+        .any(|(entry, stable)| entry.row != stable.row)
+    {
+        return Err(PyBoundaryError::InvalidInput(
+            "device permutation and host stability rows differ in order".to_string(),
+        ));
+    }
+    for (entry, stable) in permutation.iter_mut().zip(stability) {
+        entry.means = stable.means;
+        entry.stds = stable.stds;
     }
     Ok(())
 }
@@ -2253,7 +2258,7 @@ fn compute_gpu_permutation_pvalues(
 fn compute_cpu_significance(
     config: &EngineConfig,
     metric_ids: &[u32],
-    significance_top_n: u32,
+    select_rows: impl FnOnce() -> Vec<usize>,
     runtime_cache_counters: &RefCell<RuntimeCacheCounters>,
     state: &ContinuousRunState,
     table: &PrecisionOwnedResultTable,
@@ -2278,8 +2283,7 @@ fn compute_cpu_significance(
         return Ok(Vec::new());
     }
 
-    let order = significance_order(table, metric_ids, significance_top_n);
-
+    let order = select_rows();
     let kernels = metric_ids
         .iter()
         .copied()
@@ -2365,6 +2369,11 @@ fn compute_cpu_significance(
             &params,
         )?
     };
+    if evaluated.len() != order.len() {
+        return Err(PyBoundaryError::InvalidInput(
+            "precision significance result count changed".to_string(),
+        ));
+    }
     order
         .into_iter()
         .zip(evaluated)
@@ -2573,6 +2582,41 @@ mod tests {
     use super::*;
 
     use crate::artifact::{compile_continuous_rows, execute_compiled_artifact};
+
+    #[test]
+    fn stability_join_preserves_observed_order_and_transfers_only_bootstrap_buffers() {
+        let row = |row, x| SignificanceEntry {
+            row,
+            pvalues: CpuPrecisionValues::F64(vec![x]),
+            means: CpuPrecisionValues::F64(vec![x, x + 0.5]),
+            stds: CpuPrecisionValues::F64(vec![x * 0.125]),
+        };
+        let mut selected = vec![row(5, 0.25), row(100, 0.5), row(0, 1.0)];
+        let bootstrap = vec![row(5, 2.0), row(100, 3.0), row(0, 4.0)];
+        let before = selected.clone();
+        for bad in [
+            vec![],
+            vec![row(5, 2.0), row(0, 4.0), row(100, 3.0)],
+            vec![row(5, 2.0), row(100, 3.0), row(5, 2.0)],
+        ] {
+            assert!(merge_significance_stability(&mut selected, bad).is_err());
+            assert_eq!(selected, before);
+        }
+        let data = |v: &CpuPrecisionValues| match v {
+            CpuPrecisionValues::F64(values) => values.as_ptr(),
+            _ => panic!("unexpected storage"),
+        };
+        let buffers = bootstrap
+            .iter()
+            .map(|row| (data(&row.means), data(&row.stds)))
+            .collect::<Vec<_>>();
+        merge_significance_stability(&mut selected, bootstrap).unwrap();
+        for (i, (entry, old)) in selected.iter().zip(&before).enumerate() {
+            assert_eq!((entry.row, &entry.pvalues), (old.row, &old.pvalues));
+            assert_eq!((data(&entry.means), data(&entry.stds)), buffers[i]);
+        }
+        merge_significance_stability(&mut [], vec![]).unwrap();
+    }
 
     #[test]
     fn host_permutation_pvalues_use_corrected_counts_in_result_precision() {
