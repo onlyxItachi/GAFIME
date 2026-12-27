@@ -1087,7 +1087,7 @@ __global__ void score_continuous_unary_all_finite_chunk_kernel(
 }
 
 template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity,
-          bool Scaled, bool Serial>
+          bool Scaled, bool Packed>
 __global__ void score_continuous_chunk_kernel_static(
     const StorageT* features,
     const StorageT* target,
@@ -1100,9 +1100,9 @@ __global__ void score_continuous_chunk_kernel_static(
     uint32_t metric_count,
     ResultT* metric_values
 ) {
-    // A partial group may exit lane by lane only in the serial specialization.
+    // A partial group may exit lane by lane only in the packed specialization.
     // Every lane in the block reduction must agree on the candidate and guard.
-    const uint64_t combo_row = Serial
+    const uint64_t combo_row = Packed
         ? static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x
         : blockIdx.x;
     if (combo_row >= combo_count) {
@@ -1110,7 +1110,12 @@ __global__ void score_continuous_chunk_kernel_static(
     }
     const uint32_t* combo = combo_indices + descriptor_offset + combo_row * Arity;
 
-    if constexpr (Serial) {
+    if (Packed || n_samples <= static_cast<uint64_t>(kThreadsPerBlock)) {
+        // On a tiny ungrouped launch, retain wave-uniform addressing
+        // while preserving the same serial arithmetic as packed lanes.
+        if constexpr (!Packed) {
+            if (threadIdx.x != 0) return;
+        }
         AccumT serial_scale_x = static_cast<AccumT>(0);
         AccumT serial_scale_y = static_cast<AccumT>(0);
         if constexpr (Scaled) {

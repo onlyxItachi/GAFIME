@@ -116,7 +116,7 @@ __global__ void interaction_diagnostics_kernel(
 );
 
 template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity,
-          bool Scaled, bool Serial>
+          bool Scaled, bool Packed>
 __global__ void score_continuous_chunk_kernel_static(
     const StorageT* features,
     const StorageT* target,
