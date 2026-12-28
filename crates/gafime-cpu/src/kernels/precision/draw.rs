@@ -147,10 +147,18 @@ impl<'a> PermutationTarget<'a> {
             // An exhausted budget selects ordinary scoring for this draw.
             let lease = match self.available {
                 Some(free) => {
-                    free.fetch_update(AtomicOrdering::Acquire, AtomicOrdering::Relaxed, |n| {
-                        n.checked_sub(1)
-                    })
-                    .ok()?;
+                    let mut count = free.load(AtomicOrdering::Relaxed);
+                    loop {
+                        match free.compare_exchange_weak(
+                            count,
+                            count.checked_sub(1)?,
+                            AtomicOrdering::Acquire,
+                            AtomicOrdering::Relaxed,
+                        ) {
+                            Ok(_) => break,
+                            Err(current) => count = current,
+                        }
+                    }
                     Some(Lease(free))
                 }
                 None => None,

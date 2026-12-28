@@ -340,7 +340,7 @@ fn score_signal_metrics_into<'a>(
     signal: CpuPrecisionSlice<'_>,
     target: CpuPrecisionSlice<'_>,
     metrics: &[MetricKernel],
-    mi: MiInput<'_>,
+    mi: MiInput<'_, '_>,
     scratch: &'a mut PrecisionScoreScratch,
 ) -> OrchestratorResult<CpuPrecisionSlice<'a>> {
     scratch.ensure_profile(profile)?;
@@ -423,21 +423,23 @@ fn build_interaction_f64(
 
 // An unmodified resident column can reuse both ranges. Interactions
 // and fitted signals may reuse target order only after pair filtering.
+// The short scoring borrow is independent of the draw's data and budget.
+// Its OnceCell contains a lease and cannot shorten the data lifetime.
 #[derive(Clone, Copy)]
-enum TargetOwner<'a> {
+enum TargetOwner<'a, 'data> {
     Resident(&'a CpuPrecisionMatrix),
-    Draw(&'a PermutationTarget<'a>),
+    Draw(&'a PermutationTarget<'data>),
 }
 
 #[derive(Clone, Copy)]
-struct MiInput<'a> {
+struct MiInput<'a, 'data> {
     bins: u32,
     approximate: bool,
-    owner: Option<TargetOwner<'a>>,
+    owner: Option<TargetOwner<'a, 'data>>,
     unary_column: Option<usize>,
 }
 
-impl<'a> MiInput<'a> {
+impl<'a> MiInput<'a, '_> {
     fn unary(self) -> Option<(&'a CpuPrecisionMatrix, usize)> {
         match self.owner? {
             TargetOwner::Resident(matrix) => Some((matrix, self.unary_column?)),
@@ -489,7 +491,7 @@ fn score_f32(
     signal: &[f32],
     target: &[f32],
     metrics: &[MetricKernel],
-    mi: MiInput<'_>,
+    mi: MiInput<'_, '_>,
     out: &mut Vec<f32>,
     fixed_mi: &mut FixedMiScratch,
 ) {
@@ -528,7 +530,7 @@ fn score_mixed(
     signal: &[f32],
     target: &[f32],
     metrics: &[MetricKernel],
-    mi: MiInput<'_>,
+    mi: MiInput<'_, '_>,
     out: &mut Vec<f64>,
     fixed_mi: &mut FixedMiScratch,
 ) {
@@ -567,7 +569,7 @@ fn score_f64(
     signal: &[f64],
     target: &[f64],
     metrics: &[MetricKernel],
-    mi: MiInput<'_>,
+    mi: MiInput<'_, '_>,
     out: &mut Vec<f64>,
     fixed_mi: &mut FixedMiScratch,
 ) {
@@ -652,7 +654,7 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
     y: &[T],
     finite: impl Fn(T) -> bool,
     finite_pairs: impl FnOnce(&[T], &[T]) -> (Vec<T>, Vec<T>),
-    owner: Option<TargetOwner<'_>>,
+    owner: Option<TargetOwner<'_, '_>>,
     unary_column: Option<usize>,
 ) -> R {
     if x.len() != y.len() || x.is_empty() {
@@ -869,7 +871,7 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     ranges: Option<[(T, T); 2]>,
     finite_pairs: impl FnOnce(&[T], &[T]) -> (Vec<T>, Vec<T>),
     with_spearman: bool,
-    owner: Option<TargetOwner<'_>>,
+    owner: Option<TargetOwner<'_, '_>>,
 ) -> AdaptiveScores<R> {
     // When MI exits before ordering, leave Spearman to its usual scorer.
     // Even a constant population must keep the profile's rank reduction.
