@@ -1695,16 +1695,11 @@ fn execute_ranked_metric_extremum<T: HostSignificanceScalar>(
     metric_id: u32,
     descending: bool,
 ) -> Result<T, PyBoundaryError> {
-    let metric_index = prepared
-        .plan()
-        .metric_ids()
-        .iter()
-        .position(|&candidate| candidate == metric_id)
-        .ok_or_else(|| {
-            PyBoundaryError::InvalidInput(
-                "ranked significance metric is missing from the prepared plan".to_string(),
-            )
-        })?;
+    if !prepared.plan().metric_ids().contains(&metric_id) {
+        return Err(PyBoundaryError::InvalidInput(
+            "ranked significance metric is missing from the prepared plan".to_string(),
+        ));
+    }
     let rank = GafimeRankSpec {
         top_k: 1,
         primary_metric: metric_id,
@@ -1719,29 +1714,29 @@ fn execute_ranked_metric_extremum<T: HostSignificanceScalar>(
         prepared.result_max_arity(),
         prepared.result_metric_count(),
     );
-    execute_ranked_precision_into(backend, prepared, rank, &mut result)?;
+    let metric_index = execute_extremum_into(backend, prepared, rank, &mut result)?;
     ranked_metric_value::<T>(&result, metric_index)
 }
 
-fn execute_ranked_precision_into(
+fn execute_extremum_into(
     backend: &CompiledContinuousBackend,
     prepared: &PreparedContinuousExecution,
     rank: GafimeRankSpec,
     result: &mut PrecisionOwnedResultTable,
-) -> Result<(), PyBoundaryError> {
-    match (backend, result) {
+) -> Result<usize, PyBoundaryError> {
+    let index = match (backend, result) {
         (CompiledContinuousBackend::Cpu { matrix }, PrecisionOwnedResultTable::Fp32(table)) => {
             let mut cpu = CpuBackend;
             // SAFETY: `table` owns all declared output buffers and is uniquely
             // borrowed for this synchronous prepared execution.
             unsafe {
-                prepared.execute_precision_ranked_fp32(
+                prepared.execute_metric_extremum_fp32(
                     rank,
                     &mut cpu,
                     &matrix.handle(),
                     table.raw_mut(),
                 )
-            }?;
+            }?
         }
         (
             CompiledContinuousBackend::Cuda { backend, matrix }
@@ -1752,13 +1747,13 @@ fn execute_ranked_precision_into(
             // SAFETY: `table` owns all declared output buffers and is uniquely
             // borrowed for this synchronous prepared execution.
             unsafe {
-                prepared.execute_precision_ranked_fp32(
+                prepared.execute_metric_extremum_fp32(
                     rank,
                     &mut *backend.borrow_mut(),
                     matrix.handle(),
                     table.raw_mut(),
                 )
-            }?;
+            }?
         }
         (
             CompiledContinuousBackend::Cpu { matrix },
@@ -1768,13 +1763,13 @@ fn execute_ranked_precision_into(
             // SAFETY: `table` owns all declared typed output buffers and is
             // uniquely borrowed for this synchronous prepared execution.
             unsafe {
-                prepared.execute_precision_ranked_f64(
+                prepared.execute_metric_extremum_f64(
                     rank,
                     &mut cpu,
                     &matrix.handle(),
                     table.raw_mut(),
                 )
-            }?;
+            }?
         }
         (
             CompiledContinuousBackend::Cuda { backend, matrix }
@@ -1784,21 +1779,21 @@ fn execute_ranked_precision_into(
             // SAFETY: `table` owns all declared typed output buffers and is
             // uniquely borrowed for this synchronous prepared execution.
             unsafe {
-                prepared.execute_precision_ranked_f64(
+                prepared.execute_metric_extremum_f64(
                     rank,
                     &mut *backend.borrow_mut(),
                     matrix.handle(),
                     table.raw_mut(),
                 )
-            }?;
+            }?
         }
         (CompiledContinuousBackend::Metal { .. }, PrecisionOwnedResultTable::F64 { .. }) => {
             return Err(PyBoundaryError::UnsupportedFeature(
                 "Metal supports precision=\"fp32\" only".to_string(),
             ));
         }
-    }
-    Ok(())
+    };
+    Ok(index)
 }
 
 fn update_ranked_plan_maxima<T: HostSignificanceScalar>(
@@ -2703,13 +2698,15 @@ mod tests {
         use gafime_orchestrator::plan::combos::unranked_candidate_storage_bytes;
         // All 5200 features are screened. There are enough distinct
         // pairs to reach this cap. Do the admission arithmetic only.
-        let (u, h) = (5200, 13_417_000);
-        assert!(u * (u - 1) / 2 >= h);
-        let p = PrecisionProfile::Fp32;
-        let complete = unranked_candidate_storage_bytes(u + h, u + 2 * h, 2, 1, p);
-        let split = screened_candidate_storage_bytes(p, u, 2 * h, u + h, 2, 1, 0);
-        assert!(complete <= DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
-        assert!(split > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+        let u = 5200;
+        for (metrics, h) in [(1, 13_417_000), (4, 10_319_640)] {
+            assert!(u * (u - 1) / 2 >= h);
+            let p = PrecisionProfile::Fp32;
+            let complete = unranked_candidate_storage_bytes(u + h, u + 2 * h, 2, metrics, p);
+            let split = screened_candidate_storage_bytes(p, u, 2 * h, u + h, 2, metrics, 0);
+            assert!(complete <= DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+            assert!(split > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+        }
     }
 
     #[test]

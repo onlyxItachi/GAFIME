@@ -477,14 +477,19 @@ downward to the nearest template and must never silently expand to 96. The
 while reducing quantization jumps; their ranking-stability benefit is enforced
 by the public-API release-measure contract. Permutation and bootstrap
 significance passes must use the same selected shape and estimator as the
-observed MI score. Target-independent CUDA families may use the native compact
-permutation ABI. Adaptive CUDA families and CUDA payloads without that optional
-ABI, plus ROCm and Metal families, use Rust-orchestrated target replacement and
-exact same-backend device ranking. Every permutation must repeat target-dependent
-screening, reduce the complete family with bounded device `top_k=1` queries, and
-restore the observed target or fail the compiled artifact closed. Each ranking
-query binds only its selected metric; a transient metric descriptor must not
-alias the prepared immutable descriptor generation. The host must probe
+observed MI score. Materialized, target-independent CUDA families may use the
+native compact permutation route. ABI 1.1 requires its full operation table
+even when a given analysis does not use that route (see
+[ABI evolution](abi-evolution.md)). Adaptive and generated CUDA families,
+ROCm and Metal use Rust-orchestrated target replacement and exact same-backend
+device ranking. This path must repeat all target-dependent screening for each
+permutation, reduce the complete family with bounded device `top_k=1` queries,
+and restore the observed target or fail the compiled artifact closed.
+Each extremum consumes only its selected metric. Transient single-metric
+descriptors must not alias the prepared immutable descriptor generation.
+Materialized Metal can retain the full immutable query when transient
+descriptor overlap cannot be admitted. Both routes enforce the original
+budget, including the actual launch peak. The host must probe
 `supports_device_ranking` before selecting this route, and a successful
 zero-row ranking result contributes negative infinity rather than becoming a
 device error. CPU bootstrap
