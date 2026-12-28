@@ -370,6 +370,37 @@ before FP32 conversion gives the nearest FP32 value to 0.05. Rounding
 first gives the next larger FP32 value. At 53,687,093 hits in
 1,073,741,824 draws the change goes in the opposite direction.
 
+#### Explicit CUDA target offsets
+
+The native ABI accepts a complete in-range gather per draw. A caller can
+repeat a target row and omit another. This operation changes the null
+sample and is generally **not a permutation test**. The caller owns the
+choice and interpretation of an explicit schedule. Ordinary generated
+shuffles use each row once.
+
+For Pearson and R², the unscaled, all-finite CUDA unary fast path
+reuses original-order target moments on a bijection, including after a
+gather with repeated offsets. Recomputing those same moments in shuffled
+order can change a floating-point tie. On the repeated draw itself the
+scorer uses the gathered target's moments, finite status and per-chunk
+covariance scaling. The general kernels for interactions, scaling or
+pair filtering still compute moments on the actual paired values.
+
+A scored draw uses the complete family for maxT even when only selected
+observations receive p-values. An out-of-range target offset rejects a
+nonempty scoring request without returning partial p-values. Empty
+requests do not inspect individual offsets.
+
+This corrects native ABI 1.0 and 1.1 CUDA results that could previously
+count or miss a hit by using the original target variance after repeated
+offsets. Recompute affected explicit schedules. The fix uses one host
+bitmap and a temporary scale flag per chunk for explicit covariance
+schedules, with payload size `8 × ceil(rows / 64) + chunk_count` bytes.
+It adds no scorer-owned device buffer. Switching between gathers and
+bijections can require a new graph instance and extra target transfers.
+See the [measured schedules and exact replay](evidence/v1.1-explicit-gathers/README.md)
+and [ABI regression](../tests/gpu/repeated_target_offsets.cpp).
+
 ### Fixed-width mutual information
 
 Core with `mi_approximate=True` and GPU fixed-width MI first exclude pairs

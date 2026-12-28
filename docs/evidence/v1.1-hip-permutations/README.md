@@ -23,9 +23,10 @@ storage the scorer ranks directly. Both [kernels](../../../src/rocm/kernels.hip)
 use the same average-tie ranks on this complete population. Half-integer
 ranks are exact throughout this window.
 
-B and C also recheck rank eligibility at launch for legacy ABI 1.0. After
-warming two columns, A's eager single uses cached ranks while its captured
-single uses direct ranks. B and C use direct ranks for both singles. Only
+B and C also recheck rank eligibility at launch for legacy ABI 1.0. The
+fixture captures a single column **before** warming two columns. After
+warmup, A's eager single uses cached ranks while replaying the earlier
+capture uses direct ranks. B and C use direct ranks for both singles. Only
 the copied draw protocol differs between B and C in `src/rocm` and
 `src/common`. Those directories at `8e4e1209` match C. The measurements
 belong to the three DSOs above.

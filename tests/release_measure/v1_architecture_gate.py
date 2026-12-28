@@ -3492,6 +3492,20 @@ def check_gpu_precision_execution_topology(
         "hipGraphLaunch",
         "*graph_replayed = true",
     )
+    # The uninstrumented scores can agree even if a captured call borrows
+    # stale rank storage or a graph is rebuilt for every installed target.
+    # Mirror the dispatch controls in v1.1-hip-permutations on CPU-only CI.
+    _require_function_markers(
+        rocm_launcher,
+        "precision_launch_legacy_score_kernels",
+        "precision_spearman_ranks_for_launch<double>(matrix, protocol)",
+    )
+    _require_function_markers(
+        rocm_launcher,
+        "precision_permutation_pvalues_host",
+        "iteration.flags &= ~GAFIME_LAUNCH_FLAG_GRAPH",
+        "iteration.permutations = {}",
+    )
 
     # Metal is FP32-only, but every supported metric still maps candidates to
     # threadgroups and distributes normal sample work across lanes.
