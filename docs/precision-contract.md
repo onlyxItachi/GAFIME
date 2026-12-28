@@ -219,9 +219,11 @@ Fisher–Yates swaps as its values, using the same derived seed. This
 also applies alongside fixed-width MI. The source expires with the
 column orders and never populates the matrix cache. Reserving it may
 reduce the number of live target orders above the worker reserve.
-If the extra slot cannot be allocated, the planner retries with just
-the columns. Without a column table the entire budget remains available
-for shuffled targets.
+If reserving the slot headers fails with the optional source included,
+the planner retries with just the column headers. Later allocations for
+rank and label vectors follow the ordinary allocator's failure behavior.
+Without a column table the entire budget remains available for shuffled
+targets.
 
 The remaining bytes determine the live target order limit by integer
 division. Worker count is a planning hint. If the full window no longer

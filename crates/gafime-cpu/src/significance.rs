@@ -5880,6 +5880,105 @@ mod tests {
     }
 
     #[test]
+    fn cold_rank_replay_spans_partial_windows_and_tracks_target_replacement() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Balanced signs have centered midranks +/-2. The exact absolute
+        // Spearman score is the absolute dot product divided by eight.
+        // Both schedules visit A, B and their centered product AB.
+        let a = [1., -1., 1., -1., 1., -1., 1., -1.];
+        let b = [1., 1., -1., -1., 1., 1., -1., -1.];
+        let c = [1., 1., 1., 1., -1., -1., -1., -1.];
+        let ab = std::array::from_fn(|i| a[i] * b[i]);
+        let rho = |x: [f32; 8], y: &[f32]| {
+            let dot: f32 = x.into_iter().zip(y).map(|(u, &v)| u * v).sum();
+            f64::from(dot.abs()) / 8.
+        };
+        let metrics = [MetricKernel::Spearman];
+        let params = SignificanceParams {
+            permutation_tests: 33,
+            num_repeats: 1,
+            random_seed: 7,
+            ..precision_parity_params()
+        };
+        let combos = [vec![0], vec![1], vec![0, 1]];
+        let family = NullFamily::Selected(&combos);
+        let search = AdaptiveSearchSpec {
+            unary_features: &[1, 0],
+            candidate_feature_count: 2,
+            max_arity: 2,
+            max_combinations_per_arity: 2,
+            top_features_for_higher_arity: 2,
+            planning_seed_words: &[7],
+        };
+        for adaptive in [false, true] {
+            let check = |matrix: &CpuPrecisionMatrix| {
+                let observed =
+                    precision::score_precision_continuous_combo(matrix, &[0], &metrics, 4, true)
+                        .unwrap();
+                let last = AtomicUsize::new(0);
+                let result = finish_precision_mixed(
+                    &SelectedCombos {
+                        matrix,
+                        combos: &combos[..1],
+                    },
+                    matrix.target_f32().unwrap(),
+                    &[observed.as_f64().unwrap()],
+                    &[0],
+                    &metrics,
+                    &params,
+                    |y, order| {
+                        assert!(order.resident.is_none());
+                        // The singleton starts after the first 32 callbacks join.
+                        // A, B and the source must still be warm before it scores.
+                        let final_draw = order.seed == permutation_seed(params.random_seed, 32);
+                        if final_draw {
+                            assert_eq!(order.unary.unwrap().initialized(), 3);
+                            assert_eq!(order.budget.replays(), 32);
+                        }
+                        let scores = if adaptive {
+                            adaptive_precision_maxima_mixed(
+                                matrix, y, &metrics, &params, &search, order,
+                            )?
+                        } else {
+                            fixed_precision_maxima_mixed(
+                                matrix, y, &family, &metrics, &params, order,
+                            )?
+                        };
+                        let expected = rho(a, y).max(rho(b, y)).max(rho(ab, y));
+                        assert_eq!(scores[0].to_bits(), expected.to_bits());
+                        if final_draw {
+                            last.store(order.budget.replays(), Ordering::Relaxed);
+                        }
+                        Ok(scores)
+                    },
+                )
+                .unwrap();
+                assert_eq!(last.into_inner(), 33);
+                assert!(matrix.adaptive_target().get().is_none());
+                result[0].pvalues.as_f64().unwrap()[0]
+            };
+            let x = (0..8).flat_map(|i| [a[i], b[i]]).collect();
+            let mut matrix = CpuPrecisionMatrix::from_row_major_f32(
+                PrecisionProfile::Mixed,
+                8,
+                2,
+                x,
+                a.to_vec(),
+            )
+            .unwrap();
+            let before = check(&matrix);
+            assert!(before < 1.);
+            assert!(matrix.replace_target_f32(c[..7].to_vec()).is_err());
+            assert_eq!(matrix.target_f32().unwrap(), &a);
+            assert_eq!(check(&matrix), before);
+            matrix.replace_target_f32(c.to_vec()).unwrap();
+            assert_eq!(matrix.target_f32().unwrap(), &c);
+            assert_eq!(check(&matrix), 1.); // C is orthogonal to A.
+        }
+    }
+
+    #[test]
     fn replay_reaches_fixed_and_rescreened_maxima_in_every_lane() {
         // Independent Fisher-Yates result for base 7, draw 0 on 0..8.
         // The first column must have a perfect rank score *after* shuffling.
