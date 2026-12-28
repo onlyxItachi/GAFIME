@@ -515,6 +515,21 @@ cells of 256 counts at eight bins. The corrected normalized score is
 and dependent rankings or significance results when comparing revisions.
 ABI 1.0 placement and Core's adaptive estimator are unchanged.
 
+Core can reconstruct the fixed-width marginals from the completed joint
+table. Each retained pair increments exactly one cell. Summing a row or
+column therefore gives the same integer count as incrementing its
+marginal during the scan. In the narrow path each subtotal is bounded
+by the admitted pair count. The wide path combines joint tables before
+forming its 64-bit marginals. No stripe is scored independently.
+
+For FP32 storage (including mixed), the current cost test for joint-only
+counting uses at least `max(512, 8 × bins²)` visited rows. This counts
+compacted pairs for dense scratch inputs and all visited rows for the
+stripe walk. Only the retained pairs determine the statistical population.
+The [counting study](evidence/v1.1-joint-counts/README.md) and
+[installed comparisons](evidence/v1.1-joint-installed/README.md)
+include the alternative bounds scan and cases with missing values.
+
 ### Direct Core mutual information
 
 `gafime.subfunctions.core_mutual_info(signal, target, *, rows, precision,
