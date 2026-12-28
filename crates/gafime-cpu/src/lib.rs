@@ -11,6 +11,7 @@ pub mod diagnostics;
 pub mod dispatch;
 pub mod kernels;
 pub mod matrix;
+mod permutation;
 pub mod precision;
 pub mod rank;
 pub mod recipes;

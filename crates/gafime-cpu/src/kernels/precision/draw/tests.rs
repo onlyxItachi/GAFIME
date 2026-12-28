@@ -1,0 +1,835 @@
+use super::*;
+use MetricKernel::{MutualInfo, Pearson, Spearman, R2};
+
+// Independent O(n²) definition on tiny complete populations. Count strict
+// predecessors and equal elements directly, with no production sort, tie
+// walk, rank conversion, adaptive bin mapper or template selection.
+fn reference(y: &[f64], bins: usize) -> (Vec<f64>, Vec<u8>, usize) {
+    let twice: Vec<_> = y
+        .iter()
+        .map(|v| 2 * y.iter().filter(|w| *w < v).count() + y.iter().filter(|w| *w == v).count() - 1)
+        .collect();
+    let mut distinct = twice.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let raw: Vec<_> = twice
+        .iter()
+        .map(|&r| {
+            if distinct.len() <= bins {
+                r
+            } else {
+                r * bins / (2 * y.len())
+            }
+        })
+        .collect();
+    let mut occupied = raw.clone();
+    occupied.sort_unstable();
+    occupied.dedup();
+    let labels = raw
+        .iter()
+        .map(|v| occupied.iter().filter(|w| *w < v).count() as u8)
+        .collect();
+    (
+        twice.into_iter().map(|r| r as f64 / 2.0).collect(),
+        labels,
+        occupied.len(),
+    )
+}
+
+fn bits(values: CpuPrecisionSlice<'_>) -> Vec<u64> {
+    match values {
+        CpuPrecisionSlice::F32(v) => v.iter().map(|x| u64::from(x.to_bits())).collect(),
+        CpuPrecisionSlice::F64(v) => v.iter().map(|x| x.to_bits()).collect(),
+    }
+}
+
+impl PermutationTarget<'_> {
+    fn cached(&self) -> Option<&AdaptiveTarget> {
+        self.axis.get()?.as_ref().map(|order| &order.target)
+    }
+}
+
+fn check_against_uncached(draw: &PermutationTarget<'_>, signal: CpuPrecisionSlice<'_>) {
+    let mut scratch = PrecisionScoreScratch::new(draw.profile);
+    let actual = bits(draw.score(signal, &mut scratch).unwrap());
+    let expected = score_precision_signal_metrics_into(
+        draw.profile,
+        signal,
+        draw.values,
+        draw.metrics,
+        draw.bins,
+        draw.approximate,
+        &mut scratch,
+    )
+    .unwrap();
+    assert_eq!(
+        actual,
+        bits(expected),
+        "{:?} {:?}",
+        draw.profile,
+        draw.metrics
+    );
+}
+
+#[test]
+fn draw_order_matches_counted_ranks_and_labels() {
+    // At 128 rows the requested template of four becomes available. Test
+    // both exact low-cardinality and compacted midpoint quantile labels.
+    for n in [127, 128, 129] {
+        for cardinality in [2, 4, 11] {
+            let mut y: Vec<_> = (0..n).map(|i| ((i * 37) % cardinality) as f64).collect();
+            y[0] = -0.0;
+            if cardinality == 11 {
+                y[1] = f64::from_bits(1.0f64.to_bits() + 1);
+                y[5..107].fill(3.0);
+            }
+            let x: Vec<_> = (0..n).map(|i| ((i * 7) % 13) as f64).collect();
+            let budget =
+                DrawOrderBudget::new(PrecisionProfile::Fp64, n, &[MutualInfo, Spearman], false, 1);
+            let draw = PermutationTarget::new(
+                PrecisionProfile::Fp64,
+                CpuPrecisionSlice::F64(&y),
+                &[MutualInfo, Spearman],
+                4,
+                false,
+                DrawOrder::local(&budget),
+            );
+            check_against_uncached(&draw, CpuPrecisionSlice::F64(&x));
+            let Some(AdaptiveTarget::F64(axis)) = draw.cached() else {
+                panic!("missing joint axis")
+            };
+            let bins = if n < 128 { 2 } else { 4 };
+            let (ranks, labels, occupied) = reference(&y, bins);
+            assert_eq!(axis.template, bins as u32);
+            assert_eq!(axis.ranks, ranks);
+            assert_eq!(axis.labels, labels);
+            assert_eq!(axis.occupied, occupied);
+        }
+    }
+}
+
+#[test]
+fn draw_orders_keep_profile_bits_and_paired_populations() {
+    let y: Vec<_> = (0..128).map(|i| ((i * 29) % 71) as f64).collect();
+    let x: Vec<_> = (0..128).map(|i| ((i * 11) % 37) as f64).collect();
+    let mut missing = x.clone();
+    missing[1] = f64::NAN;
+    let mut overflow = x.clone();
+    overflow[73] = f64::INFINITY;
+    let mut bad_y = y.clone();
+    bad_y[3] = f64::NEG_INFINITY;
+    let constant = vec![-0.0; x.len()];
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let narrow = |v: &[f64]| v.iter().map(|&v| v as f32).collect::<Vec<_>>();
+        // For a constant target, adaptive MI exits before sorting.
+        // A following Spearman still needs the complete single tie run.
+        for (values, finite, varying) in [
+            (&y, true, true),
+            (&bad_y, false, false),
+            (&constant, true, false),
+        ] {
+            let y32 = narrow(values);
+            let target = if profile == PrecisionProfile::Fp64 {
+                CpuPrecisionSlice::F64(values)
+            } else {
+                CpuPrecisionSlice::F32(&y32)
+            };
+            for (metrics, fixed) in [
+                (&[Spearman][..], false),
+                (&[MutualInfo][..], false),
+                (&[MutualInfo][..], true),
+                (&[Pearson, R2][..], false),
+                (&[Spearman, MutualInfo, Pearson, R2][..], false),
+                (&[MutualInfo, Spearman, MutualInfo][..], true),
+                (&[MutualInfo, Spearman, Spearman][..], false),
+            ] {
+                let budget = DrawOrderBudget::new(profile, target.len(), metrics, fixed, 32);
+                let draw = PermutationTarget::new(
+                    profile,
+                    target,
+                    metrics,
+                    4,
+                    fixed,
+                    DrawOrder::local(&budget),
+                );
+                let check = |signal: &[f64]| {
+                    if profile == PrecisionProfile::Fp64 {
+                        check_against_uncached(&draw, CpuPrecisionSlice::F64(signal));
+                    } else {
+                        check_against_uncached(&draw, CpuPrecisionSlice::F32(&narrow(signal)));
+                    }
+                };
+                // A partial draw cannot publish an order. Complete population
+                // at n=128 can. A later missing pair crosses back to two bins.
+                check(&missing);
+                assert!(draw.cached().is_none());
+                check(&constant);
+                check(&x);
+                let ranks = metrics.contains(&Spearman);
+                let labels = !fixed && metrics.contains(&MutualInfo);
+                let first = draw.cached();
+                assert_eq!(first.is_some(), finite && (ranks || (labels && varying)));
+                match (first, profile) {
+                    (Some(AdaptiveTarget::F32(a)), PrecisionProfile::Fp32) => {
+                        assert_eq!(a.ranks.len(), if ranks { x.len() } else { 0 });
+                        assert_eq!(a.labels.len(), if labels { x.len() } else { 0 });
+                    }
+                    (
+                        Some(AdaptiveTarget::F64(a)),
+                        PrecisionProfile::Mixed | PrecisionProfile::Fp64,
+                    ) => {
+                        assert_eq!(a.ranks.len(), if ranks { x.len() } else { 0 });
+                        assert_eq!(a.labels.len(), if labels { x.len() } else { 0 });
+                    }
+                    (None, _) => (),
+                    _ => panic!("wrong rank width"),
+                }
+                check(&missing);
+                check(&overflow);
+                check(&y);
+                check(&constant);
+            }
+        }
+    }
+}
+
+#[test]
+fn omitted_middle_pair_changes_spearman_even_with_warm_target_order() {
+    let y = [0.0, 1.0, 2.0, 3.0];
+    let x = [0.0, f64::NAN, 1.0, 2.0];
+    let budget = DrawOrderBudget::new(PrecisionProfile::Fp64, y.len(), &[Spearman], false, 1);
+    let draw = PermutationTarget::new(
+        PrecisionProfile::Fp64,
+        CpuPrecisionSlice::F64(&y),
+        &[Spearman],
+        2,
+        false,
+        DrawOrder::local(&budget),
+    );
+    let mut scratch = PrecisionScoreScratch::new(PrecisionProfile::Fp64);
+    draw.score(CpuPrecisionSlice::F64(&y), &mut scratch)
+        .unwrap();
+    assert!(draw.cached().is_some());
+    let actual = draw
+        .score(CpuPrecisionSlice::F64(&x), &mut scratch)
+        .unwrap()
+        .as_f64()
+        .unwrap()[0];
+    // Correct paired ranks are both [0,1,2]. Projected y ranks [0,2,3]
+    // would give sqrt(27/28) and change a maxT tie into a miss.
+    assert!((actual - 1.0).abs() < 1e-14);
+    assert!(pearson_f64(&[0.0, 1.0, 2.0], &[0.0, 2.0, 3.0]) < 0.99);
+}
+
+#[test]
+fn draw_budget_bounds_the_whole_batch_and_leaves_scores_unchanged() {
+    for batch in [1, 7, 25, 32] {
+        for width in [1, 4, 5, 8, 9] {
+            let limit = MAX_TARGET_ORDER_BYTES / batch / width;
+            let ordinary = DrawOrderBudget::for_shape(limit, width, batch);
+            assert_eq!(ordinary.max_order_bytes, limit * width);
+            assert!(ordinary.available.is_none());
+            let larger = DrawOrderBudget::for_shape(limit + 1, width, batch);
+            if batch == 1 {
+                assert_eq!(larger.max_order_bytes, 0);
+            } else {
+                let cap = larger.available.unwrap().into_inner();
+                let bytes = (limit + 1) * width;
+                assert!(cap < batch && cap * bytes <= MAX_TARGET_ORDER_BYTES);
+                assert!((cap + 1) * bytes > MAX_TARGET_ORDER_BYTES);
+            }
+            assert_eq!(
+                DrawOrderBudget::for_shape(usize::MAX, width, batch).max_order_bytes,
+                0
+            );
+        }
+    }
+    for (n, w, b) in [
+        (0, 1, 1),
+        (1, 1, 1),
+        (10, 0, 1),
+        (10, 1, 0),
+        (2, usize::MAX, 32),
+    ] {
+        assert_eq!(DrawOrderBudget::for_shape(n, w, b).max_order_bytes, 0);
+    }
+    let y = [4.0, 3.0, -0.0, 0.0];
+    let disabled = DrawOrderBudget::for_shape(MAX_TARGET_ORDER_BYTES / 9 + 1, 9, 25);
+    let draw = PermutationTarget::new(
+        PrecisionProfile::Fp64,
+        CpuPrecisionSlice::F64(&y),
+        &[Spearman, MutualInfo],
+        2,
+        false,
+        DrawOrder::local(&disabled),
+    );
+    check_against_uncached(&draw, CpuPrecisionSlice::F64(&y));
+    assert!(draw.cached().is_none());
+}
+
+#[test]
+fn unary_capacity_charges_slot_metadata_after_the_entire_target_window() {
+    let capacity = |n, width, draws| {
+        DrawOrderBudget::for_shape(n, width, draws)
+            .sharing_plan(usize::MAX, usize::MAX)
+            .map_or(0, |(c, _)| c)
+    };
+    assert_eq!(capacity(2, 1, 2), MAX_UNARY_SLOTS);
+    for (n, width, draws) in [
+        (1, 9, 25),
+        (128, 0, 25),
+        (128, 9, 0),
+        (128, 9, 1),
+        (74_565, 9, 25),
+        (74_566, 9, 25),
+        (usize::MAX, 9, 2),
+        (3, 1, usize::MAX),
+    ] {
+        assert_eq!(capacity(n, width, draws), 0);
+    }
+    assert_eq!(capacity(65_537, 9, 25), 3);
+    let header = size_of::<UnaryOrders<'_>>();
+    let slot = size_of::<OnceLock<AdaptiveTarget>>();
+    for width in [1, 4, 5, 8, 9] {
+        for draws in [2, 25, 32] {
+            // Last row count that can retain even one column.
+            let n = (MAX_TARGET_ORDER_BYTES - header - slot) / (width * (draws + 1));
+            assert_eq!(capacity(n, width, draws), 1);
+            assert_eq!(capacity(n + 1, width, draws), 0);
+            assert!(DrawOrderBudget::for_shape(n + 1, width, draws)
+                .available
+                .is_none());
+        }
+    }
+}
+
+impl UnaryOrders<'_> {
+    pub(crate) fn initialized(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| slot.get().is_some())
+            .count()
+    }
+}
+
+#[test]
+fn unary_orders_use_a_physical_prefix_even_when_the_uncached_column_wins() {
+    // Reach the real metadata limit with four rows. Visit the first
+    // excluded column before the last admitted one in both draws.
+    let profile = PrecisionProfile::Mixed;
+    let metrics = [Spearman, MutualInfo];
+    let cols = MAX_UNARY_SLOTS + 1;
+    let last = MAX_UNARY_SLOTS - 1;
+    let first = [-2., -1., -0., 0.];
+    let second = [-2., -0., -1., 0.];
+    let mut features = vec![0.; 4 * cols];
+    for (i, row) in features.chunks_exact_mut(cols).enumerate() {
+        row[last] = first[i];
+        row[last + 1] = second[i];
+    }
+    let matrix =
+        CpuPrecisionMatrix::from_row_major_f32(profile, 4, cols as u32, features, first.to_vec())
+            .unwrap();
+    let mut budget = DrawOrderBudget::new(profile, 4, &metrics, false, 2);
+    let orders = budget.unary_orders(&matrix).unwrap();
+    assert_eq!(orders.slots.len(), MAX_UNARY_SLOTS);
+    let mut scratch = PrecisionScoreScratch::new(profile);
+    let mut seen_cacheable = false;
+    for (target, winner) in [(&first, last), (&second, last + 1)] {
+        let draw = PermutationTarget::new(
+            profile,
+            CpuPrecisionSlice::F32(target),
+            &metrics,
+            2,
+            false,
+            DrawOrder {
+                unary: Some(&orders),
+                ..DrawOrder::local(&budget)
+            },
+        );
+        for col in [last + 1, last] {
+            let scores = draw
+                .score_combo(&matrix, &[col as u32], matrix.column(col), &mut scratch)
+                .unwrap()
+                .as_f64()
+                .unwrap();
+            // Swapping the middle ranks 1 and 2.5 changes their centered
+            // dot product from 4.5 to 2.25. The balanced labels 0011 and
+            // 0101 give one count in each joint cell when mismatched.
+            if col == winner {
+                assert_eq!(scores[0], 1.);
+                assert!((scores[1] - (std::f64::consts::LN_2 - 0.125)).abs() < 1e-14);
+            } else {
+                assert_eq!(scores, &[0.5, 0.]);
+            }
+            seen_cacheable |= col == last;
+            assert_eq!(orders.initialized(), usize::from(seen_cacheable));
+        }
+    }
+    assert!(orders.slots[last].get().is_some());
+}
+
+#[test]
+fn unary_orders_bind_only_unmodified_complete_columns() {
+    use crate::significance::precision_permutation_target;
+    let x: Vec<_> = (0..129)
+        .map(|i| match i % 11 {
+            0 => -0.0,
+            1 => 0.0,
+            v => f64::from(v),
+        })
+        .collect();
+    let features: Vec<_> = x
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &v)| [v, if i == 7 || i == 62 { f64::NAN } else { v }, 1.0])
+        .collect();
+    let y: Vec<_> = (0..129).map(|i| f64::from((i * 43 + i / 9) % 17)).collect();
+    let (ranks, labels, occupied) = reference(&x, 4);
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let matrix =
+            CpuPrecisionMatrix::from_row_major_f64(profile, 129, 3, features.clone(), y.clone())
+                .unwrap();
+        // Model regenerated columns with unchanged dimensions and target.
+        let other = CpuPrecisionMatrix::from_row_major_f64(
+            profile,
+            129,
+            3,
+            features.rchunks_exact(3).flatten().copied().collect(),
+            y.clone(),
+        )
+        .unwrap();
+        for (metrics, fixed) in [
+            (&[Spearman, MutualInfo][..], false),
+            (&[MutualInfo][..], false),
+            (&[Spearman][..], false),
+            (&[MutualInfo, Spearman][..], true),
+        ] {
+            let mut budget = DrawOrderBudget::new(profile, 129, metrics, fixed, 2);
+            let orders = budget.unary_orders(&matrix).unwrap();
+            assert_eq!(orders.slots.len(), 3);
+            for index in 0..2 {
+                let shuffled =
+                    precision_permutation_target(profile, matrix.target(), 7, index).unwrap();
+                let target = match &shuffled {
+                    CpuPrecisionValues::F32(v) => CpuPrecisionSlice::F32(v),
+                    CpuPrecisionValues::F64(v) => CpuPrecisionSlice::F64(v),
+                };
+                let draw = PermutationTarget::new(
+                    profile,
+                    target,
+                    metrics,
+                    96,
+                    fixed,
+                    DrawOrder {
+                        unary: Some(&orders),
+                        ..DrawOrder::local(&budget)
+                    },
+                );
+                let compare =
+                    |m: &CpuPrecisionMatrix, combo: &[u32], signal: CpuPrecisionSlice<'_>| {
+                        let mut scratch = PrecisionScoreScratch::new(profile);
+                        let got = bits(draw.score_combo(m, combo, signal, &mut scratch).unwrap());
+                        let plain = score_precision_signal_metrics_into(
+                            profile,
+                            signal,
+                            target,
+                            metrics,
+                            96,
+                            fixed,
+                            &mut scratch,
+                        )
+                        .unwrap();
+                        assert_eq!(got, bits(plain));
+                    };
+                compare(&other, &[0], other.column(0));
+                compare(&matrix, &[0], other.column(0));
+                compare(&matrix, &[0, 1], matrix.column(0));
+                compare(&matrix, &[1], matrix.column(1)); // 127 pairs
+                if index == 0 {
+                    assert_eq!(orders.initialized(), 0);
+                }
+                compare(&matrix, &[0], matrix.column(0));
+                compare(&matrix, &[2], matrix.column(2)); // constant
+                assert!(orders.slots[1].get().is_none());
+            }
+            let verify = |r: Vec<f64>, b: &[u8], count| {
+                if metrics.contains(&Spearman) {
+                    assert_eq!(r, ranks);
+                } else {
+                    assert!(r.is_empty());
+                }
+                if !fixed && metrics.contains(&MutualInfo) {
+                    assert_eq!(b, labels.as_slice());
+                    assert_eq!(count, occupied);
+                } else {
+                    assert!(b.is_empty());
+                }
+            };
+            match orders.slots[0].get().unwrap() {
+                AdaptiveTarget::F32(axis) => verify(
+                    axis.ranks.iter().copied().map(f64::from).collect(),
+                    &axis.labels,
+                    axis.occupied,
+                ),
+                AdaptiveTarget::F64(axis) => {
+                    verify(axis.ranks.clone(), &axis.labels, axis.occupied)
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn draw_slots_cross_the_old_cliff_without_materializing_large_orders() {
+    let metrics = &[Spearman, MutualInfo];
+    for profile in [PrecisionProfile::Mixed, PrecisionProfile::Fp64] {
+        let low = DrawOrderBudget::new(profile, 74_565, metrics, false, 25);
+        assert!(low.available.is_none());
+        assert_eq!(low.max_order_bytes, 74_565 * 9);
+        let high = DrawOrderBudget::new(profile, 74_566, metrics, false, 25);
+        assert_eq!(high.available.unwrap().into_inner(), 24);
+        for (schedule, fixed, width) in [
+            (&[Spearman][..], true, 8),
+            (&[MutualInfo][..], false, 1),
+            (&metrics[..], true, 8),
+            (&metrics[..], false, 9),
+            (&[MutualInfo][..], true, 0),
+            (&[Pearson, R2][..], false, 0),
+        ] {
+            let budget = DrawOrderBudget::new(profile, 74_566, schedule, fixed, 25);
+            assert_eq!(budget.max_order_bytes, 74_566 * width);
+        }
+    }
+    let narrow = DrawOrderBudget::new(PrecisionProfile::Fp32, 74_566, metrics, false, 25);
+    assert!(narrow.available.is_none());
+    assert_eq!(narrow.max_order_bytes, 74_566 * 5);
+}
+
+fn tiny_draw(budget: &DrawOrderBudget) -> PermutationTarget<'_> {
+    PermutationTarget::new(
+        PrecisionProfile::Fp64,
+        CpuPrecisionSlice::F64(&[4.0, 3.0, -0.0, 0.0]),
+        &[Spearman, MutualInfo],
+        2,
+        false,
+        DrawOrder::local(budget),
+    )
+}
+
+const COMPLETE: CpuPrecisionSlice<'static> = CpuPrecisionSlice::F64(&[1.0, 3.0, 2.0, 4.0]);
+
+#[test]
+fn draw_slots_follow_live_orders_across_nested_rayon_work() {
+    // Charge the same bytes as a full-size order for a tiny fixture. One
+    // worker can have several suspended draws, even within a single request.
+    let budget = DrawOrderBudget::for_shape(MAX_TARGET_ORDER_BYTES / 9, 9, 25);
+    let free = budget.available.as_ref().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let outer = tiny_draw(&budget);
+        check_against_uncached(&outer, CpuPrecisionSlice::F64(&[1.0, f64::NAN, 2.0, 4.0]));
+        assert_eq!(free.load(AtomicOrdering::Relaxed), 1);
+        check_against_uncached(&outer, COMPLETE);
+        assert!(outer.cached().is_some());
+        assert_eq!(free.load(AtomicOrdering::Relaxed), 0);
+        // A compatible resident source still needs a lease for its copy.
+        let mut values = [4.0, 3.0, -0.0, 0.0];
+        let resident = AdaptiveTarget::F64(ordered_axis(&values, 2, true));
+        crate::permutation::for_each_swap(4, 7, |i, j| values.swap(i, j));
+        let warm = || {
+            PermutationTarget::new(
+                PrecisionProfile::Fp64,
+                CpuPrecisionSlice::F64(&values),
+                &[Spearman, MutualInfo],
+                2,
+                false,
+                DrawOrder {
+                    budget: &budget,
+                    resident: Some(&resident),
+                    unary: None,
+                    seed: 7,
+                },
+            )
+        };
+        let nested = || {
+            let inner = warm();
+            check_against_uncached(&inner, COMPLETE);
+            assert!(inner.cached().is_none());
+            inner
+        };
+        let (denied, _) = rayon::join(nested, nested);
+        drop(outer);
+        assert_eq!(free.load(AtomicOrdering::Relaxed), 1);
+        // The first denied access is final for that draw. A new draw can
+        // immediately use the returned slot, independent of scheduling.
+        check_against_uncached(&denied, COMPLETE);
+        assert!(denied.cached().is_none());
+        assert_eq!(budget.replays(), 0);
+        let next = warm();
+        check_against_uncached(&next, COMPLETE);
+        assert!(next.cached().is_some());
+        assert_eq!(budget.replays(), 1);
+    });
+    assert_eq!(free.load(AtomicOrdering::Relaxed), 1);
+}
+
+#[test]
+fn draw_slots_are_request_local_and_returned_on_unwind() {
+    use rayon::prelude::*;
+    let budget = DrawOrderBudget::for_shape(MAX_TARGET_ORDER_BYTES / 3, 1, 32);
+    let other = DrawOrderBudget::for_shape(MAX_TARGET_ORDER_BYTES / 3, 1, 32);
+    let free = budget.available.as_ref().unwrap();
+    let held: Vec<_> = (0..32usize)
+        .into_par_iter()
+        .map(|_| {
+            let draw = tiny_draw(&budget);
+            check_against_uncached(&draw, COMPLETE);
+            draw
+        })
+        .collect();
+    assert_eq!(held.iter().filter(|d| d.cached().is_some()).count(), 3);
+    assert_eq!(free.load(AtomicOrdering::Relaxed), 0);
+    let separate = tiny_draw(&other);
+    check_against_uncached(&separate, COMPLETE);
+    assert!(separate.cached().is_some());
+    drop(held);
+    assert_eq!(free.load(AtomicOrdering::Relaxed), 3);
+    let result = std::panic::catch_unwind(|| {
+        let draw = tiny_draw(&budget);
+        check_against_uncached(&draw, COMPLETE);
+        assert_eq!(free.load(AtomicOrdering::Relaxed), 2);
+        panic!("discard current permutation");
+    });
+    let panic = result.unwrap_err();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"discard current permutation")
+    );
+    assert_eq!(free.load(AtomicOrdering::Relaxed), 3);
+}
+
+#[test]
+fn shuffling_a_resident_axis_preserves_ties_and_adaptive_labels() {
+    let n = 129;
+    let mut y = (0..n).map(|i| ((37 * i) % 11) as f64).collect::<Vec<_>>();
+    y[0] = -0.0;
+    y[3..35].fill(2.);
+    y[95] = f64::from_bits(1.0f64.to_bits() + 1);
+    let x = (0..n).map(|i| ((i * 3) % 7) as f64).collect::<Vec<_>>();
+    let mut partial = x.clone();
+    partial[1] = f64::NAN;
+    partial[91] = f64::INFINITY;
+    let resident = AdaptiveTarget::F64(ordered_axis(&y, 4, true));
+    for seed in [0, 1, 201, u64::MAX] {
+        let mut shuffled = y.clone();
+        crate::permutation::for_each_swap(n, seed, |i, j| shuffled.swap(i, j));
+        let (ranks, labels, occupied) = reference(&shuffled, 4);
+        for (metrics, fixed) in [
+            (&[Spearman, MutualInfo][..], false),
+            (&[MutualInfo][..], false),
+            (&[MutualInfo, Spearman][..], true),
+            (&[Spearman][..], false),
+        ] {
+            let budget = DrawOrderBudget::new(PrecisionProfile::Fp64, n, metrics, fixed, 25);
+            let order = DrawOrder {
+                budget: &budget,
+                resident: Some(&resident),
+                unary: None,
+                seed,
+            };
+            let draw = PermutationTarget::new(
+                PrecisionProfile::Fp64,
+                CpuPrecisionSlice::F64(&shuffled),
+                metrics,
+                4,
+                fixed,
+                order,
+            );
+            let replay = order
+                .replay::<f64>(n, draw.template, draw.with_ranks)
+                .unwrap();
+            if draw.with_ranks {
+                assert_eq!(replay.ranks, ranks);
+            } else {
+                assert!(replay.ranks.is_empty());
+            }
+            if draw.template.is_some() {
+                assert_eq!(replay.labels, labels);
+                assert_eq!(replay.occupied, occupied);
+            } else {
+                assert!(replay.labels.is_empty());
+            }
+            assert!(order
+                .replay::<f64>(n - 1, draw.template, draw.with_ranks)
+                .is_none());
+            assert!(order
+                .replay::<f32>(n, draw.template, draw.with_ranks)
+                .is_none());
+            assert!(order.replay::<f64>(n, Some(2), false).is_none());
+            check_against_uncached(&draw, CpuPrecisionSlice::F64(&partial));
+            assert!(draw.cached().is_none());
+            assert_eq!(budget.replays(), 0);
+            check_against_uncached(&draw, CpuPrecisionSlice::F64(&x));
+            assert!(draw.cached().is_some());
+            assert_eq!(budget.replays(), 1);
+            check_against_uncached(&draw, CpuPrecisionSlice::F64(&partial));
+            if draw.template.is_some() {
+                // Two missing rows crossed 128 above. Now keep every row
+                // but request a different template for the same target.
+                let other = PermutationTarget::new(
+                    PrecisionProfile::Fp64,
+                    draw.values,
+                    metrics,
+                    2,
+                    fixed,
+                    order,
+                );
+                check_against_uncached(&other, CpuPrecisionSlice::F64(&x));
+                assert!(other.cached().is_some());
+            }
+            assert_eq!(budget.replays(), 1);
+        }
+    }
+}
+
+#[test]
+fn replay_keeps_narrow_input_ties_with_the_requested_rank_precision() {
+    let metrics = &[Spearman, MutualInfo];
+    for n in [127, 128, 129] {
+        let mut y: Vec<_> = (0..n).map(|i| (i % 11) as f32).collect();
+        y[0] = -0.0;
+        y[1] = f32::from_bits(1.0f32.to_bits() + 1);
+        y[5..90].fill(3.);
+        let x: Vec<_> = (0..n).map(|i| ((17 * i) % 29) as f32).collect();
+        let bins = if n < 128 { 2 } else { 4 };
+        let seed = 201;
+        let mut shuffled = y.clone();
+        crate::permutation::for_each_swap(n, seed, |i, j| shuffled.swap(i, j));
+        let expected: Vec<_> = shuffled.iter().copied().map(f64::from).collect();
+        let (ranks, labels, occupied) = reference(&expected, bins);
+        for profile in [PrecisionProfile::Fp32, PrecisionProfile::Mixed] {
+            let resident = if profile == PrecisionProfile::Fp32 {
+                AdaptiveTarget::F32(ordered_axis(&y, bins as u32, true))
+            } else {
+                AdaptiveTarget::F64(ordered_axis(&y, bins as u32, true))
+            };
+            let budget = DrawOrderBudget::new(profile, n, metrics, false, 1);
+            let draw = PermutationTarget::new(
+                profile,
+                CpuPrecisionSlice::F32(&shuffled),
+                metrics,
+                4,
+                false,
+                DrawOrder {
+                    budget: &budget,
+                    resident: Some(&resident),
+                    unary: None,
+                    seed,
+                },
+            );
+            check_against_uncached(&draw, CpuPrecisionSlice::F32(&x));
+            assert_eq!(budget.replays(), 1);
+            let (actual, ids, used) = match draw.cached().unwrap() {
+                AdaptiveTarget::F32(a) => (CpuPrecisionSlice::F32(&a.ranks), &a.labels, a.occupied),
+                AdaptiveTarget::F64(a) => (CpuPrecisionSlice::F64(&a.ranks), &a.labels, a.occupied),
+            };
+            let expected_ranks = ranks.iter().map(|&v| v as f32).collect::<Vec<_>>();
+            let expected = if profile == PrecisionProfile::Fp32 {
+                CpuPrecisionSlice::F32(&expected_ranks)
+            } else {
+                CpuPrecisionSlice::F64(&ranks)
+            };
+            assert_eq!(bits(actual), bits(expected));
+            assert_eq!(*ids, labels);
+            assert_eq!(used, occupied);
+        }
+    }
+}
+
+#[test]
+fn rankless_order_falls_back_without_being_upgraded() {
+    let y = [1., -1., 1., 2.];
+    let x = [0., -2., 3., 4.];
+    let resident = AdaptiveTarget::F32(ordered_axis(&y, 2, false));
+    let metrics = &[MutualInfo, Spearman];
+    let budget = DrawOrderBudget::new(PrecisionProfile::Fp32, 4, metrics, false, 2);
+    let order = DrawOrder {
+        budget: &budget,
+        resident: Some(&resident),
+        unary: None,
+        seed: 8,
+    };
+    assert!(order.replay::<f32>(4, Some(2), true).is_none());
+    let mut shuffled = y;
+    crate::permutation::for_each_swap(4, 8, |i, j| shuffled.swap(i, j));
+    let draw = PermutationTarget::new(
+        PrecisionProfile::Fp32,
+        CpuPrecisionSlice::F32(&shuffled),
+        metrics,
+        2,
+        false,
+        order,
+    );
+    check_against_uncached(&draw, CpuPrecisionSlice::F32(&x));
+    assert_eq!(budget.replays(), 0);
+    assert!(f32::borrow_axis(&resident).unwrap().ranks.is_empty());
+    assert_eq!(
+        f32::borrow_axis(draw.cached().unwrap())
+            .unwrap()
+            .ranks
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn sharing_retains_full_windows_or_charges_for_every_lease_and_slot() {
+    for width in [1, 4, 5, 8, 9] {
+        for workers in [1, 2, 4, 16, usize::MAX] {
+            for draws in [1, 2, 7, 25, 32] {
+                for rows in [
+                    2,
+                    1025,
+                    58255,
+                    65537,
+                    74565,
+                    74566,
+                    131079,
+                    1_864_135,
+                    usize::MAX,
+                ] {
+                    let budget = DrawOrderBudget::for_shape(rows, width, draws);
+                    for cols in [1, 6, 1025, usize::MAX] {
+                        let Some((count, limit)) = budget.sharing_plan(cols, workers) else {
+                            continue;
+                        };
+                        let row_bytes = rows * width;
+                        let charged = size_of::<UnaryOrders<'_>>()
+                            + count * (size_of::<OnceLock<AdaptiveTarget>>() + row_bytes)
+                            + limit * row_bytes;
+                        assert!(charged <= MAX_TARGET_ORDER_BYTES);
+                        assert!((1..=cols.min(MAX_UNARY_SLOTS)).contains(&count));
+                        assert!((workers.saturating_mul(2).min(draws)..=draws).contains(&limit));
+                    }
+                }
+            }
+        }
+    }
+    let plan = |n, workers| DrawOrderBudget::for_shape(n, 9, 25).sharing_plan(6, workers);
+    assert_eq!(plan(74566, 2), Some((6, 18)));
+    assert_eq!(plan(74566, 16), None);
+    assert_eq!(plan(65537, 16), Some((3, 25)));
+    assert_eq!(plan(131079, 2), Some((6, 8)));
+}

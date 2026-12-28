@@ -131,9 +131,16 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
     let shared = precision_item("fn adaptive_scores<");
     let reduction = precision_item("impl Reduction for f64 {");
     assert!(standalone.contains("R::rank_correlation(&x_ranks, &y_ranks)"));
-    assert!(shared.contains("R::rank_correlation(&x_order.ranks, &y_ranks)"));
+    assert!(standalone.contains("R::rank_correlation(&axis.ranks, y_ranks)"));
+    let axis = precision_item("fn axis_parts<");
+    assert!(axis.contains("Cow::Borrowed(axis.ranks.as_slice())"));
+    assert!(axis.contains("ordered_axis::<_, R>(values, bins, with_spearman)"));
+    assert!(axis.contains("Cow::Owned(axis.ranks)"));
+    assert!(shared.contains("axis_parts(x, bins, with_spearman, cached_x)"));
+    assert!(shared.contains("axis_parts(y, bins, with_spearman, cached)"));
+    assert!(shared.contains("R::rank_correlation(&x_ranks, &y_ranks)"));
     assert!(reduction.contains("pearson_f64(x, y)"));
-    for body in [standalone, shared, reduction] {
+    for body in [standalone, axis, shared, reduction] {
         for forbidden in ["pearson_f32", "pearson_mixed", " as f32", "Vec<f32>"] {
             assert!(
                 !body.contains(forbidden),
