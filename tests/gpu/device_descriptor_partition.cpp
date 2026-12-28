@@ -234,7 +234,7 @@ int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
     return ok ? 0 : 1;
 }
 
-enum class ShortCase { ScaledUnary, MaskedUnary, MaskedPair };
+enum class ShortCase { ScaledUnary, MaskedUnary, MaskedPair, BinnedUnary };
 
 template <bool Mixed = false>
 int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
@@ -245,8 +245,9 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
     constexpr uint32_t profile = Mixed ? GAFIME_PRECISION_MIXED : GAFIME_PRECISION_FP32;
     using Score = std::conditional_t<Mixed, double, float>;
     using Table = std::conditional_t<Mixed, GafimeResultTableF64, GafimeResultTable>;
-    const bool masked = mode != ShortCase::ScaledUnary;
     const bool pairs = mode == ShortCase::MaskedPair;
+    const bool masked = mode == ShortCase::MaskedUnary || pairs;
+    const bool binned = mode == ShortCase::BinnedUnary;
     const uint32_t arity = pairs ? 2u : 1u;
     const uint32_t stride = pairs ? columns + 1 : columns;
     constexpr float missing = std::numeric_limits<float>::quiet_NaN();
@@ -256,7 +257,18 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
         combos[j * arity] = columns - 1 - j;
         if (pairs) combos[j * arity + 1] = columns;
     }
-    if (masked) {
+    if (binned) {
+        // Four equiprobable levels leave both chunks unscaled. The missing
+        // last target bypasses the complete-input unary Pearson cache.
+        target[paired] = missing;
+        for (uint32_t i = 0; i < paired; ++i) {
+            target[i] = static_cast<float>(i % 4);
+            for (uint32_t j = 0; j < columns; ++j) {
+                expected[j] = (j & 1u) ? -1.0f : 1.0f;
+                features[i * stride + j] = expected[j] * target[i];
+            }
+        }
+    } else if (masked) {
         // Seven paired rows. Opposite copies at missing targets give every
         // left operand mean zero. The last column has marginal mean two,
         // so its paired factor is -1 (zero under incorrect paired centering,
@@ -311,13 +323,26 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
     status = legacy ? gafime_gpu_matrix_upload(matrix, features, target, rows, stride)
                     : matrix_upload_f32(matrix, features, target, rows, stride);
 
-    const uint32_t metrics[] = {GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2};
+    const uint32_t metrics[] = {GAFIME_METRIC_PEARSON,
+        static_cast<uint32_t>(binned ? GAFIME_METRIC_MUTUAL_INFO : GAFIME_METRIC_R2)};
+    GafimeShapeHint hints[2]{};
     GafimeArityChunk chunks[2]{};
     GafimeLaunchProtocol base{};
     base.abi_version = GAFIME_ABI_VERSION;
     base.backend_kind = kBackend;
     base.flags = GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL |
         (graph ? GAFIME_LAUNCH_FLAG_GRAPH : 0u);
+    if (binned) {
+        // Fixed hints per chunk. Replaying the previous graph would still
+        // score every descriptor, but use the wrong bins for each row
+        // crossing the split. Only the partition changes between calls.
+        base.flags |= GAFIME_LAUNCH_FLAG_MI_APPROX;
+        hints[0].vendor_hint = 2;
+        hints[1].vendor_hint = 4;
+        chunks[1].shape_hint_index = 1;
+        base.shape_hints = hints;
+        base.shape_hint_count = 2;
+    }
     base.max_arity = arity;
     base.family_count = 1;
     base.n_samples = rows;
@@ -383,14 +408,26 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
         for (uint32_t row = 0; row < columns; ++row) {
             const uint32_t start = row * arity;
             const float r = sign * expected[combos[start]];
+            const Score second = values[2 * row + 1];
+            double expected_second = r * r;
+            if (binned) {
+                // X = +/-Y gives a bijection of B equal bins. Correct and
+                // normalize log(B) over the 128 paired rows. The two scores
+                // differ by >0.019, well beyond log rounding in either profile.
+                const double bins = row < width ? 2.0 : 4.0;
+                expected_second = 1 - (bins - 1) * (bins - 1) / (2 * paired * std::log(bins));
+            }
+            const bool second_ok = binned
+                ? std::abs(second - expected_second) <= (Mixed ? 1e-12 : 5e-6)
+                : second == expected_second;
             if (ids[row] != row || indices[start] != combos[start] ||
                 (pairs && indices[start + 1] != columns) ||
                 families[row] != GAFIME_FAMILY_CONTINUOUS ||
-                (r == 0.0f && (std::signbit(values[2 * row]) ||
-                               std::signbit(values[2 * row + 1]))) ||
-                values[2 * row] != r || values[2 * row + 1] != r * r) {
-                std::fprintf(stderr, "split=%u row=%u column=%u r=%g r2=%g expected r=%g\n",
-                    width, row, indices[start], values[2 * row], values[2 * row + 1], r);
+                (r == 0.0f && (std::signbit(values[2 * row]) || std::signbit(second))) ||
+                values[2 * row] != r || !second_ok) {
+                std::fprintf(stderr, "split=%u row=%u column=%u r=%g %s=%g expected %g %g\n",
+                    width, row, indices[start], values[2 * row], binned ? "MI" : "r2",
+                    second, r, expected_second);
                 return false;
             }
         }
@@ -418,7 +455,7 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
         ok = update() && replay(split, 0);
         target[12] = std::nextafter(0.1f, 1.0f);
     }
-    if (ok) {
+    if (ok && !binned) {
         // Replay the opposite partition with a large negative target, then
         // restore the original target without replacing the descriptors.
         for (auto& value : target) value *= -0x1p70f;
@@ -547,6 +584,13 @@ int main() {
         if (kMetal) {
             failed += metal_mi_hints(legacy);
             ++cases;
+        } else {
+            failed += short_covariance_partition(legacy, true, ShortCase::BinnedUnary);
+            ++cases;
+            if (kBackend == GAFIME_BACKEND_ROCM && !legacy) {
+                failed += short_covariance_partition<true>(false, true, ShortCase::BinnedUnary);
+                ++cases;
+            }
         }
         for (bool graph : {false, true}) {
             if (kMetal && graph) continue;  // Metal does not implement graph replay.
