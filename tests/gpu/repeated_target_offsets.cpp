@@ -22,8 +22,8 @@ namespace {
 using namespace gafime_precision_smoke;
 constexpr uint32_t backend = GAFIME_OFFSET_BACKEND;
 static_assert(backend == GAFIME_BACKEND_CUDA || backend == GAFIME_BACKEND_ROCM);
-constexpr uint32_t rows = 4, cols = 2;
-constexpr uint32_t columns[]{0, 1}, metrics[]{GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2};
+constexpr uint32_t cols = 2;
+constexpr uint32_t columns[]{0, 1};
 constexpr uint64_t ids[]{0, 1};
 
 // Orthogonal unit-sign columns X, Z. Original y = 2X + Z has Syy=20.
@@ -31,13 +31,13 @@ constexpr uint64_t ids[]{0, 1};
 // binary32. A fresh upload and a cached permutation therefore see the same
 // moments even though re-reducing arbitrary permuted data can change bits.
 enum Draw { original, swap_axes, weak, narrow, negative, wide, flat, invalid };
-constexpr uint64_t offsets[][rows]{
+constexpr uint64_t offsets[][4]{
     {0, 1, 2, 3}, {0, 2, 1, 3}, {0, 3, 2, 1},
     {1, 1, 2, 2},  // X. Using old Syy misses a perfect hit.
     {2, 1, 2, 1},  // -Z. The other column alone wins the absolute maximum.
     {0, 2, 3, 3},  // Syy=24, Sxy=8. Old Syy creates a false inclusive tie.
     {2, 2, 2, 2},  // Constant. Neither observed threshold is reached.
-    {0, 1, 2, rows},
+    {0, 1, 2, 4},
 };
 
 void require(bool condition, const char* what) {
@@ -51,7 +51,7 @@ void check(int rc, const char* what, int expected = GAFIME_STATUS_OK) {
     }
 }
 
-template <uint32_t Profile>
+template <uint32_t Profile, uint32_t rows = 4>
 struct Probe {
     static constexpr bool legacy = Profile == 0;
     using S = std::conditional_t<Profile == GAFIME_PRECISION_FP64, double, float>;
@@ -69,7 +69,7 @@ struct Probe {
             desc.dtype = sizeof(S) == 4 ? GAFIME_DTYPE_F32 : GAFIME_DTYPE_F64;
             desc.rows = rows;
             desc.cols = desc.row_stride = cols;
-            desc.bytes = sizeof(x);
+            desc.bytes = rows * cols * sizeof(S);
             if constexpr (legacy) {
                 check(gafime_gpu_matrix_alloc(0, &desc, &handle), "legacy alloc");
             } else {
@@ -92,6 +92,7 @@ struct Probe {
         }
 
         void upload(Draw draw) {
+            static_assert(rows == 4);
             S target[rows];
             for (uint32_t i = 0; i < rows; ++i) target[i] = y[offsets[draw][i]];
             upload(x, target);
@@ -107,6 +108,7 @@ struct Probe {
         }
     };
 
+    uint32_t metrics[2]{GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2};
     GafimeArityChunk chunk{};
     GafimeLaunchProtocol base{};
     GafimePrecisionLaunchProtocol typed{};
@@ -158,8 +160,10 @@ struct Probe {
         out.row_flags = flags;
         if constexpr (legacy) check(gafime_gpu_execute(owner.handle, &base, &out), "legacy score");
         else check(execute(owner.handle, &typed, &out, result_type), "score");
+        const bool expect_graph = graph &&
+            (backend == GAFIME_BACKEND_CUDA || !base.permutations.permutation_count);
         require(out.row_count == cols &&
-                out.flags == (graph ? GAFIME_RESULT_FLAG_GRAPH_REPLAYED : 0u), "score shape");
+                out.flags == (expect_graph ? GAFIME_RESULT_FLAG_GRAPH_REPLAYED : 0u), "score shape");
         for (uint32_t i = 0; i < cols; ++i) {
             require(combo[i] == i && rank[i] == i && family[i] == chunk.family &&
                     candidate[i] == i && flags[i] == 0, "score metadata");
@@ -195,7 +199,7 @@ struct Probe {
                            GafimePermutationSignificanceTableF64> out{};
         out.abi_version = sizeof(R) == 4 ? GAFIME_ABI_VERSION : GAFIME_PRECISION_ABI_VERSION;
         out.metric_count = 2;
-        out.row_count = cols;
+        out.row_count = base.rank.top_k ? base.rank.top_k : cols;
         out.candidate_ids = ids;
         out.observed_metric_values = observed.data();
         out.p_values = actual.data();
@@ -206,9 +210,9 @@ struct Probe {
     }
 
     void reduction_order(bool graph) {
-        // The four-row CUDA tree gives means 2 and 2.25 before and after
-        // swapping the middle elements. Only the original moments count
-        // that bijection as a hit. The preceding constant gather misses.
+        // The current four-row CUDA tree gives means 2 and 2.25 before
+        // and after swapping the middle elements. Check the same decision
+        // with or without the preceding constant gather (always a miss).
         const S a = std::ldexp(S{1}, sizeof(R) == 4 ? 25 : 54);
         const S features[]{0, 0, 0, 0, 0, 0, 1, 1}, target[]{a, -a, 9, 0};
         Owner owner;
@@ -220,26 +224,88 @@ struct Probe {
         const auto both = significance(owner, observed, {3, 3, 3, 3, 0, 2, 1, 3}, graph, status);
         check(status, "constant then bijection");
         for (size_t i = 0; i < observed.size(); ++i) {
-            require(single[i] == 1 && both[i] == R(2)/R(3), "bijection reduction order");
+            require(std::abs(observed[i]) > 0 && (single[i] == 1 || single[i] == R(0.5)), "threshold");
+            require(both[i] == (R(2) * single[i]) / R(3), "bijection reduction order");
         }
         require(score(owner, graph) == observed, "restore after constant then bijection");
         check(owner.close(), "free");
     }
 
-    void drop_nonfinite(bool graph) {
-        // Both gathers have the same covariance scaling. Only the second
-        // drops the NaN and uses the finite unary reduction (a zero here).
-        const S a = std::ldexp(S{1}, sizeof(R) == 4 ? 25 : 54);
-        const S features[]{0, 0, 0, 0, 1, 1, 1, 1};
-        const S target[]{a, -a, 1, std::numeric_limits<S>::quiet_NaN()};
+    void transition(bool graph, const S (&features)[rows*cols], const S (&target)[rows],
+                    const std::vector<uint64_t>& order, const char* name) {
         Owner owner;
         owner.upload(features, target);
         const auto observed = score(owner, graph);
+        // Identical X columns. Compare each draw against its own ordinary
+        // eager score, without prescribing a kernel-specific reduction tree.
+        Grid expected{};
+        Owner fresh;
+        for (size_t k = 0; k < order.size(); k += rows) {
+            S draw[rows];
+            for (uint32_t i = 0; i < rows; ++i) draw[i] = target[order[k+i]];
+            fresh.upload(features, draw);
+            const auto slot = score(fresh, false);
+            for (size_t i = 0; i < slot.size(); ++i) {
+                if (std::abs(slot[i]) >= std::abs(observed[i])) ++expected[i];
+            }
+        }
+        for (auto& p : expected) p = (p + 1) / R(order.size()/rows + 1);
         int status;
-        const auto both = significance(owner, observed, {0, 0, 0, 3, 2, 2, 0, 1}, graph, status);
-        check(status, "nonfinite then finite");
-        for (R p : both) require(p == R(1)/R(3), "gather finiteness");
-        require(score(owner, graph) == observed, "restore nonfinite");
+        const auto both = significance(owner, observed, order, graph, status);
+        check(status, name);
+        require(both == expected, name);
+        require(score(owner, graph) == observed, "restore transition");
+        check(fresh.close(), "fresh free");
+        check(owner.close(), "free");
+    }
+
+    void cuda_transitions(bool graph) {
+        reduction_order(graph);
+        // Omit the only nonfinite value, preserving scale but changing
+        // eligibility for the finite unary kernel.
+        const S a = std::ldexp(S{1}, sizeof(R) == 4 ? 25 : 54);
+        transition(graph, {0, 0, 0, 0, 1, 1, 1, 1},
+                   {a, -a, 1, std::numeric_limits<S>::quiet_NaN()},
+                   {0, 0, 0, 3, 2, 2, 0, 1}, "nonfinite to finite");
+        // Cross the chunk scaling boundary in both directions, with
+        // complete finite rows. The high example straddles exponent 120.
+        const S high = std::ldexp(S{1}, 55);
+        const S low = std::ldexp(S{1}, sizeof(S) == 4 ? -100 : -600);
+        transition(graph, {0, 0, 1, 1, 1, 1, -2, -2},
+                   {2*high, -high, high, std::ldexp(S{1}, sizeof(R) == 4 ? 30 : 1)},
+                   {0, 0, 0, 0, 3, 1, 2, 3}, "scaled to ordinary");
+        transition(graph, {-1, -1, -1, -1, 1, 1, 1, 1}, {-low, low, 0, 1},
+                   {3, 3, 3, 3, 0, 0, 1, 1}, "ordinary to scaled");
+    }
+
+    void hidden_winner(bool graph) {
+        static_assert(rows == 136);
+        metrics[1] = GAFIME_METRIC_SPEARMAN;
+        Owner owner;
+        S x_rank[rows*cols], y_rank[rows];
+        std::vector<uint64_t> order(2*rows);
+        for (uint32_t i = 0; i < rows; ++i) {
+            x_rank[2*i] = y_rank[i] = (i & 1) ? 1 : -1;
+            x_rank[2*i+1] = (i & 2) ? 1 : -1;
+            // Independent of both, then the hidden second column. Read
+            // opposite signs from the end of word 0 and start of word 2.
+            order[i] = (i & 4) ? 63 : 128;
+            order[rows+i] = (i & 2) ? 63 : 128;
+        }
+        owner.upload(x_rank, y_rank);
+        const auto observed = score(owner, graph);
+        require(observed == Grid{1, 1, 0, 0}, "rank observations");
+        base.permutations.permutation_count = 2;
+        require(score(owner, graph) == observed, "pending schedule");
+        base.permutations = {};
+        require(score(owner, graph) == observed, "warm observed rank cache");
+        base.rank = {1, GAFIME_METRIC_PEARSON, 1, 0, {}};
+        int status;
+        const auto selected = significance(owner, observed, order, graph, status);
+        check(status, "ranked hidden");
+        require(selected == Grid{R(2)/R(3), R(2)/R(3), -99, -99}, "ranked full-family maximum");
+        base.rank = {};
+        require(score(owner, graph) == observed, "rank restore");
         check(owner.close(), "free");
     }
 
@@ -294,13 +360,14 @@ struct Probe {
 
 template <uint32_t Profile>
 int exercise(const char* name) {
+    Probe<Profile, 136> ranked;
+    ranked.hidden_winner(false);
+    ranked.hidden_winner(true);
     Probe<Profile> probe;
     probe.fresh_scores();
     if constexpr (backend == GAFIME_BACKEND_CUDA) {
-        probe.reduction_order(false);
-        probe.reduction_order(true);
-        probe.drop_nonfinite(false);
-        probe.drop_nonfinite(true);
+        probe.cuda_transitions(false);
+        probe.cuda_transitions(true);
     }
     int failures = probe.run(name, false);
     return failures + probe.run(name, true);

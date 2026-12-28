@@ -13,7 +13,7 @@
 
 // The observed scorer can run under a pending schedule. Both calls
 // capture score kernels only, so target_copy alone cannot separate them.
-static void check_observed_rank_marker() {
+static void check_observed_rank_marker(bool legacy) {
     constexpr uint32_t rows = 512;
     uint32_t combos[]{0, 1}, metric = GAFIME_METRIC_SPEARMAN;
     GafimeArityChunk chunk{};
@@ -33,7 +33,7 @@ static void check_observed_rank_marker() {
     base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 7;
     GafimePrecisionLaunchProtocol protocol{};
     protocol.abi_version = GAFIME_PRECISION_ABI_VERSION;
-    protocol.profile = GAFIME_PRECISION_MIXED;
+    protocol.profile = legacy ? GAFIME_PRECISION_FP32 : GAFIME_PRECISION_MIXED;
     protocol.base = &base;
 
     // Record the actual dispatch argument. Correct cached and direct
@@ -53,8 +53,14 @@ static void check_observed_rank_marker() {
         ++record.calls;
         return cudaSuccess;
     };
+    if (legacy) {
+        kernels.legacy_spearman = kernels.spearman;
+        kernels.spearman = nullptr;
+        kernels.result_bytes = sizeof(float);
+    }
     PrecisionCudaMatrix matrix{};
-    matrix.profile = GAFIME_PRECISION_MIXED;
+    matrix.profile = legacy ? GAFIME_PRECISION_FP32 : GAFIME_PRECISION_MIXED;
+    matrix.legacy_abi10 = legacy;
     matrix.kernels = &kernels;
     matrix.rows = rows;
     matrix.cols = 2;
@@ -88,8 +94,68 @@ static void check_observed_rank_marker() {
     }
 }
 
+static void check_offset_layout() {
+    constexpr unsigned rows = 65;
+    uint64_t order[rows];
+    float target[rows];
+    PrecisionCudaMatrix matrix{};
+    matrix.rows = rows;
+    matrix.permutation_target_host = target;
+    matrix.target_host_f32.resize(rows, 1);
+    matrix.target_host_f32[63] = std::numeric_limits<float>::infinity();
+    matrix.target_host_f32[64] = std::ldexp(1.0f, 100);
+    matrix.target_abs_exponent = 100;
+    matrix.target_is_finite = false;
+    matrix.feature_abs_exponents = {0, 0};
+    uint32_t combos[]{0, 0, 1}, metric = GAFIME_METRIC_PEARSON;
+    GafimeArityChunk chunks[2]{};
+    chunks[0].arity = 1;
+    chunks[1].arity = 2;
+    chunks[0].combo_count = chunks[1].combo_count = 1;
+    chunks[1].descriptor_offset = 1;
+    GafimeLaunchProtocol base{};
+    base.combo_indices = {combos, 3};
+    base.metric_ids = {&metric, 1};
+    base.chunks = chunks;
+    base.chunk_count = 2;
+    base.permutations.permutation_count = 1;
+    const OffsetScratch generated(rows, &base);
+    CHECK(generated.seen.empty() && generated.modes.empty());
+    base.permutations.target_offsets = {order, rows};
+    metric = GAFIME_METRIC_MUTUAL_INFO;
+    const OffsetScratch histogram(rows, &base);
+    CHECK(histogram.seen.empty() && histogram.modes.empty());
+    metric = GAFIME_METRIC_PEARSON;
+    OffsetScratch scratch(rows, &base);
+    CHECK(scratch.seen.size() == 2 && scratch.modes.size() == 2);
+    refresh_covariance_layout(&matrix, &base);
+    CHECK(matrix.covariance_modes == std::vector<uint8_t>({1, 1}));
+    const auto* original = matrix.covariance_modes.data();
+    for (uint64_t i = 0; i < rows; ++i) order[i] = i;
+    const auto gather = [&] { return fill_permutation_target<float>(&matrix, &base, 0, scratch); };
+    CHECK(gather() == GAFIME_STATUS_OK && !scratch.repeated);
+    order[63] = order[64] = 0;
+    CHECK(gather() == GAFIME_STATUS_OK && scratch.repeated);
+    {
+        ScopedGatherLayout layout(&matrix, &base, scratch, target);
+        CHECK(matrix.target_is_finite);
+        CHECK(matrix.covariance_modes == std::vector<uint8_t>({0, 0}));
+    }
+    CHECK(!matrix.target_is_finite && matrix.covariance_modes.data() == original);
+    CHECK(matrix.covariance_modes == std::vector<uint8_t>({1, 1}));
+    order[64] = UINT64_MAX;
+    CHECK(gather() == GAFIME_STATUS_INVALID_ARGUMENT);  // After a duplicate.
+    order[63] = order[64] = 64;
+    CHECK(gather() == GAFIME_STATUS_OK && scratch.repeated);
+    std::swap(order[0], order[64]);
+    order[63] = 63;
+    CHECK(gather() == GAFIME_STATUS_OK && !scratch.repeated);
+}
+
 int main() {
-    check_observed_rank_marker();
+    check_observed_rank_marker(false);
+    check_observed_rank_marker(true);
+    check_offset_layout();
     PrecisionCudaMatrix matrix{};
     matrix.rows = 4;
     matrix.cols = 2;
@@ -154,6 +220,10 @@ int main() {
     // Opaque identity sentinel. Never pass it to the runtime.
     matrix.graph_exec = reinterpret_cast<cudaGraphExec_t>(&matrix);
     matrix.graph_valid = true;
+    CHECK(graph_shape_matches(&matrix, &protocol, 4, true));
+    matrix.target_is_finite = true;
+    CHECK(!graph_shape_matches(&matrix, &protocol, 4, true));
+    matrix.target_is_finite = false;
     CHECK(graph_shape_matches(&matrix, &protocol, 4, true));
     CHECK(!graph_shape_matches(&matrix, &protocol, 4, false));
     GafimeShapeHint hint{};
