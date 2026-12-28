@@ -5590,6 +5590,153 @@ mod tests {
     }
 
     #[test]
+    fn replay_requires_the_same_warm_target_generation() {
+        fn check<T: Copy>(signals: &impl BootstrapSignals<T>, y: &[T], warm: bool) {
+            assert_eq!(signals.resident_order(y).is_some(), warm);
+            let mut copy = y.to_vec();
+            assert!(signals.resident_order(&copy).is_none());
+            copy.reverse();
+            assert!(signals.resident_order(&copy).is_none());
+            assert!(signals.resident_order(&y[..y.len() - 1]).is_none());
+        }
+        let verify = |matrix: &CpuPrecisionMatrix, warm| {
+            let signals = SelectedCombos {
+                matrix,
+                combos: &[],
+            };
+            match matrix.target() {
+                CpuPrecisionSlice::F32(y) => check(&signals, y, warm),
+                CpuPrecisionSlice::F64(y) => check(&signals, y, warm),
+            }
+        };
+        let metrics = [MetricKernel::Spearman, MetricKernel::MutualInfo];
+        for profile in precision_profiles() {
+            let mut matrix = precision_parity_matrix(profile, 128, 2);
+            let observe = |matrix: &CpuPrecisionMatrix, metrics: &[MetricKernel], fixed| {
+                precision::score_precision_continuous_combo(matrix, &[0], metrics, 96, fixed)
+                    .unwrap();
+            };
+            observe(&matrix, &metrics[..1], false);
+            observe(&matrix, &metrics, true);
+            verify(&matrix, false);
+            observe(&matrix, &metrics, false);
+            verify(&matrix, true);
+            verify(&matrix.clone(), false);
+            assert!(matrix.replace_target_f64(vec![1.0; 127]).is_err());
+            verify(&matrix, true);
+            let mut next: Vec<_> = (0..128).rev().map(f64::from).collect();
+            matrix.replace_target_f64(next.clone()).unwrap();
+            verify(&matrix, false);
+            observe(&matrix, &metrics, false);
+            verify(&matrix, true);
+            next[63] = f64::NAN;
+            matrix.replace_target_f64(next).unwrap();
+            observe(&matrix, &metrics, false);
+            verify(&matrix, false);
+        }
+    }
+
+    #[test]
+    fn replay_reaches_fixed_and_rescreened_maxima_in_every_lane() {
+        // Independent Fisher-Yates result for base 7, draw 0 on 0..8.
+        // The first column must have a perfect rank score *after* shuffling.
+        let first = [3., 1., 5., 2., 7., 0., 6., 4.];
+        let metrics = [MetricKernel::Spearman, MetricKernel::MutualInfo];
+        let params = SignificanceParams {
+            permutation_tests: 1,
+            num_repeats: 1,
+            random_seed: 7,
+            mi_bins: 96,
+            mi_approximate: false,
+            ..precision_parity_params()
+        };
+        let combos = [vec![0], vec![1], vec![0, 1]];
+        let family = NullFamily::Selected(&combos);
+        let search = AdaptiveSearchSpec {
+            unary_features: &[1, 0],
+            candidate_feature_count: 2,
+            max_arity: 2,
+            max_combinations_per_arity: 2,
+            top_features_for_higher_arity: 2,
+            planning_seed_words: &[7],
+        };
+        for profile in precision_profiles() {
+            let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                8,
+                2,
+                first.into_iter().flat_map(|v| [v, v % 2.]).collect(),
+                (0..8).map(f64::from).collect(),
+            )
+            .unwrap();
+            let observed = precision::score_precision_continuous_combo(
+                &matrix,
+                &[0],
+                &metrics,
+                params.mi_bins,
+                false,
+            )
+            .unwrap();
+            let signals = SelectedCombos {
+                matrix: &matrix,
+                combos: &combos[..1],
+            };
+            macro_rules! check {
+                ($input:ident, $result:ident, $finish:ident, $fixed:ident, $screen:ident) => {{
+                    $finish(
+                        &signals,
+                        matrix.target().$input().unwrap(),
+                        &[observed.$result().unwrap()],
+                        &[0],
+                        &metrics,
+                        &params,
+                        |y, order| {
+                            assert_eq!(order.seed, 0x6dcd_50c7_f3ed_c106);
+                            assert_eq!(y, matrix.column(0).$input().unwrap());
+                            assert!(std::ptr::eq(
+                                order.resident.unwrap(),
+                                matrix.adaptive_target().get().unwrap()
+                            ));
+                            let fixed = $fixed(&matrix, y, &family, &metrics, &params, order)?;
+                            assert_eq!(order.budget.replays(), 1);
+                            let screened = $screen(&matrix, y, &metrics, &params, &search, order)?;
+                            assert_eq!(order.budget.replays(), 2);
+                            assert!(fixed[0] > 0.99);
+                            assert_eq!(fixed, screened);
+                            Ok(fixed)
+                        },
+                    )
+                    .unwrap()
+                }};
+            }
+            let result = match profile {
+                PrecisionProfile::Fp32 => check!(
+                    as_f32,
+                    as_f32,
+                    finish_precision_f32,
+                    fixed_precision_maxima_f32,
+                    adaptive_precision_maxima_f32
+                ),
+                PrecisionProfile::Mixed => check!(
+                    as_f32,
+                    as_f64,
+                    finish_precision_mixed,
+                    fixed_precision_maxima_mixed,
+                    adaptive_precision_maxima_mixed
+                ),
+                PrecisionProfile::Fp64 => check!(
+                    as_f64,
+                    as_f64,
+                    finish_precision_f64,
+                    fixed_precision_maxima_f64,
+                    adaptive_precision_maxima_f64
+                ),
+            };
+            assert_eq!(result.len(), 1);
+        }
+    }
+
+    #[test]
     fn draw_order_preserves_single_draw_fixed_and_rescreened_maxima_bits() {
         // Independent balanced signs. Against y = A*B each unary has zero
         // strength, so Core takes feature IDs 0 and 1 despite reverse input.
@@ -7785,6 +7932,25 @@ mod tests {
     fn splitmix_shuffle_is_deterministic() {
         let y = vec![1.0f32, 2.0, 3.0, 4.0, 5.0];
         assert_eq!(shuffled_target(&y, 42), shuffled_target(&y, 42));
+    }
+
+    #[test]
+    fn replay_schedule_matches_known_positions_across_windows() {
+        // Literal source rows from an independent integer shuffle. A shared
+        // change to both the value and order streams must fail this check.
+        let y = [0.0_f32, 1., 2., 3., 4., 5., 6., 7.];
+        for (draw, rows) in [
+            (0, [3.0_f32, 1., 5., 2., 7., 0., 6., 4.]),
+            (1, [3., 2., 4., 5., 1., 6., 0., 7.]),
+            (32, [0., 6., 5., 2., 7., 4., 1., 3.]),
+        ] {
+            assert_eq!(permutation_target(&y, 7, draw), rows);
+            assert_eq!(precision_permutation_target_f32(&y, 7, draw), rows);
+            assert_eq!(
+                precision_permutation_target_f64(&y.map(f64::from), 7, draw),
+                rows.map(f64::from)
+            );
+        }
     }
 
     #[test]

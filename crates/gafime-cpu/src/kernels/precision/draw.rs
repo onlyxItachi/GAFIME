@@ -13,6 +13,9 @@ use super::*;
 pub(crate) struct DrawOrderBudget {
     max_order_bytes: usize,
     available: Option<AtomicUsize>,
+    // Count successful replay in the scorer, independently of helper calls.
+    #[cfg(test)]
+    replays: AtomicUsize,
 }
 
 impl DrawOrderBudget {
@@ -34,6 +37,8 @@ impl DrawOrderBudget {
             return Self {
                 max_order_bytes: 0,
                 available: None,
+                #[cfg(test)]
+                replays: AtomicUsize::new(0),
             };
         }
         // At most one order per permutation and one window in flight.
@@ -42,7 +47,14 @@ impl DrawOrderBudget {
         Self {
             max_order_bytes: bytes,
             available: (capacity < batch).then(|| AtomicUsize::new(capacity)),
+            #[cfg(test)]
+            replays: AtomicUsize::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replays(&self) -> usize {
+        self.replays.load(AtomicOrdering::Relaxed)
     }
 
     #[cfg(test)]
@@ -239,6 +251,11 @@ impl<'a> PermutationTarget<'a> {
                 self.order
                     .replay(paired_target.len(), self.template, self.with_ranks)
             {
+                #[cfg(test)]
+                self.order
+                    .budget
+                    .replays
+                    .fetch_add(1, AtomicOrdering::Relaxed);
                 replayed
             } else if let Some(template) = self.template {
                 // Even when the first signal is constant and MI exits early,

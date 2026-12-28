@@ -327,8 +327,26 @@ fn draw_slots_follow_live_orders_across_nested_rayon_work() {
         check_against_uncached(&outer, COMPLETE);
         assert!(outer.cached().is_some());
         assert_eq!(free.load(AtomicOrdering::Relaxed), 0);
+        // A compatible resident source still needs a lease for its copy.
+        let mut values = [4.0, 3.0, -0.0, 0.0];
+        let resident = AdaptiveTarget::F64(ordered_axis(&values, 2, true));
+        crate::permutation::for_each_swap(4, 7, |i, j| values.swap(i, j));
+        let warm = || {
+            PermutationTarget::new(
+                PrecisionProfile::Fp64,
+                CpuPrecisionSlice::F64(&values),
+                &[Spearman, MutualInfo],
+                2,
+                false,
+                DrawOrder {
+                    budget: &budget,
+                    resident: Some(&resident),
+                    seed: 7,
+                },
+            )
+        };
         let nested = || {
-            let inner = tiny_draw(&budget);
+            let inner = warm();
             check_against_uncached(&inner, COMPLETE);
             assert!(inner.cached().is_none());
             inner
@@ -340,9 +358,11 @@ fn draw_slots_follow_live_orders_across_nested_rayon_work() {
         // immediately use the returned slot, independent of scheduling.
         check_against_uncached(&denied, COMPLETE);
         assert!(denied.cached().is_none());
-        let next = tiny_draw(&budget);
+        assert_eq!(budget.replays(), 0);
+        let next = warm();
         check_against_uncached(&next, COMPLETE);
         assert!(next.cached().is_some());
+        assert_eq!(budget.replays(), 1);
     });
     assert_eq!(free.load(AtomicOrdering::Relaxed), 1);
 }
@@ -441,9 +461,26 @@ fn shuffling_a_resident_axis_preserves_ties_and_adaptive_labels() {
             assert!(order.replay::<f64>(n, Some(2), false).is_none());
             check_against_uncached(&draw, CpuPrecisionSlice::F64(&partial));
             assert!(draw.cached().is_none());
+            assert_eq!(budget.replays(), 0);
             check_against_uncached(&draw, CpuPrecisionSlice::F64(&x));
             assert!(draw.cached().is_some());
+            assert_eq!(budget.replays(), 1);
             check_against_uncached(&draw, CpuPrecisionSlice::F64(&partial));
+            if draw.template.is_some() {
+                // Two missing rows crossed 128 above. Now keep every row
+                // but request a different template for the same target.
+                let other = PermutationTarget::new(
+                    PrecisionProfile::Fp64,
+                    draw.values,
+                    metrics,
+                    2,
+                    fixed,
+                    order,
+                );
+                check_against_uncached(&other, CpuPrecisionSlice::F64(&x));
+                assert!(other.cached().is_some());
+            }
+            assert_eq!(budget.replays(), 1);
         }
     }
 }
@@ -472,6 +509,7 @@ fn rankless_order_falls_back_without_being_upgraded() {
         order,
     );
     check_against_uncached(&draw, CpuPrecisionSlice::F32(&x));
+    assert_eq!(budget.replays(), 0);
     assert!(f32::borrow_axis(&resident).unwrap().ranks.is_empty());
     assert_eq!(
         f32::borrow_axis(draw.cached().unwrap())
