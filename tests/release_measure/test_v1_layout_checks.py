@@ -122,6 +122,11 @@ def test_metal_install_is_checked_in_the_job_that_executes_it():
     gate._check_metal_wheel_install(workflow.replace(command, reordered))
     wrapped = command.replace(" numpy", " \\\n            numpy")
     gate._check_metal_wheel_install(workflow.replace(command, wrapped))
+    gate._check_metal_wheel_install(
+        workflow.replace(
+            "  metal_macos:", "  metal_macos:\n  # host qualification"
+        ).replace("cd /tmp", 'cd "$RUNNER_TEMP"')
+    )
     for broken in (
         "# " + command,
         "echo " + command,
@@ -140,6 +145,9 @@ def test_metal_install_is_checked_in_the_job_that_executes_it():
             "python -m pip check\n          python -m pip install .",
         ),
         ("cd /tmp", "cd ."),
+        ("cd /tmp", "cd /tmp\n          )"),
+        ("cd /tmp", "cd /tmp\n            pip install ."),
+        ("cd /tmp", "cd /tmp\n            python3 -m pip install ."),
         ("--backend metal", "--backend core"),
     ]:
         assert before in workflow

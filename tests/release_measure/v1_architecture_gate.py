@@ -1394,7 +1394,7 @@ def _check_metal_descriptor_reuse(launcher: str) -> None:
 
 def _check_metal_wheel_install(workflow: str) -> None:
     """Find the actual wheel install in the Metal execution step."""
-    job = re.search(r"(?ms)^  metal_macos:[ \t]*$(.*?)(?=^  \S|\Z)", workflow)
+    job = re.search(r"(?ms)^  metal_macos:[ \t]*$(.*?)(?=^  [^\s#]|\Z)", workflow)
     assert job, "missing Metal validation job"
     required = {
         "--only-binary=polars,polars-runtime-32",
@@ -1405,9 +1405,16 @@ def _check_metal_wheel_install(workflow: str) -> None:
         installed = checked = outside = False
         for line in step.replace("\\\n", " ").splitlines():
             command = line.partition("#")[0].split()
+            if not command:
+                continue
             if command[:1] == ["cd"]:
-                outside = command == ["cd", "/tmp"]
-            if not command or command[0].strip('"').split("/")[-1] != "python":
+                outside = command[1:] in (["/tmp"], ['"$RUNNER_TEMP"'])
+            elif command == [")"]:
+                outside = False
+            exe = command[0].strip('"').split("/")[-1]
+            if exe in {"pip", "pip3"} and command[1:2] == ["install"]:
+                installed = checked = False
+            if exe not in {"python", "python3"}:
                 continue
             args = [arg for arg in command[1:] if arg not in {"-I", "-u", "-B"}]
             if args[:3] == ["-m", "pip", "install"]:
@@ -1422,7 +1429,7 @@ def _check_metal_wheel_install(workflow: str) -> None:
                     args.index("--backend") + 1 :
                 ][:1] == ["metal"]
                 assert checked and outside, (
-                    "install NumPy and the local wheel, then run pip check and smoke from /tmp"
+                    "install NumPy and the local wheel, then run pip check and smoke outside the checkout"
                 )
                 return
     raise AssertionError("missing installed Metal execution")
