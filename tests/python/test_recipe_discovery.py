@@ -669,3 +669,175 @@ def test_admission_keeps_late_nan_and_invalid_mean_rejections_distinct(precision
     ) as selected:
         assert selected.rejected == ((0, 0), (1, 6))
         assert selected.declaration_indices == (2,)
+
+
+@pytest.mark.parametrize("precision", _PROFILES)
+@pytest.mark.parametrize("center_last", [False, True])
+def test_last_operand_controls_projection_fitting_even_with_zero_mean(
+    precision, center_last
+):
+    backend = _BACKEND if _MODE == "backend" else "core"
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        budget=ComputeBudget(max_comb_size=1),
+        metric_names=("pearson",),
+        permutation_tests=0,
+        num_repeats=1,
+    )
+    dtype = np.dtype("<f8" if precision == "fp64" else "<f4")
+    a = np.arange(8, dtype=dtype)
+    b = a - 3.5
+    x = np.column_stack([a, b, a])
+    x[5, 2] = np.nan
+    recipes = [
+        FeatureRecipe((FeatureTerm("b"),)),
+        FeatureRecipe((FeatureTerm("bad"),)),
+        FeatureRecipe(
+            (FeatureTerm("a", "square"), FeatureTerm("b", center=center_last)),
+            ("add",),
+            output="relu",
+        ),
+    ]
+    # Centering b leaves every value unchanged but must be recorded in the fit.
+    projected = np.column_stack([b, np.maximum(a * a + b, 0)])
+    names = ["recipe[0]", "recipe[2]"]
+    y = projected[:, 1].copy()
+    expected = GafimeEngine(config).analyze(projected, y, names)
+    with compile_discovery(
+        x,
+        y,
+        ["a", "b", "bad"],
+        recipes,
+        config=config,
+        projection="backend" if _MODE == "backend" else "core",
+        projection_bytes=x.nbytes,
+    ) as selected:
+        x.fill(0)
+        y.fill(0)
+        assert selected.projection_backend == backend
+        assert selected.declaration_indices == (0, 2)
+        assert selected.rejected == ((1, 5),)
+        assert selected.fitted[0].means == (None,)
+        assert selected.fitted[1].means == (None, 0.0 if center_last else None)
+        for column, name in enumerate(names):
+            identity = FittedRecipe(
+                FeatureRecipe((FeatureTerm(name),)), (None,), precision=precision
+            )
+            actual = identity.apply_to_compiled(selected.artifact)
+            assert actual == projected[:, column].tobytes()
+        _compare_reports(selected.artifact.analyze(), expected)
+
+
+@pytest.mark.parametrize("precision", _PROFILES)
+def test_dense_centers_stay_bound_to_each_compiled_snapshot(precision):
+    backend = _BACKEND if _MODE == "backend" else "core"
+    graph = backend in {"cuda", "rocm"}
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        budget=ComputeBudget(max_comb_size=1),
+        metric_names=("pearson",),
+        permutation_tests=0,
+        num_repeats=1,
+    )
+    dtype = np.dtype("<f8" if precision == "fp64" else "<f4")
+    # All four columns vary symmetrically about distinct integer means.
+    axes = np.array(
+        [
+            [-4, 4] * 4,
+            [-3, -2, -1, 0, 0, 1, 2, 3],
+            [-1, -1, 1, 1] * 2,
+            [-8] * 4 + [8] * 4,
+        ],
+        dtype=dtype,
+    )
+    a, b, c, d = axes
+    names = ["a", "b", "c", "d"]
+    offsets = np.array([11, 21, 37, 41], dtype=dtype)
+    source = np.empty((8, 4), dtype=dtype)
+    ca, cb, cc, cd = (FeatureTerm(name, center=True) for name in names)
+    recipes = [
+        FeatureRecipe((cd,)),
+        FeatureRecipe((FeatureTerm("b", "inverse", center=True),)),
+        FeatureRecipe((ca, cb, cd), ("add", "multiply")),
+        # One declaration consumes both raw and centered c and repeats a.
+        FeatureRecipe(
+            (ca, FeatureTerm("c"), cd, ca, cc), ("multiply", "add", "subtract", "add")
+        ),
+    ]
+
+    def fit(shift, order):
+        source[:] = (axes.T + offsets + shift)[:, order]
+        return compile_discovery(
+            source,
+            d,
+            [names[i] for i in order],
+            recipes,
+            config=config,
+            flags=CompileFlags(graph=graph),
+            projection="backend" if _MODE == "backend" else "core",
+            projection_bytes=source.nbytes,
+        )
+
+    def check(session, shift, sign):
+        assert session.projection_backend == backend
+        assert session.declaration_indices == (0, 2, 3)
+        assert session.rejected == ((1, 3),)
+        ma, mb, mc, md = (offsets + shift).tolist()
+        assert [item.means for item in session.fitted] == [
+            (md,),
+            (ma, mb, md),
+            (ma, None, md, ma, mc),
+        ]
+        # A wrong mean can preserve correlation. Check the compact bytes too.
+        for index, expected in zip(
+            (0, 2, 3), (d, (a + b) * d, a * (c + mc) + d - a + c)
+        ):
+            identity = FeatureRecipe((FeatureTerm(f"recipe[{index}]"),))
+            reader = FittedRecipe(identity, (None,), precision=precision)
+            assert reader.apply_to_compiled(session.artifact) == expected.tobytes()
+        report = session.artifact.analyze()
+        assert report.backend.selected_backend == backend
+        assert session.artifact.graph_replayed is graph
+        assert report.interactions[0].metrics["pearson"] == pytest.approx(
+            sign, abs=1e-6
+        )
+
+    # Refit different column bindings in the same input allocation. Neither
+    # replacing a target nor rejecting a short one may refit either matrix.
+    with fit(0, [0, 1, 2, 3]) as first, fit(64, [2, 3, 1, 0]) as second:
+        source.fill(np.nan)
+        check(first, 0, 1)
+        first.artifact.update_target(-d)
+        with pytest.raises(ValueError, match="target length"):
+            first.artifact.update_target(d[:-1])
+        check(first, 0, -1)
+        check(second, 64, 1)
+        first.artifact.update_target(d)
+        check(first, 0, 1)
+
+
+@pytest.mark.parametrize("precision", _PROFILES)
+def test_raw_uncentered_projection_preserves_target_then_column_validation(precision):
+    from gafime import gafime_py, v1_adapter
+
+    config = EngineConfig(
+        backend=_BACKEND if _MODE == "backend" else "core",
+        precision=precision,
+        budget=ComputeBudget(max_comb_size=1),
+    )
+    payload = v1_adapter._config_payload(config)
+    payload["compile_flags"] = {"graph": False, "export": False}
+    # Public names cannot denote an out-of-range column. The raw tuple can.
+    descriptors = tuple(
+        (((column, "square", 0.0, False),), (), ("identity", 0.0)) for column in (0, 1)
+    )
+    for y, reason in [
+        ([1.0, np.inf], "finite target"),
+        ([1.0, 2.0], "arity or column"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            gafime_py._compile_recipe_discovery(
+                payload, [[1.0], [2.0]], y, 1, descriptors, None, _MODE == "backend"
+            )

@@ -290,14 +290,24 @@ with compile_discovery(X, y, names, family, config=gpu, projection="backend") as
     assert report.backend.selected_backend == "cuda"
 ```
 
-Core fits the means from the same typed snapshot that supplies the device.
-A nonfinite fitted mean rejects the recipe at row zero. The device evaluates
-the ordered transforms, combiners and final transform, reporting the first
-invalid row per recipe. Ordinary domain and overflow rules apply. Device
-math libraries can round differently from Core, which can also affect
-downstream domain checks or ranks near ties. A saved recipe preserves the
-operators, means and precision. Its `apply` method runs on Core and does
-not promise bitwise reproduction of the device signal. Record the
+After synchronous upload, Rust fits only the columns requested by centered
+terms. It traverses the same owned row-major snapshot once, preserving input
+order and each profile's accumulation and storage precision. A nonfinite mean
+rejects the recipe at row zero. Families without centering need no host
+feature pass after upload. Neither case constructs a second Core source matrix.
+
+The device reads its own copy. When the host snapshot exactly fits the
+declared result width and has no spare capacity, its allocation becomes
+projection storage. Otherwise Rust releases it before reserving the
+projection. Accepted positions are overwritten and compacted in order.
+This local optimization still involves upload and signal readback.
+
+The device evaluates the ordered transforms, combiners and final transform,
+reporting the first invalid row per recipe. Ordinary domain and overflow
+rules apply. Device math libraries can round differently from Core, which
+can also affect downstream domain checks or ranks near ties. A saved recipe
+preserves the operators, means and precision. Its `apply` method runs on Core
+and does not promise bitwise reproduction of the device signal. Record the
 projection backend alongside the fitted JSON when preserving evidence.
 
 Compilation uploads the source matrix once for projection. Each synchronous
