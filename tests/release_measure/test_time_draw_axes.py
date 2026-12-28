@@ -111,7 +111,9 @@ def runner(monkeypatch):
         def close(self):
             pass
 
-    # Load the real pinned report helper, but never import a native module.
+    # This fixture exercises report semantics without a Linux worker.
+    # Keep RSS unavailable even on Linux so accidental sampling fails.
+    monkeypatch.setitem(sys.modules, "resource", NS())
     monkeypatch.setitem(
         sys.modules,
         "gafime",
