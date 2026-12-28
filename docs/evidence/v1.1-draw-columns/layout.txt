@@ -1,0 +1,29 @@
+{'ts': '2026-12-28T03:03:28+00:00', 'free': 143.571, 'soft': 140.518, 'hard': 93.679, 'ram': 10.126, 'swap': 2.156, 'load': 2.263671875, 'psi': 'avg10=0.00', 'amd_busy': '0', 'cuda': '14, 288, 11.44, 46.10', 'compute': [], 'name': 'x-unary-layout-size', 'event': 'start', 'peak': 0.021, 'mem': 0.49}
+#![allow(dead_code)]
+use std::{mem::size_of, sync::OnceLock};
+struct CpuPrecisionMatrix;
+pub(crate) struct AdaptiveAxis<R> {
+    pub(crate) template: u32,
+    pub(crate) labels: Vec<u8>,
+    pub(crate) occupied: usize,
+    pub(crate) ranks: Vec<R>,
+}
+pub(crate) enum AdaptiveTarget {
+    F32(AdaptiveAxis<f32>),
+    F64(AdaptiveAxis<f64>),
+}
+pub(crate) struct UnaryOrders<'a> {
+    matrix: &'a CpuPrecisionMatrix,
+    slots: Box<[OnceLock<AdaptiveTarget>]>,
+}
+fn main(){println!("{} {}",size_of::<UnaryOrders>(),size_of::<OnceLock<AdaptiveTarget>>());}
+9c9ff2f844a3ae45f686e42d0a7d85fc380d1931d6db4c3f1e3a26ff23cf6a23  unary-layout.rs
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-unknown-linux-gnu
+release: 1.100.1
+LLVM version: 23.1.5
+24 80
+{'ts': '2026-12-28T03:03:28+00:00', 'free': 143.566, 'soft': 140.518, 'hard': 93.679, 'ram': 10.113, 'swap': 2.156, 'load': 2.263671875, 'psi': 'avg10=0.00', 'amd_busy': '0', 'cuda': '14, 288, 6.05, 45.87', 'compute': [], 'name': 'x-unary-layout-size', 'event': 'finish', 'elapsed': 0.183, 'minram': 10.113, 'mindisk': 143.566, 'reason': None, 'rc': 0}
