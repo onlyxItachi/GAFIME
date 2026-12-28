@@ -14,6 +14,7 @@ pub(crate) struct DrawOrderBudget {
     max_order_bytes: usize,
     available: Option<AtomicUsize>,
     batch: usize,
+    standalone_ranks: Option<PrecisionProfile>,
     // Count successful replay in the scorer, independently of helper calls.
     #[cfg(test)]
     replays: AtomicUsize,
@@ -29,7 +30,9 @@ impl DrawOrderBudget {
     ) -> Self {
         let ranks = metrics.contains(&MetricKernel::Spearman);
         let labels = !approximate && metrics.contains(&MetricKernel::MutualInfo);
-        Self::for_shape(rows, row_bytes(profile, ranks, labels), batch)
+        let mut budget = Self::for_shape(rows, row_bytes(profile, ranks, labels), batch);
+        budget.standalone_ranks = (ranks && !labels).then_some(profile);
+        budget
     }
 
     fn for_shape(rows: usize, width: usize, batch: usize) -> Self {
@@ -39,6 +42,7 @@ impl DrawOrderBudget {
                 max_order_bytes: 0,
                 available: None,
                 batch: 0,
+                standalone_ranks: None,
                 #[cfg(test)]
                 replays: AtomicUsize::new(0),
             };
@@ -50,12 +54,13 @@ impl DrawOrderBudget {
             max_order_bytes: bytes,
             available: (capacity < batch).then(|| AtomicUsize::new(capacity)),
             batch,
+            standalone_ranks: None,
             #[cfg(test)]
             replays: AtomicUsize::new(0),
         }
     }
 
-    // Keep room for two target orders per active worker, up to the
+    // Keep room for one target order per configured worker, up to the
     // full window. This is a planning preference, never a concurrency
     // bound. Nested work can overlap more orders, so leases enforce the
     // resulting count even in pools with very few workers.
@@ -64,7 +69,7 @@ impl DrawOrderBudget {
             return None;
         }
         let target = self.max_order_bytes;
-        let reserve = self.batch.min(workers.max(1).saturating_mul(2));
+        let reserve = self.batch.min(workers.max(1));
         let header = size_of::<UnaryOrders<'_>>();
         let per_column = target + size_of::<OnceLock<AdaptiveTarget>>();
         let free = MAX_TARGET_ORDER_BYTES.checked_sub(header)?;
@@ -86,10 +91,26 @@ impl DrawOrderBudget {
         if matrix.target_has_nonfinite() || self.batch < 2 {
             return None;
         }
-        let (count, limit) =
-            self.sharing_plan(matrix.cols() as usize, rayon::current_num_threads())?;
+        // The optional source ranks cost exactly one more column slot.
+        // Keep every physical column and the worker reserve ahead of it.
+        // This can reduce the number of leases above that reserve.
+        // A labels-only resident order still owns the observed cache.
+        // Do not add a second source for that generation.
+        let cold = self.standalone_ranks == Some(matrix.profile())
+            && matrix.adaptive_target().get().is_none();
+        let columns = matrix.cols() as usize;
+        let requested = columns.saturating_add(usize::from(cold));
+        let workers = rayon::current_num_threads();
+        let (mut count, mut limit) = self.sharing_plan(requested, workers)?;
         let mut slots = Vec::new();
-        slots.try_reserve_exact(count).ok()?;
+        if slots.try_reserve_exact(count).is_err() {
+            if count <= columns {
+                return None;
+            }
+            // A failed optional allocation must not cost the column table.
+            (count, limit) = self.sharing_plan(columns, workers)?;
+            slots.try_reserve_exact(count).ok()?;
+        }
         slots.resize_with(count, OnceLock::new);
         // Commit the changed reservation only after allocation succeeds.
         // For ordinary small plans limit == batch and there is no CAS.
@@ -156,6 +177,32 @@ impl<'a> UnaryOrders<'a> {
             _ => false,
         }
     }
+
+    // Standalone Spearman leaves the matrix's adaptive cache cold. Only
+    // a leased, complete draw can initialize the optional final slot.
+    // It dies with this request, even if the matrix is compiled and reused.
+    fn rank_source(&self, rows: usize) -> Option<&AdaptiveTarget> {
+        if self.matrix.rows() != rows as u64 {
+            return None;
+        }
+        let slot = self.slots.get(self.matrix.cols() as usize)?;
+        Some(slot.get_or_init(|| match self.matrix.target() {
+            CpuPrecisionSlice::F32(y) if self.matrix.profile() == PrecisionProfile::Fp32 => {
+                AdaptiveTarget::F32(ranks_only(y))
+            }
+            CpuPrecisionSlice::F32(y) => AdaptiveTarget::F64(ranks_only(y)),
+            CpuPrecisionSlice::F64(y) => AdaptiveTarget::F64(ranks_only(y)),
+        }))
+    }
+}
+
+fn ranks_only<T: PartialOrd, R: Reduction>(values: &[T]) -> AdaptiveAxis<R> {
+    AdaptiveAxis {
+        template: 0,
+        labels: Vec::new(),
+        occupied: 0,
+        ranks: rank_axis(values, &mut Vec::new()),
+    }
 }
 
 fn row_bytes(profile: PrecisionProfile, ranks: bool, labels: bool) -> usize {
@@ -208,7 +255,12 @@ impl<'a> DrawOrder<'a> {
         template: Option<u32>,
         ranks: bool,
     ) -> Option<AdaptiveAxis<R>> {
-        let source = R::borrow_axis(self.resident?)?;
+        let source = match self.resident {
+            Some(axis) => axis,
+            None if ranks && template.is_none() => self.unary?.rank_source(rows)?,
+            None => return None,
+        };
+        let source = R::borrow_axis(source)?;
         if ranks && source.ranks.len() != rows {
             return None;
         }
@@ -269,8 +321,9 @@ pub(crate) struct PermutationTarget<'a> {
 
 impl<'a> PermutationTarget<'a> {
     /// If `order.unary` is present, `values` must be a full permutation of
-    /// that exact matrix generation's target. A copied, filtered, resampled
-    /// or generated target cannot establish this just by matching its length.
+    /// that exact matrix generation's target. Replay requires the matching
+    /// swap seed in `order.seed`. A copied, filtered, resampled or generated
+    /// target cannot establish this just by matching its length.
     /// The finish_precision_* callers establish it before the first swap.
     pub(crate) fn new(
         profile: PrecisionProfile,
@@ -354,12 +407,7 @@ impl<'a> PermutationTarget<'a> {
         if let Some(template) = self.template {
             ordered_axis(values, template, self.with_ranks)
         } else {
-            AdaptiveAxis {
-                template: 0,
-                labels: Vec::new(),
-                occupied: 0,
-                ranks: rank_axis(values, &mut Vec::new()),
-            }
+            ranks_only(values)
         }
     }
 

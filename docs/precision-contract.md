@@ -173,10 +173,11 @@ an existing compatible order and replay the same swaps as the shuffled
 values. A permutation preserves tie groups, typed midranks, the adaptive
 partition and occupancy. Each value carries its original rank and label.
 This requires all requested ranks and, for adaptive MI, an identical
-template. A cold matrix, a distinct target slice or incompatible cached
-state takes the normal scoring path. No extra sort is performed just to
-populate a cache. Each draw discards its private order before returning
-its maxima. The observed order is never mutated or shared as scratch.
+template. A distinct target slice or incompatible cached state takes the
+normal scoring path. In particular, a matrix order containing only MI
+labels stays unchanged when a later request needs ranks. Each draw
+discards its private order before returning its maxima. The observed
+order is never mutated or shared as scratch.
 
 Complete unary signals from the same resident matrix can also share an
 order across draws. This requires the original column slice, a finite
@@ -202,12 +203,27 @@ with fewer than two rows needs no order. Windows hold at most 32 draws
 and finish in sequence.
 
 When reuse is possible across at least two draws, the planner first
-leaves room for two target orders per Rayon worker, up to the largest
-window. Any remaining space can hold a prefix of up to 4,096 physical
-columns. It charges the table, all slot headers and each column's full
-order even if a slot stays cold. A shortfall or failed table reservation
-leaves the entire budget for shuffled targets. The prefix bounds storage
-only. It does not limit the participating features.
+leaves room for one target order per configured Rayon worker, up to the
+largest window. The remaining space can hold a prefix of physical
+columns. The table has at most 4,096 slots in total. The planner charges
+the table, all slot headers and each slot's full typed order even if it
+stays cold. The prefix bounds storage only. It does not limit the
+participating features.
+
+When Spearman needs ranks without adaptive MI labels, the matrix may
+have no observed order. In that case, if every physical column fits
+and one more slot is available, the final slot can hold the original
+finite target's ranks. The first complete draw with capacity sorts that
+target once. Each admitted draw copies the ranks and applies the same
+Fisher–Yates swaps as its values, using the same derived seed. This
+also applies alongside fixed-width MI. The source expires with the
+column orders and never populates the matrix cache. Reserving it may
+reduce the number of live target orders above the worker reserve.
+If reserving the slot headers fails with the optional source included,
+the planner retries with just the column headers. Later allocations for
+rank and label vectors follow the ordinary allocator's failure behavior.
+Without a column table the entire budget remains available for shuffled
+targets.
 
 The remaining bytes determine the live target order limit by integer
 division. Worker count is a planning hint. If the full window no longer
