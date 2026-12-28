@@ -76,6 +76,73 @@ struct RetainedOrder<'a> {
     _lease: Option<Lease<'a>>,
 }
 
+/// The input order, when available, describes the full target before
+/// this permutation. The seed is the one used to shuffle its values.
+#[derive(Clone, Copy)]
+pub(crate) struct DrawOrder<'a> {
+    pub(crate) budget: &'a DrawOrderBudget,
+    pub(crate) resident: Option<&'a AdaptiveTarget>,
+    pub(crate) seed: u64,
+}
+
+impl<'a> DrawOrder<'a> {
+    #[cfg(test)]
+    pub(crate) fn local(budget: &'a DrawOrderBudget) -> Self {
+        Self {
+            budget,
+            resident: None,
+            seed: 0,
+        }
+    }
+
+    fn replay<R: Reduction>(
+        &self,
+        rows: usize,
+        template: Option<u32>,
+        ranks: bool,
+    ) -> Option<AdaptiveAxis<R>> {
+        let source = R::borrow_axis(self.resident?)?;
+        if ranks && source.ranks.len() != rows {
+            return None;
+        }
+        if let Some(bins) = template {
+            if bins != source.template || source.labels.len() != rows {
+                return None;
+            }
+        }
+        // A permutation preserves tie groups, midranks, adaptive quantile
+        // boundaries and occupancies. Move only the requested vectors, with
+        // the same swaps as the values. No vector of row indices is needed.
+        let mut order = AdaptiveAxis {
+            template: template.unwrap_or_default(),
+            labels: if template.is_some() {
+                source.labels.clone()
+            } else {
+                Vec::new()
+            },
+            occupied: if template.is_some() {
+                source.occupied
+            } else {
+                0
+            },
+            ranks: if ranks {
+                source.ranks.clone()
+            } else {
+                Vec::new()
+            },
+        };
+        crate::permutation::for_each_swap(rows, self.seed, |i, j| {
+            if ranks {
+                order.ranks.swap(i, j);
+            }
+            if template.is_some() {
+                order.labels.swap(i, j);
+            }
+        });
+        Some(order)
+    }
+}
+
 /// The values and metric schedule are bound together. Scoring takes only a
 /// signal, so even an equally sized second draw needs a new owner. The inner
 /// family is serial and the order dies before returning the maxima.
@@ -88,7 +155,7 @@ pub(crate) struct PermutationTarget<'a> {
     template: Option<u32>,
     with_ranks: bool,
     reuse: bool,
-    available: Option<&'a AtomicUsize>,
+    order: DrawOrder<'a>,
     axis: OnceCell<Option<RetainedOrder<'a>>>,
 }
 
@@ -99,7 +166,7 @@ impl<'a> PermutationTarget<'a> {
         metrics: &'a [MetricKernel],
         bins: u32,
         approximate: bool,
-        budget: &'a DrawOrderBudget,
+        order: DrawOrder<'a>,
     ) -> Self {
         let with_ranks = metrics.contains(&MetricKernel::Spearman);
         let with_labels = !approximate && metrics.contains(&MetricKernel::MutualInfo);
@@ -112,8 +179,10 @@ impl<'a> PermutationTarget<'a> {
             approximate,
             template: with_labels.then(|| select_adaptive_mi_bins(values.len(), bins)),
             with_ranks,
-            reuse: values.len() > 1 && width != 0 && values.len() <= budget.max_order_bytes / width,
-            available: budget.available.as_ref(),
+            reuse: values.len() > 1
+                && width != 0
+                && values.len() <= order.budget.max_order_bytes / width,
+            order,
             axis: OnceCell::new(),
         }
     }
@@ -145,7 +214,7 @@ impl<'a> PermutationTarget<'a> {
         let order = self.axis.get_or_init(|| {
             // Only the first complete candidate attempts to take a slot.
             // An exhausted budget selects ordinary scoring for this draw.
-            let lease = match self.available {
+            let lease = match self.order.budget.available.as_ref() {
                 Some(free) => {
                     let mut count = free.load(AtomicOrdering::Relaxed);
                     loop {
@@ -166,7 +235,12 @@ impl<'a> PermutationTarget<'a> {
                 }
                 None => None,
             };
-            let axis = if let Some(template) = self.template {
+            let axis = if let Some(replayed) =
+                self.order
+                    .replay(paired_target.len(), self.template, self.with_ranks)
+            {
+                replayed
+            } else if let Some(template) = self.template {
                 // Even when the first signal is constant and MI exits early,
                 // prepare the joint order if Spearman requested it.
                 ordered_axis(paired_target, template, self.with_ranks)

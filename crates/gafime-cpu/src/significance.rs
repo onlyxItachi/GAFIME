@@ -32,9 +32,11 @@ use gafime_orchestrator::{
 };
 use gafime_types::{BackendKind, PrecisionProfile, GAFIME_BACKEND_CPU, GAFIME_FAMILY_CONTINUOUS};
 
+use crate::kernels::precision::DrawOrder;
 use crate::matrix::CpuMatrix;
+use crate::permutation::{for_each_swap, splitmix64};
 use crate::precision::{
-    CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice, CpuPrecisionValues,
+    AdaptiveTarget, CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice, CpuPrecisionValues,
 };
 use crate::simd;
 use crate::{
@@ -1545,7 +1547,7 @@ fn expanded_decision_path_maxima_f32(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &ExpandedDecisionPathSearchSpec<'_>,
-    budget: &precision::DrawOrderBudget,
+    budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f32>> {
     let unary_features = legacy_unary_feature_order(
         matrix.cols(),
@@ -1590,7 +1592,7 @@ fn expanded_decision_path_maxima_mixed(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &ExpandedDecisionPathSearchSpec<'_>,
-    budget: &precision::DrawOrderBudget,
+    budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f64>> {
     let unary_features = legacy_unary_feature_order(
         matrix.cols(),
@@ -1635,7 +1637,7 @@ fn expanded_decision_path_maxima_f64(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &ExpandedDecisionPathSearchSpec<'_>,
-    budget: &precision::DrawOrderBudget,
+    budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f64>> {
     let unary_features = legacy_unary_feature_order(
         matrix.cols(),
@@ -2387,6 +2389,12 @@ fn score_all_f64_into<'a>(
 /// validated the selected descriptors and own the observed metric values, so
 /// maxT needs no copy of those candidates' row data.
 trait BootstrapSignals<T>: Sync {
+    /// A cached order belongs to one immutable generation. A generated
+    /// target or other slice of equal length is not an identity witness.
+    fn resident_order(&self, _target: &[T]) -> Option<&AdaptiveTarget> {
+        None
+    }
+
     fn candidate_count(&self) -> usize;
     fn signal<'a>(
         &'a self,
@@ -2411,6 +2419,13 @@ struct SelectedCombos<'a> {
 }
 
 impl BootstrapSignals<f32> for SelectedCombos<'_> {
+    fn resident_order(&self, target: &[f32]) -> Option<&AdaptiveTarget> {
+        if !std::ptr::eq(target, self.matrix.target_f32()?) || self.matrix.target_has_nonfinite() {
+            return None;
+        }
+        self.matrix.adaptive_target().get()
+    }
+
     fn candidate_count(&self) -> usize {
         self.combos.len()
     }
@@ -2432,6 +2447,13 @@ impl BootstrapSignals<f32> for SelectedCombos<'_> {
 }
 
 impl BootstrapSignals<f64> for SelectedCombos<'_> {
+    fn resident_order(&self, target: &[f64]) -> Option<&AdaptiveTarget> {
+        if !std::ptr::eq(target, self.matrix.target_f64()?) || self.matrix.target_has_nonfinite() {
+            return None;
+        }
+        self.matrix.adaptive_target().get()
+    }
+
     fn candidate_count(&self) -> usize {
         self.combos.len()
     }
@@ -2799,22 +2821,14 @@ fn mean_std_f64(samples: &[Vec<f64>]) -> (Vec<f64>, Vec<f64>) {
 
 fn shuffle_f32(values: &[f32], seed: u64) -> Vec<f32> {
     let mut result = values.to_vec();
-    shuffle_in_place(&mut result, seed);
+    for_each_swap(values.len(), seed, |i, j| result.swap(i, j));
     result
 }
 
 fn shuffle_f64(values: &[f64], seed: u64) -> Vec<f64> {
     let mut result = values.to_vec();
-    shuffle_in_place(&mut result, seed);
+    for_each_swap(values.len(), seed, |i, j| result.swap(i, j));
     result
-}
-
-fn shuffle_in_place<T>(values: &mut [T], seed: u64) {
-    let mut state = seed;
-    for index in (1..values.len()).rev() {
-        let swap = (splitmix64(&mut state) % (index as u64 + 1)) as usize;
-        values.swap(index, swap);
-    }
 }
 
 fn widened_permutation_pvalue_counts(exceedances: u32, permutation_tests: u32) -> (u64, u64) {
@@ -2869,15 +2883,6 @@ fn extremeness(value: f32, kernel: MetricKernel) -> f32 {
     }
 }
 
-#[inline]
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 /// Derive an independent, deterministic seed for stream `idx` within `domain`.
 fn mix_seed(base: u64, domain: u64, idx: u64) -> u64 {
     let mut state =
@@ -2887,19 +2892,17 @@ fn mix_seed(base: u64, domain: u64, idx: u64) -> u64 {
 
 /// Fisher-Yates shuffle of a copy of `target`, seeded deterministically.
 fn shuffled_target(target: &[f32], seed: u64) -> Vec<f32> {
-    let mut y = target.to_vec();
-    let mut state = seed;
-    for i in (1..y.len()).rev() {
-        let j = (splitmix64(&mut state) % (i as u64 + 1)) as usize;
-        y.swap(i, j);
-    }
-    y
+    shuffle_f32(target, seed)
+}
+
+fn permutation_seed(base_seed: u64, permutation_index: u32) -> u64 {
+    mix_seed(base_seed, 0xA5A5_A5A5, u64::from(permutation_index))
 }
 
 /// Build the deterministic target permutation shared by host-orchestrated GPU
 /// adaptive search and the native CPU maxT implementation.
 pub fn permutation_target(target: &[f32], base_seed: u64, permutation_index: u32) -> Vec<f32> {
-    let seed = mix_seed(base_seed, 0xA5A5_A5A5, u64::from(permutation_index));
+    let seed = permutation_seed(base_seed, permutation_index);
     shuffled_target(target, seed)
 }
 
@@ -2933,10 +2936,7 @@ fn precision_permutation_target_f32(
     base_seed: u64,
     permutation_index: u32,
 ) -> Vec<f32> {
-    shuffle_f32(
-        target,
-        mix_seed(base_seed, 0xA5A5_A5A5, u64::from(permutation_index)),
-    )
+    shuffle_f32(target, permutation_seed(base_seed, permutation_index))
 }
 
 fn precision_permutation_target_f64(
@@ -2944,10 +2944,7 @@ fn precision_permutation_target_f64(
     base_seed: u64,
     permutation_index: u32,
 ) -> Vec<f64> {
-    shuffle_f64(
-        target,
-        mix_seed(base_seed, 0xA5A5_A5A5, u64::from(permutation_index)),
-    )
+    shuffle_f64(target, permutation_seed(base_seed, permutation_index))
 }
 
 /// `n` bootstrap row indices sampled with replacement, seeded deterministically.
@@ -3810,22 +3807,29 @@ fn finish_precision_f32(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    maxima_for_permutation: impl Fn(&[f32], &precision::DrawOrderBudget) -> OrchestratorResult<Vec<f32>>
-        + Sync,
+    maxima_for_permutation: impl Fn(&[f32], DrawOrder<'_>) -> OrchestratorResult<Vec<f32>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
         return Ok(Vec::new());
     }
     let budget = draw_order_budget(PrecisionProfile::Fp32, target.len(), metrics, params);
+    let resident = signals.resident_order(target);
     let exceedances = parallel_precision_exceedances_f32(
         params.permutation_tests,
         observed,
         metrics,
         "fp32 precision significance maxT width does not match metrics",
         |permutation| {
-            let permuted =
-                precision_permutation_target_f32(target, params.random_seed, permutation);
-            maxima_for_permutation(&permuted, &budget)
+            let seed = permutation_seed(params.random_seed, permutation);
+            let permuted = shuffle_f32(target, seed);
+            maxima_for_permutation(
+                &permuted,
+                DrawOrder {
+                    budget: &budget,
+                    resident,
+                    seed,
+                },
+            )
         },
     )?;
     let bootstrap = if params.num_repeats > 1 {
@@ -3871,22 +3875,29 @@ fn finish_precision_mixed(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    maxima_for_permutation: impl Fn(&[f32], &precision::DrawOrderBudget) -> OrchestratorResult<Vec<f64>>
-        + Sync,
+    maxima_for_permutation: impl Fn(&[f32], DrawOrder<'_>) -> OrchestratorResult<Vec<f64>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
         return Ok(Vec::new());
     }
     let budget = draw_order_budget(PrecisionProfile::Mixed, target.len(), metrics, params);
+    let resident = signals.resident_order(target);
     let exceedances = parallel_precision_exceedances_f64(
         params.permutation_tests,
         observed,
         metrics,
         "mixed precision significance maxT width does not match metrics",
         |permutation| {
-            let permuted =
-                precision_permutation_target_f32(target, params.random_seed, permutation);
-            maxima_for_permutation(&permuted, &budget)
+            let seed = permutation_seed(params.random_seed, permutation);
+            let permuted = shuffle_f32(target, seed);
+            maxima_for_permutation(
+                &permuted,
+                DrawOrder {
+                    budget: &budget,
+                    resident,
+                    seed,
+                },
+            )
         },
     )?;
     let bootstrap = if params.num_repeats > 1 {
@@ -3932,22 +3943,29 @@ fn finish_precision_f64(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    maxima_for_permutation: impl Fn(&[f64], &precision::DrawOrderBudget) -> OrchestratorResult<Vec<f64>>
-        + Sync,
+    maxima_for_permutation: impl Fn(&[f64], DrawOrder<'_>) -> OrchestratorResult<Vec<f64>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
         return Ok(Vec::new());
     }
     let budget = draw_order_budget(PrecisionProfile::Fp64, target.len(), metrics, params);
+    let resident = signals.resident_order(target);
     let exceedances = parallel_precision_exceedances_f64(
         params.permutation_tests,
         observed,
         metrics,
         "fp64 precision significance maxT width does not match metrics",
         |permutation| {
-            let permuted =
-                precision_permutation_target_f64(target, params.random_seed, permutation);
-            maxima_for_permutation(&permuted, &budget)
+            let seed = permutation_seed(params.random_seed, permutation);
+            let permuted = shuffle_f64(target, seed);
+            maxima_for_permutation(
+                &permuted,
+                DrawOrder {
+                    budget: &budget,
+                    resident,
+                    seed,
+                },
+            )
         },
     )?;
     let bootstrap = if params.num_repeats > 1 {
@@ -4019,7 +4037,7 @@ impl<'a> PrecisionSignificanceScratch<'a> {
         shuffled: CpuPrecisionSlice<'a>,
         metrics: &'a [MetricKernel],
         params: &SignificanceParams,
-        budget: &'a precision::DrawOrderBudget,
+        budget: DrawOrder<'a>,
     ) -> Self {
         Self {
             interaction_f32: Vec::new(),
@@ -4407,7 +4425,7 @@ fn fixed_precision_maxima_f32(
     null_family: &NullFamily<'_>,
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    budget: &precision::DrawOrderBudget,
+    budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f32>> {
     let mut maxima = vec![f32::NEG_INFINITY; metrics.len()];
     let mut scratch = PrecisionSignificanceScratch::new(
@@ -4431,7 +4449,7 @@ fn fixed_precision_maxima_mixed(
     null_family: &NullFamily<'_>,
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    budget: &precision::DrawOrderBudget,
+    budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f64>> {
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut scratch = PrecisionSignificanceScratch::new(
@@ -4455,7 +4473,7 @@ fn fixed_precision_maxima_f64(
     null_family: &NullFamily<'_>,
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    budget: &precision::DrawOrderBudget,
+    budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f64>> {
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut scratch = PrecisionSignificanceScratch::new(
@@ -4487,7 +4505,7 @@ fn adaptive_precision_maxima_f32(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &AdaptiveSearchSpec<'_>,
-    budget: &precision::DrawOrderBudget,
+    budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f32>> {
     let mut maxima = vec![f32::NEG_INFINITY; metrics.len()];
     let mut unary_strengths = Vec::with_capacity(search.unary_features.len());
@@ -4545,7 +4563,7 @@ fn adaptive_precision_maxima_mixed(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &AdaptiveSearchSpec<'_>,
-    budget: &precision::DrawOrderBudget,
+    budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f64>> {
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut unary_strengths = Vec::with_capacity(search.unary_features.len());
@@ -4601,7 +4619,7 @@ fn adaptive_precision_maxima_f64(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &AdaptiveSearchSpec<'_>,
-    budget: &precision::DrawOrderBudget,
+    budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f64>> {
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut unary_strengths = Vec::with_capacity(search.unary_features.len());
@@ -5622,6 +5640,7 @@ mod tests {
                     let expected = $uncached(profile, $draw, $draw, &metrics, &params);
                     assert!(expected[0] > 0.99 && expected[1] > 0.0);
                     let check = |budget: &precision::DrawOrderBudget| {
+                        let budget = DrawOrder::local(budget);
                         let fixed =
                             $fixed(&matrix, $draw, &family, &metrics, &params, budget).unwrap();
                         let adaptive =
@@ -5640,7 +5659,11 @@ mod tests {
                     check(&budget);
                     let target = CpuPrecisionSlice::$lane($draw);
                     let mut held = PrecisionSignificanceScratch::new(
-                        profile, target, &metrics, &params, &budget,
+                        profile,
+                        target,
+                        &metrics,
+                        &params,
+                        DrawOrder::local(&budget),
                     );
                     held.draw.score(target, &mut held.score).unwrap();
                     assert_eq!(budget.available_slots(), Some(0));
@@ -5650,7 +5673,15 @@ mod tests {
                     // An invalid descriptor follows a complete, scored unary.
                     let invalid = [vec![0], vec![]];
                     let invalid = NullFamily::Selected(&invalid);
-                    assert!($fixed(&matrix, $draw, &invalid, &metrics, &params, &budget).is_err());
+                    assert!($fixed(
+                        &matrix,
+                        $draw,
+                        &invalid,
+                        &metrics,
+                        &params,
+                        DrawOrder::local(&budget)
+                    )
+                    .is_err());
                     assert_eq!(budget.available_slots(), Some(1));
                     check(&budget);
                 }};
@@ -7426,12 +7457,12 @@ mod tests {
             &metrics,
             &typed_significance_params(),
             &search,
-            &draw_order_budget(
+            DrawOrder::local(&draw_order_budget(
                 PrecisionProfile::Fp32,
                 target.len(),
                 &metrics,
                 &typed_significance_params(),
-            ),
+            )),
         )
         .unwrap();
         assert!(
