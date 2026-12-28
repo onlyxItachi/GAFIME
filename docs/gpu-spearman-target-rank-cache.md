@@ -35,6 +35,8 @@ the original target, invalidates them. No draw reuses another target's
 ranks or captures a single-use graph. A later ordinary launch must
 prepare its own cache. This rule also applies when a draw uses explicit
 offsets. It does not require the offsets to form a bijection.
+See the [three measured HIP policies](evidence/v1.1-hip-permutations/README.md)
+for the draw loop controls and the cost of direct ranking.
 
 ## Reproduction
 

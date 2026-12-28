@@ -23,19 +23,17 @@ def require(valid, what):
         raise ValueError(what)
 
 
-def checked(path, digest, checkout=False):
+def checked(path, digest):
     data = path.read_bytes()
-    if checkout:
-        data = data.replace(b"\r\n", b"\n")
     require(sha256(data).hexdigest() == digest, f"digest {path.name}")
     return data
 
 
 def read():
-    meta = json.loads(checked(HERE / "manifest.json", INDEX, True))
+    meta = json.loads(checked(HERE / "manifest.json", INDEX))
     for name, digest in meta["scripts"].items():
-        checked(ROOT / name, digest, True)
-    files = {k: checked(HERE / k, v, True) for k, v in meta["members"].items()}
+        checked(ROOT / name, digest)
+    files = {k: checked(HERE / k, v) for k, v in meta["members"].items()}
     return meta, files
 
 
