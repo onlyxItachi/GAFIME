@@ -31,6 +31,7 @@ use fixtures::*;
 mod cuda_continuous;
 mod cuda_graph;
 mod cuda_mi_spearman;
+mod extremum;
 mod loader_abi_lifecycle;
 #[cfg(feature = "local-cmake-experiment")]
 mod local_cmake_experiment;

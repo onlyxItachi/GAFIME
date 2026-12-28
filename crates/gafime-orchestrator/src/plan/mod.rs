@@ -19,7 +19,7 @@ use crate::backend::{OrchestratorError, OrchestratorResult};
 /// limit for batches. Unranked eager admission has a separate host-memory budget.
 pub const DEFAULT_DESCRIPTOR_BATCH_WORDS: usize = 1 << 20;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum DescriptorStorage {
     Materialized(Arc<[u32]>),
     Generated {
@@ -316,6 +316,28 @@ impl CompiledPlan {
 
     pub(crate) fn protocol_template(&self) -> GafimeLaunchProtocol {
         self.protocol
+    }
+
+    /// Narrow only the metric axis of a validated rank query. Descriptor
+    /// buffers (or generator sources) stay shared. Keep chunks and hints
+    /// unchanged, including the exact batch boundaries and MI templates.
+    pub(crate) fn extremum_projection(&self, rank: GafimeRankSpec) -> Self {
+        let mut plan = Self {
+            protocol: self.protocol,
+            descriptors: self.descriptors.clone(),
+            metric_ids: vec![rank.primary_metric],
+            chunks: self.chunks.clone(),
+            shape_hints: self.shape_hints.clone(),
+        };
+        plan.protocol.rank = rank;
+        plan.protocol.permutations = GafimePermutationSchedule::default();
+        // A static permutation may borrow the observed graph-enabled plan.
+        // The projected top-one launch is eager and has no graph identity.
+        plan.protocol.flags &= !(gafime_types::GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL
+            | gafime_types::GAFIME_LAUNCH_FLAG_GRAPH);
+        plan.protocol.reserved[0] = 0;
+        plan.rebind_protocol_views();
+        plan
     }
 
     pub fn planned_row_count(&self) -> u64 {

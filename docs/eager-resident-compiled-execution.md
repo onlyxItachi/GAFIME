@@ -70,11 +70,51 @@ neither layer may present the artifact as reusable.
 
 Explicit compilation avoids that lookup tradeoff. The caller establishes the
 artifact lifetime once, and `update_target()` is the only mutation operation.
-`close()` immediately drops the backend matrix, compact plans, significance
-matrix, cached report handles, and optional graph state. A previously returned
-Python report remains readable because it owns its report view independently.
+`close()` immediately drops the backend matrix, compact plans, any host
+significance state, cached report handles, and optional graph state. A previously
+returned Python report remains readable because it owns its report view independently.
 The artifact records its creation thread and rejects cross-thread analysis,
 target updates, export access, and closure before calling the native boundary.
+
+### Continuous GPU significance ownership
+
+After synchronous matrix upload, the Rust binding for ordinary host-orchestrated
+GPU maxT retains the acquired target in its original storage width (float32 for
+`fp32` and `mixed`, float64 for `fp64`). The device backend scores the features. The host
+shuffles a private copy per draw, then restores the unchanged observed target
+before returning. Replacing the target updates the GPU first and moves the new
+target into the host state. A failure after mutation retires the artifact.
+
+With `num_repeats=1`, ROCm, Metal and adaptive CUDA permutations retain
+one target vector for this purpose. Static CUDA uses the validated ABI 1.1
+permutation route without an extra Rust replay target. Missing required
+symbols cause [rejection before allocation](abi-evolution.md). With
+`num_repeats > 1`, every continuous GPU route retains a full Core matrix for
+bootstrap sampling, including runs that also request permutations. Core uses
+its own resident matrix. Generated-family discovery inputs have separate
+lifetimes. These counts describe the binding's significance state. CUDA and
+ROCm payloads can also keep their own host targets, and ROCm can retain host
+features and means. Device residency alone does not establish host memory use.
+
+When the backend produces permutation results and the host computes stability,
+both use the same selected rows of the observed table. The binding checks
+candidate identity and order before moving the bootstrap statistics. Each
+adaptive permutation still screens its own target. If separate unary and
+higher-order tables would exceed the host storage budget, the ranked replay
+uses the complete plan built for that draw. The 512 MiB limit applies to the
+candidate storage for that plan, including both tables when split. Observed
+and replay plans can overlap. Their combined storage, input matrices,
+allocator overhead and device staging can raise process RSS above this limit.
+
+If Rust unwinds during analysis, target replacement or reseeding, the
+compiled artifact closes before control returns to Python. A subsequent
+call must use a newly compiled artifact. Explicit errors still follow the
+operation's rollback rules. For example, rejecting an invalid target length
+before mutation leaves the artifact usable.
+
+See the [host RSS comparison](evidence/v1.1-host-retention/README.md) and
+[device query timings](evidence/v1.1-device-extrema/README.md) for the
+measured effects and their controls.
 
 ## Host metric snapshots
 
@@ -174,9 +214,11 @@ All three paths use the same Rust candidate planner:
   ceiling;
 - GPU adaptive maxT repeats same-backend unary screening for every permutation
   and reduces the complete higher-order family through bounded device ranking;
-  each ascending or descending pass binds only the selected metric, avoids
-  prepared-descriptor cache aliasing, probes device-ranking capability first,
-  and treats a valid zero-row result as negative infinity;
+  each ascending or descending pass consumes only its selected metric.
+  The engine checks device-ranking capability, isolates transient descriptors
+  from the prepared cache and treats a valid zero-row result as negative
+  infinity. A materialized Metal query can use the full original descriptor
+  if transient overlap cannot fit within the device budget.
 - temporary GPU targets are restored before reuse, and any update, execution, or
   restoration failure closes the compiled artifact;
 - all Python integer seed words participate in planning, values through `u64`

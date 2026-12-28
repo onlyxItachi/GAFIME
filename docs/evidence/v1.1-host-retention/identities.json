@@ -1,0 +1,331 @@
+{
+  "runner_source": "2e46ecc87ec613ed0c58ad93e0c60182ca647f17",
+  "runner_tree": "99efb271bffcf3ec70706e754ea67b3b40817c10",
+  "payload_tree": "9ba0c300fd04747d19499a4efc2c6da248b10a77",
+  "helpers": {
+    "host-trial.plan": "12f42383463c1dd9ab331d0036b02607b23b7c1523e6f328c855b37a75e27a27",
+    "host-control.plan": "8f11d186458e9ea378872a8e653dfeea6d81b3653d791ced69b55171888d0895",
+    "host-pair.sh": "4a4f66340d8974982e3565e9211717f7f0e66452d698688c922e7aedbe176d25",
+    "revision-build.sh": "8fcedf1c35e2e611c276c070d6fb42b3d3ac6fe1109a96928af6fb3c59f9673d",
+    "guard.py": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af"
+  },
+  "builds": {
+    "before": {
+      "source": "d077d26b74717c8f1a73896b766e44f102b84bea",
+      "tree": "dfe7dae870d3ea218708b2bf55ac3219a14a85f9",
+      "wheel": "9040af19dddb7246e1763968de8da2dfe93de77be0dee41deb3872a83b388837",
+      "extension": "ce4a49c9d96cc82060252fc84d9190a3136faabef8a83c6aff588ee3bd639349"
+    },
+    "after": {
+      "source": "4c087046a780a9cc8c4ed417f79b52405a7aa1dd",
+      "tree": "81abada1b6b741718b4e834e84f5221b7e3d0676",
+      "wheel": "19feb7dd2f79b339ab50995a2f78067ca91864d12ba970a6344c60defab2de65",
+      "extension": "e55e001e0271111515ea385b28d4f7209eeb98c76329fcebbf91ff6445a13f6a"
+    }
+  },
+  "devices": {
+    "cuda": {
+      "payload": "71bf577af5112893963f3c1aadce1c460a0a7bedfa2335bec93c42e80f3b9631",
+      "payload_revision": "0b4ca2b46836efaa96f59ef6fb0def62e493db72",
+      "device": {
+        "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "device_id": 0,
+        "flags": 1549,
+        "architecture_class": 89,
+        "total_global_mem_bytes": 8212578304,
+        "multiprocessor_count": 24,
+        "warp_size": 32,
+        "compute_major": 8,
+        "compute_minor": 9,
+        "driver_version": 13050,
+        "runtime_version": 13050,
+        "unified_memory": true,
+        "integrated": false,
+        "discrete": true,
+        "managed_memory": true,
+        "high_bandwidth": false
+      }
+    },
+    "rocm": {
+      "payload": "21949bf45051e8310d7ea41a7ab6bd35193f327fb34b8030d17772eb01420e4d",
+      "payload_revision": "0b4ca2b46836efaa96f59ef6fb0def62e493db72",
+      "device": {
+        "name": "AMD Radeon 890M Graphics",
+        "device_id": 0,
+        "flags": 1579,
+        "architecture_class": 1000,
+        "total_global_mem_bytes": 7642566656,
+        "multiprocessor_count": 8,
+        "warp_size": 32,
+        "compute_major": 11,
+        "compute_minor": 5,
+        "driver_version": 71726434,
+        "runtime_version": 71726434,
+        "unified_memory": true,
+        "integrated": true,
+        "discrete": false,
+        "managed_memory": true,
+        "high_bandwidth": false
+      }
+    }
+  },
+  "cases": {
+    "cuda/fp32/adaptive": {
+      "case": "adaptive",
+      "rows": 131079,
+      "cols": 64,
+      "x_bytes": 33556224,
+      "y_bytes": 524316,
+      "screen": 4,
+      "tested": 6,
+      "permutations": 3,
+      "repeats": 1,
+      "inputs": [
+        "076690f817e1e7a966704eb1eaa1855a06da6254c6c00c8cfb1941ef5d0a404b",
+        "5f6b1dcb3fed394749a4f384e0f8866603030766d463073e0f0514007862c2c5",
+        "ac277b14053b89a00f1e80d98c62ec9840f33d67f36497b1d8e0c981b07b794d"
+      ],
+      "original": "5f2c245402c44044827a63ee77d5e58ac834155652303ed6392f0e7569ceb579",
+      "changed": "a4699bdb6e5d3d754835c014496a407761754ca287a02df9c62910f1abd68906",
+      "backend": "cuda",
+      "precision": "fp32"
+    },
+    "cuda/fp64/adaptive": {
+      "case": "adaptive",
+      "rows": 131079,
+      "cols": 64,
+      "x_bytes": 67112448,
+      "y_bytes": 1048632,
+      "screen": 4,
+      "tested": 6,
+      "permutations": 3,
+      "repeats": 1,
+      "inputs": [
+        "2b14dc2409216c9cefc8c42b7f50f47c77f3bea3c881e099525e75d4619fa647",
+        "d02a93cd17da1d21f7808d73e44e0e52531665478289f31b429c0d9abc199ca4",
+        "6978718775de6cf70e75edfda4ec18d4a8563ae3f179e2ce1d4e6602a1b83278"
+      ],
+      "original": "0a4470304ce8ce8df990985f03adbc4c75a016274c1a645b89ebd2370f14d45c",
+      "changed": "7e0c2661617b9c323b035dffdcfdcd4b0915d194a6271cea41bc07f51ff1aadd",
+      "backend": "cuda",
+      "precision": "fp64"
+    },
+    "cuda/mixed/adaptive": {
+      "case": "adaptive",
+      "rows": 131079,
+      "cols": 64,
+      "x_bytes": 33556224,
+      "y_bytes": 524316,
+      "screen": 4,
+      "tested": 6,
+      "permutations": 3,
+      "repeats": 1,
+      "inputs": [
+        "076690f817e1e7a966704eb1eaa1855a06da6254c6c00c8cfb1941ef5d0a404b",
+        "5f6b1dcb3fed394749a4f384e0f8866603030766d463073e0f0514007862c2c5",
+        "ac277b14053b89a00f1e80d98c62ec9840f33d67f36497b1d8e0c981b07b794d"
+      ],
+      "original": "de47bb69785606342625d94bc636ab27114754f15b3dbc83f1f2f11a6f3f02db",
+      "changed": "f067e3bffe77cdaefbe48b10e9979072a976f06500964a74e6fb0e406312dfc8",
+      "backend": "cuda",
+      "precision": "mixed"
+    },
+    "cuda/mixed/bootstrap": {
+      "case": "bootstrap",
+      "rows": 131079,
+      "cols": 64,
+      "x_bytes": 33556224,
+      "y_bytes": 524316,
+      "screen": 4,
+      "tested": 6,
+      "permutations": 3,
+      "repeats": 3,
+      "inputs": [
+        "076690f817e1e7a966704eb1eaa1855a06da6254c6c00c8cfb1941ef5d0a404b",
+        "5f6b1dcb3fed394749a4f384e0f8866603030766d463073e0f0514007862c2c5",
+        "ac277b14053b89a00f1e80d98c62ec9840f33d67f36497b1d8e0c981b07b794d"
+      ],
+      "original": "3c03e78e1bb25a3450d15cf9810932064d5b6194c9a889bcd3625ca0ec1752ff",
+      "changed": "070369d77e2318306264e13b6fef164fe130c173efe0b94984e7b08e928f2819",
+      "backend": "cuda",
+      "precision": "mixed"
+    },
+    "cuda/mixed/fixed": {
+      "case": "fixed",
+      "rows": 131079,
+      "cols": 64,
+      "x_bytes": 33556224,
+      "y_bytes": 524316,
+      "screen": 0,
+      "tested": 6,
+      "permutations": 3,
+      "repeats": 1,
+      "inputs": [
+        "076690f817e1e7a966704eb1eaa1855a06da6254c6c00c8cfb1941ef5d0a404b",
+        "5f6b1dcb3fed394749a4f384e0f8866603030766d463073e0f0514007862c2c5",
+        "ac277b14053b89a00f1e80d98c62ec9840f33d67f36497b1d8e0c981b07b794d"
+      ],
+      "original": "897b2b9013f0937f6bb5c2e013ec7813b2bcc386b8be302db0d26efbddc0ae8a",
+      "changed": "5d83db362eca8a016f5845b81817590602e5e906790b2b358cfcf5da5f0626c7",
+      "backend": "cuda",
+      "precision": "mixed"
+    },
+    "cuda/mixed/join": {
+      "case": "join",
+      "rows": 129,
+      "cols": 64,
+      "x_bytes": 33024,
+      "y_bytes": 516,
+      "screen": 32,
+      "tested": 520,
+      "permutations": 3,
+      "repeats": 3,
+      "inputs": [
+        "a48f030feb82961599e947664511ac240a717f82d2a5f5611ef18c8311fdd12f",
+        "72dc38b8ae99d274186d80dcb73b53220f16f1832abcb3d4acfffe9dbcd863df",
+        "95e588aa1434c86c089ef76c0528a9ee57296eede911d78cedabbbe9cf1b8bde"
+      ],
+      "original": "14b89ce462afe03214ecb5a40e2f1a81523c5beb54d4c136124414df3f851432",
+      "changed": "32ed6e556132e12b1502d18eb05964fe51117f982161bb4d0da6167e629c33a6",
+      "backend": "cuda",
+      "precision": "mixed"
+    },
+    "rocm/fp32/adaptive": {
+      "case": "adaptive",
+      "rows": 131079,
+      "cols": 64,
+      "x_bytes": 33556224,
+      "y_bytes": 524316,
+      "screen": 4,
+      "tested": 6,
+      "permutations": 3,
+      "repeats": 1,
+      "inputs": [
+        "076690f817e1e7a966704eb1eaa1855a06da6254c6c00c8cfb1941ef5d0a404b",
+        "5f6b1dcb3fed394749a4f384e0f8866603030766d463073e0f0514007862c2c5",
+        "ac277b14053b89a00f1e80d98c62ec9840f33d67f36497b1d8e0c981b07b794d"
+      ],
+      "original": "5f2c245402c44044827a63ee77d5e58ac834155652303ed6392f0e7569ceb579",
+      "changed": "a4699bdb6e5d3d754835c014496a407761754ca287a02df9c62910f1abd68906",
+      "backend": "rocm",
+      "precision": "fp32"
+    },
+    "rocm/fp64/adaptive": {
+      "case": "adaptive",
+      "rows": 131079,
+      "cols": 64,
+      "x_bytes": 67112448,
+      "y_bytes": 1048632,
+      "screen": 4,
+      "tested": 6,
+      "permutations": 3,
+      "repeats": 1,
+      "inputs": [
+        "2b14dc2409216c9cefc8c42b7f50f47c77f3bea3c881e099525e75d4619fa647",
+        "d02a93cd17da1d21f7808d73e44e0e52531665478289f31b429c0d9abc199ca4",
+        "6978718775de6cf70e75edfda4ec18d4a8563ae3f179e2ce1d4e6602a1b83278"
+      ],
+      "original": "0a4470304ce8ce8df990985f03adbc4c75a016274c1a645b89ebd2370f14d45c",
+      "changed": "7e0c2661617b9c323b035dffdcfdcd4b0915d194a6271cea41bc07f51ff1aadd",
+      "backend": "rocm",
+      "precision": "fp64"
+    },
+    "rocm/mixed/adaptive": {
+      "case": "adaptive",
+      "rows": 131079,
+      "cols": 64,
+      "x_bytes": 33556224,
+      "y_bytes": 524316,
+      "screen": 4,
+      "tested": 6,
+      "permutations": 3,
+      "repeats": 1,
+      "inputs": [
+        "076690f817e1e7a966704eb1eaa1855a06da6254c6c00c8cfb1941ef5d0a404b",
+        "5f6b1dcb3fed394749a4f384e0f8866603030766d463073e0f0514007862c2c5",
+        "ac277b14053b89a00f1e80d98c62ec9840f33d67f36497b1d8e0c981b07b794d"
+      ],
+      "original": "de47bb69785606342625d94bc636ab27114754f15b3dbc83f1f2f11a6f3f02db",
+      "changed": "f067e3bffe77cdaefbe48b10e9979072a976f06500964a74e6fb0e406312dfc8",
+      "backend": "rocm",
+      "precision": "mixed"
+    },
+    "rocm/mixed/bootstrap": {
+      "case": "bootstrap",
+      "rows": 131079,
+      "cols": 64,
+      "x_bytes": 33556224,
+      "y_bytes": 524316,
+      "screen": 4,
+      "tested": 6,
+      "permutations": 3,
+      "repeats": 3,
+      "inputs": [
+        "076690f817e1e7a966704eb1eaa1855a06da6254c6c00c8cfb1941ef5d0a404b",
+        "5f6b1dcb3fed394749a4f384e0f8866603030766d463073e0f0514007862c2c5",
+        "ac277b14053b89a00f1e80d98c62ec9840f33d67f36497b1d8e0c981b07b794d"
+      ],
+      "original": "3c03e78e1bb25a3450d15cf9810932064d5b6194c9a889bcd3625ca0ec1752ff",
+      "changed": "070369d77e2318306264e13b6fef164fe130c173efe0b94984e7b08e928f2819",
+      "backend": "rocm",
+      "precision": "mixed"
+    },
+    "rocm/mixed/fixed": {
+      "case": "fixed",
+      "rows": 131079,
+      "cols": 64,
+      "x_bytes": 33556224,
+      "y_bytes": 524316,
+      "screen": 0,
+      "tested": 6,
+      "permutations": 3,
+      "repeats": 1,
+      "inputs": [
+        "076690f817e1e7a966704eb1eaa1855a06da6254c6c00c8cfb1941ef5d0a404b",
+        "5f6b1dcb3fed394749a4f384e0f8866603030766d463073e0f0514007862c2c5",
+        "ac277b14053b89a00f1e80d98c62ec9840f33d67f36497b1d8e0c981b07b794d"
+      ],
+      "original": "96f12265a8097a762da24a9e8928b497fe08cef80c28f26e380bf68ef5971787",
+      "changed": "e8796aa5322aa1bcf9e2ab7e19b64816a11fed679859f3e64b2c5d2631ad1b6b",
+      "backend": "rocm",
+      "precision": "mixed"
+    },
+    "rocm/mixed/join": {
+      "case": "join",
+      "rows": 129,
+      "cols": 64,
+      "x_bytes": 33024,
+      "y_bytes": 516,
+      "screen": 32,
+      "tested": 520,
+      "permutations": 3,
+      "repeats": 3,
+      "inputs": [
+        "a48f030feb82961599e947664511ac240a717f82d2a5f5611ef18c8311fdd12f",
+        "72dc38b8ae99d274186d80dcb73b53220f16f1832abcb3d4acfffe9dbcd863df",
+        "95e588aa1434c86c089ef76c0528a9ee57296eede911d78cedabbbe9cf1b8bde"
+      ],
+      "original": "76e734d636ad51707cce95ad548a4f32d27ae4e1f2d95c4d1fc332ad9758bd03",
+      "changed": "8e7f9e4ac125051f583df1a799aebaab64bc8189d93b589ae71e47324fd1fea0",
+      "backend": "rocm",
+      "precision": "mixed"
+    }
+  },
+  "common": {
+    "cpu": [
+      2,
+      3
+    ],
+    "runner": "a595d7683fa508a2437b98878ff5291f23e2b0c1b67d295ecbbe4b7d44cfceef",
+    "common": "1f72746921b5c7cc6276e067b1ddddae8770666a45a1de15b176063527c6c33c",
+    "python": "3.15.3 (main, Dec 11 2026, 14:16:08) [Clang 23.1.3 ]",
+    "numpy": "2.5.5",
+    "rayon": "1",
+    "polars": "1"
+  },
+  "raw_sha256": "1af3dc8e1a7b1ef10a21ee23ffed67794bf86ebb80afb9d90098c3942899a9c0",
+  "files": {
+    "workers.csv": "ab25187a29804b0dfb7a2e9fea914e836dc7412c36c74ebebd49538014793963",
+    "pairs.csv": "d31977dc7b9e72373b0251462fec55add1c13ed09a466f4970cc2f9405e98ef7"
+  }
+}

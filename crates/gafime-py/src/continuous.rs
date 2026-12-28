@@ -194,79 +194,71 @@ pub(crate) fn build_continuous_state(
     if requires_gpu_budget_preflight(config) {
         preflight_screened_continuous_execution(config, rows, cols)?;
     }
-    let needs_significance = config.permutation_tests > 0 || config.num_repeats > 1;
-    // For GPU runs that still need CPU-side significance, build the host copy by
-    // MOVING the ingest buffers into CpuMatrix after device upload borrows them.
-    // CUDA payloads exposing the optional permutation p-value ABI can skip that
-    // copy only for static families without bootstrap stability. Adaptive search
-    // must retain the host matrix until the ABI can re-screen each permutation.
-    let (backend, significance_matrix) =
+    let (backend, host_significance) =
         match config.backend_kind {
             GAFIME_BACKEND_CPU => {
                 let matrix = cpu_matrix_from_input(precision, rows, cols, input)?;
                 (CompiledContinuousBackend::Cpu { matrix }, None)
             }
-            GAFIME_BACKEND_CUDA => {
+            GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM | GAFIME_BACKEND_METAL => {
                 let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
+                // Upload synchronously borrows both acquired buffers. Only bootstrap
+                // samples X on the host. Host-driven maxT ranks on the GPU.
                 upload_precision_matrix(&matrix, &input)?;
-                let use_device_pvalues = needs_significance
-                    && device_permutation_pvalues_are_valid(
-                        config,
-                        cols,
-                        backend.supports_precision_permutation_pvalues(precision),
-                    );
-                let significance_matrix =
-                    if needs_significance && (!use_device_pvalues || config.num_repeats > 1) {
-                        Some(cpu_matrix_from_input(precision, rows, cols, input)?)
-                    } else {
-                        None
-                    };
-                (
-                    CompiledContinuousBackend::Cuda {
-                        backend: RefCell::new(backend),
-                        matrix,
-                    },
-                    significance_matrix,
-                )
-            }
-            GAFIME_BACKEND_ROCM => {
-                let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
-                upload_precision_matrix(&matrix, &input)?;
-                let significance_matrix = if needs_significance {
-                    Some(cpu_matrix_from_input(precision, rows, cols, input)?)
-                } else {
-                    None
+                let supports_pvalues = config.backend_kind == GAFIME_BACKEND_CUDA
+                    && (config.permutation_tests > 0 || config.num_repeats > 1)
+                    && backend.supports_precision_permutation_pvalues(precision);
+                let host = gpu_host_significance(config, rows, cols, input, supports_pvalues)?;
+                let backend = RefCell::new(backend);
+                let compiled = match config.backend_kind {
+                    GAFIME_BACKEND_CUDA => CompiledContinuousBackend::Cuda { backend, matrix },
+                    GAFIME_BACKEND_ROCM => CompiledContinuousBackend::Rocm { backend, matrix },
+                    GAFIME_BACKEND_METAL => CompiledContinuousBackend::Metal { backend, matrix },
+                    _ => unreachable!("matched a GPU backend"),
                 };
-                (
-                    CompiledContinuousBackend::Rocm {
-                        backend: RefCell::new(backend),
-                        matrix,
-                    },
-                    significance_matrix,
-                )
-            }
-            GAFIME_BACKEND_METAL => {
-                let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
-                upload_precision_matrix(&matrix, &input)?;
-                let significance_matrix = if needs_significance {
-                    Some(cpu_matrix_from_input(precision, rows, cols, input)?)
-                } else {
-                    None
-                };
-                (
-                    CompiledContinuousBackend::Metal {
-                        backend: RefCell::new(backend),
-                        matrix,
-                    },
-                    significance_matrix,
-                )
+                (compiled, host)
             }
             _ => return Err(PyBoundaryError::UnsupportedFeature(
                 "continuous v1 execution currently supports CPU, explicit CUDA, ROCm, and Metal"
                     .to_string(),
             )),
         };
-    prepare_continuous_state(config, rows, cols, backend, significance_matrix)
+    prepare_continuous_state(config, rows, cols, backend, host_significance)
+}
+
+fn gpu_host_significance(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    input: OwnedNumericInput,
+    supports_pvalues: bool,
+) -> Result<Option<HostSignificance>, PyBoundaryError> {
+    if config.num_repeats > 1 {
+        let matrix = cpu_matrix_from_input(config.precision, rows, cols, input)?;
+        return Ok(Some(HostSignificance::Bootstrap(Box::new(matrix))));
+    }
+    if config.permutation_tests == 0
+        || (config.backend_kind == GAFIME_BACKEND_CUDA
+            && device_permutation_pvalues_are_valid(config, cols, supports_pvalues))
+    {
+        return Ok(None);
+    }
+    validate_shape(rows, cols, input.feature_len(), input.target_len())?;
+    let target = match (config.precision, input) {
+        (
+            PrecisionProfile::Fp32 | PrecisionProfile::Mixed,
+            OwnedNumericInput::F32 { target, .. },
+        ) => CpuPrecisionValues::F32(target),
+        (PrecisionProfile::Fp64, OwnedNumericInput::F64 { target, .. }) => {
+            CpuPrecisionValues::F64(target)
+        }
+        _ => {
+            return Err(PyBoundaryError::InvalidInput(
+                "GPU permutation target storage does not match resident precision".into(),
+            ))
+        }
+    };
+    Ok(Some(HostSignificance::Permutation { cols, target }))
 }
 
 pub(crate) fn prepare_continuous_state(
@@ -274,11 +266,11 @@ pub(crate) fn prepare_continuous_state(
     rows: u64,
     cols: u32,
     backend: CompiledContinuousBackend,
-    significance_matrix: Option<CpuPrecisionMatrix>,
+    host_significance: Option<HostSignificance>,
 ) -> Result<ContinuousRunState, PyBoundaryError> {
     let run = prepare_screened_continuous_execution(config, rows, cols, &backend)?;
     Ok(ContinuousRunState {
-        significance_matrix,
+        host_significance,
         backend,
         primary: run.primary,
         screened: run.screened,
@@ -1228,7 +1220,9 @@ fn compute_significance(
             let stability = compute_cpu_significance(
                 &stability_config,
                 metric_ids,
-                significance_top_n,
+                // Both producers already selected rows from this observed table.
+                // Bootstrap the very same rows, including the original tie order.
+                || significance.iter().map(|entry| entry.row).collect(),
                 runtime_cache_counters,
                 state,
                 table,
@@ -1241,7 +1235,7 @@ fn compute_significance(
     compute_cpu_significance(
         config,
         metric_ids,
-        significance_top_n,
+        || significance_order(table, metric_ids, significance_top_n),
         runtime_cache_counters,
         state,
         table,
@@ -1579,7 +1573,7 @@ fn precision_values_slice(values: &CpuPrecisionValues) -> CpuPrecisionSlice<'_> 
 }
 
 fn permutation_target_precision(
-    target: &CpuPrecisionValues,
+    target: CpuPrecisionSlice<'_>,
     base_seed: u64,
     permutation_index: u32,
 ) -> CpuPrecisionValues {
@@ -1588,10 +1582,10 @@ fn permutation_target_precision(
         ^ u64::from(permutation_index).wrapping_mul(0xD1B5_4A32_D192_ED03);
     let seed = splitmix64(&mut state);
     match target {
-        CpuPrecisionValues::F32(values) => {
+        CpuPrecisionSlice::F32(values) => {
             CpuPrecisionValues::F32(shuffle_precision_values(values, seed))
         }
-        CpuPrecisionValues::F64(values) => {
+        CpuPrecisionSlice::F64(values) => {
             CpuPrecisionValues::F64(shuffle_precision_values(values, seed))
         }
     }
@@ -1662,17 +1656,20 @@ fn merge_significance_stability(
             "device permutation and host stability rows differ in length".to_string(),
         ));
     }
-    for entry in permutation {
-        let stable = stability
-            .iter()
-            .find(|candidate| candidate.row == entry.row)
-            .ok_or_else(|| {
-                PyBoundaryError::InvalidInput(
-                    "device permutation row is missing from host stability".to_string(),
-                )
-            })?;
-        entry.means.clone_from(&stable.means);
-        entry.stds.clone_from(&stable.stds);
+    // The host checks the returned candidate IDs in input order. Validate
+    // the positional join before transferring any statistic buffers.
+    if permutation
+        .iter()
+        .zip(&stability)
+        .any(|(entry, stable)| entry.row != stable.row)
+    {
+        return Err(PyBoundaryError::InvalidInput(
+            "device permutation and host stability rows differ in order".to_string(),
+        ));
+    }
+    for (entry, stable) in permutation.iter_mut().zip(stability) {
+        entry.means = stable.means;
+        entry.stds = stable.stds;
     }
     Ok(())
 }
@@ -1698,16 +1695,11 @@ fn execute_ranked_metric_extremum<T: HostSignificanceScalar>(
     metric_id: u32,
     descending: bool,
 ) -> Result<T, PyBoundaryError> {
-    let metric_index = prepared
-        .plan()
-        .metric_ids()
-        .iter()
-        .position(|&candidate| candidate == metric_id)
-        .ok_or_else(|| {
-            PyBoundaryError::InvalidInput(
-                "ranked significance metric is missing from the prepared plan".to_string(),
-            )
-        })?;
+    if !prepared.plan().metric_ids().contains(&metric_id) {
+        return Err(PyBoundaryError::InvalidInput(
+            "ranked significance metric is missing from the prepared plan".to_string(),
+        ));
+    }
     let rank = GafimeRankSpec {
         top_k: 1,
         primary_metric: metric_id,
@@ -1722,29 +1714,29 @@ fn execute_ranked_metric_extremum<T: HostSignificanceScalar>(
         prepared.result_max_arity(),
         prepared.result_metric_count(),
     );
-    execute_ranked_precision_into(backend, prepared, rank, &mut result)?;
+    let metric_index = execute_extremum_into(backend, prepared, rank, &mut result)?;
     ranked_metric_value::<T>(&result, metric_index)
 }
 
-fn execute_ranked_precision_into(
+fn execute_extremum_into(
     backend: &CompiledContinuousBackend,
     prepared: &PreparedContinuousExecution,
     rank: GafimeRankSpec,
     result: &mut PrecisionOwnedResultTable,
-) -> Result<(), PyBoundaryError> {
-    match (backend, result) {
+) -> Result<usize, PyBoundaryError> {
+    let index = match (backend, result) {
         (CompiledContinuousBackend::Cpu { matrix }, PrecisionOwnedResultTable::Fp32(table)) => {
             let mut cpu = CpuBackend;
             // SAFETY: `table` owns all declared output buffers and is uniquely
             // borrowed for this synchronous prepared execution.
             unsafe {
-                prepared.execute_precision_ranked_fp32(
+                prepared.execute_metric_extremum_fp32(
                     rank,
                     &mut cpu,
                     &matrix.handle(),
                     table.raw_mut(),
                 )
-            }?;
+            }?
         }
         (
             CompiledContinuousBackend::Cuda { backend, matrix }
@@ -1755,13 +1747,13 @@ fn execute_ranked_precision_into(
             // SAFETY: `table` owns all declared output buffers and is uniquely
             // borrowed for this synchronous prepared execution.
             unsafe {
-                prepared.execute_precision_ranked_fp32(
+                prepared.execute_metric_extremum_fp32(
                     rank,
                     &mut *backend.borrow_mut(),
                     matrix.handle(),
                     table.raw_mut(),
                 )
-            }?;
+            }?
         }
         (
             CompiledContinuousBackend::Cpu { matrix },
@@ -1771,13 +1763,13 @@ fn execute_ranked_precision_into(
             // SAFETY: `table` owns all declared typed output buffers and is
             // uniquely borrowed for this synchronous prepared execution.
             unsafe {
-                prepared.execute_precision_ranked_f64(
+                prepared.execute_metric_extremum_f64(
                     rank,
                     &mut cpu,
                     &matrix.handle(),
                     table.raw_mut(),
                 )
-            }?;
+            }?
         }
         (
             CompiledContinuousBackend::Cuda { backend, matrix }
@@ -1787,21 +1779,21 @@ fn execute_ranked_precision_into(
             // SAFETY: `table` owns all declared typed output buffers and is
             // uniquely borrowed for this synchronous prepared execution.
             unsafe {
-                prepared.execute_precision_ranked_f64(
+                prepared.execute_metric_extremum_f64(
                     rank,
                     &mut *backend.borrow_mut(),
                     matrix.handle(),
                     table.raw_mut(),
                 )
-            }?;
+            }?
         }
         (CompiledContinuousBackend::Metal { .. }, PrecisionOwnedResultTable::F64 { .. }) => {
             return Err(PyBoundaryError::UnsupportedFeature(
                 "Metal supports precision=\"fp32\" only".to_string(),
             ));
         }
-    }
-    Ok(())
+    };
+    Ok(index)
 }
 
 fn update_ranked_plan_maxima<T: HostSignificanceScalar>(
@@ -1825,6 +1817,28 @@ fn update_ranked_plan_maxima<T: HostSignificanceScalar>(
         }
     }
     Ok(())
+}
+
+/// The draw's freshly screened family is either split or complete. A
+/// complete plan already includes its unary rows, even when it was chosen
+/// solely to stay within the unranked host storage budget.
+fn update_draw_maxima<T: HostSignificanceScalar>(
+    backend: &CompiledContinuousBackend,
+    draw: &PreparedContinuousRun,
+    metric_ids: &[u32],
+    maxima: &mut [T],
+) -> Result<(), PyBoundaryError> {
+    let plan = if let Some(screened) = &draw.screened {
+        update_table_maxima::<T>(&screened.unary_table, metric_ids, maxima)?;
+        &screened.higher
+    } else {
+        draw.primary.as_ref().ok_or_else(|| {
+            PyBoundaryError::InvalidInput(
+                "adaptive GPU significance did not produce a draw plan".to_string(),
+            )
+        })?
+    };
+    update_ranked_plan_maxima::<T>(backend, plan, metric_ids, maxima)
 }
 
 pub(crate) fn execute_device_decision_path_null_maxima(
@@ -1937,7 +1951,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues(
         return Ok(None);
     }
     require_device_ranking(&state.backend)?;
-    if state.significance_matrix.is_none() {
+    if state.host_significance.is_none() {
         return Err(PyBoundaryError::InvalidInput(
             "GPU significance requires the retained host target".to_string(),
         ));
@@ -1981,7 +1995,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
     table: &PrecisionOwnedResultTable,
     adaptive_search: bool,
 ) -> Result<Option<Vec<SignificanceEntry>>, PyBoundaryError> {
-    let host_matrix = state.significance_matrix.as_ref().ok_or_else(|| {
+    let host = state.host_significance.as_ref().ok_or_else(|| {
         PyBoundaryError::InvalidInput(
             "GPU significance requires the retained host target".to_string(),
         )
@@ -1998,12 +2012,11 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
             || PyBoundaryError::InvalidInput("significance metric row out of range".to_string()),
         )?);
     }
-    let original_target = match host_matrix.target() {
-        CpuPrecisionSlice::F32(target) => CpuPrecisionValues::F32(target.to_vec()),
-        CpuPrecisionSlice::F64(target) => CpuPrecisionValues::F64(target.to_vec()),
-    };
-    let rows = host_matrix.rows();
-    let cols = host_matrix.cols();
+    // The host target is immutable throughout replay. Each draw shuffles
+    // private storage, and the restore uploads this exact observed slice.
+    let original_target = host.target();
+    let rows = original_target.len() as u64;
+    let cols = host.cols();
     let mut permutation_config = config.clone();
     permutation_config.permutation_tests = 0;
     permutation_config.num_repeats = 1;
@@ -2013,7 +2026,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
         let mut counts = vec![0u32; observed_flat.len()];
         for permutation_index in 0..config.permutation_tests {
             let target = permutation_target_precision(
-                &original_target,
+                original_target,
                 config.random_seed,
                 permutation_index,
             );
@@ -2026,18 +2039,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
                     cols,
                     &state.backend,
                 )?;
-                let screened = run.screened.as_ref().ok_or_else(|| {
-                    PyBoundaryError::InvalidInput(
-                        "adaptive GPU significance did not produce a screened plan".to_string(),
-                    )
-                })?;
-                update_table_maxima::<T>(&screened.unary_table, metric_ids, &mut maxima)?;
-                update_ranked_plan_maxima::<T>(
-                    &state.backend,
-                    &screened.higher,
-                    metric_ids,
-                    &mut maxima,
-                )?;
+                update_draw_maxima::<T>(&state.backend, &run, metric_ids, &mut maxima)?;
             } else {
                 update_ranked_plan_maxima::<T>(
                     &state.backend,
@@ -2059,8 +2061,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
         }
         Ok(counts)
     })();
-    let restore_result =
-        update_gpu_target(&state.backend, precision_values_slice(&original_target));
+    let restore_result = update_gpu_target(&state.backend, original_target);
     let counts = match (permutation_result, restore_result) {
         (Ok(counts), Ok(())) => counts,
         (Err(error), Ok(())) => return Err(error),
@@ -2253,7 +2254,7 @@ fn compute_gpu_permutation_pvalues(
 fn compute_cpu_significance(
     config: &EngineConfig,
     metric_ids: &[u32],
-    significance_top_n: u32,
+    select_rows: impl FnOnce() -> Vec<usize>,
     runtime_cache_counters: &RefCell<RuntimeCacheCounters>,
     state: &ContinuousRunState,
     table: &PrecisionOwnedResultTable,
@@ -2268,9 +2269,13 @@ fn compute_cpu_significance(
         CompiledContinuousBackend::Cpu { matrix } => matrix,
         CompiledContinuousBackend::Cuda { .. }
         | CompiledContinuousBackend::Rocm { .. }
-        | CompiledContinuousBackend::Metal { .. } => match &state.significance_matrix {
-            Some(matrix) => matrix,
-            None => return Ok(Vec::new()),
+        | CompiledContinuousBackend::Metal { .. } => match &state.host_significance {
+            Some(HostSignificance::Bootstrap(matrix)) => matrix.as_ref(),
+            _ => {
+                return Err(PyBoundaryError::InvalidInput(
+                    "GPU bootstrap requires the retained host matrix".into(),
+                ))
+            }
         },
     };
     let row_count = table.row_count();
@@ -2278,8 +2283,7 @@ fn compute_cpu_significance(
         return Ok(Vec::new());
     }
 
-    let order = significance_order(table, metric_ids, significance_top_n);
-
+    let order = select_rows();
     let kernels = metric_ids
         .iter()
         .copied()
@@ -2365,6 +2369,11 @@ fn compute_cpu_significance(
             &params,
         )?
     };
+    if evaluated.len() != order.len() {
+        return Err(PyBoundaryError::InvalidInput(
+            "precision significance result count changed".to_string(),
+        ));
+    }
     order
         .into_iter()
         .zip(evaluated)
@@ -2528,8 +2537,55 @@ impl CompiledContinuousBackend {
     }
 }
 
+/// GPU-side scoring needs host features only for bootstrap stability.
+/// Keep the larger matrix out of the ordinary replay state.
+pub(crate) enum HostSignificance {
+    Permutation {
+        cols: u32,
+        target: CpuPrecisionValues,
+    },
+    Bootstrap(Box<CpuPrecisionMatrix>),
+}
+
+impl HostSignificance {
+    pub(crate) fn target(&self) -> CpuPrecisionSlice<'_> {
+        match self {
+            Self::Permutation { target, .. } => precision_values_slice(target),
+            Self::Bootstrap(matrix) => matrix.target(),
+        }
+    }
+
+    fn cols(&self) -> u32 {
+        match self {
+            Self::Permutation { cols, .. } => *cols,
+            Self::Bootstrap(matrix) => matrix.cols(),
+        }
+    }
+
+    pub(crate) fn replace_target(
+        &mut self,
+        next: CpuPrecisionValues,
+    ) -> Result<(), PyBoundaryError> {
+        match self {
+            Self::Permutation { target, .. } => {
+                if next.len() != target.len() || next.dtype() != target.dtype() {
+                    return Err(PyBoundaryError::InvalidInput(
+                        "GPU permutation target length or storage changed".into(),
+                    ));
+                }
+                *target = next;
+            }
+            Self::Bootstrap(matrix) => match next {
+                CpuPrecisionValues::F32(target) => matrix.replace_target_f32(target)?,
+                CpuPrecisionValues::F64(target) => matrix.replace_target_f64(target)?,
+            },
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct ContinuousRunState {
-    pub(crate) significance_matrix: Option<CpuPrecisionMatrix>,
+    pub(crate) host_significance: Option<HostSignificance>,
     pub(crate) backend: CompiledContinuousBackend,
     pub(crate) primary: Option<PreparedContinuousExecution>,
     screened: Option<ScreenedContinuousExecution>,
@@ -2575,6 +2631,41 @@ mod tests {
     use crate::artifact::{compile_continuous_rows, execute_compiled_artifact};
 
     #[test]
+    fn stability_join_preserves_observed_order_and_transfers_only_bootstrap_buffers() {
+        let row = |row, x| SignificanceEntry {
+            row,
+            pvalues: CpuPrecisionValues::F64(vec![x]),
+            means: CpuPrecisionValues::F64(vec![x, x + 0.5]),
+            stds: CpuPrecisionValues::F64(vec![x * 0.125]),
+        };
+        let mut selected = vec![row(5, 0.25), row(100, 0.5), row(0, 1.0)];
+        let bootstrap = vec![row(5, 2.0), row(100, 3.0), row(0, 4.0)];
+        let before = selected.clone();
+        for bad in [
+            vec![],
+            vec![row(5, 2.0), row(0, 4.0), row(100, 3.0)],
+            vec![row(5, 2.0), row(100, 3.0), row(5, 2.0)],
+        ] {
+            assert!(merge_significance_stability(&mut selected, bad).is_err());
+            assert_eq!(selected, before);
+        }
+        let data = |v: &CpuPrecisionValues| match v {
+            CpuPrecisionValues::F64(values) => values.as_ptr(),
+            _ => panic!("unexpected storage"),
+        };
+        let buffers = bootstrap
+            .iter()
+            .map(|row| (data(&row.means), data(&row.stds)))
+            .collect::<Vec<_>>();
+        merge_significance_stability(&mut selected, bootstrap).unwrap();
+        for (i, (entry, old)) in selected.iter().zip(&before).enumerate() {
+            assert_eq!((entry.row, &entry.pvalues), (old.row, &old.pvalues));
+            assert_eq!((data(&entry.means), data(&entry.stds)), buffers[i]);
+        }
+        merge_significance_stability(&mut [], vec![]).unwrap();
+    }
+
+    #[test]
     fn host_permutation_pvalues_use_corrected_counts_in_result_precision() {
         assert_eq!(
             <f32 as HostSignificanceScalar>::pvalue(16_777_217, 33_554_432).to_bits(),
@@ -2600,6 +2691,221 @@ mod tests {
 
         assert_eq!(bytes, 720_000_000);
         assert!(bytes > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn complete_draw_can_fit_when_split_storage_exceeds_the_budget() {
+        use gafime_orchestrator::plan::combos::unranked_candidate_storage_bytes;
+        // All 5200 features are screened. There are enough distinct
+        // pairs to reach this cap. Do the admission arithmetic only.
+        let u = 5200;
+        for (metrics, h) in [(1, 13_417_000), (4, 10_319_640)] {
+            assert!(u * (u - 1) / 2 >= h);
+            let p = PrecisionProfile::Fp32;
+            let complete = unranked_candidate_storage_bytes(u + h, u + 2 * h, 2, metrics, p);
+            let split = screened_candidate_storage_bytes(p, u, 2 * h, u + h, 2, metrics, 0);
+            assert!(complete <= DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+            assert!(split > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+        }
+    }
+
+    const DRAW_METRICS: [u32; 3] = [
+        GAFIME_METRIC_PEARSON,
+        GAFIME_METRIC_R2,
+        GAFIME_METRIC_SPEARMAN,
+    ];
+
+    fn compare_draw_maxima<T: HostSignificanceScalar + std::fmt::Debug + Into<f64>>(
+        backend: &CompiledContinuousBackend,
+        mut draw: PreparedContinuousRun,
+        invalid_covariances: usize,
+    ) -> [f64; 3] {
+        assert!(draw.screened.is_some());
+        let mut split = [T::NEG_INFINITY; 3];
+        let mut complete = split;
+        update_draw_maxima(backend, &draw, &DRAW_METRICS, &mut split).unwrap();
+        let prepared = draw.primary.take().unwrap();
+        let table = execute_prepared_continuous(backend, &prepared).unwrap();
+        assert_eq!(table.row_count(), draw.result_capacity as usize);
+        let direct = PreparedContinuousRun::direct(prepared);
+        update_draw_maxima(backend, &direct, &DRAW_METRICS, &mut complete).unwrap();
+        assert_eq!(complete, split);
+
+        // Compare with the complete unranked rows, independently of both maxT
+        // reducers. Check empty rankings before maxT can map a stray NaN to -inf.
+        let values = T::metric_values(&table).unwrap();
+        assert_eq!(values.len(), table.row_count() * DRAW_METRICS.len());
+        let maxima = complete.map(Into::<f64>::into);
+        for (slot, metric) in DRAW_METRICS.into_iter().enumerate() {
+            let descending = metric == GAFIME_METRIC_R2;
+            let mut invalid = 0;
+            let mut best = None::<f64>;
+            for row in values.as_chunks::<{ DRAW_METRICS.len() }>().0 {
+                let value: f64 = row[slot].into();
+                if value.is_nan() {
+                    invalid += 1;
+                    continue;
+                }
+                assert!(value.is_finite());
+                if best.is_none_or(|old| if descending { value > old } else { value < old }) {
+                    best = Some(value);
+                }
+            }
+            assert_eq!(
+                invalid,
+                if metric == GAFIME_METRIC_SPEARMAN {
+                    0
+                } else {
+                    invalid_covariances
+                }
+            );
+            let ranked: f64 = execute_ranked_metric_extremum::<T>(
+                backend,
+                direct.primary.as_ref().unwrap(),
+                metric,
+                descending,
+            )
+            .unwrap()
+            .into();
+            assert_eq!(ranked, best.unwrap_or(f64::NEG_INFINITY));
+            // These fixtures have negative winners for both signed metrics.
+            assert_eq!(
+                maxima[slot],
+                best.map_or(f64::NEG_INFINITY, |v| if descending { v } else { -v })
+            );
+        }
+        let empty = PreparedContinuousRun::empty(3);
+        assert!(update_draw_maxima(backend, &empty, &DRAW_METRICS, &mut split).is_err());
+        maxima
+    }
+
+    fn check_split_and_complete_draws(backend_kind: u32, precision: PrecisionProfile) {
+        // Bootstrap retains both representations at this scale. Exercise the
+        // actual ranked fallback without allocating a 512 MiB observed table.
+        let mut config = EngineConfig {
+            backend_kind,
+            precision,
+            metric_ids: DRAW_METRICS.to_vec(),
+            num_repeats: 2,
+            permutation_tests: 0,
+            ..EngineConfig::default()
+        };
+        config.budget.max_comb_size = 2;
+        config.budget.max_combinations_per_k = 8;
+        config.budget.top_features_for_higher_k = 2;
+        let run = |features: Vec<f64>, target: Vec<f64>, invalid| {
+            let rows = target.len() as u64;
+            let cols = (features.len() / target.len()) as u32;
+            // Every fixture input is exactly representable in its storage lane.
+            let input = match precision {
+                PrecisionProfile::Fp64 => OwnedNumericInput::F64 { features, target },
+                PrecisionProfile::Fp32 | PrecisionProfile::Mixed => OwnedNumericInput::F32 {
+                    features: features.into_iter().map(|x| x as f32).collect(),
+                    target: target.into_iter().map(|y| y as f32).collect(),
+                },
+            };
+            let state = build_continuous_state(&config, rows, cols, input).unwrap();
+            let backend = &state.backend;
+            assert_eq!(backend.precision(), precision);
+            if backend_kind != GAFIME_BACKEND_CPU {
+                require_device_ranking(backend).unwrap();
+            }
+            let draw = prepare_screened_continuous_execution(&config, rows, cols, backend).unwrap();
+            match precision {
+                PrecisionProfile::Fp32 => compare_draw_maxima::<f32>(backend, draw, invalid),
+                _ => compare_draw_maxima::<f64>(backend, draw, invalid),
+            }
+        };
+
+        for pair_wins in [false, true] {
+            let mut features = vec![];
+            let mut target = vec![];
+            for i in 0..8 {
+                let [a, b, c] = [1, 2, 4].map(|mask| if i & mask == 0 { -1. } else { 1. });
+                features.extend([a, b, c]);
+                target.push(if pair_wins {
+                    -2. * a * b + 0.25 * a + 0.125 * b
+                } else {
+                    -2. * a - b
+                });
+            }
+            let [pearson, r2, spearman] = run(features, target, 0);
+            let expected = 4.
+                / if pair_wins {
+                    4. + 0.25 * 0.25 + 0.125 * 0.125
+                } else {
+                    5.
+                };
+            // The winning binary splits the four equally frequent target
+            // levels into two consecutive pairs, hence squared rank r = 4/5.
+            let tol = if precision == PrecisionProfile::Fp32 {
+                1e-6
+            } else {
+                1e-13
+            };
+            assert!((pearson * pearson - expected).abs() < tol);
+            assert!((r2 - expected).abs() < tol);
+            assert!((spearman * spearman - 0.8).abs() < tol);
+        }
+
+        // A zero axis leaves the opposite variance unscaled. Its overflow
+        // invalidates Pearson and R², but Spearman is still a rankable zero.
+        // Mixed stores 2^70 exactly and its wider variance remains finite.
+        let wide = if precision == PrecisionProfile::Fp64 {
+            2_f64.powi(520)
+        } else {
+            2_f64.powi(70)
+        };
+        let mixed = precision == PrecisionProfile::Mixed;
+        let extreme = if mixed { 0.0 } else { f64::NEG_INFINITY };
+        assert_eq!(
+            run(
+                vec![0.; 8],
+                vec![wide, -wide, wide, -wide],
+                if mixed { 0 } else { 3 }
+            ),
+            [extreme, extreme, 0.]
+        );
+        // One valid unary row survives even when the other unary row and
+        // the only pair cannot be ranked for the covariance metrics.
+        assert_eq!(
+            run(
+                vec![wide, 1., -wide, 1., wide, -1., -wide, -1.],
+                vec![0.; 4],
+                if mixed { 0 } else { 2 }
+            ),
+            [0.; 3]
+        );
+    }
+
+    #[test]
+    fn split_and_complete_draws_retain_the_same_unary_and_pair_extrema() {
+        check_split_and_complete_draws(GAFIME_BACKEND_CPU, PrecisionProfile::Fp64);
+    }
+
+    // Select one trusted device-0 payload with GAFIME_{CUDA,ROCM,METAL}_V1_LIB.
+    // GAFIME_DRAW_BACKEND=cuda cargo test -p gafime-py --lib -- --ignored --exact continuous::tests::physical_gpu_draw_maxima
+    #[test]
+    #[ignore = "requires an explicit GPU backend and its trusted ABI 1.1 payload"]
+    fn physical_gpu_draw_maxima() {
+        use PrecisionProfile::{Fp32, Fp64, Mixed};
+
+        let name = std::env::var("GAFIME_DRAW_BACKEND").expect("set GAFIME_DRAW_BACKEND");
+        let backend = match name.as_str() {
+            "cuda" => GAFIME_BACKEND_CUDA,
+            "rocm" => GAFIME_BACKEND_ROCM,
+            "metal" => GAFIME_BACKEND_METAL,
+            _ => panic!("expected cuda, rocm or metal"),
+        };
+        let profiles: &[PrecisionProfile] = if backend == GAFIME_BACKEND_METAL {
+            &[Fp32]
+        } else {
+            &[Fp32, Mixed, Fp64]
+        };
+        for &profile in profiles {
+            eprintln!("checking {name} {profile:?} split and complete draw extrema");
+            check_split_and_complete_draws(backend, profile);
+        }
     }
 
     #[test]
@@ -2866,6 +3172,116 @@ mod tests {
         let state = compiled.state.as_mut().unwrap();
         state.replace_plans(replacement);
         assert!(state.interaction_diagnostics_cache.is_none());
+    }
+
+    #[test]
+    fn gpu_host_significance_owns_only_what_the_route_reads() {
+        let mut config = EngineConfig {
+            backend_kind: GAFIME_BACKEND_CUDA,
+            precision: PrecisionProfile::Fp32,
+            permutation_tests: 1,
+            num_repeats: 1,
+            ..Default::default()
+        };
+        config.budget.max_comb_size = 1;
+        config.budget.max_combinations_per_k = 2;
+        config.budget.top_features_for_higher_k = 2;
+        let input = || OwnedNumericInput::F32 {
+            features: vec![1.0, 3.0, 2.0, 4.0],
+            target: vec![-0.0, 1.0],
+        };
+        let host = |cfg: &EngineConfig, supports| {
+            gpu_host_significance(cfg, 2, 2, input(), supports).unwrap()
+        };
+        // Only the static CUDA ABI can skip the host target during permutations.
+        assert!(host(&config, true).is_none());
+        assert!(gpu_host_significance(&config, 3, 2, input(), false).is_err());
+        let wrong_width = EngineConfig {
+            precision: PrecisionProfile::Fp64,
+            ..config.clone()
+        };
+        assert!(gpu_host_significance(&wrong_width, 2, 2, input(), false).is_err());
+        assert!(matches!(
+            host(&config, false),
+            Some(HostSignificance::Permutation { .. })
+        ));
+        for backend in [
+            GAFIME_BACKEND_ROCM,
+            GAFIME_BACKEND_METAL,
+            GAFIME_BACKEND_CUDA,
+        ] {
+            config.backend_kind = backend;
+            for arity in [1, 2] {
+                config.budget.max_comb_size = arity;
+                config.num_repeats = 1;
+                config.permutation_tests = 0;
+                assert!(host(&config, false).is_none());
+                config.permutation_tests = 1;
+                if backend != GAFIME_BACKEND_CUDA || arity == 2 {
+                    assert!(matches!(
+                        host(&config, true),
+                        Some(HostSignificance::Permutation { .. })
+                    ));
+                }
+                config.num_repeats = 2;
+                for draws in [0, 1] {
+                    config.permutation_tests = draws;
+                    let Some(HostSignificance::Bootstrap(matrix)) = host(&config, true) else {
+                        panic!("bootstrap lost its host features");
+                    };
+                    assert_eq!(
+                        *matrix,
+                        cpu_matrix_from_input(config.precision, 2, 2, input()).unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_permutation_target_moves_without_changing_storage_bits() {
+        macro_rules! check {
+            ($precision:ident, $storage:ident, $ty:ty, $bits:expr, $access:ident) => {{
+                let config = EngineConfig {
+                    backend_kind: GAFIME_BACKEND_ROCM,
+                    precision: PrecisionProfile::$precision,
+                    permutation_tests: 2,
+                    num_repeats: 1,
+                    ..Default::default()
+                };
+                let target = vec![-0.0, <$ty>::from_bits($bits), <$ty>::INFINITY, 1.0];
+                let expected = target.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                let original = target.as_ptr();
+                let input = OwnedNumericInput::$storage {
+                    features: vec![0.0; 12],
+                    target,
+                };
+                let mut host = gpu_host_significance(&config, 4, 3, input, false)
+                    .unwrap()
+                    .unwrap();
+                assert!(matches!(host, HostSignificance::Permutation { .. }));
+                assert_eq!(host.cols(), 3);
+                let observed = host.target().$access().unwrap();
+                assert_eq!(observed.as_ptr(), original);
+                assert_eq!(
+                    observed.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    expected
+                );
+                assert!(host
+                    .replace_target(CpuPrecisionValues::$storage(vec![0.0; 3]))
+                    .is_err());
+                assert_eq!(host.target().$access().unwrap().as_ptr(), original);
+                let next = vec![3.0, 2.0, 1.0, -0.0];
+                let replacement = next.as_ptr();
+                host.replace_target(CpuPrecisionValues::$storage(next))
+                    .unwrap();
+                assert_eq!(host.target().$access().unwrap().as_ptr(), replacement);
+                assert_eq!(host.target().$access().unwrap()[3].to_bits(), expected[0]);
+            }};
+        }
+        check!(Fp32, F32, f32, 0x7fc0_0042, as_f32);
+        check!(Mixed, F32, f32, 0x7fc0_0042, as_f32);
+        check!(Fp64, F64, f64, 0x7ff8_0000_0000_0042, as_f64);
     }
 
     #[test]
