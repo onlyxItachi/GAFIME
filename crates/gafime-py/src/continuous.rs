@@ -2698,13 +2698,15 @@ mod tests {
         use gafime_orchestrator::plan::combos::unranked_candidate_storage_bytes;
         // All 5200 features are screened. There are enough distinct
         // pairs to reach this cap. Do the admission arithmetic only.
-        let (u, h) = (5200, 13_417_000);
-        assert!(u * (u - 1) / 2 >= h);
-        let p = PrecisionProfile::Fp32;
-        let complete = unranked_candidate_storage_bytes(u + h, u + 2 * h, 2, 1, p);
-        let split = screened_candidate_storage_bytes(p, u, 2 * h, u + h, 2, 1, 0);
-        assert!(complete <= DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
-        assert!(split > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+        let u = 5200;
+        for (metrics, h) in [(1, 13_417_000), (4, 10_319_640)] {
+            assert!(u * (u - 1) / 2 >= h);
+            let p = PrecisionProfile::Fp32;
+            let complete = unranked_candidate_storage_bytes(u + h, u + 2 * h, 2, metrics, p);
+            let split = screened_candidate_storage_bytes(p, u, 2 * h, u + h, 2, metrics, 0);
+            assert!(complete <= DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+            assert!(split > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+        }
     }
 
     #[test]
