@@ -398,7 +398,8 @@ bitmap and a temporary scale flag per chunk for explicit covariance
 schedules, with payload size `8 × ceil(rows / 64) + chunk_count` bytes.
 It adds no scorer-owned device buffer. Switching between gathers and
 bijections can require a new graph instance and extra target transfers.
-See the [ABI regression](../tests/gpu/repeated_target_offsets.cpp).
+See the [measured schedules and exact replay](evidence/v1.1-explicit-gathers/README.md)
+and [ABI regression](../tests/gpu/repeated_target_offsets.cpp).
 
 ### Fixed-width mutual information
 

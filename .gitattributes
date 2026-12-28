@@ -28,3 +28,6 @@ tests/gpu/experiments/rocm_replay_*.py text eol=lf
 tests/gpu/experiments/cuda_observed_marker.cpp text eol=lf
 tests/gpu/experiments/cuda_observed_marker.py text eol=lf
 src/common/precision_abi_smoke_adapter.hpp text eol=lf
+
+# Bind the captured native maxT schedules to the exact printed bytes.
+docs/evidence/v1.1-explicit-gathers/*.txt text eol=lf
