@@ -17,6 +17,9 @@ pub(crate) struct DrawOrderBudget {
     max_order_bytes: usize,
     compact_savings: usize,
     typed_prefix: usize,
+    // Empty means slot i represents physical column i. Only the indexing
+    // changes for a sparse family. Signal identity always uses physical IDs.
+    planned_columns: Vec<u32>,
     available: Option<AtomicUsize>,
     batch: usize,
     standalone_ranks: Option<PrecisionProfile>,
@@ -65,6 +68,7 @@ impl DrawOrderBudget {
                 max_order_bytes: 0,
                 compact_savings: 0,
                 typed_prefix: 0,
+                planned_columns: Vec::new(),
                 available: None,
                 batch: 0,
                 standalone_ranks: None,
@@ -79,6 +83,7 @@ impl DrawOrderBudget {
             max_order_bytes: bytes,
             compact_savings: 0,
             typed_prefix: 0,
+            planned_columns: Vec::new(),
             available: (capacity < batch).then(|| AtomicUsize::new(capacity)),
             batch,
             standalone_ranks: None,
@@ -92,15 +97,27 @@ impl DrawOrderBudget {
     // bound. Nested work can overlap more orders, so leases enforce the
     // resulting count even in pools with very few workers.
     fn sharing_plan(&self, columns: usize, workers: usize, cold: bool) -> Option<SharingPlan> {
+        self.sharing_plan_with_index(columns, workers, cold, 0)
+    }
+
+    fn sharing_plan_with_index(
+        &self,
+        columns: usize,
+        workers: usize,
+        cold: bool,
+        index_bytes: usize,
+    ) -> Option<SharingPlan> {
         if self.batch < 2 || columns == 0 {
             return None;
         }
         let target = self.max_order_bytes;
         let reserve = self.batch.min(workers.max(1));
         let free = MAX_TARGET_ORDER_BYTES.checked_sub(size_of::<UnaryOrders<'_>>())?;
-        let space = free.checked_sub(reserve.checked_mul(target)?)?;
-        // Charge every physical slot, even when the column is incomplete
-        // or never scored. Only the rank component of X can be compact.
+        let space = free
+            .checked_sub(index_bytes)?
+            .checked_sub(reserve.checked_mul(target)?)?;
+        // Charge every planned slot, even when the column is never
+        // scored. Only the rank component of X can be compact.
         let full = target + size_of::<OnceLock<ColumnOrder>>();
         let compact = full - self.compact_savings;
         let count = (space / compact).min(columns).min(MAX_UNARY_SLOTS);
@@ -108,7 +125,7 @@ impl DrawOrderBudget {
             return None;
         }
         // First maximize column coverage. A cold source always costs a
-        // full typed slot, and only follows a complete physical prefix.
+        // full typed slot, and only follows a complete column table.
         let mut slack = space - count * compact;
         let source = cold && count == columns && count < MAX_UNARY_SLOTS && slack >= full;
         if source {
@@ -129,9 +146,18 @@ impl DrawOrderBudget {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn unary_orders<'a>(
         &mut self,
         matrix: &'a CpuPrecisionMatrix,
+    ) -> Option<UnaryOrders<'a>> {
+        self.prepare_orders(matrix, Vec::new())
+    }
+
+    fn prepare_orders<'a>(
+        &mut self,
+        matrix: &'a CpuPrecisionMatrix,
+        mut ids: Vec<u32>,
     ) -> Option<UnaryOrders<'a>> {
         if matrix.target_has_nonfinite() || self.batch < 2 {
             return None;
@@ -142,15 +168,35 @@ impl DrawOrderBudget {
             && matrix.adaptive_target().get().is_none();
         let columns = matrix.cols() as usize;
         let workers = rayon::current_num_threads();
-        let mut plan = self.sharing_plan(columns, workers, cold)?;
+        let dense = self.sharing_plan(columns, workers, cold)?;
+        let indexed = if !ids.is_empty()
+            && ids.len() < columns
+            && ids.capacity() <= MAX_UNARY_SLOTS
+            && (dense.columns < columns || (cold && !dense.source) || dense.typed_prefix < columns)
+        {
+            ids.sort_unstable();
+            ids.dedup();
+            // Charge reserved capacity, including removed duplicates. Never
+            // sacrifice an admitted column or a worker lease for the index.
+            let bytes = size_of::<Vec<u32>>() + ids.capacity() * size_of::<u32>();
+            self.sharing_plan_with_index(ids.len(), workers, cold, bytes)
+                .filter(|p| p.columns == ids.len())
+                .map(|p| (p, bytes))
+        } else {
+            None
+        };
+        let (mut plan, index_bytes) = indexed.unwrap_or_else(|| {
+            ids = Vec::new();
+            (dense, 0)
+        });
         let mut slots = Vec::new();
         if slots.try_reserve_exact(plan.slots()).is_err() {
             if !plan.source {
                 return None;
             }
             // Reclaim the optional source's space for typed columns or
-            // extra leases without losing the physical column table.
-            plan = self.sharing_plan(columns, workers, false)?;
+            // extra leases without losing the column table.
+            plan = self.sharing_plan_with_index(plan.columns, workers, false, index_bytes)?;
             slots.try_reserve_exact(plan.slots()).ok()?;
         }
         slots.resize_with(plan.slots(), OnceLock::new);
@@ -158,6 +204,7 @@ impl DrawOrderBudget {
         // For ordinary small plans limit == batch and there is no CAS.
         self.available = (plan.leases < self.batch).then(|| AtomicUsize::new(plan.leases));
         self.typed_prefix = plan.typed_prefix;
+        self.planned_columns = ids;
         self.batch = 0; // only one shared table for this request
         Some(UnaryOrders {
             matrix,
@@ -180,7 +227,7 @@ impl DrawOrderBudget {
 
 // Direct indexing avoids a per-draw map build and makes admission independent
 // of the order workers reach different columns. Limit metadata for tiny rows.
-const MAX_UNARY_SLOTS: usize = 4096;
+pub(crate) const MAX_UNARY_SLOTS: usize = 4096;
 
 enum ColumnOrder {
     Native(AdaptiveTarget),
@@ -198,11 +245,12 @@ impl<'a> UnaryOrders<'a> {
     pub(crate) fn for_permutations(
         budget: &mut DrawOrderBudget,
         matrix: &'a CpuPrecisionMatrix,
+        ids: Vec<u32>,
     ) -> Option<Self> {
         if matrix.target_has_nonfinite() {
             return None;
         }
-        Some(budget.unary_orders(matrix).unwrap_or_else(|| Self {
+        Some(budget.prepare_orders(matrix, ids).unwrap_or_else(|| Self {
             matrix,
             slots: Box::default(),
         }))
@@ -229,11 +277,16 @@ impl<'a> UnaryOrders<'a> {
     // Standalone Spearman leaves the matrix's adaptive cache cold. Only
     // a leased, complete draw can initialize the optional final slot.
     // It dies with this request, even if the matrix is compiled and reused.
-    fn rank_source(&self, rows: usize) -> Option<&AdaptiveTarget> {
+    fn rank_source(&self, rows: usize, budget: &DrawOrderBudget) -> Option<&AdaptiveTarget> {
         if self.matrix.rows() != rows as u64 {
             return None;
         }
-        let slot = self.slots.get(self.matrix.cols() as usize)?;
+        let columns = if budget.planned_columns.is_empty() {
+            self.matrix.cols() as usize
+        } else {
+            budget.planned_columns.len()
+        };
+        let slot = self.slots.get(columns)?;
         match slot.get_or_init(|| {
             ColumnOrder::Native(match self.matrix.target() {
                 CpuPrecisionSlice::F32(y) if self.matrix.profile() == PrecisionProfile::Fp32 => {
@@ -310,7 +363,7 @@ impl<'a> DrawOrder<'a> {
     ) -> Option<AdaptiveAxis<R>> {
         let source = match self.resident {
             Some(axis) => axis,
-            None if ranks && template.is_none() => self.unary?.rank_source(rows)?,
+            None if ranks && template.is_none() => self.unary?.rank_source(rows, self.budget)?,
             None => return None,
         };
         let source = R::borrow_axis(source)?;
@@ -479,8 +532,14 @@ impl<'a> PermutationTarget<'a> {
         if col >= orders.matrix.cols() as usize {
             return None; // the optional last slot belongs only to the target
         }
-        let slot = orders.slots.get(col)?;
-        let compact = col >= self.order.budget.typed_prefix;
+        let ids = &self.order.budget.planned_columns;
+        let index = if ids.is_empty() {
+            col
+        } else {
+            ids.binary_search(&(col as u32)).ok()?
+        };
+        let slot = orders.slots.get(index)?;
+        let compact = index >= self.order.budget.typed_prefix;
         let len = paired_signal.len();
         if compact {
             let bytes = self.order.budget.max_order_bytes - self.order.budget.compact_savings;

@@ -962,6 +962,7 @@ fn evaluate_expanded_decision_path_f32(
         candidate_ids,
         metrics,
         params,
+        Vec::new(),
         |permuted, budget| {
             let sources = discovery_features_for_draw(
                 screen,
@@ -1035,6 +1036,7 @@ fn evaluate_expanded_decision_path_mixed(
         candidate_ids,
         metrics,
         params,
+        Vec::new(),
         |permuted, budget| {
             let sources = discovery_features_for_draw(
                 screen,
@@ -1113,6 +1115,7 @@ fn evaluate_expanded_decision_path_f64(
         candidate_ids,
         metrics,
         params,
+        Vec::new(),
         |permuted, budget| {
             let sources = discovery_features_for_draw(
                 screen,
@@ -2404,11 +2407,12 @@ trait BootstrapSignals<T>: Sync {
         target: &[T],
         backend: BackendKind,
         budget: &mut precision::DrawOrderBudget,
+        eligible: Vec<u32>,
     ) -> Option<precision::UnaryOrders<'_>> {
         if backend != GAFIME_BACKEND_CPU {
             return None;
         }
-        precision::UnaryOrders::for_permutations(budget, self.resident_matrix(target)?)
+        precision::UnaryOrders::for_permutations(budget, self.resident_matrix(target)?, eligible)
     }
 
     fn candidate_count(&self) -> usize;
@@ -3487,6 +3491,36 @@ fn validate_precision_adaptive_search(
     Ok(())
 }
 
+// Reserve only for a bounded, sparse family. An empty vector leaves the
+// dense policy in place, including when the optional reservation fails.
+fn candidate_columns(
+    matrix: &CpuPrecisionMatrix,
+    count: u64,
+    metrics: &[MetricKernel],
+    params: &SignificanceParams,
+) -> Vec<u32> {
+    let mut ids = Vec::new();
+    if count > 0
+        && count < u64::from(matrix.cols())
+        && count <= precision::MAX_UNARY_SLOTS as u64
+        && params.backend_kind == GAFIME_BACKEND_CPU
+        && params.permutation_tests > 1
+        && !matrix.target_has_nonfinite()
+        && (metrics.contains(&MetricKernel::Spearman)
+            || (!params.mi_approximate && metrics.contains(&MetricKernel::MutualInfo)))
+    {
+        let _ = ids.try_reserve_exact(count as usize);
+    }
+    ids
+}
+
+fn remember_unary(ids: &mut Vec<u32>, matrix: &CpuPrecisionMatrix, feature: u32) {
+    if ids.len() < ids.capacity() && !matrix.column_has_nonfinite(feature as usize) {
+        ids.push(feature);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn validate_precision_selected_oracles(
     matrix: &CpuPrecisionMatrix,
     profile: PrecisionProfile,
@@ -3495,6 +3529,7 @@ fn validate_precision_selected_oracles(
     candidate_ids: &[u64],
     null_family: &NullFamily<'_>,
     metrics: &[MetricKernel],
+    eligible: &mut Vec<u32>,
 ) -> OrchestratorResult<()> {
     if matrix.profile() != profile {
         return Err(OrchestratorError::InvalidPlan(
@@ -3544,6 +3579,11 @@ fn validate_precision_selected_oracles(
     }
     let mut missing: HashSet<&[u32]> = selected_combos.iter().map(Vec::as_slice).collect();
     null_family.try_for_each_combo_with_batch_words(DEFAULT_DESCRIPTOR_BATCH_WORDS, |combo| {
+        // Only the full fixed family can identify competing columns.
+        // This pass already visits every descriptor to validate membership.
+        if let [feature] = combo {
+            remember_unary(eligible, matrix, *feature);
+        }
         missing.remove(combo);
         Ok(())
     })?;
@@ -3573,6 +3613,12 @@ pub fn evaluate_precision_with_null_family(
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     let profile = matrix.profile();
     validate_precision_null_family_plan(matrix, null_family, params.backend_kind)?;
+    let unary_count = null_family
+        .chunks()
+        .iter()
+        .filter(|chunk| chunk.arity == 1)
+        .fold(0u64, |count, chunk| count.saturating_add(chunk.combo_count));
+    let mut eligible = candidate_columns(matrix, unary_count, metrics, params);
     let null_family = NullFamily::Plan(null_family.descriptor_batch_source()?);
     validate_precision_selected_oracles(
         matrix,
@@ -3582,6 +3628,7 @@ pub fn evaluate_precision_with_null_family(
         candidate_ids,
         &null_family,
         metrics,
+        &mut eligible,
     )?;
     let signals = SelectedCombos {
         matrix,
@@ -3600,6 +3647,7 @@ pub fn evaluate_precision_with_null_family(
                 candidate_ids,
                 metrics,
                 params,
+                eligible,
                 |permuted, budget| {
                     fixed_precision_maxima_f32(
                         matrix,
@@ -3624,6 +3672,7 @@ pub fn evaluate_precision_with_null_family(
                 candidate_ids,
                 metrics,
                 params,
+                eligible,
                 |permuted, budget| {
                     fixed_precision_maxima_mixed(
                         matrix,
@@ -3648,6 +3697,7 @@ pub fn evaluate_precision_with_null_family(
                 candidate_ids,
                 metrics,
                 params,
+                eligible,
                 |permuted, budget| {
                     fixed_precision_maxima_f64(
                         matrix,
@@ -3690,8 +3740,17 @@ pub fn evaluate_precision_with_adaptive_search(
         candidate_ids,
         &observed_family,
         metrics,
+        &mut Vec::new(),
     )?;
     validate_precision_adaptive_search(matrix, search)?;
+    // Re-screening can visit unaries absent from the observed shortlist.
+    let mut eligible =
+        candidate_columns(matrix, search.unary_features.len() as u64, metrics, params);
+    if eligible.capacity() != 0 {
+        for &feature in search.unary_features {
+            remember_unary(&mut eligible, matrix, feature);
+        }
+    }
     let signals = SelectedCombos {
         matrix,
         combos: selected_combos,
@@ -3709,6 +3768,7 @@ pub fn evaluate_precision_with_adaptive_search(
                 candidate_ids,
                 metrics,
                 params,
+                eligible,
                 |permuted, budget| {
                     adaptive_precision_maxima_f32(matrix, permuted, metrics, params, search, budget)
                 },
@@ -3726,6 +3786,7 @@ pub fn evaluate_precision_with_adaptive_search(
                 candidate_ids,
                 metrics,
                 params,
+                eligible,
                 |permuted, budget| {
                     adaptive_precision_maxima_mixed(
                         matrix, permuted, metrics, params, search, budget,
@@ -3745,6 +3806,7 @@ pub fn evaluate_precision_with_adaptive_search(
                 candidate_ids,
                 metrics,
                 params,
+                eligible,
                 |permuted, budget| {
                     adaptive_precision_maxima_f64(matrix, permuted, metrics, params, search, budget)
                 },
@@ -3816,6 +3878,7 @@ fn precision_continuous_signals_f64(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_precision_f32(
     signals: &impl BootstrapSignals<f32>,
     target: &[f32],
@@ -3823,6 +3886,7 @@ fn finish_precision_f32(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
+    eligible: Vec<u32>,
     maxima_for_permutation: impl Fn(&[f32], DrawOrder<'_>) -> OrchestratorResult<Vec<f32>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
@@ -3830,7 +3894,7 @@ fn finish_precision_f32(
     }
     let mut budget = draw_order_budget(PrecisionProfile::Fp32, target.len(), metrics, params);
     let resident = signals.resident_order(target);
-    let unary = signals.unary_orders(target, params.backend_kind, &mut budget);
+    let unary = signals.unary_orders(target, params.backend_kind, &mut budget, eligible);
     let exceedances = parallel_precision_exceedances_f32(
         params.permutation_tests,
         observed,
@@ -3887,6 +3951,7 @@ fn finish_precision_f32(
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_precision_mixed(
     signals: &impl BootstrapSignals<f32>,
     target: &[f32],
@@ -3894,6 +3959,7 @@ fn finish_precision_mixed(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
+    eligible: Vec<u32>,
     maxima_for_permutation: impl Fn(&[f32], DrawOrder<'_>) -> OrchestratorResult<Vec<f64>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
@@ -3901,7 +3967,7 @@ fn finish_precision_mixed(
     }
     let mut budget = draw_order_budget(PrecisionProfile::Mixed, target.len(), metrics, params);
     let resident = signals.resident_order(target);
-    let unary = signals.unary_orders(target, params.backend_kind, &mut budget);
+    let unary = signals.unary_orders(target, params.backend_kind, &mut budget, eligible);
     let exceedances = parallel_precision_exceedances_f64(
         params.permutation_tests,
         observed,
@@ -3958,6 +4024,7 @@ fn finish_precision_mixed(
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_precision_f64(
     signals: &impl BootstrapSignals<f64>,
     target: &[f64],
@@ -3965,6 +4032,7 @@ fn finish_precision_f64(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
+    eligible: Vec<u32>,
     maxima_for_permutation: impl Fn(&[f64], DrawOrder<'_>) -> OrchestratorResult<Vec<f64>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
@@ -3972,7 +4040,7 @@ fn finish_precision_f64(
     }
     let mut budget = draw_order_budget(PrecisionProfile::Fp64, target.len(), metrics, params);
     let resident = signals.resident_order(target);
-    let unary = signals.unary_orders(target, params.backend_kind, &mut budget);
+    let unary = signals.unary_orders(target, params.backend_kind, &mut budget, eligible);
     let exceedances = parallel_precision_exceedances_f64(
         params.permutation_tests,
         observed,
@@ -5780,6 +5848,7 @@ mod tests {
                     &[0],
                     &metrics,
                     &params,
+                    Vec::new(),
                     |permuted, order| {
                         assert!(order.unary.is_some());
                         assert!(permuted.iter().zip(&x).all(|(a, b)| *a == *b * high));
@@ -5798,6 +5867,57 @@ mod tests {
                 .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn sparse_unary_index_keeps_a_hidden_winner_in_the_null_family() {
+        use gafime_types::GAFIME_METRIC_SPEARMAN;
+        let y: Vec<f32> = (0..8).map(|i| i as f32).collect();
+        let draw = permutation_target(&y, 7, 0);
+        let mut features = vec![0.; 8 * 12];
+        for i in 0..8 {
+            features[i * 12 + 7] = if i < 2 { (1 - i) as f32 } else { i as f32 };
+            features[i * 12 + 11] = draw[i];
+        }
+        let matrix =
+            CpuPrecisionMatrix::from_row_major_f32(PrecisionProfile::Mixed, 8, 12, features, y)
+                .unwrap();
+        let params = SignificanceParams {
+            permutation_tests: 33,
+            num_repeats: 1,
+            random_seed: 7,
+            ..precision_parity_params()
+        };
+        let metrics = [MetricKernel::Spearman];
+        let observed =
+            precision::score_precision_continuous_combo(&matrix, &[7], &metrics, 4, false).unwrap();
+        let evaluate = |ids: Vec<u32>| {
+            let plan = CompiledPlan::single_chunk(
+                GAFIME_BACKEND_CPU,
+                8,
+                12,
+                GAFIME_FAMILY_CONTINUOUS,
+                1,
+                ids,
+                vec![GAFIME_METRIC_SPEARMAN],
+            );
+            let results = evaluate_precision_with_null_family(
+                &matrix,
+                &[vec![7]],
+                std::slice::from_ref(&observed),
+                &[0],
+                &plan,
+                &metrics,
+                &params,
+            )
+            .unwrap();
+            results[0].pvalues.as_f64().unwrap()[0]
+        };
+        // Draw zero exactly matches hidden column 11. It is a strict hit
+        // against feature 7's observed 41/42 whereas 7 alone misses.
+        let full = evaluate(vec![11, 7]);
+        assert!(full > evaluate(vec![7]));
+        assert_eq!(full, evaluate(vec![7, 11]));
     }
 
     #[test]
@@ -5832,10 +5952,10 @@ mod tests {
         let mut budget = draw_order_budget(profile, y.len(), &metrics, &params);
         let copied = y.to_vec();
         assert!(signals
-            .unary_orders(&copied, GAFIME_BACKEND_CPU, &mut budget)
+            .unary_orders(&copied, GAFIME_BACKEND_CPU, &mut budget, Vec::new())
             .is_none());
         assert!(signals
-            .unary_orders(y, GAFIME_BACKEND_CUDA, &mut budget)
+            .unary_orders(y, GAFIME_BACKEND_CUDA, &mut budget, Vec::new())
             .is_none());
         for adaptive in [false, true] {
             finish_precision_mixed(
@@ -5845,6 +5965,7 @@ mod tests {
                 &[1],
                 &metrics,
                 &params,
+                Vec::new(),
                 |shuffled, order| {
                     let maxima = |o| {
                         if adaptive {
@@ -5927,6 +6048,7 @@ mod tests {
                     &[0],
                     &metrics,
                     &params,
+                    Vec::new(),
                     |y, order| {
                         assert!(order.resident.is_none());
                         // The singleton starts after the first 32 callbacks join.
@@ -6819,6 +6941,7 @@ mod tests {
                 &ids,
                 &metrics,
                 &params,
+                Vec::new(),
                 |_, _| Ok(vec![0.125]),
             )
             .unwrap();
@@ -6829,6 +6952,7 @@ mod tests {
                 &ids,
                 &metrics,
                 &params,
+                Vec::new(),
                 |_, _| Ok(vec![0.125]),
             )
             .unwrap();
@@ -6839,6 +6963,7 @@ mod tests {
                 &ids,
                 &metrics,
                 &params,
+                Vec::new(),
                 |_, _| Ok(vec![0.125]),
             )
             .unwrap();

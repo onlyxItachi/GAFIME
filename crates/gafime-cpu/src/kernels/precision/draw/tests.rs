@@ -375,7 +375,7 @@ fn complete_permutation_facts_outlive_neither_generation_nor_population() {
                 (&[Spearman][..], false),
             ] {
                 let mut budget = DrawOrderBudget::new(profile, rows, metrics, fixed, 1);
-                let witness = UnaryOrders::for_permutations(&mut budget, &matrix);
+                let witness = UnaryOrders::for_permutations(&mut budget, &matrix, Vec::new());
                 assert_eq!(witness.is_none(), version == 1);
                 if let Some(facts) = &witness {
                     assert!(facts.slots.is_empty());
@@ -635,6 +635,86 @@ fn cold_rank_source_and_live_draws_fit_at_the_metadata_boundary() {
     assert!(make_draw().axis::<_, f64>(&shuffled).is_some());
     assert_eq!(budget.replays(), limit + 1);
     assert!(matrix.adaptive_target().get().is_none());
+}
+
+#[test]
+fn sparse_slots_follow_physical_ids_and_separate_source_from_columns() {
+    // Four typed entries and two compact entries, with a source slot
+    // at position 6. Physical feature 6 is outside this request.
+    let rows = 256_000;
+    let profile = PrecisionProfile::Mixed;
+    let matrix = CpuPrecisionMatrix::from_row_major_f32(
+        profile,
+        rows as u64,
+        12,
+        (0..rows)
+            .flat_map(|i| (0..12).map(move |j| (i / (j + 1)) as f32))
+            .collect(),
+        (0..rows).rev().map(|i| i as f32).collect(),
+    )
+    .unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let mut budget = DrawOrderBudget::new(profile, rows, &[Spearman], false, 32);
+    let ids = vec![11, 7, 1, 9, 4, 5, 11];
+    let orders = pool.install(|| budget.prepare_orders(&matrix, ids).unwrap());
+    assert_eq!(budget.planned_columns, [1, 4, 5, 7, 9, 11]);
+    assert_eq!(orders.slots.len(), 7);
+    assert_eq!(budget.typed_prefix, 4);
+    assert_eq!(budget.available_slots(), Some(2));
+    let charge = size_of::<UnaryOrders<'_>>()
+        + 7 * size_of::<OnceLock<ColumnOrder>>()
+        + size_of::<Vec<u32>>()
+        + budget.planned_columns.capacity() * 4
+        + ((4 + 1 + 2) * 8 + 2 * 4) * rows;
+    assert!(charge <= MAX_TARGET_ORDER_BYTES);
+    let shuffled = crate::significance::permutation_target(matrix.target_f32().unwrap(), 7, 0);
+    let values = CpuPrecisionSlice::F32(&shuffled);
+    let draw = PermutationTarget::new(
+        profile,
+        values,
+        &[Spearman],
+        4,
+        false,
+        DrawOrder {
+            unary: Some(&orders),
+            seed: 0x6dcd_50c7_f3ed_c106,
+            ..DrawOrder::local(&budget)
+        },
+    );
+    let mut scratch = PrecisionScoreScratch::new(profile);
+    for i in [6, 11, 7, 0, 9, 11] {
+        let x = matrix.column(i);
+        let got = bits(
+            draw.score_combo(&matrix, &[i as u32], x, &mut scratch)
+                .unwrap(),
+        );
+        let expected = score_precision_signal_metrics_into(
+            profile,
+            x,
+            values,
+            &[Spearman],
+            4,
+            false,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(got, bits(expected));
+    }
+    assert_eq!(orders.initialized(), 4);
+    assert!(matches!(
+        orders.slots[3].get(),
+        Some(ColumnOrder::Native(_))
+    ));
+    assert!(matches!(orders.slots[4].get(), Some(ColumnOrder::Twice(_))));
+    assert!(matches!(orders.slots[5].get(), Some(ColumnOrder::Twice(_))));
+    assert!(matches!(
+        orders.slots[6].get(),
+        Some(ColumnOrder::Native(_))
+    ));
+    assert_eq!(budget.replays(), 1);
 }
 
 #[test]
@@ -1024,7 +1104,7 @@ fn cold_rank_source_tracks_typed_target_replacement_and_stays_unshuffled() {
                 }
             };
             let mut budget = DrawOrderBudget::new(profile, 8, &[Spearman], false, 25);
-            let orders = UnaryOrders::for_permutations(&mut budget, &matrix);
+            let orders = UnaryOrders::for_permutations(&mut budget, &matrix, Vec::new());
             if y[2].is_nan() {
                 assert!(orders.is_none());
                 continue;
