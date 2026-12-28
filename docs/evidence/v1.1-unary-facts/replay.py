@@ -3,7 +3,7 @@
 import argparse
 import ast
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 import itertools
 import json
@@ -254,8 +254,10 @@ def worker(files, stage, group, n, arm, wheel, prior):
         "preflight",
     )
     begin, end = map(datetime.fromisoformat, log[3:5])
+    # The guard timestamps are truncated to whole seconds.
+    limit = datetime.fromisoformat(finish["ts"]) + timedelta(seconds=1)
     require(
-        datetime.fromisoformat(start["ts"]) <= begin < end
+        datetime.fromisoformat(start["ts"]) <= begin < end < limit
         and (not prior or prior <= begin),
         "chronology",
     )

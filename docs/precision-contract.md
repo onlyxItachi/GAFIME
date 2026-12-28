@@ -186,6 +186,15 @@ signal or higher-order interaction cannot populate its slot. Screening
 and the full-family maximum still run afresh for every draw. These
 column orders expire before bootstrap and never persist across requests.
 
+For the same complete unary population, Spearman may reuse the known
+finite status and fixed-width MI may reuse both resident ranges even
+without a slot for ranks or labels. A shuffle preserves these facts.
+It does not preserve the joint counts. MI rebuilds the histogram on
+every draw using the original global bounds. Short complete inputs
+can use one stripe directly over the paired slices instead of copying
+them. A changed target uses its own facts. See the [installed unary
+comparisons](evidence/v1.1-unary-facts/README.md).
+
 One request has a 16 MiB budget for retained permutation orders. Each
 row costs one byte for an adaptive MI label if needed, plus four bytes
 in `fp32` or eight in `mixed` and `fp64` for a requested rank. A target
