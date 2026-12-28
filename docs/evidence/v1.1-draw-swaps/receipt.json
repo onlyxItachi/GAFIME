@@ -1,0 +1,174 @@
+{
+  "arms": {
+    "L": {
+      "source": "aa190d82a008d10e759c6d3b0547499a538bd29b",
+      "tree": "d038ad95d14fe39abe6eee39d8742d40f10bc104",
+      "wheel": "9403ee87650c2a84384d593dfd813370d1e346e1cafcf7d7a4ac186e3f3c966f",
+      "extension": "caf4802a0994b8b8090550d99c426d27db1f44eaf9cc4485302264b133960051"
+    },
+    "S": {
+      "source": "7aefcaf6a542f91e4af70d57d78babfb58d8fc63",
+      "tree": "4504e30debd31d9b095e7cf993c26249be32df7a",
+      "wheel": "b642a88ec2df9dbd753509437aeded96321bd6247d6e98b708db68fafffbccfe",
+      "extension": "a207fb574a6068c3553c1e7889d3a474cea7a33f447580c890b99efc4e3af14e"
+    }
+  },
+  "driver_source": "5ed7b95ca41174b0245eacfb81ebe62f91e42131",
+  "wheel_basename": "gafime-1.0.0-cp315-cp315-manylinux_2_34_x86_64.whl",
+  "toolchain": [
+    "maturin 1.16.0",
+    "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "binary: rustc",
+    "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+    "commit-date: 2026-11-25",
+    "host: x86_64-unknown-linux-gnu",
+    "release: 1.100.1",
+    "LLVM version: 23.1.5",
+    "3.15.3 (main, Dec 11 2026, 14:16:08) [Clang 23.1.3 ] 2.2.0 2.5.5"
+  ],
+  "env": {
+    "runner": "8604bf5850edc44b1040b868b85dfb54303cb0a69b5533ddf8ff05b395349e6f",
+    "helper": "705e95a10c3e041f3c7fef3c54bb13c95376cf903c6128c1145ca13f9a5f1ddd",
+    "cpu": [
+      2,
+      3
+    ],
+    "python": "3.15.3",
+    "numpy": "2.5.5",
+    "rayon": "2",
+    "cache_size": "1",
+    "openblas": "1",
+    "polars": "1"
+  },
+  "fixture_seed": 201,
+  "order_seed": 72918,
+  "groups": {
+    "big": {
+      "rows": 131079,
+      "draws": 25,
+      "precision": "mixed",
+      "shape": "signal-fixed",
+      "metrics": "default"
+    },
+    "off": {
+      "rows": 16391,
+      "draws": 0,
+      "precision": "mixed",
+      "shape": "signal-screen signal-fixed",
+      "metrics": "default"
+    },
+    "top": {
+      "rows": 16391,
+      "draws": 25,
+      "precision": "mixed",
+      "shape": "signal-screen",
+      "metrics": "default"
+    },
+    "picked": {
+      "rows": 74566,
+      "draws": 25,
+      "precision": "mixed",
+      "shape": "signal-fixed",
+      "metrics": "default"
+    },
+    "miss": {
+      "rows": 1025,
+      "draws": 25,
+      "precision": "mixed",
+      "shape": "signal-screen signal-fixed signal-masked",
+      "metrics": "default"
+    },
+    "control": {
+      "rows": 8193,
+      "draws": 7,
+      "precision": "fp32 mixed fp64",
+      "shape": "fixed",
+      "metrics": "mi joint rank fixed-joint"
+    },
+    "replace": {
+      "rows": 4099,
+      "draws": 25,
+      "precision": "fp32 mixed fp64",
+      "shape": "signal-fixed",
+      "metrics": "default"
+    },
+    "partial": {
+      "rows": 74566,
+      "draws": 25,
+      "precision": "mixed",
+      "shape": "signal-masked",
+      "metrics": "default"
+    },
+    "tied": {
+      "rows": 513,
+      "draws": 33,
+      "precision": "fp32 mixed fp64",
+      "shape": "ties",
+      "metrics": "joint mi"
+    }
+  },
+  "order": [
+    "big off top picked miss control replace partial tied",
+    "partial control off big miss top replace picked tied",
+    "tied miss control replace off picked partial big top",
+    "picked big top replace miss tied control partial off"
+  ],
+  "shared": {
+    "above": "picked",
+    "partial": "partial",
+    "large": "big",
+    "small": "miss"
+  },
+  "fields": [
+    "source",
+    "wheel",
+    "extension",
+    "runner",
+    "helper",
+    "cpu",
+    "pid",
+    "python",
+    "numpy",
+    "reverse",
+    "rayon",
+    "cache_size",
+    "case",
+    "output",
+    "first_ns",
+    "ns",
+    "counters",
+    "replace_ns",
+    "after_replace_ns",
+    "replaced",
+    "resident",
+    "pre_oracle_kib",
+    "signal",
+    "openblas",
+    "polars",
+    "warm_median_ns",
+    "inputs",
+    "metrics",
+    "family",
+    "eager_ns",
+    "compile_ns",
+    "axis_bytes",
+    "eligible",
+    "oracle",
+    "peak_kib"
+  ],
+  "sha256": {
+    "cases.jsonl": "0044147b76ffdf4788d781feb4e6509eb0a4d0f8c629dfc4a62423d8ce59e3fe",
+    "samples.csv": "025def989148471051da29d69c5c81bb95f928b7249b4a5e51e2d54d62c3cf59",
+    "workers.csv": "bd1c5915e984357a949f3e31f87d73181270b764c938b0855d14bde230763b15",
+    "shared": "659d8203ce411effd1e9356ade7b53f3691446f24e655d1c46817e189e6dfdc2",
+    "chronological": "dff0c1ecd5882a390133f61320b5b3d9ad126b44eab1be7a44b5c24fd1c88374",
+    "time": "8074401b65920c0fbed0bef7ee03147ffb6d918258250a5c2084d536a8c01aa1",
+    "verifier": "99804c8ac1c2b1c675c2f13d1de0a00d5e4f987e037872e7730f48dd0b8d3d59"
+  },
+  "local_script_sha256": {
+    "revision-build.sh": "8fcedf1c35e2e611c276c070d6fb42b3d3ac6fe1109a96928af6fb3c59f9673d",
+    "build-swaps-plan.py": "0917309e650b4746f609bd1d607bb39dfb175387742e45cef38e35106677836f",
+    "swaps.plan": "522b8b506f597aa90f84c0935fd424c813da51c9cbc74e434d82f9e84d74361d",
+    "draw-swaps.sh": "0e766490982cd626476cfbc6ced204ca7307cd449d6a24fd92ba2b17673c936f"
+  }
+}
