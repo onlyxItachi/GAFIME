@@ -1,0 +1,343 @@
+{
+  "arms": {
+    "S": {
+      "source": "7aefcaf6a542f91e4af70d57d78babfb58d8fc63",
+      "tree": "4504e30debd31d9b095e7cf993c26249be32df7a",
+      "wheel": "b642a88ec2df9dbd753509437aeded96321bd6247d6e98b708db68fafffbccfe",
+      "extension": "a207fb574a6068c3553c1e7889d3a474cea7a33f447580c890b99efc4e3af14e"
+    },
+    "X": {
+      "source": "ec23252c4e2c38845075dd9abfd6692d15dbe162",
+      "tree": "e548dfa5cf4bd00c0a0a273aef0fc16d1560f158",
+      "wheel": "27816097e79aaee06638270561fbc3ef8cdf2a54ee0da4445d1bb98f9ec8a580",
+      "extension": "77d07688ce47dae71f8139ee561e7df837e08c4eb63a3d329324fbbb8c66035f"
+    }
+  },
+  "guard_samples": [
+    {
+      "ts": "2026-12-28T02:47:57+00:00",
+      "free": 144.747,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.108,
+      "swap": 2.105,
+      "load": 2.2021484375,
+      "psi": "avg10=0.00",
+      "name": "column-high-1S",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T02:48:02+00:00",
+      "free": 144.747,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.339,
+      "swap": 2.105,
+      "load": 2.34619140625,
+      "psi": "avg10=0.00",
+      "name": "column-high-1X",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T02:48:15+00:00",
+      "free": 144.73,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.294,
+      "swap": 2.105,
+      "load": 2.21875,
+      "psi": "avg10=0.00",
+      "name": "column-high-2X",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T02:48:20+00:00",
+      "free": 144.73,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.294,
+      "swap": 2.105,
+      "load": 2.12109375,
+      "psi": "avg10=0.00",
+      "name": "column-high-2S",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T02:48:34+00:00",
+      "free": 144.729,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.026,
+      "swap": 2.102,
+      "load": 2.08203125,
+      "psi": "avg10=0.00",
+      "name": "column-high-3X",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T02:48:39+00:00",
+      "free": 144.729,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.058,
+      "swap": 2.102,
+      "load": 2.0751953125,
+      "psi": "avg10=0.00",
+      "name": "column-high-3S",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T02:48:51+00:00",
+      "free": 144.728,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.101,
+      "swap": 2.102,
+      "load": 2.2001953125,
+      "psi": "avg10=0.00",
+      "name": "column-high-4S",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T02:48:56+00:00",
+      "free": 144.676,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.113,
+      "swap": 2.102,
+      "load": 2.2001953125,
+      "psi": "avg10=0.00",
+      "name": "column-high-4X",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T02:49:11+00:00",
+      "free": 144.675,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.076,
+      "swap": 2.102,
+      "load": 2.751953125,
+      "psi": "avg10=0.00",
+      "name": "column-high-5S",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T02:49:16+00:00",
+      "free": 144.675,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.149,
+      "swap": 2.102,
+      "load": 2.751953125,
+      "psi": "avg10=0.00",
+      "name": "column-high-5X",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T02:49:24+00:00",
+      "free": 144.675,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 10.135,
+      "swap": 2.102,
+      "load": 3.03076171875,
+      "psi": "avg10=0.00",
+      "name": "column-high-6X",
+      "event": "sample"
+    },
+    {
+      "ts": "2026-12-28T03:02:39+00:00",
+      "free": 143.578,
+      "soft": 140.518,
+      "hard": 93.679,
+      "ram": 9.697,
+      "swap": 2.156,
+      "load": 2.005859375,
+      "psi": "avg10=0.00",
+      "name": "column-high-6S",
+      "event": "sample"
+    }
+  ],
+  "driver_source": "5ed7b95ca41174b0245eacfb81ebe62f91e42131",
+  "env": {
+    "runner": "8604bf5850edc44b1040b868b85dfb54303cb0a69b5533ddf8ff05b395349e6f",
+    "helper": "705e95a10c3e041f3c7fef3c54bb13c95376cf903c6128c1145ca13f9a5f1ddd",
+    "cpu": [
+      2,
+      3
+    ],
+    "python": "3.15.3",
+    "numpy": "2.5.5",
+    "rayon": "2",
+    "cache_size": "1",
+    "openblas": "1",
+    "polars": "1"
+  },
+  "swaps_receipt": "e98886eb132fb487e2ac31f10988f55d2802d1212b389ab47e56259504a7f880",
+  "stages": {
+    "columns": {
+      "seed": 1682789,
+      "resources": [
+        "0.053",
+        "2.83",
+        "129"
+      ],
+      "groups": {
+        "none": "--precision mixed --rows 74565 --shape signal-fixed --metrics default --draws 25 --bootstrap 1 --repeats 3",
+        "mask": "--precision mixed --rows 8193 --shape signal-masked --metrics default --draws 25 --bootstrap 1 --repeats 3",
+        "tiny": "--precision fp32 mixed fp64 --rows 128 --shape fixed ties missing --metrics rank joint mi fixed-mi fixed-joint --draws 7 --bootstrap 1 --repeats 3",
+        "repeat": "--precision fp32 mixed fp64 --rows 4099 --shape signal-fixed --metrics default --draws 25 --bootstrap 1 --repeats 3 --resident",
+        "some": "--precision mixed --rows 65537 --shape signal-fixed --metrics default --draws 25 --bootstrap 1 --repeats 3",
+        "components": "--precision mixed --rows 16391 --shape fixed --metrics joint rank mi fixed-joint fixed-mi pearson --draws 15 --bootstrap 1 --repeats 3",
+        "off": "--precision mixed --rows 16391 --shape signal-screen signal-fixed --metrics default --draws 0 --bootstrap 1 --repeats 3",
+        "all": "--precision mixed --rows 16391 --shape signal-screen --metrics default --draws 25 --bootstrap 1 --repeats 3",
+        "flex": "--precision mixed --rows 74566 --shape signal-fixed --metrics default --draws 25 --bootstrap 1 --repeats 3",
+        "one": "--precision mixed --rows 1025 --shape signal-fixed signal-screen --metrics default --draws 1 --bootstrap 1 --repeats 3",
+        "eager": "--precision mixed --rows 16387 --shape signal-default --metrics default --draws 25 --bootstrap 3 --repeats 3",
+        "signals": "--precision mixed --rows 1025 --shape signal-fixed signal-screen signal-default signal-masked --metrics default --draws 25 --bootstrap 3 --repeats 3 --resident"
+      },
+      "order": [
+        "none mask tiny repeat some components off all flex one eager signals",
+        "none one repeat signals tiny all off components some eager mask flex",
+        "all signals none one mask flex tiny off eager some repeat components",
+        "one none signals some mask tiny repeat all eager off components flex"
+      ]
+    },
+    "columns-follow": {
+      "seed": 246643,
+      "resources": [
+        "0.073",
+        "2.99",
+        "123"
+      ],
+      "groups": {
+        "fixedonly": "--precision mixed --rows 16391 --shape fixed --metrics fixed-mi --draws 15 --bootstrap 1 --repeats 7",
+        "par": "--precision mixed --rows 24581 --shape signal-fixed --metrics default --draws 25 --bootstrap 1 --repeats 3",
+        "high": "--precision mixed --rows 131079 --shape signal-fixed --metrics default --draws 25 --bootstrap 1 --repeats 3",
+        "f64b": "--precision fp32 mixed fp64 --rows 65537 --shape fixed --metrics fixed-mi --draws 15 --bootstrap 1 --repeats 7",
+        "narrow": "--precision mixed --rows 2049 --shape fixed --metrics fixed-mi --draws 15 --bootstrap 1 --repeats 7"
+      },
+      "order": [
+        "fixedonly par high f64b narrow",
+        "par fixedonly narrow high f64b",
+        "f64b fixedonly high par narrow",
+        "f64b narrow high fixedonly par",
+        "par narrow f64b high fixedonly",
+        "fixedonly par high narrow f64b"
+      ]
+    },
+    "columns-gap": {
+      "seed": 1682789,
+      "resources": [
+        "0.053",
+        "2.83",
+        "129"
+      ],
+      "groups": {
+        "gap56488": "--precision mixed --rows 56488 --shape fixed --metrics joint --draws 32 --bootstrap 1 --repeats 3",
+        "gap49055": "--precision mixed --rows 49055 --shape fixed --metrics joint --draws 32 --bootstrap 1 --repeats 3",
+        "gap56489": "--precision mixed --rows 56489 --shape fixed --metrics joint --draws 32 --bootstrap 1 --repeats 3",
+        "gap49054": "--precision mixed --rows 49054 --shape fixed --metrics joint --draws 32 --bootstrap 1 --repeats 3"
+      },
+      "order": [
+        "gap56488 gap49055 gap56489 gap49054",
+        "gap49055 gap49054 gap56489 gap56488",
+        "gap49054 gap49055 gap56489 gap56488",
+        "gap56489 gap49055 gap56488 gap49054"
+      ]
+    }
+  },
+  "shared": [
+    [
+      "mixed",
+      "signal-screen",
+      "default",
+      16391,
+      0,
+      1
+    ],
+    [
+      "mixed",
+      "signal-fixed",
+      "default",
+      16391,
+      0,
+      1
+    ],
+    [
+      "mixed",
+      "signal-screen",
+      "default",
+      16391,
+      25,
+      1
+    ],
+    [
+      "fp32",
+      "signal-fixed",
+      "default",
+      4099,
+      25,
+      1
+    ],
+    [
+      "mixed",
+      "signal-fixed",
+      "default",
+      4099,
+      25,
+      1
+    ],
+    [
+      "fp64",
+      "signal-fixed",
+      "default",
+      4099,
+      25,
+      1
+    ],
+    [
+      "mixed",
+      "signal-fixed",
+      "default",
+      74566,
+      25,
+      1
+    ],
+    [
+      "mixed",
+      "signal-fixed",
+      "default",
+      131079,
+      25,
+      1
+    ]
+  ],
+  "sha256": {
+    "workers.csv": "ee10047d263ca148e5794d916c121f8b903cd57aa20dcaa137ab6c3e5d9a5b6f",
+    "samples.csv": "8e27fb96badf56e5f8987ef90e499b6de9614a6a3e4aa5c53e040341b932519c",
+    "cases.jsonl": "ab89ddd49ef06261485a23e5c457e730974050537c7c15318d06bdec8849a873",
+    "workers": "d409845290a398747d3ec71ffb32f5c66d297543d3b4f819752d8dc27d99e65f",
+    "time": "9b487ea6aa95231bff199da41f3d90e80d724b1a799aad5a2b32937c94c0a307",
+    "logs": "ad074bbe53648a4dfc11a555202eef6cef1bed83b8ea4e53cfbe746bf092df27",
+    "portable": "5faca5f6fe7d46598bbc30ce80e5c431dfdb3f9d8465b0ba2b8b2b3cbc66c11a",
+    "budget": "bf5006a08b589c708a9431d3aa473172a51f1426c5750fce0d4c96b8c748268b",
+    "layout.txt": "89cb1726baf49f4a789f89145f62aab8357b9f1a9fd7a04c979b321bfd5246e8",
+    "original_layout_log": "2a9f415fabe67029025b87b883172f170126e404c852b418bb05fc9e6bb9f9a9"
+  },
+  "local_script_sha256": {
+    "guard.py": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af",
+    "env.sh": "6f7edb7d8af20b48f36d67bcfe061401bb497b0bd4f71b8aef06654be8cd8333",
+    "revision-build.sh": "8fcedf1c35e2e611c276c070d6fb42b3d3ac6fe1109a96928af6fb3c59f9673d",
+    "columns-design.py": "f546fd0482ae99ef314328c6867853276ab9eac3b04b30487d2cf5af38902f9b",
+    "col-followup.py": "9d0b8ff1bd4953f69fd6d84f1bb99c576c30166d6b19b3bb5c803e27c427633e",
+    "columns-gap.py": "a139359cc9d3c7ce201c391932a73b51bbf882fd95ad0b6ca70f3bedb79aac86",
+    "draw-columns.sh": "7ab087aff65c1f179be8e87a0ec15da14a75c091bfba5322c2abd43c28ae297e",
+    "draw-col-four.sh": "984b9574f4fa3b15accb5710fbdea9c8169a2890ab1e31c0f405e26ddc3d1a95",
+    "columns.plan": "ff8f59b7278b55b45c44af7c801bf45d4a40cafef59090a6b8c55e3151cefb46",
+    "columns-follow.plan": "837ae4af1e0e8c5ef46aa3f7d5250164fc64bcd92f155f5f7d17b54a7be8e59d",
+    "columns-gap.plan": "e7de8759fd3a93b04ddff7ed684406d3e9b2903df4ae852704fd5bca9870b2d0",
+    "layout-rust-probe.sh": "4d46243cd53d473f69122e0dc60bcafd1aa4e2b647c573891dadecc7b65f168d"
+  }
+}
