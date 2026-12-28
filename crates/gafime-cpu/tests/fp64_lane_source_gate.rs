@@ -131,14 +131,28 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
     let shared = precision_item("fn adaptive_scores<");
     let reduction = precision_item("impl Reduction for f64 {");
     assert!(standalone.contains("R::rank_correlation(&x_ranks, &y_ranks)"));
-    assert!(standalone.contains("R::rank_correlation(&axis.ranks, y_ranks)"));
+    assert!(standalone.contains("draw.unary_axis::<_, R>(col, x)"));
+    assert!(standalone.contains("R::rank_correlation(&x_ranks, y_ranks)"));
     let axis = precision_item("fn axis_parts<");
     assert!(axis.contains("Cow::Borrowed(axis.ranks.as_slice())"));
     assert!(axis.contains("ordered_axis::<_, R>(values, bins, with_spearman)"));
     assert!(axis.contains("Cow::Owned(axis.ranks)"));
-    assert!(shared.contains("axis_parts(x, bins, with_spearman, cached_x)"));
+    assert!(shared.contains("draw.unary_axis::<_, R>(col, x)"));
+    assert!(shared.contains("cached_x.unwrap_or_else(|| axis_parts(x, bins, with_spearman, None))"));
     assert!(shared.contains("axis_parts(y, bins, with_spearman, cached)"));
     assert!(shared.contains("R::rank_correlation(&x_ranks, &y_ranks)"));
+    let draw = include_str!("../src/kernels/precision/draw.rs")
+        .split_once("fn unary_axis<")
+        .expect("shared column ranks")
+        .1
+        .split_once("\n    }")
+        .expect("end of column order adapter")
+        .0;
+    assert!(draw.contains("Cow::Borrowed(&axis.ranks)"));
+    assert!(draw.contains("ColumnOrder::Twice(axis)"));
+    assert!(draw.contains("R::from_twice_rank(u64::from(r))"));
+    let conversion = precision_item("impl RankValue for f64 {");
+    assert!(conversion.contains("position as f64 * 0.5"));
     assert!(reduction.contains("crate::simd::midrank_corr_f64(x, y)"));
     let simd = include_str!("../src/simd/covariance_f64.rs");
     let item = |name| {
@@ -161,7 +175,9 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
     }
     assert!(ranks.contains("centered_moments_scalar_f64(x, y, x.len(), mean, mean)"));
     assert!(ranks.contains("moments.unwrap_or_default().finish()"));
-    for body in [standalone, axis, shared, reduction, guard, ranks] {
+    for body in [
+        standalone, axis, shared, draw, conversion, reduction, guard, ranks,
+    ] {
         for forbidden in ["pearson_f32", "pearson_mixed", " as f32", "Vec<f32>"] {
             assert!(
                 !body.contains(forbidden),
