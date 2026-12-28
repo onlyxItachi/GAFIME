@@ -178,16 +178,34 @@ state takes the normal scoring path. No extra sort is performed just to
 populate a cache. Each draw discards its private order before returning
 its maxima. The observed order is never mutated or shared as scratch.
 
-One request may retain up to 16 MiB of shuffled target order vectors.
-Each row costs one byte for an adaptive MI label if needed, plus four bytes
-in `fp32` or eight in `mixed` and `fp64` for a requested rank. Windows hold
-at most 32 draws and finish in sequence. If all orders in the largest
-window fit, each draw can retain its own order. Otherwise the number of
-slots is the byte limit divided by the bytes per order, rounded down.
-The first complete candidate needing an order tries to claim a slot.
-A draw that cannot get one continues with local ordering throughout.
-Each holder drops its vectors before returning its slot, including on
-early exit. A target with fewer than two rows needs no order.
+Complete unary signals from the same resident matrix can also share an
+order across draws. This requires the original column slice, a finite
+column and target, matching precision and an unchanged row population.
+The first eligible use builds the order. A moving missing row, copied
+signal or higher-order interaction cannot populate its slot. Screening
+and the full-family maximum still run afresh for every draw. These
+column orders expire before bootstrap and never persist across requests.
+
+One request has a 16 MiB budget for retained permutation orders. Each
+row costs one byte for an adaptive MI label if needed, plus four bytes
+in `fp32` or eight in `mixed` and `fp64` for a requested rank. A target
+with fewer than two rows needs no order. Windows hold at most 32 draws
+and finish in sequence.
+
+When reuse is possible across at least two draws, the planner first
+leaves room for two target orders per Rayon worker, up to the largest
+window. Any remaining space can hold a prefix of up to 4,096 physical
+columns. It charges the table, all slot headers and each column's full
+order even if a slot stays cold. A shortfall or failed table reservation
+leaves the entire budget for shuffled targets. The prefix bounds storage
+only. It does not limit the participating features.
+
+The remaining bytes determine the live target order limit by integer
+division. Worker count is a planning hint. If the full window no longer
+fits, the first complete candidate needing an order tries to claim a
+slot. A draw that cannot get one continues with local target ordering
+throughout. Each holder drops its vectors before returning its slot,
+including on early exit. Nested work cannot exceed the limit.
 
 This limit excludes resident matrix caches, shuffled values, transient
 scoring scratch and independent requests. The [installed comparison
