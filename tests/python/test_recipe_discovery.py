@@ -819,6 +819,96 @@ def test_dense_centers_stay_bound_to_each_compiled_snapshot(precision):
 
 
 @pytest.mark.parametrize("precision", _PROFILES)
+def test_compact_permutation_only_keeps_unreported_null_winner(precision):
+    backend = _BACKEND if _MODE == "backend" else "core"
+    graph = backend in {"cuda", "rocm"}
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        budget=ComputeBudget(max_comb_size=1),
+        metric_names=("pearson", "r2"),
+        num_repeats=1,
+        permutation_tests=3,
+        random_seed=201,
+        significance_top_n=1,
+        permutation_p_threshold=0.25,
+    )
+    dtype = np.dtype("<f8" if precision == "fp64" else "<f4")
+    a, b, c = np.array(
+        [
+            [1, 1, 1, -1, -1, -1, 1, -1],
+            [1, -1, 1, 1, -1, 1, -1, -1],
+            [-1, -1, 1, -1, 1, 1, 1, -1],
+        ],
+        dtype=dtype,
+    )
+    # Equal source and declaration widths. In reused storage the first
+    # survivor overwrites c, whose original fit the final recipe still needs.
+    source = np.column_stack(
+        (c + 11, a + 13, a * b + 17, np.arange(8, dtype=dtype) - 3)
+    )
+    ca = FeatureTerm("a", center=True)
+    recipes = [
+        FeatureRecipe((ca,)),
+        FeatureRecipe((FeatureTerm("bad", "inverse"),)),
+        FeatureRecipe((ca, FeatureTerm("ab", center=True)), ("multiply",)),
+        FeatureRecipe((FeatureTerm("c", center=True),)),
+    ]
+    projected = np.column_stack((a, b, c))
+    names = ["recipe[0]", "recipe[2]", "recipe[3]"]
+    # Seed 201, new-to-original row indices for the Rust and CUDA ABI 1.1
+    # Fisher-Yates draws. Each axis is balanced with squared norm eight.
+    # Only the unreported c ties the observed magnitude, with correlation -1.
+    for draws in (
+        [[1, 4, 7, 5, 6, 3, 0, 2], [6, 4, 7, 5, 0, 1, 2, 3], [2, 1, 7, 0, 5, 3, 4, 6]],
+        [[6, 2, 3, 0, 4, 5, 7, 1], [6, 7, 0, 4, 1, 2, 5, 3], [3, 7, 6, 0, 4, 2, 1, 5]],
+    ):
+        dots = a[draws] @ projected
+        assert sorted(abs(dots).max(axis=1)) == [4, 4, 8]
+        assert min(dots[:, 2]) == -8 and abs(dots[:, :2]).max() < 8
+        assert list(abs(b[draws] @ projected).max(axis=1)) == [4, 4, 4]
+
+    engine = GafimeEngine(config)
+    with compile_discovery(
+        source,
+        a,
+        ["c", "a", "ab", "bad"],
+        recipes,
+        config=config,
+        flags=CompileFlags(graph=graph),
+        projection="backend" if _MODE == "backend" else "core",
+        projection_bytes=source.nbytes,
+    ) as session:
+        source.fill(np.nan)
+        assert session.projection_backend == backend
+        assert session.declaration_indices == (0, 2, 3)
+        assert session.rejected == ((1, 3),)
+        assert [f.means for f in session.fitted] == [(13,), (13, 17), (11,)]
+        handle = session.artifact
+        for step, winner in enumerate((0, 1, 0)):
+            target = (a, b)[winner]
+            if step:
+                handle.update_target(target)
+                assert not handle.graph_replayed
+            expected = engine.analyze(projected, target, names)
+            for _ in range(2):  # A second analysis checks restoration after maxT.
+                report = handle.analyze()
+                _compare_reports(report, expected)
+                assert handle.graph_replayed is graph
+                assert not report.stability
+                (tested,) = report.permutations
+                assert tested.combo == (winner,)
+                assert tested.candidate_id == report.interactions[winner].candidate_id
+                p = 0.5 if winner == 0 else 0.25
+                assert tested.p_values == {"pearson": p, "r2": p}
+                assert report.decision.signal_detected is (winner == 1)
+        for j, name in enumerate(names):
+            identity = FeatureRecipe((FeatureTerm(name),))
+            reader = FittedRecipe(identity, (None,), precision=precision)
+            assert reader.apply_to_compiled(handle) == projected[:, j].tobytes()
+
+
+@pytest.mark.parametrize("precision", _PROFILES)
 def test_raw_uncentered_projection_preserves_target_then_column_validation(precision):
     from gafime import gafime_py, v1_adapter
 
