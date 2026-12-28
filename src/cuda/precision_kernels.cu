@@ -1574,11 +1574,12 @@ cudaError_t launch_continuous_erased(
     if (n_samples <= static_cast<uint64_t>(kThreads)) {
         // Each lane computes an independent candidate in the prescribed
         // row order. The short kernel has no block-wide communication.
-        // Expose independent blocks for small workloads. Grow the lane
-        // group in aligned powers of two up to one CUDA warp. This gives
-        // 17–32 blocks for 33–1024 candidates and a full warp thereafter.
+        // Test whether more independently scheduled warps improve latency
+        // hiding while each lane performs one row walk. Keep the width
+        // a power of two and cap at a CUDA warp. No reduction changes.
+        constexpr uint32_t target_blocks = 4 * kCudaWarpSize;
         uint32_t threads = 1;
-        while (threads < kCudaWarpSize && combo_count > kCudaWarpSize * threads) {
+        while (threads < kCudaWarpSize && combo_count > target_blocks * threads) {
             threads *= 2;
         }
         const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
