@@ -1217,7 +1217,11 @@ fn sharing_retains_full_windows_or_charges_for_every_lease_and_slot() {
     assert_eq!(plan(74566, 25), None);
     assert_eq!(plan(65537, 16), Some((6, 22)));
     assert_eq!(plan(65537, 25), Some((3, 25)));
-    assert_eq!(plan(186408, 2), Some((6, 3)));
+    // Ten orders leave only 496 bytes. The table layout determines whether
+    // that fits six columns and four target leases on this toolchain.
+    let metadata = size_of::<UnaryOrders<'_>>() + 6 * size_of::<OnceLock<AdaptiveTarget>>();
+    let leases = (MAX_TARGET_ORDER_BYTES - metadata) / (9 * 186_408) - 6;
+    assert_eq!(plan(186_408, 2), Some((6, leases)));
     assert_eq!(plan(350115, 2), Some((3, 2)));
     assert_eq!(plan(131079, 2), Some((6, 8)));
 }
