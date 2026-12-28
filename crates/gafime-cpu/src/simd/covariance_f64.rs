@@ -856,7 +856,8 @@ mod tests {
             let x = (0..n).map(f64::from).collect::<Vec<_>>();
             let mut y = x.clone();
             for pair in y.as_chunks_mut::<2>().0 {
-                pair.fill(pair[0] + 0.5);
+                let rank = pair[0] + 0.5;
+                pair.fill(rank);
             }
             assert_eq!(
                 midrank_corr_f64(&x, &y).to_bits(),
