@@ -186,7 +186,9 @@ fn compact_medium(x: &[u32], y: &[f64], mean: f64) -> PearsonMomentsF64 {
 #[inline(always)]
 fn compact_moments<const N: usize>(x: &[u32], y: &[f64], mean: f64) -> PearsonMomentsF64 {
     debug_assert_eq!(x.len(), y.len());
-    let center = (x.len() - 1) as i32;
+    // Both offsets belong to the original population. Even for an
+    // individual stripe, never derive the offset from the stripe length.
+    let center = (2.0 * mean) as i32;
     let mut xx = [0.0; N];
     let mut yy = [0.0; N];
     let mut xy = [0.0; N];
@@ -924,6 +926,23 @@ mod tests {
         assert_eq!(exact_midrank_mean(300_079), Some(150_039.0));
         assert_eq!(exact_midrank_mean(300_080), None);
         assert_eq!(exact_midrank_mean(usize::MAX), None);
+    }
+
+    #[test]
+    fn compact_subranges_use_the_same_population_center_on_both_axes() {
+        // A one-row subrange of the untied pair [0, 1]. Centering
+        // locally on either axis would give a zero cross product.
+        let first = compact_moments::<4>(&[0], &[0.0], 0.5);
+        assert_eq!(first.variance_x, 0.25);
+        assert_eq!(first.variance_y, 0.25);
+        assert_eq!(first.covariance, 0.25);
+        let head = [0, 2, 4, 6, 8];
+        let reflected = [6.0, 5.0, 4.0, 3.0, 2.0];
+        let part = compact_moments::<4>(&head, &reflected, 3.0);
+        assert_eq!(part.n, 5);
+        assert_eq!(part.variance_x, 15.0);
+        assert_eq!(part.variance_y, 15.0);
+        assert_eq!(part.covariance, -15.0);
     }
 
     #[test]
