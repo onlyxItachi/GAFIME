@@ -201,6 +201,15 @@ mod tests {
 
     #[test]
     fn collision_rechecks_the_full_width_count_for_each_bank() {
+        // These two keys alias in every low bit through bit 31, but a hit
+        // for the other population would double the score. No huge allocation.
+        let mut aliased = [0u64; 16 * 16];
+        for r in 0..16 {
+            aliased[r * 16 + r] = (1u64 << 32) + 1;
+            aliased[r * 16 + (r + 1) % 16] = 1;
+        }
+        check(&aliased, 16, 16);
+
         for n in [16, 31, 64, 96] {
             let mut joint = Vec::new();
             for r in 0..n {
