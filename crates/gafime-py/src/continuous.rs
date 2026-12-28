@@ -2740,7 +2740,7 @@ mod tests {
             let descending = metric == GAFIME_METRIC_R2;
             let mut invalid = 0;
             let mut best = None::<f64>;
-            for row in values.chunks_exact(DRAW_METRICS.len()) {
+            for row in values.as_chunks::<{ DRAW_METRICS.len() }>().0 {
                 let value: f64 = row[slot].into();
                 if value.is_nan() {
                     invalid += 1;

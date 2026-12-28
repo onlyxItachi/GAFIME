@@ -415,6 +415,57 @@ fn extrema_require_explicit_one_winner_without_ties() {
 }
 
 #[test]
+fn extrema_reject_incompatible_inputs_before_even_querying_peak() {
+    let metal = GAFIME_BACKEND_METAL;
+    let cuda = GAFIME_BACKEND_CUDA;
+    let fp32 = PrecisionProfile::Fp32;
+    let plan = prepared(metal, fp32, false);
+    assert!(plan.device_budget_bytes.is_some());
+    let rank = rank(GAFIME_METRIC_PEARSON, false);
+    let mut probe = Probe {
+        kind: metal,
+        fail_query: true,
+        ..Default::default()
+    };
+    for (backend, kind, rows, cols, width) in [
+        (cuda, cuda, 128, 3, 4),
+        (cuda, metal, 128, 3, 4),
+        (metal, cuda, 128, 3, 4),
+        (metal, metal, 127, 3, 4),
+        (metal, metal, 128, 1, 4),
+        (metal, metal, 128, 3, 1),
+    ] {
+        probe.kind = backend;
+        let matrix = MatrixHandle::host_with_precision(kind, fp32, rows, cols);
+        let mut result = OwnedBatchResultTable::new(1, 2, plan.result_metric_count()).unwrap();
+        result.raw.metric_count = width;
+        // SAFETY: the synchronous mock has full storage even for the short stride.
+        let error = unsafe {
+            plan.execute_metric_extremum_fp32(rank, &mut probe, &matrix, &mut result.raw)
+        };
+        assert!(matches!(error, Err(OrchestratorError::InvalidPlan(_))));
+    }
+
+    probe.kind = cuda;
+    let precision = PrecisionProfile::Mixed;
+    let mut plan = prepared(cuda, precision, false);
+    let matrix = MatrixHandle::host_with_precision(cuda, precision, 128, 3);
+    let mut result = OwnedBatchResultTableF64::new(1, 2, plan.result_metric_count()).unwrap();
+    result.raw.capacity = 0;
+    // SAFETY: all buffers are live, even though the header declares no capacity.
+    let error =
+        unsafe { plan.execute_metric_extremum_f64(rank, &mut probe, &matrix, &mut result.raw) };
+    assert!(matches!(error, Err(OrchestratorError::InvalidPlan(_))));
+    plan.plan = plan.plan.with_flags(GAFIME_LAUNCH_FLAG_GRAPH);
+    assert!(matches!(
+        query(&plan, &mut probe, rank, true),
+        Err(OrchestratorError::Unsupported(_))
+    ));
+    assert!(probe.queries.is_empty());
+    assert!(probe.launches.is_empty());
+}
+
+#[test]
 fn extrema_preserve_empty_rows_and_propagate_a_late_batch_failure() {
     for streamed in [false, true] {
         let plan = prepared(GAFIME_BACKEND_ROCM, PrecisionProfile::Mixed, streamed);

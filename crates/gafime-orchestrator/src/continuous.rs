@@ -302,6 +302,22 @@ impl PreparedContinuousExecution {
                 "metric extrema require top_k=1",
             ));
         }
+        // Even a peak query crosses the backend boundary. The descriptor and
+        // the full result table must be valid before considering Metal overlap.
+        if backend.backend_kind() != self.plan.backend_kind()
+            || matrix.backend_kind() != self.plan.backend_kind()
+            || matrix.rows() != self.rows
+            || matrix.cols() != self.cols
+        {
+            return Err(OrchestratorError::InvalidPlan(
+                "metric extremum backend and matrix must match the prepared plan",
+            ));
+        }
+        if self.plan.flags() & GAFIME_LAUNCH_FLAG_GRAPH != 0 {
+            return Err(OrchestratorError::Unsupported(
+                "metric extrema require a non-graph permutation plan",
+            ));
+        }
         // Keep the original full-width admission limit. Execution separately
         // checks actual resident growth for every submitted descriptor batch.
         self.validate_rank_device_budget(rank)?;
@@ -355,8 +371,8 @@ impl PreparedContinuousExecution {
                 "prepared execution precision does not match resident matrix identity",
             ));
         }
-        let projected = self.extremum_projection(rank, backend, matrix)?;
         validate_ranked_result_table(&self.plan, rank, result)?;
+        let projected = self.extremum_projection(rank, backend, matrix)?;
         let plan = projected.as_ref().unwrap_or(&self.plan);
         let stats = execute_compiled_plan_with_protocol(
             plan,
@@ -391,8 +407,8 @@ impl PreparedContinuousExecution {
                 "prepared execution precision does not match resident matrix identity",
             ));
         }
-        let projected = self.extremum_projection(rank, backend, matrix)?;
         validate_ranked_result_table_f64(&self.plan, rank, result)?;
+        let projected = self.extremum_projection(rank, backend, matrix)?;
         let plan = projected.as_ref().unwrap_or(&self.plan);
         let stats = execute_compiled_plan_f64_with_protocol(
             plan,
