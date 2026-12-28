@@ -359,6 +359,9 @@ impl PreparedContinuousExecution {
     ///
     /// The caller must meet [`PrecisionComputeBackend::execute_fp32`] for
     /// `matrix` and the full-width result table, as for the generic rank API.
+    /// Native matrix storage must be live on the originating device and
+    /// belong to this backend's allocator for the entire query and launch.
+    /// Matching the backend kind and dimensions alone cannot prove ownership.
     pub unsafe fn execute_metric_extremum_fp32<B: PrecisionComputeBackend>(
         &self,
         rank: GafimeRankSpec,
@@ -395,6 +398,9 @@ impl PreparedContinuousExecution {
     ///
     /// The caller must meet [`PrecisionComputeBackend::execute_f64`] for
     /// `matrix` and the full-width result table, as for the generic rank API.
+    /// Native matrix storage must be live on the originating device and
+    /// belong to this backend's allocator for the entire query and launch.
+    /// Matching the backend kind and dimensions alone cannot prove ownership.
     pub unsafe fn execute_metric_extremum_f64<B: PrecisionComputeBackend>(
         &self,
         rank: GafimeRankSpec,
