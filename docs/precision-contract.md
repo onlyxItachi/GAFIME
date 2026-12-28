@@ -268,6 +268,12 @@ reduction. No rank passes through binary32 in either profile. The
 explain why changing the order for a subset of candidates can move a
 decision across the significance threshold. Agreement with each ISA's
 existing reduction does not establish agreement between different ISAs.
+The [installed spill comparisons](evidence/v1.1-compact-installed/README.md)
+measure capacity boundaries and paired maxT controls. Only the PH/E
+panel measures the ordered implementation against the typed policy.
+In [installed threshold controls](evidence/v1.1-opposed-installed/README.md)
+both wheels counted a hidden column's strict hit and exact tie, and
+detected the positive control with zero hits.
 
 When Spearman needs ranks without adaptive MI labels, the matrix may
 have no observed order. If every physical column fits and there is
