@@ -184,9 +184,15 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
     assert!(ranks.contains("centered_moments_scalar_f64(x, y, x.len(), mean, mean)"));
     assert!(ranks.contains("moments.unwrap_or_default().finish()"));
     let compact = item("fn compact_midrank_corr_f64(");
-    assert!(compact.contains("exact_midrank_mean(x.len())?"));
+    assert!(compact.contains("!(1..=MAX_COMPACT_ROWS).contains(&n)"));
+    assert!(compact.contains("exact_midrank_mean(n)?"));
+    assert!(compact.contains("match finite_dispatch_isa()"));
+    assert!(compact.contains("(n - 1) as f64 * 0.5"));
     assert!(compact.contains("Some(moments.finish())"));
     let fold = item("fn compact_moments<");
+    assert!(fold.contains("DOUBLE == 2 * LANES"));
+    assert!(fold.contains("if xt.len() >= LANES"));
+    assert!(fold.contains("a[j] + a[j + LANES]"));
     assert!(fold.contains("variance_x: xx * 0.25"));
     assert!(fold.contains("covariance: xy * 0.5"));
     for body in [
