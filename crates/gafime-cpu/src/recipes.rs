@@ -2000,7 +2000,11 @@ mod fitted_signal_tests {
             (recipe(1, false), good(), 16, "arity or column"),
             (recipe(1, true), good(), 16, "arity or column"),
         ] {
-            assert!(run(last, target, bytes).to_string().contains(reason));
+            let error = run(last, target, bytes);
+            assert!(
+                matches!(error, OrchestratorError::InvalidPlan(message) if message.contains(reason)),
+                "expected {reason}, got {error:?}"
+            );
         }
     }
 
