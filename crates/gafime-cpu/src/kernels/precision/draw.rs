@@ -123,25 +123,38 @@ pub(crate) struct UnaryOrders<'a> {
     slots: Box<[OnceLock<AdaptiveTarget>]>,
 }
 
-impl UnaryOrders<'_> {
-    fn slot(
+impl<'a> UnaryOrders<'a> {
+    /// A complete resident target stays complete and has identical extrema
+    /// under permutation. These facts require no order allocation or lease.
+    pub(crate) fn for_permutations(
+        budget: &mut DrawOrderBudget,
+        matrix: &'a CpuPrecisionMatrix,
+    ) -> Option<Self> {
+        if matrix.target_has_nonfinite() {
+            return None;
+        }
+        Some(budget.unary_orders(matrix).unwrap_or_else(|| Self {
+            matrix,
+            slots: Box::default(),
+        }))
+    }
+
+    fn identifies(
         &self,
         matrix: &CpuPrecisionMatrix,
         col: usize,
         signal: CpuPrecisionSlice<'_>,
-    ) -> Option<&OnceLock<AdaptiveTarget>> {
-        let slot = self.slots.get(col)?;
+    ) -> bool {
         if !std::ptr::eq(self.matrix, matrix) || matrix.column_has_nonfinite(col) {
-            return None;
+            return false;
         }
         // Only the original unary slice can populate this slot. A fitted
         // signal, copied column or interaction has no such identity.
-        let same = match (matrix.column(col), signal) {
+        match (matrix.column(col), signal) {
             (CpuPrecisionSlice::F32(x), CpuPrecisionSlice::F32(y)) => std::ptr::eq(x, y),
             (CpuPrecisionSlice::F64(x), CpuPrecisionSlice::F64(y)) => std::ptr::eq(x, y),
             _ => false,
-        };
-        same.then_some(slot)
+        }
     }
 }
 
@@ -248,12 +261,17 @@ pub(crate) struct PermutationTarget<'a> {
     approximate: bool,
     template: Option<u32>,
     with_ranks: bool,
+    uses_unary_facts: bool,
     reuse: bool,
     order: DrawOrder<'a>,
     axis: OnceCell<Option<RetainedOrder<'a>>>,
 }
 
 impl<'a> PermutationTarget<'a> {
+    /// If `order.unary` is present, `values` must be a full permutation of
+    /// that exact matrix generation's target. A copied, filtered, resampled
+    /// or generated target cannot establish this just by matching its length.
+    /// The finish_precision_* callers establish it before the first swap.
     pub(crate) fn new(
         profile: PrecisionProfile,
         values: CpuPrecisionSlice<'a>,
@@ -273,6 +291,7 @@ impl<'a> PermutationTarget<'a> {
             approximate,
             template: with_labels.then(|| select_adaptive_mi_bins(values.len(), bins)),
             with_ranks,
+            uses_unary_facts: with_ranks || metrics.contains(&MetricKernel::MutualInfo),
             reuse: values.len() > 1
                 && width != 0
                 && values.len() <= order.budget.max_order_bytes / width,
@@ -288,16 +307,18 @@ impl<'a> PermutationTarget<'a> {
         signal: CpuPrecisionSlice<'_>,
         scratch: &'s mut PrecisionScoreScratch,
     ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
-        let slot = match (self.order.unary, combo) {
+        let column = match (self.order.unary, combo) {
             (Some(orders), &[col])
-                if self.profile == matrix.profile()
-                    && self.values.len() as u64 == matrix.rows() =>
+                if self.uses_unary_facts
+                    && self.profile == matrix.profile()
+                    && self.values.len() as u64 == matrix.rows()
+                    && orders.identifies(matrix, col as usize, signal) =>
             {
-                orders.slot(matrix, col as usize, signal)
+                Some(col as usize)
             }
             _ => None,
         };
-        self.score_with_slot(signal, slot, scratch)
+        self.score_with_column(signal, column, scratch)
     }
 
     #[cfg(test)]
@@ -306,22 +327,27 @@ impl<'a> PermutationTarget<'a> {
         signal: CpuPrecisionSlice<'_>,
         scratch: &'s mut PrecisionScoreScratch,
     ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
-        self.score_with_slot(signal, None, scratch)
+        self.score_with_column(signal, None, scratch)
     }
 
-    fn score_with_slot<'s>(
+    fn score_with_column<'s>(
         &self,
         signal: CpuPrecisionSlice<'_>,
-        slot: Option<&OnceLock<AdaptiveTarget>>,
+        unary_column: Option<usize>,
         scratch: &'s mut PrecisionScoreScratch,
     ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
+        let slot = unary_column.and_then(|c| self.order.unary?.slots.get(c));
         let mi = MiInput {
             bins: self.bins,
             approximate: self.approximate,
-            owner: self.reuse.then_some(TargetOwner::Draw(self, slot)),
-            unary_column: None,
+            owner: (self.reuse || unary_column.is_some()).then_some(TargetOwner::Draw(self, slot)),
+            unary_column,
         };
         score_signal_metrics_into(self.profile, signal, self.values, self.metrics, mi, scratch)
+    }
+
+    pub(super) fn source(&self) -> Option<&CpuPrecisionMatrix> {
+        Some(self.order.unary?.matrix)
     }
 
     fn sorted_axis<T: PartialOrd, R: Reduction>(&self, values: &[T]) -> AdaptiveAxis<R> {

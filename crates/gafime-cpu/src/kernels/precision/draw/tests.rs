@@ -317,6 +317,123 @@ impl UnaryOrders<'_> {
 }
 
 #[test]
+fn complete_permutation_facts_outlive_neither_generation_nor_population() {
+    use crate::significance::precision_permutation_target;
+    let rows = 259;
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let features: Vec<_> = (0..rows)
+            .flat_map(|i| {
+                [
+                    (i % 23) as f64,
+                    if i == 9 {
+                        f64::INFINITY
+                    } else {
+                        (i % 9) as f64
+                    },
+                    if i == 0 { -0. } else { 0. },
+                ]
+            })
+            .collect();
+        let target: Vec<_> = (0..rows)
+            .map(|i| match i % 13 {
+                0 => 0.,
+                1 => -0.,
+                v => v as f64 / 16.,
+            })
+            .collect();
+        let mut matrix = CpuPrecisionMatrix::from_row_major_f64(
+            profile,
+            rows as u64,
+            3,
+            features,
+            target.clone(),
+        )
+        .unwrap();
+        let replace = |m: &mut CpuPrecisionMatrix, y: Vec<f64>| {
+            match profile {
+                PrecisionProfile::Fp64 => m.replace_target_f64(y),
+                _ => m.replace_target_f32(y.into_iter().map(|v| v as f32).collect()),
+            }
+            .unwrap();
+        };
+        let mut missing = target.clone();
+        missing[0] = f64::NAN;
+        let shifted: Vec<_> = target.iter().map(|v| -7. + 10. * v).collect();
+        for (version, y) in [target.clone(), missing, shifted, target]
+            .into_iter()
+            .enumerate()
+        {
+            replace(&mut matrix, y);
+            for (metrics, fixed) in [
+                (&[MutualInfo][..], true),
+                (&[Spearman, MutualInfo][..], false),
+                (&[MutualInfo, Spearman][..], true),
+                (&[Spearman][..], false),
+            ] {
+                let mut budget = DrawOrderBudget::new(profile, rows, metrics, fixed, 1);
+                let witness = UnaryOrders::for_permutations(&mut budget, &matrix);
+                assert_eq!(witness.is_none(), version == 1);
+                if let Some(facts) = &witness {
+                    assert!(facts.slots.is_empty());
+                    assert!(facts.identifies(&matrix, 0, matrix.column(0)));
+                    assert!(!facts.identifies(&matrix, 1, matrix.column(1)));
+                    assert!(!facts.identifies(&matrix, 2, matrix.column(0)));
+                    assert!(!facts.identifies(&matrix, 3, matrix.column(0)));
+                }
+                let shuffled =
+                    precision_permutation_target(profile, matrix.target(), 201, 3).unwrap();
+                let values = match &shuffled {
+                    CpuPrecisionValues::F32(v) => CpuPrecisionSlice::F32(v),
+                    CpuPrecisionValues::F64(v) => CpuPrecisionSlice::F64(v),
+                };
+                let draw = PermutationTarget::new(
+                    profile,
+                    values,
+                    metrics,
+                    16,
+                    fixed,
+                    DrawOrder {
+                        unary: witness.as_ref(),
+                        ..DrawOrder::local(&budget)
+                    },
+                );
+                for col in [0, 1, 2] {
+                    let mut actual = PrecisionScoreScratch::new(profile);
+                    let mut plain = PrecisionScoreScratch::new(profile);
+                    let x = matrix.column(col);
+                    let got = bits(
+                        draw.score_combo(&matrix, &[col as u32], x, &mut actual)
+                            .unwrap(),
+                    );
+                    let want = bits(
+                        score_precision_signal_metrics_into(
+                            profile, x, values, metrics, 16, fixed, &mut plain,
+                        )
+                        .unwrap(),
+                    );
+                    assert_eq!(got, want);
+                    if fixed {
+                        assert_eq!(actual.fixed_mi.joint, plain.fixed_mi.joint);
+                        assert_eq!(actual.fixed_mi.hist_x, plain.fixed_mi.hist_x);
+                        assert_eq!(actual.fixed_mi.hist_y, plain.fixed_mi.hist_y);
+                        let bytes = |s: &FixedMiScratch| {
+                            (s.finite_f32_x.capacity() + s.finite_f32_y.capacity()) * 4
+                                + (s.finite_f64_x.capacity() + s.finite_f64_y.capacity()) * 8
+                        };
+                        assert!(bytes(&plain.fixed_mi) > 0);
+                        assert_eq!(bytes(&actual.fixed_mi) == 0, version != 1 && col != 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn unary_orders_use_a_physical_prefix_even_when_the_uncached_column_wins() {
     // Reach the real metadata limit with four rows. Visit the first
     // excluded column before the last admitted one in both draws.

@@ -2408,7 +2408,7 @@ trait BootstrapSignals<T>: Sync {
         if backend != GAFIME_BACKEND_CPU {
             return None;
         }
-        budget.unary_orders(self.resident_matrix(target)?)
+        precision::UnaryOrders::for_permutations(budget, self.resident_matrix(target)?)
     }
 
     fn candidate_count(&self) -> usize;
@@ -5735,6 +5735,68 @@ mod tests {
                 _ => CpuPrecisionValues::F64(vec![2. / 3.; 2]),
             };
             assert_eq!(results[0].pvalues, expected, "{profile:?}");
+        }
+    }
+
+    #[test]
+    fn fixed_mi_draws_follow_replaced_ranges_across_the_stripe_boundary() {
+        let params = SignificanceParams {
+            permutation_tests: 1,
+            num_repeats: 1,
+            mi_bins: 2,
+            ..precision_parity_params()
+        };
+        let metrics = [MetricKernel::MutualInfo];
+        let combos = [vec![0]];
+        let family = NullFamily::Selected(&combos);
+        for n in [4, 16_384, 16_385] {
+            let y: Vec<_> = (0..n).map(|i| f32::from(i >= n / 2)).collect();
+            // Make the one draw perfectly associated even after rescaling.
+            // Stale [0,1] bounds collapse [0,0.125] into a single bin.
+            let x = shuffle_f32(&y, permutation_seed(params.random_seed, 0));
+            let mut matrix = CpuPrecisionMatrix::from_row_major_f32(
+                PrecisionProfile::Mixed,
+                n as u64,
+                1,
+                x.clone(),
+                y.clone(),
+            )
+            .unwrap();
+            for high in [1., 0.125, 1.] {
+                matrix
+                    .replace_target_f32(y.iter().map(|v| v * high).collect())
+                    .unwrap();
+                let signals = SelectedCombos {
+                    matrix: &matrix,
+                    combos: &combos,
+                };
+                let observed =
+                    precision::score_precision_continuous_combo(&matrix, &[0], &metrics, 2, true)
+                        .unwrap();
+                finish_precision_mixed(
+                    &signals,
+                    matrix.target_f32().unwrap(),
+                    &[observed.as_f64().unwrap()],
+                    &[0],
+                    &metrics,
+                    &params,
+                    |permuted, order| {
+                        assert!(order.unary.is_some());
+                        assert!(permuted.iter().zip(&x).all(|(a, b)| *a == *b * high));
+                        let score = |o| {
+                            fixed_precision_maxima_mixed(
+                                &matrix, permuted, &family, &metrics, &params, o,
+                            )
+                        };
+                        let actual = score(order)?;
+                        let plain = score(DrawOrder::local(order.budget))?;
+                        assert!(plain[0] > 0.0);
+                        assert_eq!(actual[0].to_bits(), plain[0].to_bits());
+                        Ok(actual)
+                    },
+                )
+                .unwrap();
+            }
         }
     }
 
