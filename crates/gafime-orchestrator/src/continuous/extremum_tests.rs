@@ -67,6 +67,7 @@ struct Probe {
     launches: Vec<(Vec<u32>, u64)>,
     projected_peak: u64,
     full_peak: u64,
+    unknown_projected_peak: bool,
     fail_query: bool,
     fail_at: Option<usize>,
     empty: bool,
@@ -154,6 +155,9 @@ impl PrecisionComputeBackend for Probe {
         self.queries.push(count);
         if self.fail_query {
             return Err(OrchestratorError::Unsupported("peak failed"));
+        }
+        if self.unknown_projected_peak && count == 1 {
+            return Ok(None);
         }
         Ok(Some(if count == 1 {
             self.projected_peak
@@ -430,4 +434,46 @@ fn extrema_metal_overlap_checks_the_original_route_and_propagates_peak_errors() 
     probe.projected_peak = 0;
     assert_eq!(query(&plan, &mut probe, rank, true), Ok(Some((5, -3.0))));
     assert_eq!(probe.launches, [(vec![GAFIME_METRIC_PEARSON], 0)]);
+}
+
+#[test]
+fn extrema_unknown_transient_peak_uses_the_budgeted_immutable_route() {
+    let plan = prepared(GAFIME_BACKEND_METAL, PrecisionProfile::Fp32, false);
+    let mut probe = Probe {
+        kind: GAFIME_BACKEND_METAL,
+        unknown_projected_peak: true,
+        ..Default::default()
+    };
+    let rank = rank(GAFIME_METRIC_PEARSON, false);
+    assert_eq!(query(&plan, &mut probe, rank, true), Ok(Some((5, -3.0))));
+    assert_eq!(probe.queries, [1, 4]);
+    assert_eq!(
+        probe.launches,
+        [(METRICS.to_vec(), plan.descriptor_generation)]
+    );
+    probe.launches.clear();
+    probe.full_peak = u64::MAX;
+    assert!(matches!(
+        query(&plan, &mut probe, rank, true),
+        Err(OrchestratorError::Unsupported(_))
+    ));
+    assert!(probe.launches.is_empty());
+}
+
+#[test]
+fn extrema_reject_inconsistent_or_multiple_winners_before_reading_scores() {
+    let prepared = prepared(GAFIME_BACKEND_CUDA, PrecisionProfile::Mixed, false);
+    let rank = rank(GAFIME_METRIC_PEARSON, true);
+    for (rows, rows_written) in [(0, 1), (1, 0), (2, 2), (u64::MAX, u64::MAX)] {
+        let stats = BackendExecutionStats {
+            rows_written,
+            ..Default::default()
+        };
+        assert_eq!(
+            extremum_column(&prepared.plan, rank, stats, rows),
+            Err(OrchestratorError::InvalidPlan(
+                "backend returned an invalid metric extremum count"
+            ))
+        );
+    }
 }

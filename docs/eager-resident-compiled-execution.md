@@ -201,9 +201,11 @@ All three paths use the same Rust candidate planner:
   ceiling;
 - GPU adaptive maxT repeats same-backend unary screening for every permutation
   and reduces the complete higher-order family through bounded device ranking;
-  each ascending or descending pass binds only the selected metric, avoids
-  prepared-descriptor cache aliasing, probes device-ranking capability first,
-  and treats a valid zero-row result as negative infinity;
+  each ascending or descending pass consumes only its selected metric.
+  The engine checks device-ranking capability, isolates transient descriptors
+  from the prepared cache and treats a valid zero-row result as negative
+  infinity. A materialized Metal query can use the full original descriptor
+  if transient overlap cannot fit within the device budget.
 - temporary GPU targets are restored before reuse, and any update, execution, or
   restoration failure closes the compiled artifact;
 - all Python integer seed words participate in planning, values through `u64`
