@@ -1636,6 +1636,21 @@ bool precision_spearman_target_rank_cache_eligible(
     return false;
 }
 
+template <typename AccumT>
+const AccumT* precision_spearman_ranks_for_launch(
+    const PrecisionHipMatrix* matrix,
+    const GafimeLaunchProtocol* protocol
+) {
+    // A previous multi-column launch may have populated the matrix cache.
+    // Capture and eager execution must agree for the current request.
+    if (!matrix->spearman_target_ranks_ready ||
+        matrix->spearman_target_ranks_profile != matrix->profile ||
+        !precision_spearman_target_rank_cache_eligible(matrix, protocol)) {
+        return nullptr;
+    }
+    return static_cast<const AccumT*>(matrix->spearman_target_ranks);
+}
+
 template <typename StorageT, typename AccumT>
 int precision_prepare_spearman_target_rank_cache(
     PrecisionHipMatrix* matrix,
@@ -2392,9 +2407,7 @@ int precision_launch_legacy_score_kernels(
         matrix->target_stats);
     const auto* feature_stats =
         static_cast<const gafime_rocm_v1::UnaryFeatureStatsDevice*>(matrix->feature_stats);
-    const auto* target_ranks = matrix->spearman_target_ranks_ready
-        ? static_cast<const double*>(matrix->spearman_target_ranks)
-        : nullptr;
+    const auto* target_ranks = precision_spearman_ranks_for_launch<double>(matrix, protocol);
     auto* values = static_cast<float*>(matrix->metric_values);
     const uint32_t metric_count = static_cast<uint32_t>(protocol->metric_ids.len);
     uint64_t metric_row_offset = 0;
@@ -2481,12 +2494,7 @@ int precision_launch_score_kernels(
     const auto* features = static_cast<const StorageT*>(matrix->features);
     const auto* target = static_cast<const StorageT*>(matrix->target);
     const auto* means = static_cast<const AccumT*>(matrix->column_means);
-    const auto* target_ranks =
-        matrix->spearman_target_ranks_ready &&
-            matrix->spearman_target_ranks_profile == matrix->profile &&
-            precision_spearman_target_rank_cache_eligible(matrix, protocol)
-        ? static_cast<const AccumT*>(matrix->spearman_target_ranks)
-        : nullptr;
+    const auto* target_ranks = precision_spearman_ranks_for_launch<AccumT>(matrix, protocol);
     auto* values = static_cast<ResultT*>(matrix->metric_values);
     const uint32_t metric_count = static_cast<uint32_t>(protocol->metric_ids.len);
     if (matrix->covariance_layout.size() != protocol->chunk_count) {
@@ -3461,7 +3469,8 @@ int precision_permutation_pvalues_host(
     GafimeLaunchProtocol iteration = *protocol;
     iteration.rank.top_k = 0;
     iteration.rank.include_ties = 0;
-    iteration.permutations = {};
+    // Preserve the draw marker for graph and rank-cache admission. execute
+    // dispatches only the scorer here. This loop alone owns significance.
     uint32_t result_flags = 0;
     uint64_t result_rows = 0;
     PrecisionResultSink sink{
