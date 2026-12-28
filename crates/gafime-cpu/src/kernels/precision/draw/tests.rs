@@ -314,6 +314,63 @@ impl UnaryOrders<'_> {
 }
 
 #[test]
+fn unary_orders_use_a_physical_prefix_even_when_the_uncached_column_wins() {
+    // Reach the real metadata limit with four rows. Visit the first
+    // excluded column before the last admitted one in both draws.
+    let profile = PrecisionProfile::Mixed;
+    let metrics = [Spearman, MutualInfo];
+    let cols = MAX_UNARY_SLOTS + 1;
+    let last = MAX_UNARY_SLOTS - 1;
+    let first = [-2., -1., -0., 0.];
+    let second = [-2., -0., -1., 0.];
+    let mut features = vec![0.; 4 * cols];
+    for (i, row) in features.chunks_exact_mut(cols).enumerate() {
+        row[last] = first[i];
+        row[last + 1] = second[i];
+    }
+    let matrix =
+        CpuPrecisionMatrix::from_row_major_f32(profile, 4, cols as u32, features, first.to_vec())
+            .unwrap();
+    let budget = DrawOrderBudget::new(profile, 4, &metrics, false, 2);
+    let orders = budget.unary_orders(&matrix).unwrap();
+    assert_eq!(orders.slots.len(), MAX_UNARY_SLOTS);
+    let mut scratch = PrecisionScoreScratch::new(profile);
+    let mut seen_cacheable = false;
+    for (target, winner) in [(&first, last), (&second, last + 1)] {
+        let draw = PermutationTarget::new(
+            profile,
+            CpuPrecisionSlice::F32(target),
+            &metrics,
+            2,
+            false,
+            DrawOrder {
+                unary: Some(&orders),
+                ..DrawOrder::local(&budget)
+            },
+        );
+        for col in [last + 1, last] {
+            let scores = draw
+                .score_combo(&matrix, &[col as u32], matrix.column(col), &mut scratch)
+                .unwrap()
+                .as_f64()
+                .unwrap();
+            // Swapping the middle ranks 1 and 2.5 changes their centered
+            // dot product from 4.5 to 2.25. The balanced labels 0011 and
+            // 0101 give one count in each joint cell when mismatched.
+            if col == winner {
+                assert_eq!(scores[0], 1.);
+                assert!((scores[1] - (std::f64::consts::LN_2 - 0.125)).abs() < 1e-14);
+            } else {
+                assert_eq!(scores, &[0.5, 0.]);
+            }
+            seen_cacheable |= col == last;
+            assert_eq!(orders.initialized(), usize::from(seen_cacheable));
+        }
+    }
+    assert!(orders.slots[last].get().is_some());
+}
+
+#[test]
 fn unary_orders_bind_only_unmodified_complete_columns() {
     use crate::significance::precision_permutation_target;
     let x: Vec<_> = (0..129)

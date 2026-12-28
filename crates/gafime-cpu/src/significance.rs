@@ -5678,6 +5678,67 @@ mod tests {
     }
 
     #[test]
+    fn unary_orders_cannot_follow_a_moving_missing_target() {
+        use gafime_types::{GAFIME_METRIC_MUTUAL_INFO, GAFIME_METRIC_SPEARMAN};
+
+        // Seed 129 gives permutations [0,1,2,3] and [0,2,1,3]. Both
+        // leave y = [1,2,3] after filtering. X ranks change from [0,1,2]
+        // to [0,1.5,1.5] as the signed zeros become a tie. Thus rho drops
+        // from 1 to sqrt(3)/2. X labels change from 001 to 011 against
+        // 001, lowering corrected MI from 0.470 to 0.008 nats. Only the
+        // first draw meets either observed score, including equality.
+        let metrics = [MetricKernel::Spearman, MetricKernel::MutualInfo];
+        let params = SignificanceParams {
+            permutation_tests: 2,
+            num_repeats: 1,
+            random_seed: 129,
+            mi_bins: 2,
+            mi_approximate: false,
+            ..precision_parity_params()
+        };
+        for profile in precision_profiles() {
+            let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                4,
+                1,
+                vec![-2., -1., -0., 0.],
+                vec![1., 2., f64::NAN, 3.],
+            )
+            .unwrap();
+            let plan = build_continuous_plan(ContinuousPlanRequest {
+                precision: profile,
+                backend_kind: params.backend_kind,
+                n_samples: 4,
+                n_features: 1,
+                max_arity: 1,
+                max_combinations_per_arity: 1,
+                metric_ids: vec![GAFIME_METRIC_SPEARMAN, GAFIME_METRIC_MUTUAL_INFO],
+                mi_bins: params.mi_bins,
+                rank: GafimeRankSpec::default(),
+            })
+            .unwrap();
+            let observed =
+                precision::score_precision_continuous_combo(&matrix, &[0], &metrics, 2, false)
+                    .unwrap();
+            let results = evaluate_precision_with_null_family(
+                &matrix,
+                &[vec![0]],
+                &[observed],
+                &[0],
+                &plan,
+                &metrics,
+                &params,
+            )
+            .unwrap();
+            let expected = match profile {
+                PrecisionProfile::Fp32 => CpuPrecisionValues::F32(vec![2. / 3.; 2]),
+                _ => CpuPrecisionValues::F64(vec![2. / 3.; 2]),
+            };
+            assert_eq!(results[0].pvalues, expected, "{profile:?}");
+        }
+    }
+
+    #[test]
     fn unary_orders_follow_the_null_family_across_windows() {
         let profile = PrecisionProfile::Mixed;
         let mut matrix = precision_parity_matrix(profile, 129, 3);
