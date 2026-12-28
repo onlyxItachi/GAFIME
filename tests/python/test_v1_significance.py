@@ -318,7 +318,7 @@ def test_adaptive_maxt_nonfinite_screening_matches_direct_target_replay(
         handle.close()
 
 
-_DECISION_PATH_PROFILES = [
+_MAXT_PROFILES = [
     (backend, precision)
     for backend in ("core", "cuda", "rocm", "metal")
     for precision in ("fp32", "mixed", "fp64")
@@ -326,7 +326,81 @@ _DECISION_PATH_PROFILES = [
 ]
 
 
-@pytest.mark.parametrize("backend,precision", _DECISION_PATH_PROFILES)
+@pytest.mark.parametrize("backend,precision", _MAXT_PROFILES)
+@pytest.mark.parametrize("temporal", [False, True], ids=["ordinary", "lag"])
+def test_adaptive_maxt_hidden_negative_pair_changes_on_target_update(
+    backend, precision, temporal
+):
+    payload = f"GAFIME_{backend.upper()}_V1_LIB"
+    if backend != "core" and not os.environ.get(payload):
+        pytest.skip(f"{payload} is not configured")
+
+    # A wins the observation. The one draw B changes the two strongest
+    # unary columns from A,D to C,D. All three columns have zero mean,
+    # so their newly admitted product C*D = -4*B ties +1 in magnitude.
+    # With a lag, keeping the observed lag(A) would displace D on B
+    # (|r| = 1/2 > 1/3). Re-screening selects lag(C), with |r| < 1/3.
+    a = [-1, 1, 1, 1, -1, 1, -1, -1, 1, -1, 1, -1]
+    c = [4, 4, -1, -1, 2, -1, -1, -1, 1, -4, -4, 2]
+    d = [-1, -1, -4, -4, 2, 4, 4, 4, -4, -1, -1, 2]
+    b = _permutation_target(a, 7, 0)
+    assert sum(a) == sum(c) == sum(d) == 0
+    assert [x * y for x, y in zip(c, d, strict=True)] == [-4 * y for y in b]
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        metric_names=("pearson",),
+        enable_time_series_functions=temporal,
+        time_series_lags=(4,),
+        time_series_windows=(),
+        random_seed=7,
+        num_repeats=1,
+        permutation_tests=1,
+        permutation_p_threshold=0.5,
+        significance_top_n=1,
+        budget=ComputeBudget(
+            max_comb_size=2,
+            max_combinations_per_k=4,
+            top_features_for_higher_k=2,
+            top_k_features_for_time_series=1,
+            max_time_series_candidates=1,
+            keep_in_vram=False,
+        ),
+    )
+    handle = gafime_compile(list(zip(a, c, d, strict=True)), a, config=config)
+    try:
+        observed = handle.analyze()
+        handle.update_target(b)
+        changed = handle.analyze()
+        with pytest.raises(ValueError, match="target length"):
+            handle.update_target(a[:-1])
+        repeated = handle.analyze()
+    finally:
+        handle.close()
+
+    # B's own shuffle has maximum |r| = 1/3 (A), so the new observed
+    # pair at -1 has no exceedance. A stale target would leave p=1.
+    for report, pair, winner, score, expected in (
+        (observed, (0, 2), (0,), 1.0, 1.0),
+        (changed, (1, 2), (1, 2), -1.0, 0.5),
+        (repeated, (1, 2), (1, 2), -1.0, 0.5),
+    ):
+        assert report.backend.selected_backend == backend
+        assert report.backend.effective_precision == precision
+        if temporal:
+            assert report.feature_names[-1] == f"f{pair[0]}_lag4"
+        rows = {
+            tuple(sorted(r.combo)): r.metrics["pearson"] for r in report.interactions
+        }
+        assert [key for key in rows if len(key) == 2] == [pair]
+        assert rows[winner] == score
+        (tested,) = report.permutations
+        assert tuple(sorted(tested.combo)) == winner
+        assert tested.p_values["pearson"] == expected
+        assert report.decision.signal_detected is (expected == 0.5)
+
+
+@pytest.mark.parametrize("backend,precision", _MAXT_PROFILES)
 @pytest.mark.parametrize("top_k", [1, 2])
 def test_decision_path_maxt_replays_source_screening(backend, precision, top_k):
     payload = f"GAFIME_{backend.upper()}_V1_LIB"
@@ -403,7 +477,7 @@ def test_decision_path_maxt_replays_source_screening(backend, precision, top_k):
         handle.close()
 
 
-@pytest.mark.parametrize("backend,precision", _DECISION_PATH_PROFILES)
+@pytest.mark.parametrize("backend,precision", _MAXT_PROFILES)
 @pytest.mark.parametrize("capped", [False, True], ids=["all-sources", "wide-seed-tie"])
 def test_decision_path_maxt_reorders_full_shortlist(backend, precision, capped):
     payload = f"GAFIME_{backend.upper()}_V1_LIB"
