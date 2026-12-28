@@ -74,14 +74,19 @@ input size.
 
 Independent launches assign one candidate to each block. CUDA launches
 one thread per block. HIP keeps the 256-thread block, with only lane zero
-scoring. Packed blocks assign one candidate to each of 32 threads.
+scoring. Packed blocks assign one candidate to each active thread.
+HIP uses 32 threads. CUDA starts with two for 33–64 candidates, doubles
+the group size whenever the count exceeds 32 groups and stops at 32
+threads. This exposes 17–32 blocks for 33–1,024 candidates while keeping
+full warps for larger chunks.
 Parallel launches reduce one candidate across an entire block. HIP requires
 [fewer than 2³² work-items per grid dimension](https://rocm.docs.amd.com/projects/HIP/en/develop/doxygen/html/group___execution.html).
 The packed HIP launch rejects a chunk exceeding 4,294,967,264 candidates
 before rounding its lane count up to an unrepresentable grid. This bound
 does not establish feasibility of other kernels or available memory.
-Excess lanes return before reading a descriptor. A chunk of 38 candidates uses two
-packed blocks even though its last block has only six active lanes.
+Excess lanes return before reading a descriptor. A chunk of 38 candidates
+uses two packed blocks on HIP with six active lanes in the last block.
+On CUDA it uses 19 two-thread blocks.
 For short inputs both addressing modes visit paired finite rows in
 increasing order without a barrier. Above 256 rows all lanes in each
 block participate in the reduction, even with only six candidates or

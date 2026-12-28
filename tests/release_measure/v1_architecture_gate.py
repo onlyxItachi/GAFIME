@@ -2947,6 +2947,7 @@ def _check_short_covariance_topology(
     assert "constexpr int kThreads = gafime_cuda_v1::kThreadsPerBlock;" in code(
         cuda_kernels
     )
+    assert "constexpr int kCudaWarpSize = 32;" in code(cuda_kernels)
     cuda = code(cuda_kernels, "continuous_serial_kernel")
     cuda_prefix = f"const uint64_t combo_row = {lane}; {guarded} arity;"
     assert cuda.startswith(cuda_prefix)
@@ -3039,7 +3040,9 @@ def _check_short_covariance_topology(
     launch = code(cuda_kernels, "launch_continuous_erased")
     branch = "if (n_samples <= static_cast<uint64_t>(kThreads)) {"
     bounds = (
-        "const uint32_t threads = combo_count <= 32 ? 1u : 32u; "
+        "uint32_t threads = 1; "
+        "while (threads < kCudaWarpSize && combo_count > kCudaWarpSize * threads) { "
+        "threads *= 2; } "
         f"const uint64_t blocks = {ceiling};"
     )
     assert f"{branch} {bounds} {cuda_guard('blocks')} if (scaled != 0u)" in launch
