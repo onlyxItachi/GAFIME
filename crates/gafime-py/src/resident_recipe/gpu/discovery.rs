@@ -17,7 +17,7 @@ use pyo3::{exceptions::PyNotImplementedError, prelude::*};
 use super::with_descriptor;
 use crate::{
     common::{validate_shape, OwnedNumericInput, PyBoundaryError},
-    continuous::{allocate_gpu_matrix, cpu_matrix_from_input, upload_precision_matrix},
+    continuous::{allocate_gpu_matrix, upload_precision_matrix},
 };
 
 fn preflight(config: &EngineConfig, rows: u64, cols: u32) -> Result<(), PyBoundaryError> {
@@ -74,27 +74,6 @@ fn projection_error(error: PyBoundaryError) -> PyErr {
     }
 }
 
-enum FitInput {
-    Centered(OwnedNumericInput),
-    Uncentered(CpuPrecisionValues),
-}
-
-// Called only after the synchronous upload. Device evaluation reads its own
-// copy even for invalid or nonlinear source values. Keep the full host input
-// if any declaration needs a fitted mean, including a later operand.
-fn fit_input(input: OwnedNumericInput, recipes: &[core_recipes::Recipe]) -> FitInput {
-    if recipes
-        .iter()
-        .any(core_recipes::Recipe::needs_training_means)
-    {
-        return FitInput::Centered(input);
-    }
-    FitInput::Uncentered(match input {
-        OwnedNumericInput::F32 { target, .. } => CpuPrecisionValues::F32(target),
-        OwnedNumericInput::F64 { target, .. } => CpuPrecisionValues::F64(target),
-    })
-}
-
 pub(crate) fn project_discovery(
     config: &EngineConfig,
     rows: u64,
@@ -122,22 +101,27 @@ pub(crate) fn project_discovery(
         })??;
         Ok(invalid.map(|row| row as usize))
     };
-    // Release the temporary device owner on this thread before scoring.
-    match fit_input(input, recipes) {
-        FitInput::Centered(input) => {
-            let host = cpu_matrix_from_input(config.precision, rows, cols, input)?;
-            core_recipes::project_with_device_budget(host, recipes, budget, evaluate)
-        }
-        FitInput::Uncentered(target) => core_recipes::project_uncentered_with_device_budget(
-            config.precision,
-            rows,
-            cols,
-            target,
-            recipes,
-            budget,
-            evaluate,
+    // Only the independent device owner remains a source at evaluation
+    // time. It is released on this thread before scoring begins.
+    let input = match input {
+        OwnedNumericInput::F32 { features, target } => (
+            CpuPrecisionValues::F32(features),
+            CpuPrecisionValues::F32(target),
         ),
-    }
+        OwnedNumericInput::F64 { features, target } => (
+            CpuPrecisionValues::F64(features),
+            CpuPrecisionValues::F64(target),
+        ),
+    };
+    core_recipes::project_uploaded_with_device_budget(
+        config.precision,
+        rows,
+        cols,
+        input,
+        recipes,
+        budget,
+        evaluate,
+    )
     .map_err(projection_error)
 }
 
@@ -145,57 +129,6 @@ pub(crate) fn project_discovery(
 mod tests {
     use super::*;
     use gafime_types::GAFIME_BACKEND_METAL;
-
-    #[test]
-    fn only_families_with_centered_terms_keep_host_features() {
-        use core_recipes::{Combiner, Recipe, Term, Transform};
-        let term = Term {
-            column: 0,
-            transform: Transform::Square,
-            center: false,
-        };
-        let mut family = [
-            Recipe {
-                terms: vec![term],
-                combiners: vec![],
-                output: Transform::Relu,
-            },
-            Recipe {
-                terms: vec![term, term],
-                combiners: vec![Combiner::Multiply],
-                output: Transform::Abs,
-            },
-        ];
-        for profile in [
-            PrecisionProfile::Fp32,
-            PrecisionProfile::Mixed,
-            PrecisionProfile::Fp64,
-        ] {
-            let input = if profile == PrecisionProfile::Fp64 {
-                OwnedNumericInput::from_f64(profile, vec![1., 2.], vec![-0., 1.]).unwrap()
-            } else {
-                OwnedNumericInput::from_f32(profile, vec![1., 2.], vec![-0., 1.]).unwrap()
-            };
-            family[1].terms[1].center = true;
-            let FitInput::Centered(kept) = fit_input(input.clone(), &family) else {
-                panic!("lost a centered operand")
-            };
-            assert_eq!(kept, input);
-            family[1].terms[1].center = false;
-            let target_address = match &input {
-                OwnedNumericInput::F32 { target, .. } => target.as_ptr().cast::<()>(),
-                OwnedNumericInput::F64 { target, .. } => target.as_ptr().cast::<()>(),
-            };
-            let FitInput::Uncentered(target) = fit_input(input, &family) else {
-                panic!("retained unneeded features")
-            };
-            let moved_address = match &target {
-                CpuPrecisionValues::F32(y) => y.as_ptr().cast::<()>(),
-                CpuPrecisionValues::F64(y) => y.as_ptr().cast::<()>(),
-            };
-            assert_eq!(target_address, moved_address);
-        }
-    }
 
     #[test]
     fn source_and_single_signal_must_fit_before_payload_loading() {
