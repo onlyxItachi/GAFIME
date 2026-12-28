@@ -1,16 +1,18 @@
 # Host RSS with compiled GPU maxT
 
-On 2026-12-28, the after arm used less Linux host RSS in all 24 adaptive
-permutation-only pairs, both after compile and after target restoration.
+On 2026-12-28, Linux host RSS grew less from each worker’s precompile
+baseline in the after arm for all 24 adaptive permutation-only pairs.
+This held both after compilation and after target restoration.
 The median difference was about 32 MiB with FP32 or mixed storage and
 64 MiB with FP64. This is consistent with dropping one host feature buffer
-after upload. The fixed mixed ROCm control also saved about 32 MiB.
+after upload. The fixed mixed ROCm control also grew about 32 MiB less.
 Fixed CUDA already allowed device permutation p-values. Its compiled
 differences ranged from −88 to +92 KiB.
 
 With bootstrap enabled both versions retain host feature rows. The large
-bootstrap controls showed little change. In the small join control **all
-eight restored pairs used more RSS in the after arm** (4–172 KiB more).
+bootstrap controls showed little change. In all eight small join pairs,
+**the after arm grew 4–172 KiB more from precompile to restoration**.
+Absolute RSS after restoration was lower in five of these eight pairs.
 Four paired blocks per cell on one machine give descriptive evidence only.
 These readings establish neither allocator ownership nor a benefit for
 peak memory, latency, device memory or other workloads.
@@ -20,7 +22,7 @@ peak memory, latency, device memory or other workloads.
 Each phase uses Linux `/proc/self/smaps_rollup` `Rss`. For each block,
 subtract that worker's own precompile RSS from the phase RSS, then subtract
 the after arm's increase from the before arm's increase. Positive means less
-resident memory in the after arm. Take the median of the four differences,
+RSS growth in the after arm. Take the median of the four differences,
 including the pilot where applicable. For example, the first CUDA mixed
 adaptive pair gives (301780 − 242760) − (268992 − 242652) = 32680 KiB
 after compile.
