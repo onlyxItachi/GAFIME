@@ -125,6 +125,15 @@ def test_metal_repeated_metric_columns_and_maxt(metrics):
             ),
         )
         assert raw.tobytes() == expected.tobytes()
+        native = report.interactions.native_handle
+        control = fresh.interactions.native_handle
+        assert native.significance_rows() == control.significance_rows()
+        p_rows = native.significance_pvalues()
+        assert len(p_rows) == 3
+        for scores, ref in zip(p_rows, control.significance_pvalues(), strict=True):
+            assert scores.typecode == ref.typecode == "f" and len(ref) == len(unique)
+            expected_p = array("f", (ref[unique.index(name)] for name in metrics))
+            assert scores.tobytes() == expected_p.tobytes()
         # A name-keyed dictionary exposes the last copy. Check both that
         # projection and significance against a separate, unique-ID plan.
         assert list(report.interactions) == list(fresh.interactions)
