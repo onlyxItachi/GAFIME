@@ -370,6 +370,30 @@ before FP32 conversion gives the nearest FP32 value to 0.05. Rounding
 first gives the next larger FP32 value. At 53,687,093 hits in
 1,073,741,824 draws the change goes in the opposite direction.
 
+#### Explicit CUDA target offsets
+
+The native ABI accepts a complete in-range gather per draw. A caller can
+repeat a target row and omit another. This operation changes the null
+sample and is generally **not a permutation test**. The caller owns the
+choice and interpretation of an explicit schedule. Ordinary generated
+shuffles use each row once.
+
+For Pearson and R², CUDA reuses the original-order target moments on a
+bijection, including after a gather. Recomputing the same moments in
+shuffled order can change a floating-point tie. When offsets repeat,
+the scorer instead uses the gathered values, their finite status, their
+moments and the appropriate per-chunk covariance scaling. A scored draw
+uses the complete family for maxT even when only selected observations
+receive p-values. Invalid offsets reject the request without returning
+partial p-values.
+
+This corrects native ABI 1.0 and 1.1 CUDA results that could previously
+count or miss a hit by using the original target variance after repeated
+offsets. Recompute affected explicit schedules. The fix uses one host
+bitmap and a temporary scale flag per chunk for explicit covariance
+schedules, with payload size `8 × ceil(rows / 64) + chunk_count` bytes.
+It adds no device allocation. See the [ABI regression](../tests/gpu/repeated_target_offsets.cpp).
+
 ### Fixed-width mutual information
 
 Core with `mi_approximate=True` and GPU fixed-width MI first exclude pairs
