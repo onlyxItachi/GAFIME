@@ -297,6 +297,17 @@ if(GAFIME_CUDA_BUILD_TESTS)
     add_test(NAME gafime_cuda_covariance_partition COMMAND gafime_cuda_covariance_partition)
     set_tests_properties(gafime_cuda_covariance_partition PROPERTIES SKIP_RETURN_CODE 77)
 
+    add_executable(gafime_cuda_repeated_offsets
+        "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/repeated_target_offsets.cpp")
+    target_compile_features(gafime_cuda_repeated_offsets PRIVATE cxx_std_20)
+    target_compile_definitions(gafime_cuda_repeated_offsets PRIVATE
+        GAFIME_OFFSET_BACKEND=GAFIME_BACKEND_CUDA GAFIME_TEST_CUDA_OFFSETS)
+    target_include_directories(gafime_cuda_repeated_offsets PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/../common")
+    target_link_libraries(gafime_cuda_repeated_offsets PRIVATE gafime_cuda_v1 CUDA::cudart)
+    add_test(NAME gafime_cuda_repeated_offsets COMMAND gafime_cuda_repeated_offsets)
+    set_tests_properties(gafime_cuda_repeated_offsets PROPERTIES SKIP_RETURN_CODE 77)
+
     function(gafime_cuda_add_v1_tests payload_target suffix expect_rt)
         set(abi_test "gafime_cuda_v1_abi_smoke_${suffix}")
         add_executable(

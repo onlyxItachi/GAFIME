@@ -149,6 +149,7 @@ struct PrecisionCudaMatrix {
     cudaGraphExec_t graph_exec;
     bool graph_valid;
     bool graph_has_target_copy;
+    bool graph_target_is_finite;
     uint32_t graph_profile;
     uint32_t graph_chunk_count;
     uint64_t graph_combo_len;
@@ -448,6 +449,7 @@ void destroy_precision_graph(PrecisionCudaMatrix* matrix) {
     }
     matrix->graph_valid = false;
     matrix->graph_has_target_copy = false;
+    matrix->graph_target_is_finite = false;
     matrix->graph_profile = 0;
     matrix->graph_chunk_count = 0;
     matrix->graph_combo_len = 0;
@@ -740,23 +742,32 @@ uint32_t mi_bins_for_chunk(const GafimeLaunchProtocol* protocol, const GafimeAri
     return bins;
 }
 
-std::vector<uint8_t> covariance_modes_for_protocol(
-    const PrecisionCudaMatrix* matrix, const GafimeLaunchProtocol* protocol
+void fill_covariance_modes(
+    const PrecisionCudaMatrix* matrix, const GafimeLaunchProtocol* protocol,
+    int target_exponent, std::vector<uint8_t>& modes
 ) {
-    std::vector<uint8_t> modes(protocol->chunk_count, 0);
-    if (!has_covariance_metric(protocol)) return modes;
     for (uint32_t chunk_index = 0; chunk_index < protocol->chunk_count; ++chunk_index) {
+        modes[chunk_index] = 0;
         const GafimeArityChunk& chunk = protocol->chunks[chunk_index];
         for (uint64_t row = 0; row < chunk.combo_count; ++row) {
             const uint64_t descriptor = chunk.descriptor_offset + row * chunk.arity;
             const int feature_exponent = gafime_gpu_abi::interaction_abs_exponent(
                 matrix->feature_abs_exponents.data(), protocol->combo_indices.ptr + descriptor, chunk.arity);
             if (gafime_gpu_abi::covariance_requires_scaled_path(
-                    matrix->rows, feature_exponent, matrix->target_abs_exponent)) {
+                    matrix->rows, feature_exponent, target_exponent)) {
                 modes[chunk_index] = 1;
                 break;
             }
         }
+    }
+}
+
+std::vector<uint8_t> covariance_modes_for_protocol(
+    const PrecisionCudaMatrix* matrix, const GafimeLaunchProtocol* protocol
+) {
+    std::vector<uint8_t> modes(protocol->chunk_count, 0);
+    if (has_covariance_metric(protocol)) {
+        fill_covariance_modes(matrix, protocol, matrix->target_abs_exponent, modes);
     }
     return modes;
 }
@@ -978,6 +989,7 @@ bool graph_shape_matches(
         ? reinterpret_cast<uintptr_t>(matrix->permutation_target_host) : 0;
     if (!matrix->graph_valid || matrix->graph_exec == nullptr ||
         matrix->graph_profile != protocol->profile || matrix->graph_has_target_copy != target_copy ||
+        matrix->graph_target_is_finite != matrix->target_is_finite ||
         matrix->graph_target_copy_ptr != target_pointer || matrix->graph_chunk_count != base->chunk_count ||
         matrix->graph_chunk_shapes.size() != base->chunk_count ||
         matrix->covariance_modes.size() != base->chunk_count ||
@@ -1012,6 +1024,7 @@ int store_graph_shape(
     if (!matrix->graph_metrics.capture(*base, matrix->legacy_abi10)) return GAFIME_STATUS_DEVICE_ERROR;
     matrix->graph_profile = protocol->profile;
     matrix->graph_has_target_copy = target_copy;
+    matrix->graph_target_is_finite = matrix->target_is_finite;
     matrix->graph_chunk_count = base->chunk_count;
     matrix->graph_combo_len = base->combo_indices.len;
     matrix->graph_metric_value_count = metric_count;
@@ -1596,9 +1609,26 @@ int ensure_pinned_target(PrecisionCudaMatrix* matrix, uint64_t required) {
     return GAFIME_STATUS_OK;
 }
 
+// A complete list of in-range offsets is a bijection iff it has no
+// duplicates. Only explicit covariance schedules need this host scratch.
+// Allocate it before borrowing the device target for the first draw.
+struct OffsetScratch {
+    std::vector<uint64_t> seen;
+    std::vector<uint8_t> modes;
+    bool repeated = false;
+
+    OffsetScratch(uint64_t rows, const GafimeLaunchProtocol* base) {
+        if (base->permutations.target_offsets.len && has_covariance_metric(base)) {
+            seen.resize(rows / 64 + (rows % 64 != 0));
+            modes.resize(base->chunk_count);
+        }
+    }
+};
+
 template <typename Storage>
 int fill_permutation_target(
-    PrecisionCudaMatrix* matrix, const GafimeLaunchProtocol* protocol, uint32_t permutation_index
+    PrecisionCudaMatrix* matrix, const GafimeLaunchProtocol* protocol, uint32_t permutation_index,
+    OffsetScratch& scratch
 ) try {
     const auto& target = precision_target_host<Storage>(matrix);
     if (target.size() != matrix->rows || matrix->permutation_target_host == nullptr) {
@@ -1606,11 +1636,19 @@ int fill_permutation_target(
     }
     auto* out = static_cast<Storage*>(matrix->permutation_target_host);
     const uint64_t rows = matrix->rows;
+    scratch.repeated = false;
     if (protocol->permutations.target_offsets.len != 0) {
+        std::fill(scratch.seen.begin(), scratch.seen.end(), uint64_t{0});
         const uint64_t base = static_cast<uint64_t>(permutation_index) * rows;
         for (uint64_t row = 0; row < rows; ++row) {
             const uint64_t source = protocol->permutations.target_offsets.ptr[base + row];
             if (source >= rows) return GAFIME_STATUS_INVALID_ARGUMENT;
+            if (!scratch.seen.empty() && !scratch.repeated) {
+                uint64_t& word = scratch.seen[source / 64];
+                const uint64_t bit = uint64_t{1} << (source % 64);
+                scratch.repeated = (word & bit) != 0;
+                word |= bit;
+            }
             out[row] = target[source];
         }
         return GAFIME_STATUS_OK;
@@ -1628,6 +1666,59 @@ int fill_permutation_target(
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {
     return GAFIME_STATUS_OUT_OF_MEMORY;
+}
+
+// Install the gathered target before scoring. A draw can omit the only
+// nonfinite or extreme value, changing unary eligibility and chunk scaling
+// in addition to the target mean and variance.
+template <typename Storage>
+int install_target_and_stats(PrecisionCudaMatrix* matrix, const Storage* values) {
+    const int status = cuda_status(cudaMemcpy(matrix->target, values,
+        static_cast<size_t>(matrix->rows) * sizeof(Storage), cudaMemcpyHostToDevice));
+    return status == GAFIME_STATUS_OK ? refresh_precision_target_stats(matrix, nullptr) : status;
+}
+
+struct ScopedGatherLayout {
+    PrecisionCudaMatrix* matrix;
+    OffsetScratch& scratch;
+    bool original_finite;
+
+    template <typename Storage>
+    ScopedGatherLayout(
+        PrecisionCudaMatrix* m, const GafimeLaunchProtocol* base, OffsetScratch& space,
+        const Storage* values
+    ) : matrix(m), scratch(space), original_finite(m->target_is_finite) {
+        const auto magnitude = gafime_gpu_abi::finite_magnitude(values, m->rows);
+        fill_covariance_modes(m, base, magnitude.exponent(), space.modes);
+        m->covariance_modes.swap(space.modes);
+        m->target_is_finite = magnitude.all_finite;
+    }
+    ~ScopedGatherLayout() {
+        matrix->target_is_finite = original_finite;
+        matrix->covariance_modes.swap(scratch.modes);
+    }
+    ScopedGatherLayout(const ScopedGatherLayout&) = delete;
+    ScopedGatherLayout& operator=(const ScopedGatherLayout&) = delete;
+};
+
+template <typename Storage>
+int execute_gather_iteration(
+    PrecisionCudaMatrix* matrix, const GafimePrecisionLaunchProtocol* protocol,
+    uint64_t metric_value_count, OffsetScratch& scratch
+) {
+    const auto* values = static_cast<const Storage*>(matrix->permutation_target_host);
+    int status = install_target_and_stats(matrix, values);
+    if (status != GAFIME_STATUS_OK) return status;
+    ScopedGatherLayout layout(matrix, protocol->base, scratch, values);
+    // The copy and statistics are already complete. Use the ordinary
+    // score-only graph, keeping the permutation marker for direct ranks.
+    // A ranked observation still tests against the full null maximum.
+    auto unranked = *protocol->base;
+    unranked.rank.top_k = 0;
+    auto draw = *protocol;
+    draw.base = &unranked;
+    bool replayed = false;
+    return execute_precision_score_kernels(matrix, &draw, metric_value_count, &replayed);
 }
 
 template <typename Storage>
@@ -1777,6 +1868,8 @@ int permutation_precision(
     }
     if (status != GAFIME_STATUS_OK) return status;
 
+    OffsetScratch scratch(matrix->rows, base);
+    bool original_stats = true;
     const bool use_graph = (base->flags & GAFIME_LAUNCH_FLAG_GRAPH) != 0;
     if (use_graph) {
         // Prepare once before the first target copy. Subsequent draws already
@@ -1786,9 +1879,21 @@ int permutation_precision(
     }
     begin_precision_target_mutation(matrix);
     for (uint32_t permutation = 0; permutation < base->permutations.permutation_count; ++permutation) {
-        status = fill_permutation_target<Storage>(matrix, base, permutation);
+        status = fill_permutation_target<Storage>(matrix, base, permutation, scratch);
         if (status != GAFIME_STATUS_OK) break;
-        status = execute_permutation_iteration<Storage>(matrix, protocol, metric_values, use_graph);
+        if (scratch.repeated) {
+            status = execute_gather_iteration<Storage>(matrix, protocol, metric_values, scratch);
+            original_stats = false;
+        } else {
+            // Preserve the established reduction order for bijections.
+            // Recalculating moments *after* a shuffle can change a tie.
+            if (!original_stats) {
+                status = install_target_and_stats(matrix, precision_target_host<Storage>(matrix).data());
+                if (status != GAFIME_STATUS_OK) break;
+                original_stats = true;
+            }
+            status = execute_permutation_iteration<Storage>(matrix, protocol, metric_values, use_graph);
+        }
         if (status != GAFIME_STATUS_OK) break;
         status = cuda_status(matrix->kernels->selected_metric_max(
             matrix->metric_values, total_rows, matrix->metric_ids,

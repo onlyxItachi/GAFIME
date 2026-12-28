@@ -3,6 +3,9 @@
 // The ABI accepts in-range offsets with replacement. Only a bijection is
 // guaranteed to preserve the original target moments.
 #include "precision_abi_smoke_adapter.hpp"
+#ifdef GAFIME_TEST_CUDA_OFFSETS
+#include <cuda_runtime_api.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -10,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -90,11 +94,15 @@ struct Probe {
         void upload(Draw draw) {
             S target[rows];
             for (uint32_t i = 0; i < rows; ++i) target[i] = y[offsets[draw][i]];
+            upload(x, target);
+        }
+
+        void upload(const S* features, const S* target) {
             if constexpr (legacy) {
-                check(gafime_gpu_matrix_upload(handle, x, target, rows, cols), "legacy upload");
+                check(gafime_gpu_matrix_upload(handle, features, target, rows, cols), "legacy upload");
             } else {
                 check(matrix_upload(handle, route_for_profile(Profile).storage_dtype,
-                                    x, target, rows, cols), "upload");
+                                    features, target, rows, cols), "upload");
             }
         }
     };
@@ -176,6 +184,65 @@ struct Probe {
         check(fresh.close(), "fresh free");
     }
 
+    Grid significance(const Owner& owner, const Grid& observed,
+                      const std::vector<uint64_t>& order, bool graph, int& status) {
+        request(graph);
+        base.permutations.permutation_count = static_cast<uint32_t>(order.size() / rows);
+        base.permutations.target_offsets = {order.data(), order.size()};
+        Grid actual;
+        actual.fill(-99);
+        std::conditional_t<sizeof(R) == 4, GafimePermutationSignificanceTable,
+                           GafimePermutationSignificanceTableF64> out{};
+        out.abi_version = sizeof(R) == 4 ? GAFIME_ABI_VERSION : GAFIME_PRECISION_ABI_VERSION;
+        out.metric_count = 2;
+        out.row_count = cols;
+        out.candidate_ids = ids;
+        out.observed_metric_values = observed.data();
+        out.p_values = actual.data();
+        if constexpr (legacy) status = gafime_gpu_permutation_pvalues(owner.handle, &base, &out);
+        else status = permutation_pvalues(owner.handle, &typed, &out, result_type);
+        base.permutations = {};
+        return actual;
+    }
+
+    void reduction_order(bool graph) {
+        // The four-row CUDA tree gives means 2 and 2.25 before and after
+        // swapping the middle elements. Only the original moments count
+        // that bijection as a hit. The preceding constant gather misses.
+        const S a = std::ldexp(S{1}, sizeof(R) == 4 ? 25 : 54);
+        const S features[]{0, 0, 0, 0, 0, 0, 1, 1}, target[]{a, -a, 9, 0};
+        Owner owner;
+        owner.upload(features, target);
+        const auto observed = score(owner, graph);
+        int status;
+        const auto single = significance(owner, observed, {0, 2, 1, 3}, graph, status);
+        check(status, "single bijection");
+        const auto both = significance(owner, observed, {3, 3, 3, 3, 0, 2, 1, 3}, graph, status);
+        check(status, "constant then bijection");
+        for (size_t i = 0; i < observed.size(); ++i) {
+            require(single[i] == 1 && both[i] == R(2)/R(3), "bijection reduction order");
+        }
+        require(score(owner, graph) == observed, "restore after constant then bijection");
+        check(owner.close(), "free");
+    }
+
+    void drop_nonfinite(bool graph) {
+        // Both gathers have the same covariance scaling. Only the second
+        // drops the NaN and uses the finite unary reduction (a zero here).
+        const S a = std::ldexp(S{1}, sizeof(R) == 4 ? 25 : 54);
+        const S features[]{0, 0, 0, 0, 1, 1, 1, 1};
+        const S target[]{a, -a, 1, std::numeric_limits<S>::quiet_NaN()};
+        Owner owner;
+        owner.upload(features, target);
+        const auto observed = score(owner, graph);
+        int status;
+        const auto both = significance(owner, observed, {0, 0, 0, 3, 2, 2, 0, 1}, graph, status);
+        check(status, "nonfinite then finite");
+        for (R p : both) require(p == R(1)/R(3), "gather finiteness");
+        require(score(owner, graph) == observed, "restore nonfinite");
+        check(owner.close(), "free");
+    }
+
     int run(const char* name, bool graph) {
         Owner owner;
         owner.upload(original);
@@ -199,23 +266,8 @@ struct Probe {
                 }
             }
             for (R& p : expected) p = reject ? R(-99) : (p + 1) / R(draws.size() + 1);
-            request(graph);
-            base.permutations.permutation_count = static_cast<uint32_t>(draws.size());
-            base.permutations.target_offsets = {order.data(), order.size()};
-            Grid actual;
-            actual.fill(-99);
-            std::conditional_t<sizeof(R) == 4, GafimePermutationSignificanceTable,
-                               GafimePermutationSignificanceTableF64> out{};
-            out.abi_version = sizeof(R) == 4 ? GAFIME_ABI_VERSION : GAFIME_PRECISION_ABI_VERSION;
-            out.metric_count = 2;
-            out.row_count = cols;
-            out.candidate_ids = ids;
-            out.observed_metric_values = observed.data();
-            out.p_values = actual.data();
             int status;
-            if constexpr (legacy) status = gafime_gpu_permutation_pvalues(owner.handle, &base, &out);
-            else status = permutation_pvalues(owner.handle, &typed, &out, result_type);
-            base.permutations = {};
+            const auto actual = significance(owner, observed, order, graph, status);
             check(status, label, reject ? GAFIME_STATUS_INVALID_ARGUMENT : GAFIME_STATUS_OK);
             // Eager verification leaves a CUDA target-copy graph available to
             // the next schedule. Recheck observed capture at the end as well.
@@ -244,12 +296,28 @@ template <uint32_t Profile>
 int exercise(const char* name) {
     Probe<Profile> probe;
     probe.fresh_scores();
+    if constexpr (backend == GAFIME_BACKEND_CUDA) {
+        probe.reduction_order(false);
+        probe.reduction_order(true);
+        probe.drop_nonfinite(false);
+        probe.drop_nonfinite(true);
+    }
     int failures = probe.run(name, false);
     return failures + probe.run(name, true);
 }
 }  // namespace
 
 int main() try {
+#ifdef GAFIME_TEST_CUDA_OFFSETS
+    int count = 0;
+    const auto status = cudaGetDeviceCount(&count);
+    if (status == cudaErrorNoDevice || status == cudaErrorInsufficientDriver ||
+        (status == cudaSuccess && count == 0)) {
+        std::fprintf(stderr, "CUDA device unavailable for offset schedules\n");
+        return 77;
+    }
+    require(status == cudaSuccess, "cudaGetDeviceCount");
+#endif
     GafimeGpuDeviceInfo device{};
     GafimeGpuGraphCapability graph{};
     check(gafime_gpu_device_info(0, &device), "device");
