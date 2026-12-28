@@ -7,6 +7,7 @@
 
 use core::cmp::Ordering;
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use gafime_orchestrator::{
     plan::combos::{
@@ -24,6 +25,8 @@ use crate::precision::{
 
 #[cfg(test)]
 mod adaptive_order_tests;
+mod draw;
+pub(crate) use draw::{DrawOrder, DrawOrderBudget, PermutationTarget, UnaryOrders};
 #[cfg(test)]
 mod fixed_mi_preparation_probe;
 mod fixed_mi_stripes;
@@ -181,7 +184,7 @@ pub fn score_precision_continuous_combo_into<'a>(
     let mi = MiInput {
         bins: mi_bins,
         approximate: mi_approximate,
-        resident: Some(matrix),
+        owner: Some(TargetOwner::Resident(matrix)),
         unary_column: (combo.len() == 1).then_some(combo[0] as usize),
     };
     // Profile selection occurs once per candidate.  The individual calls only
@@ -301,7 +304,7 @@ pub(crate) fn score_precision_signal_metrics_into<'a>(
     let mi = MiInput {
         bins: mi_bins,
         approximate: mi_approximate,
-        resident: None,
+        owner: None,
         unary_column: None,
     };
     score_signal_metrics_into(profile, signal, target, metrics, mi, scratch)
@@ -320,7 +323,7 @@ pub(crate) fn score_resident_signal_metrics_into<'a>(
     let mi = MiInput {
         bins: mi_bins,
         approximate: mi_approximate,
-        resident: Some(matrix),
+        owner: Some(TargetOwner::Resident(matrix)),
         unary_column: None,
     };
     score_signal_metrics_into(
@@ -338,7 +341,7 @@ fn score_signal_metrics_into<'a>(
     signal: CpuPrecisionSlice<'_>,
     target: CpuPrecisionSlice<'_>,
     metrics: &[MetricKernel],
-    mi: MiInput<'_>,
+    mi: MiInput<'_, '_>,
     scratch: &'a mut PrecisionScoreScratch,
 ) -> OrchestratorResult<CpuPrecisionSlice<'a>> {
     scratch.ensure_profile(profile)?;
@@ -421,17 +424,31 @@ fn build_interaction_f64(
 
 // An unmodified resident column can reuse both ranges. Interactions
 // and fitted signals may reuse target order only after pair filtering.
+// The short scoring borrow is independent of the draw's data and budget.
+// Its OnceCell contains a lease and cannot shorten the data lifetime.
 #[derive(Clone, Copy)]
-struct MiInput<'a> {
+enum TargetOwner<'a, 'data> {
+    Resident(&'a CpuPrecisionMatrix),
+    Draw(
+        &'a PermutationTarget<'data>,
+        Option<&'a OnceLock<AdaptiveTarget>>,
+    ),
+}
+
+#[derive(Clone, Copy)]
+struct MiInput<'a, 'data> {
     bins: u32,
     approximate: bool,
-    resident: Option<&'a CpuPrecisionMatrix>,
+    owner: Option<TargetOwner<'a, 'data>>,
     unary_column: Option<usize>,
 }
 
-impl<'a> MiInput<'a> {
+impl<'a> MiInput<'a, '_> {
     fn unary(self) -> Option<(&'a CpuPrecisionMatrix, usize)> {
-        self.resident.zip(self.unary_column)
+        match self.owner? {
+            TargetOwner::Resident(matrix) => Some((matrix, self.unary_column?)),
+            TargetOwner::Draw(..) => None,
+        }
     }
 }
 
@@ -478,7 +495,7 @@ fn score_f32(
     signal: &[f32],
     target: &[f32],
     metrics: &[MetricKernel],
-    mi: MiInput<'_>,
+    mi: MiInput<'_, '_>,
     out: &mut Vec<f32>,
     fixed_mi: &mut FixedMiScratch,
 ) {
@@ -493,7 +510,7 @@ fn score_f32(
                 target,
                 f32::is_finite,
                 finite_pairs_f32,
-                mi.resident,
+                mi.owner,
                 mi.unary_column,
             )
         },
@@ -507,7 +524,7 @@ fn score_f32(
                     .and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col)),
                 finite_pairs_f32,
                 share,
-                mi.resident,
+                mi.owner,
             )
         },
     )
@@ -517,7 +534,7 @@ fn score_mixed(
     signal: &[f32],
     target: &[f32],
     metrics: &[MetricKernel],
-    mi: MiInput<'_>,
+    mi: MiInput<'_, '_>,
     out: &mut Vec<f64>,
     fixed_mi: &mut FixedMiScratch,
 ) {
@@ -532,7 +549,7 @@ fn score_mixed(
                 target,
                 f32::is_finite,
                 finite_pairs_f32,
-                mi.resident,
+                mi.owner,
                 mi.unary_column,
             )
         },
@@ -546,7 +563,7 @@ fn score_mixed(
                     .and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col)),
                 finite_pairs_f32,
                 share,
-                mi.resident,
+                mi.owner,
             )
         },
     )
@@ -556,7 +573,7 @@ fn score_f64(
     signal: &[f64],
     target: &[f64],
     metrics: &[MetricKernel],
-    mi: MiInput<'_>,
+    mi: MiInput<'_, '_>,
     out: &mut Vec<f64>,
     fixed_mi: &mut FixedMiScratch,
 ) {
@@ -571,7 +588,7 @@ fn score_f64(
                 target,
                 f64::is_finite,
                 finite_pairs_f64,
-                mi.resident,
+                mi.owner,
                 mi.unary_column,
             )
         },
@@ -585,7 +602,7 @@ fn score_f64(
                     .and_then(|(matrix, col)| matrix.finite_unary_ranges_f64(col)),
                 finite_pairs_f64,
                 share,
-                mi.resident,
+                mi.owner,
             )
         },
     )
@@ -641,29 +658,34 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
     y: &[T],
     finite: impl Fn(T) -> bool,
     finite_pairs: impl FnOnce(&[T], &[T]) -> (Vec<T>, Vec<T>),
-    resident: Option<&CpuPrecisionMatrix>,
+    owner: Option<TargetOwner<'_, '_>>,
     unary_column: Option<usize>,
 ) -> R {
     if x.len() != y.len() || x.is_empty() {
         return R::default();
     }
-    let complete = match resident {
-        Some(matrix) => {
+    let complete = match owner {
+        Some(TargetOwner::Resident(matrix)) => {
             !matrix.target_has_nonfinite()
                 && match unary_column {
                     Some(col) => !matrix.column_has_nonfinite(col),
                     None => x.iter().copied().all(&finite),
                 }
         }
-        None => x.iter().copied().all(&finite) && y.iter().copied().all(&finite),
+        _ => x.iter().copied().all(&finite) && y.iter().copied().all(&finite),
     };
     let filtered;
     let (x, y, cached) = if complete {
         // Ranks are independent of the MI template. Never claim an empty
-        // target cache here, so an adaptive request can still publish labels.
-        let ranks = resident
-            .and_then(|matrix| matrix.adaptive_target().get())
-            .and_then(R::borrow_axis)
+        // resident cache here. A draw already knows its full metric set.
+        let axis = match owner {
+            Some(TargetOwner::Resident(matrix)) => {
+                matrix.adaptive_target().get().and_then(R::borrow_axis)
+            }
+            Some(TargetOwner::Draw(draw, _)) => draw.axis(y),
+            None => None,
+        };
+        let ranks = axis
             .map(|axis| axis.ranks.as_slice())
             .filter(|ranks| ranks.len() == y.len());
         (x, y, ranks)
@@ -674,6 +696,14 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         }
         (filtered.0.as_slice(), filtered.1.as_slice(), None)
     };
+    if let (Some(y_ranks), Some(TargetOwner::Draw(draw, Some(slot)))) = (cached, owner) {
+        if let Some(axis) = draw
+            .unary_axis::<_, R>(slot, x)
+            .filter(|axis| axis.ranks.len() == x.len())
+        {
+            return R::rank_correlation(&axis.ranks, y_ranks);
+        }
+    }
     let mut order = Vec::with_capacity(x.len());
     let x_ranks = rank_axis::<_, R>(x, &mut order);
     let y_ranks: Cow<'_, [R]> = match cached {
@@ -788,8 +818,9 @@ struct AdaptiveScores<R> {
     spearman: Option<R>,
 }
 
-// This bounds only retained vector payload per resident matrix. Larger
-// populations use the ordinary per-candidate temporaries without a row limit.
+// Bound the retained vector payload per resident matrix. A separate
+// allowance of the same size covers one simultaneous maxT draw batch.
+// Larger populations keep the ordinary per-candidate temporaries.
 const MAX_TARGET_ORDER_BYTES: usize = 16 * 1024 * 1024;
 
 fn fits_target_order<R: Reduction>(rows: usize, with_spearman: bool) -> bool {
@@ -841,6 +872,32 @@ fn resident_target_order<'a, T: PartialOrd, R: Reduction>(
     (axis.template == template && (!with_spearman || !axis.ranks.is_empty())).then_some(axis)
 }
 
+fn axis_parts<'a, T: PartialOrd, R: Reduction>(
+    values: &[T],
+    bins: u32,
+    with_spearman: bool,
+    cached: Option<&'a AdaptiveAxis<R>>,
+) -> (Cow<'a, [u8]>, usize, Cow<'a, [R]>) {
+    if let Some(axis) = cached.filter(|axis| {
+        axis.template == bins
+            && axis.labels.len() == values.len()
+            && (!with_spearman || axis.ranks.len() == values.len())
+    }) {
+        (
+            Cow::Borrowed(axis.labels.as_slice()),
+            axis.occupied,
+            Cow::Borrowed(axis.ranks.as_slice()),
+        )
+    } else {
+        let axis = ordered_axis::<_, R>(values, bins, with_spearman);
+        (
+            Cow::Owned(axis.labels),
+            axis.occupied,
+            Cow::Owned(axis.ranks),
+        )
+    }
+}
+
 /// Resident ranges certify that the finite-pair population is the whole
 /// column and target. They can prove constancy but never define adaptive
 /// bin edges. Preserve the existing tie handling and precision-specific
@@ -852,7 +909,7 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     ranges: Option<[(T, T); 2]>,
     finite_pairs: impl FnOnce(&[T], &[T]) -> (Vec<T>, Vec<T>),
     with_spearman: bool,
-    resident: Option<&CpuPrecisionMatrix>,
+    owner: Option<TargetOwner<'_, '_>>,
 ) -> AdaptiveScores<R> {
     // When MI exits before ordering, leave Spearman to its usual scorer.
     // Even a constant population must keep the profile's rank reduction.
@@ -872,38 +929,33 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     };
     let bins = select_adaptive_mi_bins(x.len(), max_bins);
     let mut scores = AdaptiveScores::default();
-    let x_order = ordered_axis::<_, R>(x, bins, with_spearman);
-    let cached =
-        resident.and_then(|matrix| resident_target_order::<_, R>(matrix, y, bins, with_spearman));
-    let (y_bins, y_count, y_ranks) = if let Some(axis) = cached {
-        (
-            Cow::Borrowed(axis.labels.as_slice()),
-            axis.occupied,
-            Cow::Borrowed(axis.ranks.as_slice()),
-        )
-    } else {
-        let axis = ordered_axis::<_, R>(y, bins, with_spearman);
-        (
-            Cow::Owned(axis.labels),
-            axis.occupied,
-            Cow::Owned(axis.ranks),
-        )
+    let cached_x = match owner {
+        Some(TargetOwner::Draw(draw, Some(slot))) => draw.unary_axis::<_, R>(slot, x),
+        _ => None,
     };
+    let (x_bins, x_count, x_ranks) = axis_parts(x, bins, with_spearman, cached_x);
+    let cached = match owner {
+        Some(TargetOwner::Resident(matrix)) => {
+            resident_target_order::<_, R>(matrix, y, bins, with_spearman)
+        }
+        Some(TargetOwner::Draw(draw, _)) => draw.axis::<_, R>(y),
+        None => None,
+    };
+    let (y_bins, y_count, y_ranks) = axis_parts(y, bins, with_spearman, cached);
     if with_spearman {
-        scores.spearman = Some(R::rank_correlation(&x_order.ranks, &y_ranks));
+        scores.spearman = Some(R::rank_correlation(&x_ranks, &y_ranks));
     }
-    drop(x_order.ranks);
+    drop(x_ranks);
     drop(y_ranks);
-    let x_count = x_order.occupied;
     if x_count < 2 || y_count < 2 {
         return scores;
     }
     // Labels already use the complete paired population. Only their
     // counters need widening, including for two balanced, low-cardinality axes.
-    scores.mi = if wide_counts(x_order.labels.len()) {
-        adaptive_from_labels::<u64, R>(&x_order.labels, &y_bins, x_count, y_count)
+    scores.mi = if wide_counts(x_bins.len()) {
+        adaptive_from_labels::<u64, R>(&x_bins, &y_bins, x_count, y_count)
     } else {
-        adaptive_from_labels::<u32, R>(&x_order.labels, &y_bins, x_count, y_count)
+        adaptive_from_labels::<u32, R>(&x_bins, &y_bins, x_count, y_count)
     };
     scores
 }

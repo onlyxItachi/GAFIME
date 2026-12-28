@@ -1,0 +1,3 @@
+# The replay binds the original LF-delimited records by SHA-256.
+*.csv text eol=lf
+*.json text eol=lf
