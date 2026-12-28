@@ -669,3 +669,86 @@ def test_admission_keeps_late_nan_and_invalid_mean_rejections_distinct(precision
     ) as selected:
         assert selected.rejected == ((0, 0), (1, 6))
         assert selected.declaration_indices == (2,)
+
+
+@pytest.mark.parametrize("precision", _PROFILES)
+@pytest.mark.parametrize("center_last", [False, True])
+def test_last_operand_controls_projection_fitting_even_with_zero_mean(
+    precision, center_last
+):
+    backend = _BACKEND if _MODE == "backend" else "core"
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        budget=ComputeBudget(max_comb_size=1),
+        metric_names=("pearson",),
+        permutation_tests=0,
+        num_repeats=1,
+    )
+    dtype = np.dtype("<f8" if precision == "fp64" else "<f4")
+    a = np.arange(8, dtype=dtype)
+    b = a - 3.5
+    x = np.column_stack([a, b, a])
+    x[5, 2] = np.nan
+    recipes = [
+        FeatureRecipe((FeatureTerm("b"),)),
+        FeatureRecipe((FeatureTerm("bad"),)),
+        FeatureRecipe(
+            (FeatureTerm("a", "square"), FeatureTerm("b", center=center_last)),
+            ("add",),
+            output="relu",
+        ),
+    ]
+    # Centering b leaves every value unchanged but must be recorded in the fit.
+    projected = np.column_stack([b, np.maximum(a * a + b, 0)])
+    names = ["recipe[0]", "recipe[2]"]
+    y = projected[:, 1].copy()
+    expected = GafimeEngine(config).analyze(projected, y, names)
+    with compile_discovery(
+        x,
+        y,
+        ["a", "b", "bad"],
+        recipes,
+        config=config,
+        projection="backend" if _MODE == "backend" else "core",
+        projection_bytes=x.nbytes,
+    ) as selected:
+        x.fill(0)
+        y.fill(0)
+        assert selected.projection_backend == backend
+        assert selected.declaration_indices == (0, 2)
+        assert selected.rejected == ((1, 5),)
+        assert selected.fitted[0].means == (None,)
+        assert selected.fitted[1].means == (None, 0.0 if center_last else None)
+        for column, name in enumerate(names):
+            identity = FittedRecipe(
+                FeatureRecipe((FeatureTerm(name),)), (None,), precision=precision
+            )
+            actual = identity.apply_to_compiled(selected.artifact)
+            assert actual == projected[:, column].tobytes()
+        _compare_reports(selected.artifact.analyze(), expected)
+
+
+@pytest.mark.parametrize("precision", _PROFILES)
+def test_raw_uncentered_projection_preserves_target_then_column_validation(precision):
+    from gafime import gafime_py, v1_adapter
+
+    config = EngineConfig(
+        backend=_BACKEND if _MODE == "backend" else "core",
+        precision=precision,
+        budget=ComputeBudget(max_comb_size=1),
+    )
+    payload = v1_adapter._config_payload(config)
+    payload["compile_flags"] = {"graph": False, "export": False}
+    # Public names cannot denote an out-of-range column. The raw tuple can.
+    descriptors = tuple(
+        (((column, "square", 0.0, False),), (), ("identity", 0.0)) for column in (0, 1)
+    )
+    for y, reason in [
+        ([1.0, np.inf], "finite target"),
+        ([1.0, 2.0], "arity or column"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            gafime_py._compile_recipe_discovery(
+                payload, [[1.0], [2.0]], y, 1, descriptors, None, _MODE == "backend"
+            )

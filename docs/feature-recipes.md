@@ -290,14 +290,19 @@ with compile_discovery(X, y, names, family, config=gpu, projection="backend") as
     assert report.backend.selected_backend == "cuda"
 ```
 
-Core fits the means from the same typed snapshot that supplies the device.
-A nonfinite fitted mean rejects the recipe at row zero. The device evaluates
-the ordered transforms, combiners and final transform, reporting the first
-invalid row per recipe. Ordinary domain and overflow rules apply. Device
-math libraries can round differently from Core, which can also affect
-downstream domain checks or ranks near ties. A saved recipe preserves the
-operators, means and precision. Its `apply` method runs on Core and does
-not promise bitwise reproduction of the device signal. Record the
+If any term requests centering, Core fits means from the same typed snapshot
+that supplies the device, even when the fitted mean is zero. A nonfinite
+fitted mean rejects the recipe at row zero. For a family with no centered
+terms, including those from `generate_recipes`, Rust releases the host source
+features after the synchronous upload and keeps the typed target. This
+skips constructing a second source layout and computing unused host means.
+
+The device evaluates the ordered transforms, combiners and final transform,
+reporting the first invalid row per recipe. Ordinary domain and overflow
+rules apply. Device math libraries can round differently from Core, which
+can also affect downstream domain checks or ranks near ties. A saved recipe
+preserves the operators, means and precision. Its `apply` method runs on Core
+and does not promise bitwise reproduction of the device signal. Record the
 projection backend alongside the fitted JSON when preserving evidence.
 
 Compilation uploads the source matrix once for projection. Each synchronous
