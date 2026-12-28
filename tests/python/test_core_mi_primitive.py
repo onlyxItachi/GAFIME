@@ -47,6 +47,32 @@ def test_core_mi_matches_independent_balanced_histogram_oracle(
 
 
 @pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+@pytest.mark.parametrize("pairs,bins", [(508, 8), (512, 8), (16384, 8), (73728, 96)])
+def test_fixed_core_mi_recovers_unequal_global_marginals(
+    core_mi, precision, pairs, bins
+):
+    # Four equally likely X states map deterministically to three Y states.
+    # At the largest size individual stripes can be constant. Two extreme
+    # unpaired values must affect neither the ranges nor the marginals.
+    width = pairs // 4
+    signal = [value for value in (0, 3, 5, 8) for _ in range(width)]
+    target = [value for value in (0, 4, 4, 8) for _ in range(width)]
+    signal.extend([math.nan, -1e6])
+    target.extend([1e6, math.inf])
+    score = core_mi(
+        _packed(precision, signal),
+        _packed(precision, target),
+        rows=len(signal),
+        precision=precision,
+        mi_bins=bins,
+        mi_approximate=True,
+    )
+    expected = (1.5 * math.log(2.0) - 3.0 / pairs) / math.log(3.0)
+    tolerance = 2e-7 if precision == "fp32" else 1e-15
+    assert score == pytest.approx(expected, rel=0.0, abs=tolerance)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
 @pytest.mark.parametrize("approximate", [False, True])
 @pytest.mark.parametrize("finite_rows", [96, 320])
 def test_core_mi_matches_the_existing_unary_core_route(
