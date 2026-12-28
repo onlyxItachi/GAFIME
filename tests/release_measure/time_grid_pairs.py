@@ -28,6 +28,23 @@ from zipfile import ZipFile
 
 RUNNER = Path(__file__).resolve()
 COMMON = RUNNER.with_name("time_covariance.py")
+REPLICATION = {
+    "pair9": (253, 9, 2),
+    "pair12": (192, 12, 2),
+    "pair15": (97, 15, 2),
+    "pair17": (224, 17, 2),
+    "pair22": (240, 22, 2),
+    "pair24": (255, 24, 2),
+    "pair27": (128, 27, 2),
+    "pair32": (232, 32, 2),
+    "pair33": (256, 33, 2),
+    "pair46": (209, 46, 2),
+    "triple11": (254, 11, 3),
+    "scaled_triple13": (211, 13, 3),
+    "quad11": (251, 11, 4),
+    "fifth9": (255, 9, 5),
+    "after256": (258, 19, 2),
+}
 HELD_OUT = {
     "n63": (63, 8, 2),
     "n194": (194, 7, 2),
@@ -41,6 +58,7 @@ HELD_OUT = {
     "side": (255, 23, 2),
 }
 SHAPES = {
+    "replicate": tuple(REPLICATION),
     "held": tuple(HELD_OUT),
     "tiny": ("one", "four", "five", "six", "tail", "block", "combo_multi"),
     "width": (
@@ -95,7 +113,7 @@ def execute(backend, wheel):
     from gafime import ComputeBudget, EngineConfig, compile, gafime_py
 
     f = runpy.run_path(str(COMMON))
-    shapes = f["GRID_CASES"] | f["CASES"] | HELD_OUT
+    shapes = f["GRID_CASES"] | f["CASES"] | HELD_OUT | REPLICATION
     native = Path(gafime_py.__file__).resolve(strict=True)
     check(native.is_relative_to(Path(sys.prefix).resolve()), "foreign Core")
     with ZipFile(wheel) as z:
@@ -134,7 +152,9 @@ def execute(backend, wheel):
     for request in sys.stdin:
         profile, case = json.loads(request)
         shape = shapes[case]
-        x, y = f["inputs"](case, profile, shape)
+        x, y = f["inputs"](
+            case, profile, shape, seed=1201 if case in REPLICATION else 201
+        )
         _, cols, arity = shape
         family = {c for k in range(1, arity + 1) for c in combinations(range(cols), k)}
         cfg = EngineConfig(
