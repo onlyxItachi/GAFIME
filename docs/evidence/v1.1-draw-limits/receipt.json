@@ -1,0 +1,89 @@
+{
+  "measurement_source": "5ed7b95ca41174b0245eacfb81ebe62f91e42131",
+  "build": [
+    "maturin 1.16.0",
+    "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "binary: rustc",
+    "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+    "commit-date: 2026-11-25",
+    "host: x86_64-unknown-linux-gnu",
+    "release: 1.100.1",
+    "LLVM version: 23.1.5",
+    "3.15.3 (main, Dec 11 2026, 14:16:08) [Clang 23.1.3 ] 2.2.0 2.5.5"
+  ],
+  "wheel_filename": "gafime-1.0.0-cp315-cp315-manylinux_2_34_x86_64.whl",
+  "arms": {
+    "D": {
+      "source": "b0e93b0f828b80d5da6d8c0abec17a94beb4632d",
+      "tree": "875d1e0292ab7a0ee7681e0a43da3b392444a76d",
+      "wheel": "de12a7e2b0cf20640fe34468420e3e07a891a642ac7e9fa152b3479cb71b1d9a",
+      "extension": "9692e3ffb471171aade2de8fe1bf25b615c81aab53d9a97d17ba4f55e1c749a7"
+    },
+    "L": {
+      "source": "fa173fcc5755085051056f28878a21010508b415",
+      "tree": "d7e55233ff11897e803beb4167e08f5550c85092",
+      "wheel": "8cca26934cc5675fa1712fad61a73c1e6cd3ac828bad1b17680e3e4c6ccae7a1",
+      "extension": "caf4802a0994b8b8090550d99c426d27db1f44eaf9cc4485302264b133960051"
+    }
+  },
+  "env": {
+    "runner": "8604bf5850edc44b1040b868b85dfb54303cb0a69b5533ddf8ff05b395349e6f",
+    "helper": "705e95a10c3e041f3c7fef3c54bb13c95376cf903c6128c1145ca13f9a5f1ddd",
+    "cpu": [
+      2,
+      3
+    ],
+    "python": "3.15.3",
+    "numpy": "2.5.5",
+    "rayon": "2",
+    "cache_size": "1",
+    "openblas": "1",
+    "polars": "1"
+  },
+  "fixture_seed": 201,
+  "order_seed": 741,
+  "field_order": [
+    "source",
+    "wheel",
+    "extension",
+    "runner",
+    "helper",
+    "cpu",
+    "pid",
+    "python",
+    "numpy",
+    "reverse",
+    "rayon",
+    "cache_size",
+    "case",
+    "output",
+    "first_ns",
+    "ns",
+    "counters",
+    "replace_ns",
+    "after_replace_ns",
+    "replaced",
+    "pre_oracle_kib",
+    "signal",
+    "openblas",
+    "polars",
+    "warm_median_ns",
+    "inputs",
+    "metrics",
+    "family",
+    "eager_ns",
+    "compile_ns",
+    "axis_bytes",
+    "eligible",
+    "oracle",
+    "peak_kib"
+  ],
+  "sha256": {
+    "cases.jsonl": "659d8203ce411effd1e9356ade7b53f3691446f24e655d1c46817e189e6dfdc2",
+    "workers.csv": "30da1dcb4565a0fc5bbbb5a930e998ff63e9ac06c570e52d93dcf939fa33ed0f",
+    "samples.csv": "0db548312fa0ebad70eaa0c6945cbf1c1168ce40f5d0f26bc7d5deee1952004e",
+    "chronological": "c1a717ff20879fa2ef344c53451cab491cd609a47f78116e077b348fc2ede743",
+    "time": "704ce06f0d09dc5d62bd1d7d6cb6a94f0b7a111befd9a39be1c1b84304556a4d",
+    "plan": "6f29d0948d6aa4b872875cccd8501edea35b23824f71ca4984ed1a1e1f35dd5a"
+  }
+}

@@ -161,6 +161,41 @@ of that template. A clone starts cold. Successful replacement drops the order
 and range together. A rejected target leaves both intact. Permutations and
 bootstrap samples derive their own paired populations.
 
+In fixed and adaptively screened continuous Core maxT, each permutation
+owns the order of its own shuffled target. The first complete candidate
+needing it can publish ranks for Spearman, labels for adaptive MI, or both.
+Only rows from the complete population in the original draw order qualify.
+Any missing pair, including a nonfinite interaction, uses the local paired
+calculation. Fixed-width MI keeps its estimator.
+
+For the exact resident target, a draw can copy the required vectors from
+an existing compatible order and replay the same swaps as the shuffled
+values. A permutation preserves tie groups, typed midranks, the adaptive
+partition and occupancy. Each value carries its original rank and label.
+This requires all requested ranks and, for adaptive MI, an identical
+template. A cold matrix, a distinct target slice or incompatible cached
+state takes the normal scoring path. No extra sort is performed just to
+populate a cache. Each draw discards its private order before returning
+its maxima. The observed order is never mutated or shared as scratch.
+
+One request may retain up to 16 MiB of shuffled target order vectors.
+Each row costs one byte for an adaptive MI label if needed, plus four bytes
+in `fp32` or eight in `mixed` and `fp64` for a requested rank. Windows hold
+at most 32 draws and finish in sequence. If all orders in the largest
+window fit, each draw can retain its own order. Otherwise the number of
+slots is the byte limit divided by the bytes per order, rounded down.
+The first complete candidate needing an order tries to claim a slot.
+A draw that cannot get one continues with local ordering throughout.
+Each holder drops its vectors before returning its slot, including on
+early exit. A target with fewer than two rows needs no order.
+
+This limit excludes resident matrix caches, shuffled values, transient
+scoring scratch and independent requests. The [installed comparison
+driver](../tests/release_measure/time_draw_axes.py) verifies permutation
+counts using separate analyses with significance disabled. Its historical
+`eligible` flag models whole-window capacity. The [slot measurements](evidence/v1.1-draw-limits/README.md)
+also cover partial capacity and explain the scope of that flag.
+
 Typed Core MI computes its correction and final score from counts and
 marginals over all contributing pairs. If a count could exceed `u32::MAX`,
 the adaptive path uses wide counts and the fixed-width path accumulates
@@ -172,10 +207,16 @@ the raw SIMD histogram interface.
 Continuous significance with precomputed observations can evaluate the
 complete permutation family without retaining every selected signal.
 For bootstrap repeats, workers borrow an available unary column or produce
-the current interaction in scratch. Selection, candidate-based seeds,
-repeat order and the observed and null score definitions are unchanged.
-See the [ordering measurements](evidence/v1.1-core-order.md) and
-[resampling measurements](evidence/v1.1-core-resampling.md).
+the current interaction in scratch. Each draw copies the signal and target
+at the same sampled row before the scorer applies its finite-pair mask.
+The two reusable draw buffers hold `2 × rows` values in the input storage
+type (fp32 for mixed). Each live typed bootstrap worker avoids a separate
+`rows × size_of::<usize>()` index payload. Interaction, metric and repeat
+scratch are additional. Selection, candidate-based seeds, repeat order and
+the observed and null score definitions are unchanged.
+The [ordering measurements](evidence/v1.1-core-order.md) and
+[resampling measurements](evidence/v1.1-core-resampling.md) predate this
+paired draw implementation.
 
 ### Metal precision
 
