@@ -2403,7 +2403,7 @@ trait BootstrapSignals<T>: Sync {
         &self,
         target: &[T],
         backend: BackendKind,
-        budget: &precision::DrawOrderBudget,
+        budget: &mut precision::DrawOrderBudget,
     ) -> Option<precision::UnaryOrders<'_>> {
         if backend != GAFIME_BACKEND_CPU {
             return None;
@@ -3828,9 +3828,9 @@ fn finish_precision_f32(
     if observed.is_empty() {
         return Ok(Vec::new());
     }
-    let budget = draw_order_budget(PrecisionProfile::Fp32, target.len(), metrics, params);
+    let mut budget = draw_order_budget(PrecisionProfile::Fp32, target.len(), metrics, params);
     let resident = signals.resident_order(target);
-    let unary = signals.unary_orders(target, params.backend_kind, &budget);
+    let unary = signals.unary_orders(target, params.backend_kind, &mut budget);
     let exceedances = parallel_precision_exceedances_f32(
         params.permutation_tests,
         observed,
@@ -3899,9 +3899,9 @@ fn finish_precision_mixed(
     if observed.is_empty() {
         return Ok(Vec::new());
     }
-    let budget = draw_order_budget(PrecisionProfile::Mixed, target.len(), metrics, params);
+    let mut budget = draw_order_budget(PrecisionProfile::Mixed, target.len(), metrics, params);
     let resident = signals.resident_order(target);
-    let unary = signals.unary_orders(target, params.backend_kind, &budget);
+    let unary = signals.unary_orders(target, params.backend_kind, &mut budget);
     let exceedances = parallel_precision_exceedances_f64(
         params.permutation_tests,
         observed,
@@ -3970,9 +3970,9 @@ fn finish_precision_f64(
     if observed.is_empty() {
         return Ok(Vec::new());
     }
-    let budget = draw_order_budget(PrecisionProfile::Fp64, target.len(), metrics, params);
+    let mut budget = draw_order_budget(PrecisionProfile::Fp64, target.len(), metrics, params);
     let resident = signals.resident_order(target);
-    let unary = signals.unary_orders(target, params.backend_kind, &budget);
+    let unary = signals.unary_orders(target, params.backend_kind, &mut budget);
     let exceedances = parallel_precision_exceedances_f64(
         params.permutation_tests,
         observed,
@@ -5767,13 +5767,13 @@ mod tests {
         let y = matrix.target_f32().unwrap();
         let observed =
             precision::score_precision_continuous_combo(&matrix, &[1], &metrics, 4, false).unwrap();
-        let budget = draw_order_budget(profile, y.len(), &metrics, &params);
+        let mut budget = draw_order_budget(profile, y.len(), &metrics, &params);
         let copied = y.to_vec();
         assert!(signals
-            .unary_orders(&copied, GAFIME_BACKEND_CPU, &budget)
+            .unary_orders(&copied, GAFIME_BACKEND_CPU, &mut budget)
             .is_none());
         assert!(signals
-            .unary_orders(y, GAFIME_BACKEND_CUDA, &budget)
+            .unary_orders(y, GAFIME_BACKEND_CUDA, &mut budget)
             .is_none());
         for adaptive in [false, true] {
             finish_precision_mixed(

@@ -273,8 +273,11 @@ fn draw_budget_bounds_the_whole_batch_and_leaves_scores_unchanged() {
 
 #[test]
 fn unary_capacity_charges_slot_metadata_after_the_entire_target_window() {
-    let capacity =
-        |n, width, draws| DrawOrderBudget::for_shape(n, width, draws).unary_capacity(usize::MAX);
+    let capacity = |n, width, draws| {
+        DrawOrderBudget::for_shape(n, width, draws)
+            .sharing_plan(usize::MAX, usize::MAX)
+            .map_or(0, |(c, _)| c)
+    };
     assert_eq!(capacity(2, 1, 2), MAX_UNARY_SLOTS);
     for (n, width, draws) in [
         (1, 9, 25),
@@ -331,7 +334,7 @@ fn unary_orders_use_a_physical_prefix_even_when_the_uncached_column_wins() {
     let matrix =
         CpuPrecisionMatrix::from_row_major_f32(profile, 4, cols as u32, features, first.to_vec())
             .unwrap();
-    let budget = DrawOrderBudget::new(profile, 4, &metrics, false, 2);
+    let mut budget = DrawOrderBudget::new(profile, 4, &metrics, false, 2);
     let orders = budget.unary_orders(&matrix).unwrap();
     assert_eq!(orders.slots.len(), MAX_UNARY_SLOTS);
     let mut scratch = PrecisionScoreScratch::new(profile);
@@ -410,7 +413,7 @@ fn unary_orders_bind_only_unmodified_complete_columns() {
             (&[Spearman][..], false),
             (&[MutualInfo, Spearman][..], true),
         ] {
-            let budget = DrawOrderBudget::new(profile, 129, metrics, fixed, 2);
+            let mut budget = DrawOrderBudget::new(profile, 129, metrics, fixed, 2);
             let orders = budget.unary_orders(&matrix).unwrap();
             assert_eq!(orders.slots.len(), 3);
             for index in 0..2 {
@@ -735,4 +738,44 @@ fn rankless_order_falls_back_without_being_upgraded() {
             .len(),
         4
     );
+}
+
+#[test]
+fn sharing_retains_full_windows_or_charges_for_every_lease_and_slot() {
+    for width in [1, 4, 5, 8, 9] {
+        for workers in [1, 2, 4, 16, usize::MAX] {
+            for draws in [1, 2, 7, 25, 32] {
+                for rows in [
+                    2,
+                    1025,
+                    58255,
+                    65537,
+                    74565,
+                    74566,
+                    131079,
+                    1_864_135,
+                    usize::MAX,
+                ] {
+                    let budget = DrawOrderBudget::for_shape(rows, width, draws);
+                    for cols in [1, 6, 1025, usize::MAX] {
+                        let Some((count, limit)) = budget.sharing_plan(cols, workers) else {
+                            continue;
+                        };
+                        let row_bytes = rows * width;
+                        let charged = size_of::<UnaryOrders<'_>>()
+                            + count * (size_of::<OnceLock<AdaptiveTarget>>() + row_bytes)
+                            + limit * row_bytes;
+                        assert!(charged <= MAX_TARGET_ORDER_BYTES);
+                        assert!((1..=cols.min(MAX_UNARY_SLOTS)).contains(&count));
+                        assert!((workers.saturating_mul(2).min(draws)..=draws).contains(&limit));
+                    }
+                }
+            }
+        }
+    }
+    let plan = |n, workers| DrawOrderBudget::for_shape(n, 9, 25).sharing_plan(6, workers);
+    assert_eq!(plan(74566, 2), Some((6, 18)));
+    assert_eq!(plan(74566, 16), None);
+    assert_eq!(plan(65537, 16), Some((3, 25)));
+    assert_eq!(plan(131079, 2), Some((6, 8)));
 }

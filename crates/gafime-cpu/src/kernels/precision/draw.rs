@@ -13,7 +13,7 @@ use super::*;
 pub(crate) struct DrawOrderBudget {
     max_order_bytes: usize,
     available: Option<AtomicUsize>,
-    spare_bytes: usize,
+    batch: usize,
     // Count successful replay in the scorer, independently of helper calls.
     #[cfg(test)]
     replays: AtomicUsize,
@@ -38,7 +38,7 @@ impl DrawOrderBudget {
             return Self {
                 max_order_bytes: 0,
                 available: None,
-                spare_bytes: 0,
+                batch: 0,
                 #[cfg(test)]
                 replays: AtomicUsize::new(0),
             };
@@ -49,40 +49,52 @@ impl DrawOrderBudget {
         Self {
             max_order_bytes: bytes,
             available: (capacity < batch).then(|| AtomicUsize::new(capacity)),
-            // Reserve the entire possible window even if fewer workers run.
-            // Single draws have no later permutation to reuse a column.
-            spare_bytes: if batch > 1 && batch <= capacity {
-                MAX_TARGET_ORDER_BYTES - bytes * batch
-            } else {
-                0
-            },
+            batch,
             #[cfg(test)]
             replays: AtomicUsize::new(0),
         }
     }
 
-    fn unary_capacity(&self, columns: usize) -> usize {
-        // Include the table owner, its boxed slot storage (including both
-        // Vec headers in each cell) and the maximum retained vector lengths.
-        // max_order_bytes is at most 16 MiB, so the sum fits usize.
-        let spare = self
-            .spare_bytes
-            .saturating_sub(size_of::<UnaryOrders<'_>>());
-        let bytes = self.max_order_bytes + size_of::<OnceLock<AdaptiveTarget>>();
-        (spare / bytes).min(columns).min(MAX_UNARY_SLOTS)
+    // Keep room for two target orders per active worker, up to the
+    // full window. This is a planning preference, never a concurrency
+    // bound. Nested work can overlap more orders, so leases enforce the
+    // resulting count even in pools with very few workers.
+    fn sharing_plan(&self, columns: usize, workers: usize) -> Option<(usize, usize)> {
+        if self.batch < 2 || columns == 0 {
+            return None;
+        }
+        let target = self.max_order_bytes;
+        let reserve = self.batch.min(workers.max(1).saturating_mul(2));
+        let header = size_of::<UnaryOrders<'_>>();
+        let per_column = target + size_of::<OnceLock<AdaptiveTarget>>();
+        let free = MAX_TARGET_ORDER_BYTES.checked_sub(header)?;
+        let space = free.checked_sub(reserve.checked_mul(target)?)?;
+        let count = (space / per_column).min(columns).min(MAX_UNARY_SLOTS);
+        if count == 0 {
+            return None;
+        }
+        Some((
+            count,
+            ((free - count * per_column) / target).min(self.batch),
+        ))
     }
 
     pub(crate) fn unary_orders<'a>(
-        &self,
+        &mut self,
         matrix: &'a CpuPrecisionMatrix,
     ) -> Option<UnaryOrders<'a>> {
-        let count = self.unary_capacity(matrix.cols() as usize);
-        if count == 0 || matrix.target_has_nonfinite() {
+        if matrix.target_has_nonfinite() || self.batch < 2 {
             return None;
         }
+        let (count, limit) =
+            self.sharing_plan(matrix.cols() as usize, rayon::current_num_threads())?;
         let mut slots = Vec::new();
         slots.try_reserve_exact(count).ok()?;
         slots.resize_with(count, OnceLock::new);
+        // Commit the changed reservation only after allocation succeeds.
+        // For ordinary small plans limit == batch and there is no CAS.
+        self.available = (limit < self.batch).then(|| AtomicUsize::new(limit));
+        self.batch = 0; // only one shared table for this request
         Some(UnaryOrders {
             matrix,
             slots: slots.into_boxed_slice(),
