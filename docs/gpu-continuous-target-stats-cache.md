@@ -65,20 +65,23 @@ column covers fixed arities 1 through 5. For higher arities the ABI 1.0
 compatibility kernel still reduces rows across a whole block at every
 input size.
 
-| Input rows | Candidates in chunk | CUDA | HIP fp32 | HIP mixed and fp64 |
-|---|---|---|---|---|
-| 1–256 | 1–6 | Independent | Independent | Independent |
-| 1–256 | 7–32 | Independent | Independent | Packed |
-| 1–256 | 33 or more | Packed | Packed | Packed |
-| 257 or more | Any | Parallel | Parallel | Parallel |
+| Rows | Candidates per chunk | CUDA fp32 | CUDA mixed and fp64 | HIP fp32 | HIP mixed and fp64 |
+|---|---|---|---|---|---|
+| 1–256 | 1–6 | Independent | Independent | Independent | Independent |
+| 1–256 | 7–32 | Independent | Independent | Independent | Packed |
+| 1–256 | 33–128 | Independent | Packed | Packed | Packed |
+| 1–256 | 129 or more | Packed | Packed | Packed | Packed |
+| 257 or more | Any | Parallel | Parallel | Parallel | Parallel |
 
 Independent launches assign one candidate to each block. CUDA launches
 one thread per block. HIP keeps the 256-thread block, with only lane zero
 scoring. Packed blocks assign one candidate to each active thread.
-HIP uses 32 threads. CUDA starts with two for 33–64 candidates, doubles
-the group size whenever the count exceeds 32 groups and stops at 32
-threads. This exposes 17–32 blocks for 33–1,024 candidates while keeping
-full warps for larger chunks.
+HIP uses 32 threads. CUDA starts with two threads for 129–256 candidates
+at fp32 and for 33–64 at mixed or fp64. It doubles the width whenever
+the count exceeds 128 groups at fp32 or 32 groups with double accumulation.
+At 32 threads per block it grows the grid alone. These cutoffs trade
+independent blocks against active lanes per warp. A higher group count
+helped short fp32 chunks on sm_89 but also cost time in double precision.
 Parallel launches reduce one candidate across an entire block. HIP requires
 [fewer than 2³² work-items per grid dimension](https://rocm.docs.amd.com/projects/HIP/en/develop/doxygen/html/group___execution.html).
 The packed HIP launch rejects a chunk exceeding 4,294,967,264 candidates
@@ -86,7 +89,8 @@ before rounding its lane count up to an unrepresentable grid. This bound
 does not establish feasibility of other kernels or available memory.
 Excess lanes return before reading a descriptor. A chunk of 38 candidates
 uses two packed blocks on HIP with six active lanes in the last block.
-On CUDA it uses 19 two-thread blocks.
+On CUDA it uses 38 one-thread blocks at fp32 or 19 two-thread blocks with
+double accumulation.
 For short inputs both addressing modes visit paired finite rows in
 increasing order without a barrier. Above 256 rows all lanes in each
 block participate in the reduction, even with only six candidates or

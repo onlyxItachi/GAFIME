@@ -3081,8 +3081,10 @@ def _check_short_covariance_topology(
     launch = code(cuda_kernels, "launch_continuous_erased")
     branch = "if (n_samples <= static_cast<uint64_t>(kThreads)) {"
     bounds = (
+        "constexpr uint32_t target_blocks = "
+        "std::is_same_v<Accumulation, float> ? 128u : 32u; "
         "uint32_t threads = 1; "
-        "while (threads < kCudaWarpSize && combo_count > kCudaWarpSize * threads) { "
+        "while (threads < kCudaWarpSize && combo_count > target_blocks * threads) { "
         "threads *= 2; } "
         f"const uint64_t blocks = {ceiling};"
     )

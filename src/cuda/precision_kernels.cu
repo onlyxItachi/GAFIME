@@ -1574,10 +1574,10 @@ cudaError_t launch_continuous_erased(
     if (n_samples <= static_cast<uint64_t>(kThreads)) {
         // Each lane computes an independent candidate in the prescribed
         // row order. The short kernel has no block-wide communication.
-        // Test whether more independently scheduled warps improve latency
-        // hiding while each lane performs one row walk. Keep the width
-        // a power of two and cap at a CUDA warp. No reduction changes.
-        constexpr uint32_t target_blocks = 4 * kCudaWarpSize;
+        // Expose more independent blocks for short fp32 work. Mixed
+        // uses the same accumulation and scheduling as fp64. Once a
+        // full warp is occupied, grow the grid instead of the block.
+        constexpr uint32_t target_blocks = std::is_same_v<Accumulation, float> ? 128u : 32u;
         uint32_t threads = 1;
         while (threads < kCudaWarpSize && combo_count > target_blocks * threads) {
             threads *= 2;
