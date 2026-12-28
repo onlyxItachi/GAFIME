@@ -19,7 +19,6 @@ struct PairBounds<T> {
     x: (T, T),
     y: (T, T),
     all_finite: bool,
-    retained: usize,
 }
 
 fn finite_pair_bounds<T: Copy + PartialOrd>(
@@ -33,20 +32,17 @@ fn finite_pair_bounds<T: Copy + PartialOrd>(
     if x.len() != y.len() {
         return None;
     }
-    let retained = x.len();
     if let Some([x, y]) = known {
         return (x.0 < x.1 && y.0 < y.1).then_some(PairBounds {
             x,
             y,
             all_finite: true,
-            retained,
         });
     }
     let mut bounds = PairBounds {
         x: empty_range,
         y: empty_range,
         all_finite: true,
-        retained,
     };
     for (&a, &b) in x.iter().zip(y) {
         if finite(a) && finite(b) {
@@ -54,7 +50,6 @@ fn finite_pair_bounds<T: Copy + PartialOrd>(
             bounds.y = observe(bounds.y, b);
         } else {
             bounds.all_finite = false;
-            bounds.retained -= 1;
         }
     }
     (bounds.x.0 < bounds.x.1 && bounds.y.0 < bounds.y.1).then_some(bounds)
@@ -111,7 +106,9 @@ fn count_f32(
     } = scratch;
     resize_fixed_histograms(hist_x, hist_y, joint, bins);
     clear_fixed_histograms(hist_x, hist_y, joint);
-    let joint_only = use_joint_only_f32(bounds.retained, bins);
+    // The cost heuristic uses streamed rows, not an extra reduction in
+    // the extrema pass. Normalization uses the actual paired counts.
+    let joint_only = use_joint_only_f32(x.len(), bins);
     for (x, y) in x.chunks(stripe_rows).zip(y.chunks(stripe_rows)) {
         if joint_only {
             crate::simd::accumulate_fixed_joint(

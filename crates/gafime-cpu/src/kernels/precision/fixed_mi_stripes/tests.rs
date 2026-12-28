@@ -28,7 +28,7 @@ fn assert_counts(actual: &FixedMiScratch, expected: &FixedMiScratch) {
 }
 
 #[test]
-fn fixed_mi_joint_only_uses_retained_density_without_changing_the_shape() {
+fn fixed_mi_joint_only_uses_global_walk_size_without_changing_the_shape() {
     assert!(!super::use_joint_only_f32(511, 2));
     assert!(super::use_joint_only_f32(512, 8));
     assert!(!super::use_joint_only_f32(8_193, 96));
@@ -36,17 +36,19 @@ fn fixed_mi_joint_only_uses_retained_density_without_changing_the_shape() {
     let mut x: Vec<_> = (0..rows).map(|i| (i % 7) as f32).collect();
     let y: Vec<_> = (0..rows).map(|i| (i % 11) as f32).collect();
     let mut scratch = FixedMiScratch::default();
-    // Nine exclusions leave exactly 8 * 64² contributing pairs. One
-    // more exclusion keeps the template and switches to direct updates.
-    for (excluded, joint_only) in [(9, true), (10, false)] {
+    // Cross the 8 * 64² retained-pair boundary without changing the
+    // walk size. The striped estimator still sees only paired rows.
+    for (length, excluded, joint_only) in
+        [(rows, 9, true), (rows, 10, true), (rows - 10, 10, false)]
+    {
         x[STRIPE_ROWS - 3..STRIPE_ROWS - 3 + excluded].fill(f32::NAN);
-        let bounds = super::bounds_f32(&x, &y, None).unwrap();
-        assert_eq!(bounds.retained, rows - excluded);
+        let (x, y) = (&x[..length], &y[..length]);
+        let bounds = super::bounds_f32(x, y, None).unwrap();
         assert_eq!(
-            super::count_f32(&x, &y, 64, &mut scratch, STRIPE_ROWS, &bounds),
+            super::count_f32(x, y, 64, &mut scratch, STRIPE_ROWS, &bounds),
             joint_only,
         );
-        let retained = (rows - excluded) as u32;
+        let retained = (length - excluded) as u32;
         assert_eq!(scratch.joint.len(), 64 * 64);
         assert_eq!(scratch.joint.iter().sum::<u32>(), retained);
         let direct = if joint_only { 0 } else { retained };

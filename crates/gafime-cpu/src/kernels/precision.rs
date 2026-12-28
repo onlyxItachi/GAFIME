@@ -1062,11 +1062,10 @@ fn mutual_info_fixed_f32_with_scratch(
     )
 }
 
-// The planner selects the shape from declared rows. Only change how we
-// count it when the retained pairs also meet its density rule. Keep tiny
-// inputs below the smallest measured dense case on the direct path.
-fn use_joint_only_f32(pairs: usize, bins: usize) -> bool {
-    pairs >= 512 && pairs >= MI_SAMPLES_PER_JOINT_BIN as usize * bins * bins
+// Select counting work independently of estimator and template selection.
+// A compacted input visits only paired rows. A stripe walk visits all rows.
+fn use_joint_only_f32(rows_visited: usize, bins: usize) -> bool {
+    rows_visited >= 512 && rows_visited >= MI_SAMPLES_PER_JOINT_BIN as usize * bins * bins
 }
 
 // Only for a complete narrow histogram. Each pair contributes to one

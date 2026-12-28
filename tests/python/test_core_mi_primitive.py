@@ -59,6 +59,11 @@ def test_fixed_core_mi_recovers_unequal_global_marginals(
     target = [value for value in (0, 4, 4, 8) for _ in range(width)]
     signal.extend([math.nan, -1e6])
     target.extend([1e6, math.inf])
+    if pairs == 508:
+        # Match the declared shape of the 512-pair case. Only the
+        # retained count crosses the small-input counting threshold.
+        signal.extend([math.nan] * 4)
+        target.extend([0.0] * 4)
     score = core_mi(
         _packed(precision, signal),
         _packed(precision, target),
