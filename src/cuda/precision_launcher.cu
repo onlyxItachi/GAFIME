@@ -2172,6 +2172,9 @@ int precision_interaction_diagnostics(
             sizeof(uint32_t), &combo_span)) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
+    if (!gafime_gpu_abi::cuda_grid_x_fits(diagnostics->row_count)) {
+        return GAFIME_STATUS_DEVICE_ERROR;
+    }
     const bool combo_overlaps_output = std::any_of(
         output_spans.begin(), output_spans.end(), [&](const auto& output) {
             return gafime_gpu_abi::host_spans_overlap(combo_span, output);

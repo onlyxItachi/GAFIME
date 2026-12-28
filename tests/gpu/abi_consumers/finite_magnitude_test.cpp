@@ -37,6 +37,16 @@ static_assert(hip_item_blocks(256, 16'777'215, 256) == 16'777'215);
 static_assert(hip_item_blocks(256, 16'777'216, 256) == 0);
 static_assert(hip_item_blocks(UINT32_MAX, UINT32_MAX, 256) == 0);
 static_assert(hip_item_blocks(UINT64_MAX / 2 + 2, 2, 256) == 0);
+static_assert(hip_item_blocks(1, (1ULL << 32) + 1, 256) == 0);
+static_assert(hip_item_blocks(2, UINT64_MAX / 2 + 2, 256) == 0);
+using gafime_gpu_abi::cuda_item_blocks;
+static_assert(cuda_item_blocks(0, 1, 256) == 0 && cuda_item_blocks(1, 0, 256) == 0);
+static_assert(cuda_item_blocks(1, 1, 0) == 0 && cuda_item_blocks(1, 257, 256) == 2);
+static_assert(cuda_item_blocks(INT32_MAX, 256, 256) == INT32_MAX);
+static_assert(cuda_item_blocks(1ULL << 31, 256, 256) == 0);
+static_assert(cuda_item_blocks(1ULL << 31, 512, 256) == 0);
+static_assert(cuda_item_blocks(1, (1ULL << 32) + 1, 256) == 0);
+static_assert(cuda_item_blocks(UINT64_MAX / 2 + 2, 2, 256) == 0);
 
 // Check both launcher access patterns at every prefix. The old scan kept
 // inspecting finite magnitudes even after it saw a nonfinite value.

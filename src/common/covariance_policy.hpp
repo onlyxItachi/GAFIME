@@ -22,9 +22,20 @@ constexpr bool hip_grid_x_fits(uint64_t blocks, uint32_t threads) {
 
 // One lane per item. Zero means no representable nonempty launch. Bound
 // both factors to 32 bits before multiplying, then check the rounded grid.
-constexpr uint32_t hip_item_blocks(uint64_t rows, uint32_t width, uint32_t threads) {
-    if (rows == 0 || rows > UINT32_MAX || width == 0 || threads == 0) return 0;
-    const uint64_t blocks = 1 + (rows * width - 1) / threads;
+constexpr uint64_t item_blocks(uint64_t rows, uint64_t width, uint32_t threads) {
+    if (rows == 0 || rows > UINT32_MAX || width == 0 || width > UINT32_MAX || threads == 0) {
+        return 0;
+    }
+    return 1 + (rows * width - 1) / threads;
+}
+
+constexpr uint32_t cuda_item_blocks(uint64_t rows, uint64_t width, uint32_t threads) {
+    const uint64_t blocks = item_blocks(rows, width, threads);
+    return cuda_grid_x_fits(blocks) ? static_cast<uint32_t>(blocks) : 0;
+}
+
+constexpr uint32_t hip_item_blocks(uint64_t rows, uint64_t width, uint32_t threads) {
+    const uint64_t blocks = item_blocks(rows, width, threads);
     return hip_grid_x_fits(blocks, threads) ? static_cast<uint32_t>(blocks) : 0;
 }
 

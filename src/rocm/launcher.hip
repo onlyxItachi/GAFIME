@@ -411,6 +411,7 @@ hipError_t launch_precision_select_topk(
     if (top_k == 0 || partial_blocks == 0) {
         return hipSuccess;
     }
+    if (!gafime_gpu_abi::hip_grid_x_fits(partial_blocks, kTopKThreadsPerBlock)) return hipErrorInvalidValue;
     const dim3 grid(partial_blocks);
     const dim3 block(kTopKThreadsPerBlock);
     if (descending != 0u) {
