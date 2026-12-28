@@ -1,5 +1,6 @@
 """Offline checks on the installed Core unary facts evidence, no wheel needed."""
 
+import ast
 import json
 from pathlib import Path
 import runpy
@@ -44,6 +45,18 @@ def test_two_stages_include_adverse_and_zero_controls():
     assert warm["ratio"] == median(ratios) < 1
     assert warm["QF"] == median(ratios[i - 1] for i in (2, 3, 5, 8))
     assert warm["FQ"] == median(ratios[i - 1] for i in (1, 4, 6, 7))
+
+
+def test_guard_must_cover_the_measurement():
+    files = REPLAY["load"]()
+    path = "run/facts-qp-large-1F.log"
+    rows = files[path].splitlines()
+    finish = ast.literal_eval(rows[-1])
+    finish["ts"] = ast.literal_eval(rows[0])["ts"]
+    rows[-1] = repr(finish)
+    files[path] = "\n".join(rows) + "\n"
+    with pytest.raises(ValueError, match="chronology"):
+        REPLAY["replay"](files)
 
 
 @pytest.mark.parametrize(

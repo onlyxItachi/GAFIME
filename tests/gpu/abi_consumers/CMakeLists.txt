@@ -90,6 +90,12 @@ add_executable(${_gafime_host_pack_target} host_pack_test.cpp)
 gafime_configure_cxx_contract_test(${_gafime_host_pack_target})
 add_test(NAME ${_gafime_host_pack_target} COMMAND ${_gafime_host_pack_target})
 
+# Verify the host keys without requiring a device or a live capture.
+set(_gafime_graph_key_target "gafime_abi_graph_keys_${_gafime_abi_suffix}")
+add_executable(${_gafime_graph_key_target} precision_graph_test.cpp)
+gafime_configure_cxx_contract_test(${_gafime_graph_key_target})
+add_test(NAME ${_gafime_graph_key_target} COMMAND ${_gafime_graph_key_target})
+
 # Deliberately not a CTest workload: collision qualification needs an explicitly
 # selected fixed candidate, hashes, bounded subprocesses and operator preflight.
 option(GAFIME_ABI_CONSUMER_BUILD_CONCURRENCY_SHIMS

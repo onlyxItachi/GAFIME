@@ -503,6 +503,7 @@ def stage_payload(
         "gafime_gpu_internal_abi.hpp",
         "gpu_abi_impl.hpp",
         "gpu_execution_gate.hpp",
+        "precision_graph.hpp",
     )
     if kind == "cuda":
         common_source_names += ("gafime_gpu_exports.map",)

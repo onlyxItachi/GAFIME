@@ -6,7 +6,12 @@
 .github/scripts/*_system_policy.json text eol=lf
 # Preserve the bytes bound by the installed Core timing receipts.
 tests/release_measure/time_core_significance.py text eol=lf
+tests/release_measure/time_core_statistics.py text eol=lf
+tests/release_measure/time_draw_axes.py text eol=lf
+tests/release_measure/compare_draw_axes.py text eol=lf
+tests/release_measure/draw_quota.py text eol=lf
 docs/evidence/v1.1-core-resampling.jsonl text eol=lf
+docs/evidence/v1.1-unary-facts/raw.json.xz binary
 # Byte-for-byte inputs to the Pearson decision replays.
 docs/evidence/v1.1-pearson-ties/*.json text eol=lf
 docs/evidence/v1.1-cuda-permutation-ties.csv text eol=lf
@@ -17,3 +22,13 @@ docs/evidence/v1.1-core-owned/streams.jsonl text eol=lf
 tests/release_measure/time_ranked_selection.py text eol=lf
 docs/evidence/v1.1-ranked-selection/*.json text eol=lf
 docs/evidence/v1.1-ranked-selection/*.jsonl text eol=lf
+# SHA-256 inputs for graph policy and transition checks.
+docs/evidence/v1.1-hip-permutations/* text eol=lf
+tests/gpu/experiments/rocm_replay_*.cpp text eol=lf
+tests/gpu/experiments/rocm_replay_*.py text eol=lf
+tests/gpu/experiments/cuda_observed_marker.cpp text eol=lf
+tests/gpu/experiments/cuda_observed_marker.py text eol=lf
+src/common/precision_abi_smoke_adapter.hpp text eol=lf
+
+# Bind the captured native maxT schedules to the exact printed bytes.
+docs/evidence/v1.1-explicit-gathers/*.txt text eol=lf

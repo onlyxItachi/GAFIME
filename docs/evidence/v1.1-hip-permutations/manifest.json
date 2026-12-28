@@ -1,0 +1,253 @@
+{
+  "timing": {
+    "revision": "73b6f60e41b445697536c573d7bd1453473d58cb",
+    "tree": "06c5899a02441cd62cdba7f0bd95726b19fa9a76",
+    "compiler": "c++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "source_sha256": "827416dae973fe64652a8d7512eb712be7339b06911db46245074247631329e7",
+    "hashes_sha256": "0fac5ad2079c81507281ab9eb7c82e04da9f97e18993d71321473b64de3f8500",
+    "inputs": {
+      "pace.cpp": "0b0e817e1a2b4280d68ef4bbe661798f476e74885e196df6e64a85de12dbcbe9",
+      "pace.py": "5ce32d4eebbc481084d1a4662946ff7c3cca1502432047f13d6b87e691bf6cbc",
+      "worker_A": "1b649608fb9957214b3e2b9cb04df552a68b37c225df676cda338fa5e4aac19a",
+      "worker_B": "1b649608fb9957214b3e2b9cb04df552a68b37c225df676cda338fa5e4aac19a",
+      "worker_C": "1b649608fb9957214b3e2b9cb04df552a68b37c225df676cda338fa5e4aac19a",
+      "dso_A": "b2ffc3b9a96e9c9ae97d1378f5947249a3998ed6b4154c85681346f2bf0878e7",
+      "dso_B": "64dbddcc57013e210179cd41cf366284a493219b18ffecaa0b6b050d575696da",
+      "dso_C": "24e5e8b02dcf50e68d1e79d3bb8689101cabb68addc0f2deaa49deb8bc8c4c6b"
+    }
+  },
+  "arms": {
+    "A": {
+      "revision": "aabd148232b8aee71cdeff552d047a0d118a291b",
+      "tree": "65320f4790700937d05867ae3c11031dc4816b83",
+      "rocm_tree": "daeb6cb2352e59e43c6073e9e1db5cff779f95cd",
+      "launcher": "7a476396f515761765221c8203d85a6ea295491c51722a6d49bfb9ba5691e796",
+      "build": {
+        "source": "b5165b8bf3fd92c18e2817a05902103807c22c4202ee81e648c9d147457c5bc9",
+        "CMakeCache.txt": "5acc9be69e47f6d7094b9d40556e6404a58d9febb7de50efcba699e02fe6606d",
+        "build.ninja": "45f1badc5cada8e1bfd740e8832633a7424455711e2e8562a556a9b35bfa4881",
+        "cmd": "210e1acf9492d1eca8a7014d622fc823aeaeb1d21c7f62e73a337a070e1ee44b"
+      },
+      "trace_revision": "c45d36993bbdb910f20f7b6af9bcf0748620870a",
+      "trace_tree": "90f5458d72389be5b12c95d52badf90e71e85538",
+      "trace_inputs": {
+        "dso": "b2ffc3b9a96e9c9ae97d1378f5947249a3998ed6b4154c85681346f2bf0878e7",
+        "check": "87de476352352c2afaf20d6e7ff03394cbb3b8deef57ddae7fd3e3790188ac4d",
+        "dispatch.cpp": "baccae74e18ebbe23b01eaa192579c7ee295e3a554432dafe7cfb4db3020b721",
+        "dispatch.py": "f5e03f343a49c71ad99fec28ffd4a28d4926ea4e072277ec1955b52f6f9f4a52"
+      },
+      "originals": {
+        "log": "07eb7a84c1d8a8ff436cf8d7549c6090f3b5bc7e222247764a3ff0566c0877a4",
+        "inputs": "ec298f8c4e561a8731f343b65c60004250ba01fa1fe3686b22f5ee51215cf3e8",
+        "direct": "c1f2f467cae22fc20d4a464600477cc1874ff7f11b806081349b97eb1c57215b",
+        "dispatch.gdb": "2469bf02a786603637e50e71e08ef6cd93b0015abd4c3b93f5a0293cf2400340"
+      }
+    },
+    "B": {
+      "revision": "66a87b9bca89317a62e850b7c36544ec7cadda96",
+      "tree": "8bae8f22e2aa6573a13f8fbbe8af1ac35e250912",
+      "rocm_tree": "5b6f33fbe1e8c4f7a11fa093ce36dd43ca60ce75",
+      "launcher": "94854b263b16bab78bb193aea6bc65529be6b87272dd8629a6ae13bc6a970aa6",
+      "build": {
+        "source": "b980361991816122180fea044bcc97dbd4b129e5bd64a09c742527a95f809da8",
+        "CMakeCache.txt": "d84c90a26ba87a559255b693c3a4b1dfc2f1cb8a15b47e2dc14d0847ec6d4e0d",
+        "build.ninja": "e57dae576c8e5cd45a3907209e4e615c150b82aaf9ee6c89e203aa4ee93da019",
+        "cmd": "43f7b16dfbc5ddfd07f3ae0f80eb8bcfa721709c48cc953f0d395a29e3887218"
+      },
+      "trace_revision": "c45d36993bbdb910f20f7b6af9bcf0748620870a",
+      "trace_tree": "90f5458d72389be5b12c95d52badf90e71e85538",
+      "trace_inputs": {
+        "dso": "64dbddcc57013e210179cd41cf366284a493219b18ffecaa0b6b050d575696da",
+        "check": "87de476352352c2afaf20d6e7ff03394cbb3b8deef57ddae7fd3e3790188ac4d",
+        "dispatch.cpp": "baccae74e18ebbe23b01eaa192579c7ee295e3a554432dafe7cfb4db3020b721",
+        "dispatch.py": "f5e03f343a49c71ad99fec28ffd4a28d4926ea4e072277ec1955b52f6f9f4a52"
+      },
+      "originals": {
+        "log": "20f8631b509ad7b2ed9482b8c6ddb0811c2c753f8db9d698005320c4430a7038",
+        "inputs": "86f2db007a477c9091b4c7c07bf30462b0eed908a6b4f951d12395a571bcbba3",
+        "direct": "c1f2f467cae22fc20d4a464600477cc1874ff7f11b806081349b97eb1c57215b",
+        "dispatch.gdb": "2469bf02a786603637e50e71e08ef6cd93b0015abd4c3b93f5a0293cf2400340"
+      }
+    },
+    "C": {
+      "revision": "922bff9c8ee3fc5fdd1384331367cf0bee96c56b",
+      "tree": "c7700963b445d43e8ccbe77e8a009aa4be700970",
+      "rocm_tree": "3b5af3014a39ce85f89621f621ba516e07c5c076",
+      "launcher": "1f1bbf5c541a84e9ca65f39b6e569fc1a2b612d6c47de76d263588c161dbb8da",
+      "build": {
+        "source": "e2cc15e473f276fc036052fb7fdc9a4a6b6b2adf3414f54e2f0bdf604b99679f",
+        "CMakeCache.txt": "684b8986e1ca3e2c81b9b8398ebba1aebe0e5faa2d1d0552b62ad289ec7d5ced",
+        "build.ninja": "07263a94449c11d3b0d8dca05910ded26d7e1d9c5ceccdd40d777e80436c2030",
+        "cmd": "eb93e07c3a2132b8cbd918dc92d27c51ce224d36f8f4fd27e143e6d055ead27d"
+      },
+      "trace_revision": "73b6f60e41b445697536c573d7bd1453473d58cb",
+      "trace_tree": "06c5899a02441cd62cdba7f0bd95726b19fa9a76",
+      "trace_inputs": {
+        "dso": "24e5e8b02dcf50e68d1e79d3bb8689101cabb68addc0f2deaa49deb8bc8c4c6b",
+        "check": "e158edd1a892f80271efaf6221e21638319711ba820767e833e3d6c67f1f6289",
+        "dispatch.cpp": "baccae74e18ebbe23b01eaa192579c7ee295e3a554432dafe7cfb4db3020b721",
+        "dispatch.py": "c4a05270182a290c28b42c567df81923eee6217f3fd4cce922b7f4e1b7f659ff"
+      },
+      "originals": {
+        "log": "84b1b40b212b6505984eb4bded06fb4e6533f41bb4728a47da797f6e8324f16a",
+        "inputs": "c802c10069622b137a76f7e0303ac4fb4b0c1901f1db0564e10a09fa9a67794e",
+        "direct": "c1f2f467cae22fc20d4a464600477cc1874ff7f11b806081349b97eb1c57215b",
+        "dispatch.gdb": "2469bf02a786603637e50e71e08ef6cd93b0015abd4c3b93f5a0293cf2400340"
+      }
+    }
+  },
+  "common_tree": "8bc09846355cab9e122fb9cb35b60bb847d63812",
+  "scripts": {
+    "tests/gpu/experiments/rocm_replay_pace.cpp": "0b0e817e1a2b4280d68ef4bbe661798f476e74885e196df6e64a85de12dbcbe9",
+    "tests/gpu/experiments/rocm_replay_pace.py": "5ce32d4eebbc481084d1a4662946ff7c3cca1502432047f13d6b87e691bf6cbc",
+    "tests/gpu/experiments/rocm_replay_dispatch.cpp": "baccae74e18ebbe23b01eaa192579c7ee295e3a554432dafe7cfb4db3020b721",
+    "tests/gpu/experiments/rocm_replay_dispatch.py": "c4a05270182a290c28b42c567df81923eee6217f3fd4cce922b7f4e1b7f659ff",
+    "src/common/precision_abi_smoke_adapter.hpp": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4"
+  },
+  "guards": [
+    {
+      "job": "hip-marker-old",
+      "device": "rocm",
+      "begin": "2026-12-28T05:08:29+00:00",
+      "end": "2026-12-28T05:08:30+00:00",
+      "elapsed": 1.512,
+      "amd_start": 0,
+      "rc": 0,
+      "log": "d184e14c03ff0932378b8cac3d1682d79952400efc04a00c392f0b1aad0db498"
+    },
+    {
+      "job": "hip-marker-new",
+      "device": "rocm",
+      "begin": "2026-12-28T05:08:31+00:00",
+      "end": "2026-12-28T05:08:33+00:00",
+      "elapsed": 1.262,
+      "amd_start": 1,
+      "rc": 0,
+      "log": "afaeee577f3645d4f946f0bf0cbab08b47c3dc1486b230322ea5a163d70e6de1"
+    },
+    {
+      "job": "hip-marker-compare",
+      "device": "cpu",
+      "begin": "2026-12-28T05:08:34+00:00",
+      "end": "2026-12-28T05:08:34+00:00",
+      "elapsed": 0.08,
+      "amd_start": 1,
+      "rc": 0,
+      "log": "e33bc6524a7318b6603652fc41918f963c57a760524aaac5a029f193120a019d"
+    },
+    {
+      "job": "hip3-current",
+      "device": "rocm",
+      "begin": "2026-12-28T05:33:11+00:00",
+      "end": "2026-12-28T05:33:12+00:00",
+      "elapsed": 1.454,
+      "amd_start": 0,
+      "rc": 0,
+      "log": "46ba9ef3bf44ba6c5d5ab6a6039f675b3cb71fd6b77f2fa13e2ea7a5c33bace1"
+    },
+    {
+      "job": "hip3-identity",
+      "device": "cpu",
+      "begin": "2026-12-28T05:33:14+00:00",
+      "end": "2026-12-28T05:33:14+00:00",
+      "elapsed": 0.088,
+      "amd_start": 1,
+      "rc": 0,
+      "log": "b34dba4e94e2d1ba6c513ee1ecce7efab99850e5776cda09fc037ac2ec0e5f61"
+    },
+    {
+      "job": "hip3-compile",
+      "device": "cpu",
+      "begin": "2026-12-28T05:33:14+00:00",
+      "end": "2026-12-28T05:33:16+00:00",
+      "elapsed": 2.369,
+      "amd_start": 1,
+      "rc": 0,
+      "log": "559aee524c0bdf9de68e5ef8684f4b9d9b23f0afb3de240f1d1166637fa6fdae"
+    },
+    {
+      "job": "hip3-pace-1",
+      "device": "rocm",
+      "begin": "2026-12-28T05:33:16+00:00",
+      "end": "2026-12-28T05:33:19+00:00",
+      "elapsed": 2.729,
+      "amd_start": 0,
+      "rc": 0,
+      "log": "737b25230c699a400acc8b6052a209275c52e102798b10283af8012e8f5a0b39"
+    },
+    {
+      "job": "hip3-pace-2",
+      "device": "rocm",
+      "begin": "2026-12-28T05:33:20+00:00",
+      "end": "2026-12-28T05:33:23+00:00",
+      "elapsed": 2.971,
+      "amd_start": 23,
+      "rc": 0,
+      "log": "539ec0c8e1a8ef69303bd647e045bcd9f2316f829e0a5b78e7b3a362c7865ee2"
+    },
+    {
+      "job": "hip3-pace-3",
+      "device": "rocm",
+      "begin": "2026-12-28T05:33:25+00:00",
+      "end": "2026-12-28T05:33:27+00:00",
+      "elapsed": 2.865,
+      "amd_start": 19,
+      "rc": 0,
+      "log": "65aae1d72715b0d3dc0f384b3540b0b5a60af02e159977d24dc96ba6ce1ff8b7"
+    },
+    {
+      "job": "hip3-pace-4",
+      "device": "rocm",
+      "begin": "2026-12-28T05:33:29+00:00",
+      "end": "2026-12-28T05:33:31+00:00",
+      "elapsed": 2.862,
+      "amd_start": 23,
+      "rc": 0,
+      "log": "0459b1f902adb4beafc30ae639d545147c0dd842e703227a52a258f5d4bd70cb"
+    },
+    {
+      "job": "hip3-pace-5",
+      "device": "rocm",
+      "begin": "2026-12-28T05:33:33+00:00",
+      "end": "2026-12-28T05:33:36+00:00",
+      "elapsed": 2.922,
+      "amd_start": 21,
+      "rc": 0,
+      "log": "370ddd9d2438e9c35c9d7db6dd60cb97edb8a44b0db29d3c97fedf74c22bab6c"
+    },
+    {
+      "job": "hip3-pace-6",
+      "device": "rocm",
+      "begin": "2026-12-28T05:33:37+00:00",
+      "end": "2026-12-28T05:33:40+00:00",
+      "elapsed": 2.823,
+      "amd_start": 23,
+      "rc": 0,
+      "log": "d648c3f7b7b5b0d0d6268249054025723dd503a0c1b20cc2e4a2d783fb0d4f76"
+    }
+  ],
+  "ops": {
+    "guard.py": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af",
+    "hip-ledger.sh": "b3f5c3f1befd85709c094fcd4e2f630b8d7364b18266cd577e0a871ff8d5e563",
+    "hip-ledger.plan": "d0b3e71ee772569b9335c52c0ace6d42b1d2602652ae79623a50758b4a0eb480",
+    "hip-current.sh": "68d898439b105f2fdedcc7b1cdb29666423c750177095defdd36f65d1b055659",
+    "hip-three.sh": "b4cb0111be31b0114468e47899a16786206544936772246fa0a8199e57350f7b",
+    "hip-all.plan": "c40e035045deeb52222500138643386862ba3d5fefb8ad15fafec9bb1a4c584d",
+    "physical-pair.sh": "5116b279529652b5cc6090f18bbe9ca367551208fb961132cafbf24b4d1e3845",
+    "native-lab.sh": "e6733996f8705d2fc5a9666a7816fa49072a2e40ff23a0125cadc50f695f1cf9"
+  },
+  "members": {
+    "1.json": "1aea0824a5eb9e3cee7a18d1a4e073ecd0ac15c929309c971d67c87f02653aeb",
+    "2.json": "5a757846fffc16ed7c68c475598caa8bccbfdd19230ec34fbd31b13769430c55",
+    "3.json": "a9a1fc3d47c1ec782d2698bf75cf959b0dc364b26b09dce328ff28ab27edf64b",
+    "4.json": "28ccef518787becfc5a7196422cda70fef3fd42db8a20a4925e49a8d46b54f5a",
+    "5.json": "357993f297c751025c55aff6488f1fb6ece38557f97bf6baa63ce5ab9f86c4e4",
+    "6.json": "2918a9117b2f74f92ebd375d814f106a872526800768e50b9d99ef0d86f65e65",
+    "A.trace": "9d16c39323ee2baff3632857c83570f2e9b4bcdadb328e6bc92075058bff92d0",
+    "B.trace": "ba5056ab9c58e55f33cb760dd72e4a5b3f06c99d0109fd21f32d18cfdb6801bf",
+    "C.trace": "a37efff9c54eef2660a9960dcde441072b805ed297455232a0c09d9ef66ffd30",
+    "direct.txt": "c1f2f467cae22fc20d4a464600477cc1874ff7f11b806081349b97eb1c57215b",
+    "dispatch.gdb.txt": "2469bf02a786603637e50e71e08ef6cd93b0015abd4c3b93f5a0293cf2400340",
+    "summary.txt": "7052929aa75b899df735760d25374ef3866f594829cad178dc94c449fdf90a6b"
+  }
+}

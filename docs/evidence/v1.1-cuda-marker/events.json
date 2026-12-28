@@ -1,0 +1,174 @@
+{
+  "probe": "47105fccfe4c618be9dfc6bd81b7026751601878",
+  "tree": "2b4c75ab0c9c05585d707f68f63360a039d864e4",
+  "machine": "RTX 4060 Laptop sm_89",
+  "driver": "620.70.10",
+  "nvcc": "13.5.37",
+  "nsys": "2026.1.3.425",
+  "c++": "15.2.0",
+  "direct": [
+    "observed marker=0 graph=0 scores=-0x1p+0,0x0p+0",
+    "observed marker=0 graph=1 scores=-0x1p+0,0x0p+0",
+    "observed marker=0 graph=1 scores=-0x1p+0,0x0p+0",
+    "observed marker=1 graph=0 scores=-0x1p+0,0x0p+0",
+    "observed marker=1 graph=1 scores=-0x1p+0,0x0p+0",
+    "observed marker=1 graph=1 scores=-0x1p+0,0x0p+0",
+    "observed marker=0 graph=0 scores=-0x1p+0,0x0p+0",
+    "observed marker=0 graph=1 scores=-0x1p+0,0x0p+0",
+    "observed marker=0 graph=1 scores=-0x1p+0,0x0p+0"
+  ],
+  "traces": [
+    {
+      "source": "6577d07fed7c5fb770b70e73845e8468932dc9f3",
+      "tree": "3641063afa5befa866b4c16b061e2e597f004acd",
+      "historical": true,
+      "hashes": {
+        "libgafime_cuda_v1.so": "b98e37a511d371f070d3b8d1a57e663c395b15eea9eb91871446f9612cf1523d",
+        "check": "3d7cc351dd499c866cc3bebc3ee90ea775f30bf2b2139eac1b87fb9b8555ded7",
+        "cuda_observed_marker.cpp": "fd5d40db0eca4600beb3a69bc96cad4cffbb5ffe2ba7194238e13870893c4ac6",
+        "cuda_observed_marker.py": "98ed1175736b71e2e730b1b76f8fbe8fd6d1278254a555ff61fc82e4f8910661",
+        "direct": "1d541a8f20664c0a042bd4d51eb8d8dc85bacbba6f074579399a7725ad78df3d",
+        "graph.sqlite": "6fa8a425fdb5dbfd0a0a501d85cb0a25b1c7a7f1f1ee80a4dc25f1dc2428ccd9",
+        "graph.nsys-rep": "266c6e672262789ed36f80c47567a8661ae0e73ea2d833e35002c2cd1b978a59"
+      },
+      "kernels": [
+        [
+          "_ZN14gafime_cuda_v116precision_kernel25build_target_ranks_kernelIfEEvPKT_mPm",
+          null,
+          null
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          null,
+          null
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          2,
+          8589934592
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          2,
+          8589934592
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb0ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          null,
+          null
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          2,
+          8589934592
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          2,
+          8589934592
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          null,
+          null
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          2,
+          8589934592
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          2,
+          8589934592
+        ]
+      ],
+      "calls": [
+        "cudaGraphInstantiate",
+        "cudaGraphLaunch",
+        "cudaGraphLaunch",
+        "cudaGraphLaunch",
+        "cudaGraphLaunch",
+        "cudaGraphLaunch",
+        "cudaGraphLaunch"
+      ]
+    },
+    {
+      "source": "aabd148232b8aee71cdeff552d047a0d118a291b",
+      "tree": "65320f4790700937d05867ae3c11031dc4816b83",
+      "historical": false,
+      "hashes": {
+        "libgafime_cuda_v1.so": "a310087c9ad05128288d8e3f90558cd1a5f6210e405f95897500543502177dd8",
+        "check": "3d7cc351dd499c866cc3bebc3ee90ea775f30bf2b2139eac1b87fb9b8555ded7",
+        "cuda_observed_marker.cpp": "fd5d40db0eca4600beb3a69bc96cad4cffbb5ffe2ba7194238e13870893c4ac6",
+        "cuda_observed_marker.py": "98ed1175736b71e2e730b1b76f8fbe8fd6d1278254a555ff61fc82e4f8910661",
+        "direct": "1d541a8f20664c0a042bd4d51eb8d8dc85bacbba6f074579399a7725ad78df3d",
+        "graph.sqlite": "a3105f83672103f78c336d7b7ad7dcc8eb1feb95bb343589677cf98119971b88",
+        "graph.nsys-rep": "eca8dde44db2d43ca8df46155f23d93668d1f7f7d378e786ba33f4e90559062a"
+      },
+      "kernels": [
+        [
+          "_ZN14gafime_cuda_v116precision_kernel25build_target_ranks_kernelIfEEvPKT_mPm",
+          null,
+          null
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          null,
+          null
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          2,
+          8589934592
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          2,
+          8589934592
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb0ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          null,
+          null
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb0ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          5,
+          21474836480
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb0ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          5,
+          21474836480
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          null,
+          null
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          8,
+          34359738368
+        ],
+        [
+          "_ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_",
+          8,
+          34359738368
+        ]
+      ],
+      "calls": [
+        "cudaGraphInstantiate",
+        "cudaGraphLaunch",
+        "cudaGraphLaunch",
+        "cudaGraphInstantiate",
+        "cudaGraphLaunch",
+        "cudaGraphLaunch",
+        "cudaGraphInstantiate",
+        "cudaGraphLaunch",
+        "cudaGraphLaunch"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+set pagination off
+set print thread-events off
+set breakpoint pending off
+set disable-randomization off
+set debuginfod enabled off
+set confirm off
+start
+break hipGraphInstantiate
+commands
+silent
+printf "HIT instantiate\n"
+continue
+end
+break hipGraphLaunch
+commands
+silent
+printf "HIT launch\n"
+continue
+end
+break _ZN14gafime_rocm_v16kernel16precision_kernel49__device_stub__build_spearman_target_ranks_kernelIfdEEvPKT_mPT0_
+commands
+silent
+printf "HIT build\n"
+continue
+end
+break _ZN14gafime_rocm_v16kernel16precision_kernel49__device_stub__score_spearman_chunk_kernel_staticIfdfLj1EfEEvPKT_S5_PKT3_PKjmmmjjPT1_
+commands
+silent
+printf "HIT legacy.direct\n"
+continue
+end
+break _ZN14gafime_rocm_v16kernel16precision_kernel62__device_stub__score_spearman_unary_cached_target_ranks_kernelIfdfEEvPKT_S5_PKT0_PKjmmmjjPT1_
+commands
+silent
+printf "HIT legacy.cached\n"
+continue
+end
+break _ZN14gafime_rocm_v16kernel16precision_kernel52__device_stub__score_mutual_info_chunk_kernel_staticIfffLj1ELj2EEEvPKT_S5_PKT0_PKjmmmjjPT1_
+commands
+silent
+printf "HIT legacy.mi2\n"
+continue
+end
+break _ZN14gafime_rocm_v16kernel16precision_kernel52__device_stub__score_mutual_info_chunk_kernel_staticIfffLj1ELj4EEEvPKT_S5_PKT0_PKjmmmjjPT1_
+commands
+silent
+printf "HIT legacy.mi4\n"
+continue
+end
+break _ZN14gafime_rocm_v16kernel16precision_kernel49__device_stub__score_spearman_chunk_kernel_staticIfddLj1EdEEvPKT_S5_PKT3_PKjmmmjjPT1_
+commands
+silent
+printf "HIT mixed.direct\n"
+continue
+end
+break _ZN14gafime_rocm_v16kernel16precision_kernel62__device_stub__score_spearman_unary_cached_target_ranks_kernelIfddEEvPKT_S5_PKT0_PKjmmmjjPT1_
+commands
+silent
+printf "HIT mixed.cached\n"
+continue
+end
+break _ZN14gafime_rocm_v16kernel16precision_kernel52__device_stub__score_mutual_info_chunk_kernel_staticIfddLj1ELj2EEEvPKT_S5_PKT0_PKjmmmjjPT1_
+commands
+silent
+printf "HIT mixed.mi2\n"
+continue
+end
+break _ZN14gafime_rocm_v16kernel16precision_kernel52__device_stub__score_mutual_info_chunk_kernel_staticIfddLj1ELj4EEEvPKT_S5_PKT0_PKjmmmjjPT1_
+commands
+silent
+printf "HIT mixed.mi4\n"
+continue
+end
+continue
+quit

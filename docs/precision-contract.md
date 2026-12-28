@@ -173,10 +173,11 @@ an existing compatible order and replay the same swaps as the shuffled
 values. A permutation preserves tie groups, typed midranks, the adaptive
 partition and occupancy. Each value carries its original rank and label.
 This requires all requested ranks and, for adaptive MI, an identical
-template. A cold matrix, a distinct target slice or incompatible cached
-state takes the normal scoring path. No extra sort is performed just to
-populate a cache. Each draw discards its private order before returning
-its maxima. The observed order is never mutated or shared as scratch.
+template. A distinct target slice or incompatible cached state takes the
+normal scoring path. In particular, a matrix order containing only MI
+labels stays unchanged when a later request needs ranks. Each draw
+discards its private order before returning its maxima. The observed
+order is never mutated or shared as scratch.
 
 Complete unary signals from the same resident matrix can also share an
 order across draws. This requires the original column slice, a finite
@@ -186,6 +187,15 @@ signal or higher-order interaction cannot populate its slot. Screening
 and the full-family maximum still run afresh for every draw. These
 column orders expire before bootstrap and never persist across requests.
 
+For the same complete unary population, Spearman may reuse the known
+finite status and fixed-width MI may reuse both resident ranges even
+without a slot for ranks or labels. A shuffle preserves these facts.
+It does not preserve the joint counts. MI rebuilds the histogram on
+every draw using the original global bounds. Short complete inputs
+can use one stripe directly over the paired slices instead of copying
+them. A changed target uses its own facts. See the [installed unary
+comparisons](evidence/v1.1-unary-facts/README.md).
+
 One request has a 16 MiB budget for retained permutation orders. Each
 row costs one byte for an adaptive MI label if needed, plus four bytes
 in `fp32` or eight in `mixed` and `fp64` for a requested rank. A target
@@ -193,12 +203,27 @@ with fewer than two rows needs no order. Windows hold at most 32 draws
 and finish in sequence.
 
 When reuse is possible across at least two draws, the planner first
-leaves room for two target orders per Rayon worker, up to the largest
-window. Any remaining space can hold a prefix of up to 4,096 physical
-columns. It charges the table, all slot headers and each column's full
-order even if a slot stays cold. A shortfall or failed table reservation
-leaves the entire budget for shuffled targets. The prefix bounds storage
-only. It does not limit the participating features.
+leaves room for one target order per configured Rayon worker, up to the
+largest window. The remaining space can hold a prefix of physical
+columns. The table has at most 4,096 slots in total. The planner charges
+the table, all slot headers and each slot's full typed order even if it
+stays cold. The prefix bounds storage only. It does not limit the
+participating features.
+
+When Spearman needs ranks without adaptive MI labels, the matrix may
+have no observed order. In that case, if every physical column fits
+and one more slot is available, the final slot can hold the original
+finite target's ranks. The first complete draw with capacity sorts that
+target once. Each admitted draw copies the ranks and applies the same
+Fisher–Yates swaps as its values, using the same derived seed. This
+also applies alongside fixed-width MI. The source expires with the
+column orders and never populates the matrix cache. Reserving it may
+reduce the number of live target orders above the worker reserve.
+If reserving the slot headers fails with the optional source included,
+the planner retries with just the column headers. Later allocations for
+rank and label vectors follow the ordinary allocator's failure behavior.
+Without a column table the entire budget remains available for shuffled
+targets.
 
 The remaining bytes determine the live target order limit by integer
 division. Worker count is a planning hint. If the full window no longer
@@ -369,6 +394,37 @@ views. With 1,677,721 hits in 33,554,437 draws, applying the correction
 before FP32 conversion gives the nearest FP32 value to 0.05. Rounding
 first gives the next larger FP32 value. At 53,687,093 hits in
 1,073,741,824 draws the change goes in the opposite direction.
+
+#### Explicit CUDA target offsets
+
+The native ABI accepts a complete in-range gather per draw. A caller can
+repeat a target row and omit another. This operation changes the null
+sample and is generally **not a permutation test**. The caller owns the
+choice and interpretation of an explicit schedule. Ordinary generated
+shuffles use each row once.
+
+For Pearson and R², the unscaled, all-finite CUDA unary fast path
+reuses original-order target moments on a bijection, including after a
+gather with repeated offsets. Recomputing those same moments in shuffled
+order can change a floating-point tie. On the repeated draw itself the
+scorer uses the gathered target's moments, finite status and per-chunk
+covariance scaling. The general kernels for interactions, scaling or
+pair filtering still compute moments on the actual paired values.
+
+A scored draw uses the complete family for maxT even when only selected
+observations receive p-values. An out-of-range target offset rejects a
+nonempty scoring request without returning partial p-values. Empty
+requests do not inspect individual offsets.
+
+This corrects native ABI 1.0 and 1.1 CUDA results that could previously
+count or miss a hit by using the original target variance after repeated
+offsets. Recompute affected explicit schedules. The fix uses one host
+bitmap and a temporary scale flag per chunk for explicit covariance
+schedules, with payload size `8 × ceil(rows / 64) + chunk_count` bytes.
+It adds no scorer-owned device buffer. Switching between gathers and
+bijections can require a new graph instance and extra target transfers.
+See the [measured schedules and exact replay](evidence/v1.1-explicit-gathers/README.md)
+and [ABI regression](../tests/gpu/repeated_target_offsets.cpp).
 
 ### Fixed-width mutual information
 
