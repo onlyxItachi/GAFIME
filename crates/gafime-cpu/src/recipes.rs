@@ -494,13 +494,21 @@ fn validate_fit_budget(
 }
 
 fn validate_fit_input(matrix: &CpuPrecisionMatrix, recipes: &[Recipe]) -> OrchestratorResult<()> {
-    if matrix.target_has_nonfinite() {
+    validate_fit_declarations(matrix.cols(), matrix.target_has_nonfinite(), recipes)
+}
+
+fn validate_fit_declarations(
+    cols: u32,
+    target_has_nonfinite: bool,
+    recipes: &[Recipe],
+) -> OrchestratorResult<()> {
+    if target_has_nonfinite {
         return Err(OrchestratorError::InvalidPlan(
             "recipe scoring requires a finite target",
         ));
     }
     for recipe in recipes {
-        recipe.validate(matrix.cols())?;
+        recipe.validate(cols)?;
     }
     Ok(())
 }
@@ -760,10 +768,17 @@ fn training_centers<T: RecipeValue>(
     matrix: &CpuPrecisionMatrix,
     recipe: &Recipe,
 ) -> OrchestratorResult<[Option<T>; MAX_TERMS]> {
+    training_centers_from(recipe, |col| T::mean(matrix, col))
+}
+
+fn training_centers_from<T: Copy>(
+    recipe: &Recipe,
+    mean: impl Fn(usize) -> Option<T>,
+) -> OrchestratorResult<[Option<T>; MAX_TERMS]> {
     let mut centers = [None; MAX_TERMS];
     for (index, term) in recipe.terms.iter().enumerate() {
         if term.center {
-            centers[index] = Some(T::mean(matrix, term.column as usize).ok_or(
+            centers[index] = Some(mean(term.column as usize).ok_or(
                 OrchestratorError::InvalidPlan("recipe mean precision mismatch"),
             )?);
         }
@@ -905,13 +920,29 @@ impl DiscoveryBudget {
         matrix: &CpuPrecisionMatrix,
         recipes: &[Recipe],
     ) -> OrchestratorResult<usize> {
-        let (limit, reason) = self.row_limit(matrix.profile(), matrix.cols(), recipes.len())?;
-        let rows = usize::try_from(matrix.rows())
+        let rows = self.validate_rows(
+            matrix.profile(),
+            matrix.rows(),
+            matrix.cols(),
+            recipes.len(),
+        )?;
+        validate_fit_input(matrix, recipes)?;
+        Ok(rows)
+    }
+
+    fn validate_rows(
+        self,
+        profile: PrecisionProfile,
+        rows: u64,
+        cols: u32,
+        count: usize,
+    ) -> OrchestratorResult<usize> {
+        let (limit, reason) = self.row_limit(profile, cols, count)?;
+        let rows = usize::try_from(rows)
             .map_err(|_| OrchestratorError::InvalidPlan("recipe row count overflow"))?;
         if rows == 0 || rows > limit {
             return Err(OrchestratorError::InvalidPlan(reason));
         }
-        validate_fit_input(matrix, recipes)?;
         Ok(rows)
     }
 }
@@ -1050,13 +1081,30 @@ struct ProjectionBuffer<T> {
 
 impl<T: Copy + Default> ProjectionBuffer<T> {
     fn new(rows: usize, width: usize) -> OrchestratorResult<Self> {
+        Self::with_storage(rows, width, None)
+    }
+
+    fn with_storage(
+        rows: usize,
+        width: usize,
+        storage: Option<Vec<T>>,
+    ) -> OrchestratorResult<Self> {
         let len = rows
             .checked_mul(width)
             .ok_or(OrchestratorError::InvalidPlan(
                 "recipe projection length overflow",
             ))?;
-        let mut features = reserve_signal(len)?;
-        features.resize(len, T::default());
+        // Every accepted position is overwritten before finish compacts the
+        // accepted prefix. The unaccepted tail never becomes visible. Do not
+        // pin excess capacity or silently expand the projection byte budget.
+        let features = match storage.filter(|x| x.len() == len && x.capacity() == len) {
+            Some(x) => x,
+            None => {
+                let mut x = reserve_signal(len)?;
+                x.resize(len, T::default());
+                x
+            }
+        };
         Ok(Self {
             features,
             fits: reserve_signal(width)?,
@@ -1120,17 +1168,23 @@ pub fn project_with_device_budget<E: From<OrchestratorError>>(
     let rows = budget.validate(&matrix, recipes)?;
     let (features, fits) = match matrix.profile() {
         PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
-            let (features, fits) =
-                project_device_typed::<f32, E>(&matrix, recipes, rows, |r, means, out| {
-                    evaluate(r, means, DeviceSignal::F32(out))
-                })?;
+            let (features, fits) = project_device_typed(
+                recipes,
+                rows,
+                None,
+                |col| matrix.column_mean_f32(col),
+                |r, means, out| evaluate(r, means, DeviceSignal::F32(out)),
+            )?;
             (CpuPrecisionValues::F32(features), fits)
         }
         PrecisionProfile::Fp64 => {
-            let (features, fits) =
-                project_device_typed::<f64, E>(&matrix, recipes, rows, |r, means, out| {
-                    evaluate(r, means, DeviceSignal::F64(out))
-                })?;
+            let (features, fits) = project_device_typed(
+                recipes,
+                rows,
+                None,
+                |col| matrix.column_mean_f64(col),
+                |r, means, out| evaluate(r, means, DeviceSignal::F64(out)),
+            )?;
             (CpuPrecisionValues::F64(features), fits)
         }
     };
@@ -1141,17 +1195,137 @@ pub fn project_with_device_budget<E: From<OrchestratorError>>(
     })
 }
 
+/// Consume a row-major snapshot only after synchronous upload to an
+/// independent owner. The callback reads the device copy. Compute each
+/// required training mean once before reusing any input storage.
+pub fn project_uploaded_with_device_budget<E: From<OrchestratorError>>(
+    profile: PrecisionProfile,
+    rows: u64,
+    cols: u32,
+    input: (CpuPrecisionValues, CpuPrecisionValues),
+    recipes: &[Recipe],
+    budget: DiscoveryBudget,
+    mut evaluate: impl FnMut(&Recipe, &[Option<f64>], DeviceSignal<'_>) -> Result<Option<usize>, E>,
+) -> Result<DiscoveryProjection, E> {
+    let rows = budget.validate_rows(profile, rows, cols, recipes.len())?;
+    let cols = cols as usize;
+    let (source, target) = input;
+    // validate_rows bounds rows * cols by MAX_INPUT_VALUES.
+    if source.len() != rows * cols || target.len() != rows {
+        return Err(OrchestratorError::InvalidPlan(
+            "device projection source or target length mismatch",
+        )
+        .into());
+    }
+    let nonfinite = match (&target, profile) {
+        (CpuPrecisionValues::F32(y), PrecisionProfile::Fp32 | PrecisionProfile::Mixed) => {
+            crate::precision::contains_nonfinite(y, f32::is_finite)
+        }
+        (CpuPrecisionValues::F64(y), PrecisionProfile::Fp64) => {
+            crate::precision::contains_nonfinite(y, f64::is_finite)
+        }
+        _ => {
+            return Err(OrchestratorError::InvalidPlan(
+                "device projection target precision mismatch",
+            )
+            .into())
+        }
+    };
+    validate_fit_declarations(cols as u32, nonfinite, recipes)?;
+    let (features, fits) = match (source, profile) {
+        (CpuPrecisionValues::F32(x), PrecisionProfile::Fp32 | PrecisionProfile::Mixed) => {
+            let means = if profile == PrecisionProfile::Fp32 {
+                uploaded_means::<_, f32>(&x, cols, recipes, |sum| sum / rows as f32)?
+            } else {
+                uploaded_means::<_, f64>(&x, cols, recipes, |sum| (sum / rows as f64) as f32)?
+            };
+            let (features, fits) = project_device_typed(
+                recipes,
+                rows,
+                Some(x),
+                |col| means.get(col),
+                |r, means, out| evaluate(r, means, DeviceSignal::F32(out)),
+            )?;
+            (CpuPrecisionValues::F32(features), fits)
+        }
+        (CpuPrecisionValues::F64(x), PrecisionProfile::Fp64) => {
+            let means = uploaded_means::<_, f64>(&x, cols, recipes, |sum| sum / rows as f64)?;
+            let (features, fits) = project_device_typed(
+                recipes,
+                rows,
+                Some(x),
+                |col| means.get(col),
+                |r, means, out| evaluate(r, means, DeviceSignal::F64(out)),
+            )?;
+            (CpuPrecisionValues::F64(features), fits)
+        }
+        _ => {
+            return Err(OrchestratorError::InvalidPlan(
+                "device projection source precision mismatch",
+            )
+            .into())
+        }
+    };
+    Ok(DiscoveryProjection {
+        features,
+        target,
+        fits,
+    })
+}
+
+struct UploadedMeans<T>(Vec<(usize, T)>);
+
+impl<T: Copy> UploadedMeans<T> {
+    fn get(&self, col: usize) -> Option<T> {
+        self.0
+            .binary_search_by_key(&col, |x| x.0)
+            .ok()
+            .map(|i| self.0[i].1)
+    }
+}
+
+// A row-major traversal over only the columns that have centered terms.
+// Preserve the resident constructor's row order, accumulator lane, divisor
+// and single cast to storage precision. No feature read for uncentered work.
+fn uploaded_means<T: Copy, R: From<T> + Default + std::ops::AddAssign>(
+    source: &[T],
+    cols: usize,
+    recipes: &[Recipe],
+    finish: impl Fn(R) -> T,
+) -> OrchestratorResult<UploadedMeans<T>> {
+    let needed = recipes
+        .iter()
+        .flat_map(|recipe| &recipe.terms)
+        .filter(|term| term.center);
+    let mut sums = reserve_signal(needed.clone().count())?;
+    sums.extend(needed.map(|term| (term.column as usize, R::default())));
+    if sums.is_empty() {
+        return Ok(UploadedMeans(Vec::new()));
+    }
+    sums.sort_unstable_by_key(|x| x.0);
+    sums.dedup_by_key(|x| x.0);
+    for row in source.chunks_exact(cols) {
+        for (col, sum) in &mut sums {
+            *sum += R::from(row[*col]);
+        }
+    }
+    let mut means = reserve_signal(sums.len())?;
+    means.extend(sums.into_iter().map(|(col, sum)| (col, finish(sum))));
+    Ok(UploadedMeans(means))
+}
+
 fn project_device_typed<T: RecipeValue + Default, E: From<OrchestratorError>>(
-    matrix: &CpuPrecisionMatrix,
     recipes: &[Recipe],
     rows: usize,
+    storage: Option<Vec<T>>,
+    mean: impl Fn(usize) -> Option<T>,
     mut evaluate: impl FnMut(&Recipe, &[Option<f64>], &mut [T]) -> Result<Option<usize>, E>,
 ) -> Result<(Vec<T>, Vec<RecipeFit>), E> {
-    let mut projection = ProjectionBuffer::new(rows, recipes.len())?;
+    let mut projection = ProjectionBuffer::with_storage(rows, recipes.len(), storage)?;
     let mut signal = reserve_signal(rows)?;
     signal.resize(rows, T::default());
     for recipe in recipes {
-        let centers = training_centers::<T>(matrix, recipe)?;
+        let centers = training_centers_from(recipe, &mean)?;
         let means: Vec<_> = centers[..recipe.terms.len()]
             .iter()
             .map(|mean| mean.map(Into::<f64>::into))
@@ -1531,6 +1705,307 @@ mod fitted_signal_tests {
         );
         check::<f32>(&[f32::NEG_INFINITY], 0.);
         check::<f64>(&[f64::INFINITY], 0.);
+    }
+
+    #[test]
+    fn upload_fits_distinct_means_before_overwriting_source() {
+        let term = |column, center| Term {
+            column,
+            center,
+            transform: Transform::Identity,
+        };
+        let unary = |col, center| Recipe {
+            terms: vec![term(col, center)],
+            combiners: vec![],
+            output: Transform::Identity,
+        };
+        let recipes = [
+            unary(1, false),
+            unary(2, true),
+            unary(3, false),
+            Recipe {
+                terms: vec![term(0, true), term(1, false), term(0, true)],
+                combiners: vec![Combiner::Add, Combiner::Add],
+                output: Transform::Identity,
+            },
+        ];
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            // A complete first column is overwritten by the first accepted
+            // projection. Its last consumer still needs the original mean.
+            let original = vec![
+                16777216.,
+                1.,
+                1.,
+                5.,
+                1.,
+                2.,
+                f64::NAN,
+                0.,
+                -16777216.,
+                3.,
+                4.,
+                0.,
+            ];
+            let target = vec![1., -0., 3.];
+            let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                3,
+                4,
+                original.clone(),
+                target.clone(),
+            )
+            .unwrap();
+            let (x, y) = if profile == PrecisionProfile::Fp64 {
+                (
+                    CpuPrecisionValues::F64(original),
+                    CpuPrecisionValues::F64(target),
+                )
+            } else {
+                (
+                    CpuPrecisionValues::F32(original.iter().map(|v| *v as f32).collect()),
+                    CpuPrecisionValues::F32(target.iter().map(|v| *v as f32).collect()),
+                )
+            };
+            let address = |v: &CpuPrecisionValues| match v {
+                CpuPrecisionValues::F32(x) => x.as_ptr().cast::<()>(),
+                CpuPrecisionValues::F64(x) => x.as_ptr().cast::<()>(),
+            };
+            let (ptr_x, ptr_y) = (address(&x), address(&y));
+            let expected_mean = match profile {
+                PrecisionProfile::Fp32 => 0.,
+                PrecisionProfile::Mixed => f64::from(1.0f32 / 3.),
+                PrecisionProfile::Fp64 => 1.0 / 3.,
+            };
+            let calls = std::cell::Cell::new(0);
+            let mut eval = |recipe: &Recipe,
+                            means: &[Option<f64>],
+                            out: DeviceSignal<'_>|
+             -> OrchestratorResult<Option<usize>> {
+                let call = calls.get();
+                calls.set(call + 1);
+                assert!(std::ptr::eq(recipe, &recipes[[0, 2, 3][call]]));
+                if call == 2 {
+                    assert_eq!(means, &[Some(expected_mean), None, Some(expected_mean)]);
+                } else {
+                    assert_eq!(means, &[None]);
+                }
+                // A partial signal on rejection must not leak to the result.
+                let raw = [[-0., 2., 3.], [91., 92., 93.], [4., 5., 6.]][call];
+                match out {
+                    DeviceSignal::F32(x) => x.copy_from_slice(&raw.map(|x| x as f32)),
+                    DeviceSignal::F64(x) => x.copy_from_slice(&raw),
+                }
+                Ok((call == 1).then_some(1))
+            };
+            let result = project_uploaded_with_device_budget(
+                profile,
+                3,
+                4,
+                (x, y),
+                &recipes,
+                DiscoveryBudget::default(),
+                &mut eval,
+            )
+            .unwrap();
+            assert_eq!(address(&result.features), ptr_x);
+            assert_eq!(address(&result.target), ptr_y);
+            assert_eq!(result.fits[1], Err(0));
+            assert_eq!(result.fits[2], Err(1));
+            assert_eq!(calls.get(), 3);
+            calls.set(0);
+            let oracle = project_with_device(matrix, &recipes, eval).unwrap();
+            assert_eq!(result.fits, oracle.fits);
+            assert_eq!(result.features, oracle.features);
+            assert_eq!(result.target, oracle.target);
+            assert_eq!(calls.get(), 3);
+            let bits = match result.features {
+                CpuPrecisionValues::F32(v) => v.into_iter().map(f64::from).collect(),
+                CpuPrecisionValues::F64(v) => v,
+            };
+            assert_eq!(bits, [-0., 4., 2., 5., 3., 6.]);
+            assert!(bits[0].is_sign_negative());
+        }
+    }
+
+    #[test]
+    fn projection_storage_never_pins_oversized_source_or_exposes_rejected_rows() {
+        let mut padded = Vec::with_capacity(1024);
+        padded.resize(6, 123f32);
+        let mut projection = ProjectionBuffer::with_storage(3, 2, Some(padded)).unwrap();
+        assert_eq!(projection.features, vec![0.; 6]);
+        assert_eq!(projection.features.capacity(), 6);
+        projection.push(Err(2));
+        projection.push(Err(1));
+        assert!(projection.finish().0.is_empty());
+        let wrong = ProjectionBuffer::with_storage(2, 2, Some(vec![7.; 6])).unwrap();
+        assert_eq!(wrong.features, vec![0.; 4]);
+    }
+
+    #[test]
+    fn uncentered_device_projection_matches_the_resident_fitter() {
+        let unary = |column, transform| Recipe {
+            terms: vec![Term {
+                column,
+                transform,
+                center: false,
+            }],
+            combiners: vec![],
+            output: Transform::Identity,
+        };
+        let declarations = [
+            unary(1, Transform::Inverse),
+            unary(0, Transform::Identity),
+            Recipe {
+                terms: vec![
+                    Term {
+                        column: 0,
+                        transform: Transform::Square,
+                        center: false,
+                    },
+                    Term {
+                        column: 1,
+                        transform: Transform::Identity,
+                        center: false,
+                    },
+                ],
+                combiners: vec![Combiner::Add],
+                output: Transform::Relu,
+            },
+        ];
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let tiny = 1.0 + f64::EPSILON;
+            let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                2,
+                2,
+                vec![-0., 2., tiny, 0.],
+                vec![-0., tiny],
+            )
+            .unwrap();
+            let target = if profile == PrecisionProfile::Fp64 {
+                CpuPrecisionValues::F64(vec![-0., tiny])
+            } else {
+                CpuPrecisionValues::F32(vec![-0., tiny as f32])
+            };
+            let expected = project_discovery(matrix, &declarations).unwrap();
+            let mut calls = 0;
+            let result = project_uploaded_with_device_budget::<OrchestratorError>(
+                profile,
+                2,
+                2,
+                (
+                    if profile == PrecisionProfile::Fp64 {
+                        CpuPrecisionValues::F64(vec![-0., 2., tiny, 0.])
+                    } else {
+                        CpuPrecisionValues::F32(vec![-0., 2., tiny as f32, 0.])
+                    },
+                    target,
+                ),
+                &declarations,
+                DiscoveryBudget::default(),
+                |recipe, means, signal| {
+                    assert!(std::ptr::eq(recipe, &declarations[calls]));
+                    assert_eq!(means.len(), recipe.terms.len());
+                    assert!(means.iter().all(Option::is_none));
+                    calls += 1;
+                    if calls == 1 {
+                        return Ok(Some(1));
+                    }
+                    let values = if calls == 2 {
+                        [-0., tiny]
+                    } else {
+                        [2., tiny * tiny]
+                    };
+                    match signal {
+                        DeviceSignal::F32(out) => out.copy_from_slice(&values.map(|v| v as f32)),
+                        DeviceSignal::F64(out) => out.copy_from_slice(&values),
+                    }
+                    Ok(None)
+                },
+            )
+            .unwrap();
+            assert_eq!(calls, 3);
+            assert_eq!(result.fits, expected.fits);
+            for (actual, reference) in [
+                (result.features, expected.features),
+                (result.target, expected.target),
+            ] {
+                match (actual, reference) {
+                    (CpuPrecisionValues::F32(a), CpuPrecisionValues::F32(b)) => assert!(a
+                        .into_iter()
+                        .map(f32::to_bits)
+                        .eq(b.into_iter().map(f32::to_bits))),
+                    (CpuPrecisionValues::F64(a), CpuPrecisionValues::F64(b)) => assert!(a
+                        .into_iter()
+                        .map(f64::to_bits)
+                        .eq(b.into_iter().map(f64::to_bits))),
+                    _ => panic!("changed projection precision"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uploaded_projection_checks_every_declaration_before_dispatch() {
+        let recipe = |column, center| Recipe {
+            terms: vec![Term {
+                column,
+                transform: Transform::Square,
+                center,
+            }],
+            combiners: vec![],
+            output: Transform::Identity,
+        };
+        let run = |last, target, bytes| match project_uploaded_with_device_budget::<OrchestratorError>(
+            PrecisionProfile::Mixed,
+            2,
+            1,
+            (CpuPrecisionValues::F32(vec![1., 2.]), target),
+            &[recipe(0, false), last],
+            DiscoveryBudget::new(bytes).unwrap(),
+            |_, _, _| panic!("invalid family reached device"),
+        ) {
+            Ok(_) => panic!("invalid family was accepted"),
+            Err(error) => error,
+        };
+        let good = || CpuPrecisionValues::F32(vec![0., 1.]);
+        for (last, target, bytes, reason) in [
+            (recipe(0, false), good(), 15, "projection_bytes"),
+            (
+                recipe(0, false),
+                CpuPrecisionValues::F32(vec![0.]),
+                16,
+                "target length",
+            ),
+            (
+                recipe(0, false),
+                CpuPrecisionValues::F64(vec![0., 1.]),
+                16,
+                "target precision",
+            ),
+            (
+                recipe(1, false),
+                CpuPrecisionValues::F32(vec![0., f32::INFINITY]),
+                16,
+                "finite target",
+            ),
+            (recipe(1, false), good(), 16, "arity or column"),
+            (recipe(1, true), good(), 16, "arity or column"),
+        ] {
+            let error = run(last, target, bytes);
+            assert!(
+                matches!(error, OrchestratorError::InvalidPlan(message) if message.contains(reason)),
+                "expected {reason}, got {error:?}"
+            );
+        }
     }
 
     #[test]

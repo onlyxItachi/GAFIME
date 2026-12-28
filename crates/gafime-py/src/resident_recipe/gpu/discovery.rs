@@ -1,7 +1,10 @@
 //! Project fitted declarations on the source matrix before ordinary discovery.
 //! No continuous candidate plan or scoring scratch is needed for that matrix.
 
-use gafime_cpu::recipes::{self as core_recipes, DeviceSignal, DiscoveryProjection};
+use gafime_cpu::{
+    precision::CpuPrecisionValues,
+    recipes::{self as core_recipes, DeviceSignal, DiscoveryProjection},
+};
 use gafime_gpu_sys::{resident_recipe::MAX_INPUT_VALUES, GpuSysError};
 use gafime_orchestrator::{
     config::EngineConfig, continuous::continuous_matrix_device_footprint_bytes,
@@ -14,7 +17,7 @@ use pyo3::{exceptions::PyNotImplementedError, prelude::*};
 use super::with_descriptor;
 use crate::{
     common::{validate_shape, OwnedNumericInput, PyBoundaryError},
-    continuous::{allocate_gpu_matrix, cpu_matrix_from_input, upload_precision_matrix},
+    continuous::{allocate_gpu_matrix, upload_precision_matrix},
 };
 
 fn preflight(config: &EngineConfig, rows: u64, cols: u32) -> Result<(), PyBoundaryError> {
@@ -88,16 +91,37 @@ pub(crate) fn project_discovery(
         .local_recipe_output_len()
         .map_err(|e| projection_error(e.into()))?;
     upload_precision_matrix(&matrix, &input).map_err(projection_error)?;
-    // Move the same buffers into the host fitter after synchronous upload.
-    // Both owners drop here, on their creation thread, before scoring begins.
-    let host = cpu_matrix_from_input(config.precision, rows, cols, input)?;
-    core_recipes::project_with_device_budget(host, recipes, budget, |recipe, centers, signal| {
+    let evaluate = |recipe: &core_recipes::Recipe,
+                    centers: &[Option<f64>],
+                    signal: DeviceSignal<'_>|
+     -> Result<Option<usize>, PyBoundaryError> {
         let invalid = with_descriptor(recipe, centers, |descriptor| match signal {
             DeviceSignal::F32(values) => matrix.apply_local_recipe_f32(descriptor, values),
             DeviceSignal::F64(values) => matrix.apply_local_recipe_f64(descriptor, values),
         })??;
         Ok(invalid.map(|row| row as usize))
-    })
+    };
+    // Only the independent device owner remains a source at evaluation
+    // time. It is released on this thread before scoring begins.
+    let input = match input {
+        OwnedNumericInput::F32 { features, target } => (
+            CpuPrecisionValues::F32(features),
+            CpuPrecisionValues::F32(target),
+        ),
+        OwnedNumericInput::F64 { features, target } => (
+            CpuPrecisionValues::F64(features),
+            CpuPrecisionValues::F64(target),
+        ),
+    };
+    core_recipes::project_uploaded_with_device_budget(
+        config.precision,
+        rows,
+        cols,
+        input,
+        recipes,
+        budget,
+        evaluate,
+    )
     .map_err(projection_error)
 }
 
