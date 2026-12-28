@@ -153,3 +153,209 @@ def test_metal_install_is_checked_in_the_job_that_executes_it():
         assert before in workflow
         with pytest.raises(AssertionError):
             gate._check_metal_wheel_install(workflow.replace(before, after, 1))
+
+
+def test_short_covariance_checks_both_launch_and_lane_ownership():
+    sources = [
+        (gate.ROOT / path).read_text(encoding="utf-8")
+        for path in (
+            "src/cuda/precision_kernels.cu",
+            "src/rocm/kernels.hip",
+            "src/rocm/launcher.hip",
+            "src/rocm/kernels.hpp",
+            "tests/gpu/rocm_native_direct_lane.hip",
+            "src/common/covariance_policy.hpp",
+        )
+    ]
+    gate._check_short_covariance_topology(*sources)
+
+    def reject(file_index, function, before, after):
+        changed = sources.copy()
+        source = changed[file_index]
+        body = (
+            gate._brace_balanced_named_function_body(source, function)
+            if function
+            else source
+        )
+        assert before in body
+        changed[file_index] = source.replace(body, body.replace(before, after, 1), 1)
+        with pytest.raises(AssertionError):
+            gate._check_short_covariance_topology(*changed)
+
+    cuda = "continuous_serial_kernel"
+    hip = "score_continuous_chunk_kernel_static"
+    for index, function in ((0, cuda), (1, hip)):
+        reject(index, function, "combo_row >= combo_count", "combo_row > combo_count")
+        reject(index, function, "combo_row * metric_count", "blockIdx.x * metric_count")
+        reject(index, function, "descriptor_offset + combo_row", "combo_row")
+        reject(index, function, "row = 0; row < n_samples", "row = 1; row < n_samples")
+    reject(0, cuda, "++serial_count;", "if (threadIdx.x != 0) return; ++serial_count;")
+    reject(1, hip, "++serial_count;", "__syncthreads(); ++serial_count;")
+    reject(1, hip, "combo_row = Packed", "combo_row = Scaled")
+    reject(1, hip, "Packed || n_samples <=", "Packed && n_samples <=")
+    reject(1, hip, "Packed || n_samples <=", "Packed || n_samples <")
+    reject(1, hip, "if constexpr (!Packed)", "if constexpr (Packed)")
+    reject(1, hip, "if (threadIdx.x != 0) return;", "")
+    reject(1, hip, "if (threadIdx.x != 0)", "if (threadIdx.x == 0)")
+    reject(
+        1, hip, "uint64_t local_count", "if (threadIdx.x) return; uint64_t local_count"
+    )
+    reject(1, None, "bool Scaled, bool Packed", "bool Packed, bool Scaled")
+    reject(1, hip, "row += blockDim.x", "++row")
+    reject(1, hip, ": blockIdx.x;", ": threadIdx.x;")
+    cuda_launch = "launch_continuous_erased"
+    reject(0, cuda_launch, "blocks, threads,", "blocks, 1,")
+    reject(0, None, "kCudaWarpSize = 32;", "kCudaWarpSize = 16;")
+    reject(0, cuda_launch, "threads = 1;", "threads = 32;")
+    reject(0, cuda_launch, "combo_count > target_blocks", "combo_count >= target_blocks")
+    reject(0, cuda_launch, "128u : 32u", "32u : 128u")
+    reject(0, cuda_launch, "<Accumulation, float>", "<Storage, float>")
+    reject(0, cuda_launch, "threads *= 2;", "threads *= 4;")
+    reject(0, cuda_launch, "scaled != 0u", "scaled == 0u")
+    launch = "launch_precision_continuous_static"
+    policy = "use_packed_covariance"
+    reject(0, None, "kThreads = gafime_cuda_v1::kThreadsPerBlock;", "kThreads = 128;")
+    reject(
+        0,
+        cuda_launch,
+        "descriptor_offset,\n                combo_count,",
+        "descriptor_offset, combo_count + 1,",
+    )
+    reject(0, cuda_launch, "n_samples <=", "n_samples <")
+    reject(2, launch, "(n_samples, combo_count,", "(combo_count, n_samples,")
+    reject(2, launch, "is_same_v<AccumT,", "is_same_v<StorageT,")
+    reject(
+        3,
+        None,
+        "use_packed_covariance(uint64_t n_samples, uint64_t combo_count,",
+        "use_packed_covariance(uint64_t combo_count, uint64_t n_samples,",
+    )
+    reject(3, policy, "n_samples <=", "n_samples <")
+    reject(3, policy, "&& combo_count > limit", "|| combo_count > limit")
+    reject(3, policy, "combo_count > limit", "combo_count >= limit")
+    reject(3, policy, "combo_count > limit", "combo_count % 32 > limit")
+    reject(3, policy, "fp32 ?", "!fp32 ?")
+    reject(3, policy, "kShortCovarianceThreads : 6u", "6u : 6u")
+    reject(3, policy, ": 6u", ": 7u")
+    for index, function in ((0, cuda_launch), (2, launch)):
+        reject(
+            index,
+            function,
+            " + (combo_count % threads != 0)",
+            " /* + (combo_count % threads != 0) */",
+        )
+    reject(5, "cuda_grid_x_fits", "blocks <= INT32_MAX", "blocks <= UINT32_MAX")
+    reject(5, "hip_grid_x_fits", "blocks <= UINT32_MAX", "blocks < UINT32_MAX")
+    reject(5, "hip_grid_x_fits", " / threads", "")
+    reject(5, "hip_grid_x_fits", "threads != 0 && ", "")
+    for helper in ("cuda_grid_x_fits", "hip_grid_x_fits"):
+        reject(5, None, f"{helper}(uint64_t blocks", f"{helper}(uint32_t blocks")
+        reject(5, helper, "blocks != 0 && ", "")
+    reject(0, cuda_launch, "cuda_grid_x_fits(blocks)", "cuda_grid_x_fits(combo_count)")
+    for function, count in (
+        (cuda_launch, "combo_count"),
+        ("launch_feature_stats_erased", "n_features"),
+        ("launch_continuous_unary_erased", "combo_count"),
+    ):
+        reject(0, function, f"cuda_grid_x_fits({count})", "cuda_grid_x_fits(1)")
+    for index, function, count in (
+        (2, launch, "combo_count"),
+        (4, "launch_continuous_static", "candidates"),
+    ):
+        reject(
+            index,
+            function,
+            "hip_grid_x_fits(blocks, threads)",
+            f"hip_grid_x_fits({count}, threads)",
+        )
+        reject(index, function, f"hip_grid_x_fits({count},", "hip_grid_x_fits(1,")
+    for function in (
+        "launch_precision_unary_feature_stats",
+        "launch_precision_continuous_unary_all_finite",
+        "launch_continuous_chunk",
+    ):
+        reject(2, function, ", kThreadsPerBlock))", ", 1))")
+    reject(2, launch, "dim3(threads)", "dim3(kThreadsPerBlock)")
+    reject(2, launch, "dim3(kThreadsPerBlock)", "dim3(kShortCovarianceThreads)")
+    reject(2, launch, "Scaled, true>", "Scaled, false>")
+    reject(2, launch, "Scaled, false>", "false, Scaled>")
+    reject(3, None, "kShortCovarianceThreads = 32;", "kShortCovarianceThreads = 8;")
+    reject(3, None, "kThreadsPerBlock = 256;", "kThreadsPerBlock = 32;")
+    direct = "launch_continuous_static"
+    reject(4, direct, "GAFIME_ROCM_AMBIGUOUS_SHORT_GRID", "OTHER_GRID")
+    reject(4, direct, "is_same_v<AccumT,", "is_same_v<StorageT,")
+    reject(4, direct, "(rows, candidates,", "(candidates, rows,")
+    reject(4, direct, "GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY >= 2", "1")
+    reject(4, direct, "(rows, candidates)", "(candidates, rows)")
+    reject(4, direct, "candidates <= 6", "candidates < 6")
+    reject(4, direct, "return hipErrorNotSupported;", "return hipSuccess;")
+    reject(4, direct, " + (candidates % threads != 0)", "")
+    reject(4, direct, "Arity, false, true>", "Arity, false, false>")
+    reject(4, direct, "Arity, false, false>", "Arity, false, true>")
+    reject(4, direct, "dim3(threads)", "dim3(kThreadsPerBlock)")
+    reject(4, direct, "dim3(kThreadsPerBlock)", "dim3(kShortCovarianceThreads)")
+
+
+def test_other_hip_grids_are_checked_before_launch():
+    product = (gate.ROOT / "src/rocm/launcher.hip").read_text()
+    direct = (gate.ROOT / "tests/gpu/rocm_native_direct_lane.hip").read_text()
+
+    def prefix(source, function):
+        body = gate._brace_balanced_named_function_body(source, function)
+        before, launch, _ = body.partition("hipLaunchKernelGGL(")
+        assert launch
+        return " ".join(before.replace("{", " ").replace("}", " ").split())
+
+    def guard(args):
+        return f"if (!gafime_gpu_abi::hip_grid_x_fits({args})) return hipErrorInvalidValue;"
+
+    for name, threads in (
+        ("launch_precision_interaction_diagnostics", "kThreadsPerBlock"),
+        ("launch_precision_mutual_info_static", "kMiThreadsPerBlock"),
+        ("launch_mutual_info_chunk", "kMiThreadsPerBlock"),
+        ("launch_precision_spearman_static", "kThreadsPerBlock"),
+        ("launch_precision_spearman_unary_cached_target_ranks", "kThreadsPerBlock"),
+        ("launch_spearman_chunk", "kThreadsPerBlock"),
+    ):
+        assert guard(f"combo_count, {threads}") in prefix(product, name)
+    for name, args in (
+        ("launch_mutual_info_static", "candidates, kMiThreadsPerBlock"),
+        ("launch_spearman_static", "candidates, kThreadsPerBlock"),
+        ("launch_topk_static", "partial_blocks, kTopKThreadsPerBlock"),
+    ):
+        assert guard(args) in prefix(direct, name)
+    for source, name, args in (
+        (
+            product,
+            "launch_precision_copy_selected_metric_rows",
+            "selected_count, metric_count, kCopyThreads",
+        ),
+        (direct, "launch_selected_rows", "selected_count, 1, 256"),
+        (direct, "launch_materialize", "rows, candidates, kThreadsPerBlock"),
+        (direct, "target_ranks", "rows, 1, kThreadsPerBlock"),
+    ):
+        assert (
+            f"blocks = gafime_gpu_abi::hip_item_blocks({args}); "
+            "if (blocks == 0) return hipErrorInvalidValue;"
+        ) in prefix(source, name)
+
+
+def test_hip_topk_preserves_the_first_launch_error():
+    # hipGetLastError consumes the status. Query it exactly once between
+    # partial selection and merge in each direction, including the harness.
+    for path, name, branches in (
+        ("src/rocm/launcher.hip", "launch_precision_select_topk", 2),
+        ("tests/gpu/rocm_native_direct_lane.hip", "launch_topk_static", 1),
+    ):
+        source = (gate.ROOT / path).read_text()
+        body = gate._brace_balanced_named_function_body(source, name)
+        assert body.rstrip().endswith("return hipGetLastError();")
+        partials = body.split("select_topk_partials_kernel_static<")[1:]
+        assert len(partials) == branches
+        for partial in partials:
+            check, merge, _ = partial.partition("merge_topk_partials_kernel_static<")
+            assert merge and check.count("hipGetLastError()") == 1
+            assert (
+                "const hipError_t status = hipGetLastError(); "
+                "if (status != hipSuccess) return status;"
+            ) in " ".join(check.split())

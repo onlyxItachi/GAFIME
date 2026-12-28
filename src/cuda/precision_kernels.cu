@@ -1,4 +1,5 @@
 #include "precision_kernels.cuh"
+#include "../common/covariance_policy.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -547,8 +548,8 @@ __global__ void continuous_serial_kernel(
     uint32_t metric_count,
     Result* metric_values
 ) {
-    const uint64_t combo_row = blockIdx.x;
-    if (combo_row >= combo_count || threadIdx.x != 0) {
+    const uint64_t combo_row = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (combo_row >= combo_count) {
         return;
     }
     const uint32_t* combo = combo_indices + descriptor_offset + combo_row * arity;
@@ -1509,6 +1510,7 @@ cudaError_t launch_feature_stats_erased(
     const void* features, uint64_t n_samples, uint32_t n_features, void* feature_stats,
     const CudaKernelLaunchPolicy& policy, cudaStream_t stream
 ) {
+    if (!gafime_gpu_abi::cuda_grid_x_fits(n_features)) return cudaErrorInvalidConfiguration;
     unary_feature_stats_kernel<StorageFor<Profile>, AccumulationFor<Profile>><<<
         n_features, policy.threads_per_block, 0, stream
     >>>(static_cast<const StorageFor<Profile>*>(features), n_samples, n_features,
@@ -1524,6 +1526,7 @@ cudaError_t launch_interaction_diagnostics_erased(
     const CudaKernelLaunchPolicy& policy, cudaStream_t stream
 ) {
     if (combo_count == 0) return cudaSuccess;
+    if (!gafime_gpu_abi::cuda_grid_x_fits(combo_count)) return cudaErrorInvalidConfiguration;
     interaction_diagnostics_kernel<StorageFor<Profile>><<<
         combo_count, policy.threads_per_block, 0, stream
     >>>(static_cast<const StorageFor<Profile>*>(features),
@@ -1541,6 +1544,7 @@ cudaError_t launch_continuous_unary_erased(
     uint32_t metric_count, void* metric_values, const CudaKernelLaunchPolicy& policy,
     cudaStream_t stream
 ) {
+    if (!gafime_gpu_abi::cuda_grid_x_fits(combo_count)) return cudaErrorInvalidConfiguration;
     continuous_unary_kernel<StorageFor<Profile>, AccumulationFor<Profile>, ResultFor<Profile>><<<
         combo_count, policy.threads_per_block, 0, stream
     >>>(
@@ -1568,19 +1572,33 @@ cudaError_t launch_continuous_erased(
     // finalization without changing their arithmetic.  The finite unary path
     // remains separately specialized by continuous_unary_kernel above.
     if (n_samples <= static_cast<uint64_t>(kThreads)) {
+        // Each lane computes an independent candidate in the prescribed
+        // row order. The short kernel has no block-wide communication.
+        // Expose more independent blocks for short fp32 work. Mixed
+        // uses the same accumulation and scheduling as fp64. Once a
+        // full warp is occupied, grow the grid instead of the block.
+        constexpr uint32_t target_blocks = std::is_same_v<Accumulation, float> ? 128u : 32u;
+        uint32_t threads = 1;
+        while (threads < kCudaWarpSize && combo_count > target_blocks * threads) {
+            threads *= 2;
+        }
+        const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
+        if (!gafime_gpu_abi::cuda_grid_x_fits(blocks)) return cudaErrorInvalidConfiguration;
         if (scaled != 0u) {
             continuous_serial_kernel<Storage, Accumulation, Result, true><<<
-                combo_count, policy.threads_per_block, 0, stream
+                blocks, threads, 0, stream
             >>>(static_cast<const Storage*>(features), static_cast<const Storage*>(target),
                 static_cast<const Storage*>(means), combos, n_samples, arity, descriptor_offset,
                 combo_count, metric_ids, metric_count, static_cast<Result*>(metric_values));
         } else {
             continuous_serial_kernel<Storage, Accumulation, Result, false><<<
-                combo_count, policy.threads_per_block, 0, stream
+                blocks, threads, 0, stream
             >>>(static_cast<const Storage*>(features), static_cast<const Storage*>(target),
                 static_cast<const Storage*>(means), combos, n_samples, arity, descriptor_offset,
                 combo_count, metric_ids, metric_count, static_cast<Result*>(metric_values));
         }
+    } else if (!gafime_gpu_abi::cuda_grid_x_fits(combo_count)) {
+        return cudaErrorInvalidConfiguration;
     } else if (scaled != 0u) {
         continuous_kernel<Storage, Accumulation, Result, true><<<
             combo_count, policy.threads_per_block, 0, stream
@@ -1643,6 +1661,7 @@ cudaError_t launch_mutual_info_erased(
     uint32_t metric_count, uint32_t metric_index, uint32_t bins, void* metric_values,
     const CudaKernelLaunchPolicy& policy, cudaStream_t stream
 ) {
+    if (!gafime_gpu_abi::cuda_grid_x_fits(combo_count)) return cudaErrorInvalidConfiguration;
     switch (bins) {
         case 2:
             return launch_mutual_info_static_bins<Profile, 2>(
@@ -1717,6 +1736,7 @@ cudaError_t launch_spearman_typed(
     uint64_t combo_count, uint32_t metric_count, uint32_t metric_index, void* metric_values,
     const CudaKernelLaunchPolicy& policy, cudaStream_t stream
 ) {
+    if (!gafime_gpu_abi::cuda_grid_x_fits(combo_count)) return cudaErrorInvalidConfiguration;
     if (ranks != nullptr && arity == 1) {
         // Cached target ranks are currently a unary fast path.  Preserve that
         // hot specialization while sharing the complete non-cached engine
@@ -1780,6 +1800,7 @@ cudaError_t launch_select_topk_erased(
     uint32_t partial_blocks, const CudaKernelLaunchPolicy& policy, cudaStream_t stream
 ) {
     if (top_k == 0 || partial_blocks == 0) return cudaSuccess;
+    if (!gafime_gpu_abi::cuda_grid_x_fits(partial_blocks)) return cudaErrorInvalidConfiguration;
     using Result = ResultFor<Profile>;
     if (descending != 0u) {
         select_topk_partials_kernel<Result, true><<<partial_blocks, policy.threads_per_block, 0, stream>>>(
@@ -1809,10 +1830,10 @@ cudaError_t launch_copy_selected_rows_erased(
     uint32_t metric_count, void* selected_metric_values,
     const CudaKernelLaunchPolicy& policy, cudaStream_t stream
 ) {
-    const uint64_t total = selected_count * metric_count;
-    if (total == 0) return cudaSuccess;
-    const uint32_t blocks = static_cast<uint32_t>((total + policy.threads_per_block - 1) /
-        policy.threads_per_block);
+    if (selected_count == 0 || metric_count == 0) return cudaSuccess;
+    const uint32_t blocks = gafime_gpu_abi::cuda_item_blocks(
+        selected_count, metric_count, policy.threads_per_block);
+    if (blocks == 0) return cudaErrorInvalidConfiguration;
     copy_selected_rows_kernel<ResultFor<Profile>><<<blocks, policy.threads_per_block, 0, stream>>>(
         static_cast<const ResultFor<Profile>*>(metric_values), selected_indices, selected_count,
         metric_count, static_cast<ResultFor<Profile>*>(selected_metric_values));
@@ -1825,6 +1846,7 @@ cudaError_t launch_selected_metric_max_erased(
     uint32_t metric_count, void* metric_max, const CudaKernelLaunchPolicy& policy,
     cudaStream_t stream
 ) {
+    if (!gafime_gpu_abi::cuda_grid_x_fits(metric_count)) return cudaErrorInvalidConfiguration;
     selected_metric_max_kernel<ResultFor<Profile>><<<metric_count, policy.threads_per_block, 0, stream>>>(
         static_cast<const ResultFor<Profile>*>(metric_values), row_count, metric_ids, metric_count,
         static_cast<ResultFor<Profile>*>(metric_max));
@@ -1837,10 +1859,10 @@ cudaError_t launch_accumulate_exceedances_erased(
     const void* observed_metric_values, uint64_t selected_count, uint32_t* exceedance_counts,
     const CudaKernelLaunchPolicy& policy, cudaStream_t stream
 ) {
-    const uint64_t total = selected_count * metric_count;
-    if (total == 0) return cudaSuccess;
-    const uint32_t blocks = static_cast<uint32_t>((total + policy.threads_per_block - 1) /
-        policy.threads_per_block);
+    if (selected_count == 0 || metric_count == 0) return cudaSuccess;
+    const uint32_t blocks = gafime_gpu_abi::cuda_item_blocks(
+        selected_count, metric_count, policy.threads_per_block);
+    if (blocks == 0) return cudaErrorInvalidConfiguration;
     accumulate_exceedances_kernel<ResultFor<Profile>><<<blocks, policy.threads_per_block, 0, stream>>>(
         static_cast<const ResultFor<Profile>*>(metric_max), metric_ids, metric_count,
         static_cast<const ResultFor<Profile>*>(observed_metric_values), selected_count,

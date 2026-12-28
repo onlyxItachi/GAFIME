@@ -265,6 +265,70 @@ class ExecutionGateSourceTest(unittest.TestCase):
                     [match[2] for match in exports] + experiment_exports,
                 )
 
+    def test_partial_eager_score_batches_drain_before_matrix_reuse(self):
+        """A later metric or chunk can fail after earlier readers started."""
+        cuda = (ROOT / "src/cuda/precision_launcher.cu").read_text()
+        hip = (ROOT / "src/rocm/launcher.hip").read_text()
+        body = scoped_native_function(hip, "int precision_execute_score_kernels(")
+        self.assertRegex(
+            body,
+            r"matrix, protocol, nullptr\);(?:\s|//[^\n]*\n)*"
+            r"const int sync_status = hip_status\(hipDeviceSynchronize\(\)\);\s+"
+            r"return status == GAFIME_STATUS_OK \? sync_status : status;",
+        )
+        finish = scoped_native_function(cuda, "int finish_eager_batch(")
+        self.assertRegex(
+            finish,
+            r"\{\s*const int sync_status = cuda_status\(cudaDeviceSynchronize\(\)\);\s+"
+            r"return status == GAFIME_STATUS_OK \? sync_status : status;",
+        )
+        for name in (
+            "execute_precision_score_kernels",
+            "execute_permutation_iteration",
+        ):
+            with self.subTest(name=name):
+                self.assertRegex(
+                    scoped_native_function(cuda, "int " + name + "("),
+                    r"status = launch_precision_score_kernels\(matrix, base, nullptr\);\s+"
+                    r"return finish_eager_batch\(status\);",
+                )
+        self.assert_source_order(
+            scoped_native_function(cuda, "int execute_precision("),
+            "matrix->kernels->select_topk(",
+            "status = finish_eager_batch(status);",
+            "cudaMemcpy(",
+        )
+        self.assert_source_order(
+            scoped_native_function(cuda, "int permutation_precision("),
+            "matrix->kernels->selected_metric_max(",
+            "matrix->kernels->accumulate_exceedances(",
+            "status = finish_eager_batch(status);",
+            "const auto& original_target =",
+        )
+        self.assert_source_order(
+            scoped_native_function(hip, "int precision_execute_typed("),
+            "std::vector<uint32_t> selected_indices(",
+            "launch_precision_select_topk<ResultT>(",
+            "if (status != GAFIME_STATUS_OK)",
+            "static_cast<void>(hipDeviceSynchronize());",
+            "return status;",
+            "copy_from_hip_storage(",
+        )
+
+    def test_hip_topk_does_not_clear_the_first_error_twice(self):
+        source = (ROOT / "src/rocm/launcher.hip").read_text()
+        topk = scoped_native_function(source, "hipError_t launch_precision_select_topk(")
+        for order in ("true", "false"):
+            with self.subTest(descending=order):
+                self.assert_source_order(
+                    topk,
+                    f"select_topk_partials_kernel_static<ResultT, {order}>",
+                    "const hipError_t status = hipGetLastError();",
+                    "if (status != hipSuccess) return status;",
+                    f"merge_topk_partials_kernel_static<ResultT, {order}>",
+                )
+        self.assertEqual(topk.count("hipGetLastError()"), 3)
+
     def test_native_metadata_snapshots_precede_caller_writes(self):
         """Keep accepted ABI metadata private before native diagnostic/result writes."""
         cuda = (ROOT / "src/cuda/precision_launcher.cu").read_text()
@@ -294,6 +358,8 @@ class ExecutionGateSourceTest(unittest.TestCase):
                 "if (arity == 0) return GAFIME_STATUS_INVALID_ARGUMENT;",
                 "GafimeInteractionDiagnosticBatch diagnostic = *diagnostics;",
                 "diagnostics = &diagnostic;",
+                "if (!gafime_gpu_abi::cuda_grid_x_fits(diagnostics->row_count))",
+                "return GAFIME_STATUS_DEVICE_ERROR;",
                 "if (combo_overlaps_output) {",
                 "saved_combo_indices.assign(",
                 "std::fill_n(\n        diagnostics->overflow_row_counts,",
@@ -311,6 +377,10 @@ class ExecutionGateSourceTest(unittest.TestCase):
                 body,
                 "int status = validate_precision_interaction_diagnostics(matrix, diagnostics, &scan_plan);",
                 "if (status != GAFIME_STATUS_OK) return status;",
+                "const uint64_t scan_count = static_cast<uint64_t>(scan_plan.output_rows.size());",
+                "if (scan_count != 0 && !gafime_gpu_abi::hip_grid_x_fits(",
+                "scan_count, gafime_rocm_v1::kThreadsPerBlock))",
+                "return GAFIME_STATUS_DEVICE_ERROR;",
                 "GafimeInteractionDiagnosticBatch diagnostic = *diagnostics;",
                 "diagnostics = &diagnostic;",
                 "std::fill_n(\n        diagnostics->overflow_row_counts,",
