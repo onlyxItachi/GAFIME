@@ -89,12 +89,23 @@ and required execution checks. This does not put RT into normal distributions.
 - `tests/gpu/cuda_descriptor_state_test.cu` is compiled by NVCC and exercises
   actual host cache/graph helpers without allocating or executing on a GPU.
   The Linux CUDA CTest build registers it; this is not Windows CUDA evidence.
-- `tests/gpu/device_descriptor_partition.cpp` requires device 0 on the
-  selected backend. Both ABI generations exercise repartitioning and target
-  replacement on ROCm and Metal. ROCm also exercises graph execution.
-  Metal checks changes in the MI hint at fixed descriptor lengths, including
-  the effective bin limit. The CTest targets are
+- [Device partition tests](../tests/gpu/device_descriptor_partition.cpp)
+  exercise repartitioning and target replacement on device 0 through both
+  ABI generations. The CUDA and ROCm tests change chunk boundaries between
+  graph launches. Different MI bin counts expose stale partitions
+  even when Pearson scores agree. The graph flag confirms execution but
+  cannot distinguish capture from reuse. Metal checks changes in the MI
+  hint at fixed descriptor lengths, including the effective bin limit.
+  The CTest targets are `gafime_cuda_covariance_partition`,
   `gafime_rocm_covariance_partition` and `gafime_metal_descriptor_partition`.
+  CUDA reports a skip (exit 77) for a missing device or insufficient driver.
+- [Installed score tests](../tests/python/test_short_covariance.py) check
+  the [short covariance grids](gpu-continuous-target-stats-cache.md#generic-covariance-launches)
+  through the public API. At 256 rows the wider CUDA cases leave one active
+  lane in the last block at each of 8, 16 and 32 threads. Omitting its
+  candidate changes the expected inclusive maxT counts and p-values. Set
+  `GAFIME_REQUIRE_SHORT_COVARIANCE=1` and select the intended backend with
+  `-k cuda` or `-k rocm` to require execution on that backend.
 - `tests/python/test_gpu_gate_smoke_paths.py` checks every developer smoke
   selector without running any smoke, Cargo or GPU work. Ownership cases are
   emulated; they are not a cross-UID deployment test.

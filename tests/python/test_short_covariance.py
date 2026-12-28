@@ -264,6 +264,19 @@ _CUDA_FP32_MAX_T = [
     (257, 129, True),
 ]
 
+# First widths using 8, 16 and 32 threads for each accumulation type.
+# The first null winner occupies the only live lane in the last block.
+# Split eager and graph coverage across the two double-accumulation profiles.
+_CUDA_WIDE_MAX_T = [
+    (precision, columns, graph)
+    for precision, widths, graph in (
+        ("fp32", (513, 1025, 2049), True),
+        ("mixed", (129, 257, 513), False),
+        ("fp64", (129, 257, 513), True),
+    )
+    for columns in widths
+]
+
 
 def _max_t_inputs(backend, rows, columns, dtype):
     positions = ((rows - 1, 0), *_NULL_POSITIONS[backend, rows])
@@ -289,6 +302,7 @@ def _max_t_inputs(backend, rows, columns, dtype):
 def test_short_covariance_max_t_oracle():
     shapes = {(backend, rows, 33) for backend, rows in _NULL_POSITIONS}
     shapes.update(("cuda", rows, columns) for rows, columns, _ in _CUDA_FP32_MAX_T)
+    shapes.update(("cuda", 256, columns) for _, columns, _ in _CUDA_WIDE_MAX_T)
     for backend, rows, columns in sorted(shapes):
         expected = np.zeros((4, columns))
         expected[0, :3] = (1, -1, 0.5)
@@ -314,6 +328,11 @@ def test_short_covariance_max_t(backend, precision, rows, graph):
 @pytest.mark.parametrize(("rows", "columns", "graph"), _CUDA_FP32_MAX_T)
 def test_short_covariance_cuda_fp32_max_t_cutoff(rows, columns, graph):
     _check_short_covariance_max_t("cuda", "fp32", rows, columns, graph)
+
+
+@pytest.mark.parametrize(("precision", "columns", "graph"), _CUDA_WIDE_MAX_T)
+def test_short_covariance_cuda_wide_max_t_tail(precision, columns, graph):
+    _check_short_covariance_max_t("cuda", precision, 256, columns, graph)
 
 
 def _check_short_covariance_max_t(backend, precision, rows, columns, graph):
