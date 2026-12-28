@@ -331,7 +331,10 @@ impl CompiledPlan {
         };
         plan.protocol.rank = rank;
         plan.protocol.permutations = GafimePermutationSchedule::default();
-        plan.protocol.flags &= !gafime_types::GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
+        // A static permutation may borrow the observed graph-enabled plan.
+        // The projected top-one launch is eager and has no graph identity.
+        plan.protocol.flags &= !(gafime_types::GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL
+            | gafime_types::GAFIME_LAUNCH_FLAG_GRAPH);
         plan.protocol.reserved[0] = 0;
         plan.rebind_protocol_views();
         plan

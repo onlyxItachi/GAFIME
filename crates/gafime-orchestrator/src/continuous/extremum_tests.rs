@@ -102,6 +102,9 @@ impl Probe {
             )
         };
         assert_eq!(base.rank.top_k, 1);
+        if base.reserved[0] == 0 {
+            assert_eq!(base.flags & GAFIME_LAUNCH_FLAG_GRAPH, 0);
+        }
         assert_eq!(base.permutations, GafimePermutationSchedule::default());
         assert_eq!(
             base.flags & GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL != 0,
@@ -448,7 +451,7 @@ fn extrema_reject_incompatible_inputs_before_even_querying_peak() {
 
     probe.kind = cuda;
     let precision = PrecisionProfile::Mixed;
-    let mut plan = prepared(cuda, precision, false);
+    let plan = prepared(cuda, precision, false);
     let matrix = MatrixHandle::host_with_precision(cuda, precision, 128, 3);
     let mut result = OwnedBatchResultTableF64::new(1, 2, plan.result_metric_count()).unwrap();
     result.raw.capacity = 0;
@@ -456,13 +459,37 @@ fn extrema_reject_incompatible_inputs_before_even_querying_peak() {
     let error =
         unsafe { plan.execute_metric_extremum_f64(rank, &mut probe, &matrix, &mut result.raw) };
     assert!(matches!(error, Err(OrchestratorError::InvalidPlan(_))));
-    plan.plan = plan.plan.with_flags(GAFIME_LAUNCH_FLAG_GRAPH);
+    let mut generated = prepared(cuda, precision, true);
+    generated.plan = generated.plan.with_flags(GAFIME_LAUNCH_FLAG_GRAPH);
     assert!(matches!(
-        query(&plan, &mut probe, rank, true),
+        query(&generated, &mut probe, rank, true),
         Err(OrchestratorError::Unsupported(_))
     ));
     assert!(probe.queries.is_empty());
     assert!(probe.launches.is_empty());
+}
+
+#[test]
+fn materialized_observation_keeps_its_graph_when_maxima_run_eagerly() {
+    let kind = GAFIME_BACKEND_ROCM;
+    let rank = rank(GAFIME_METRIC_PEARSON, false);
+    let mut probe = Probe {
+        kind,
+        ..Default::default()
+    };
+    for ids in [&METRICS[..], &[GAFIME_METRIC_PEARSON]] {
+        let mut plan = prepared_with_metrics(kind, PrecisionProfile::Mixed, false, ids);
+        plan.plan = plan.plan.with_flags(GAFIME_LAUNCH_FLAG_GRAPH);
+        let generation = if ids.len() == 1 {
+            plan.descriptor_generation
+        } else {
+            0
+        };
+        assert_eq!(query(&plan, &mut probe, rank, true), Ok(Some((5, -3.0))));
+        assert_eq!(probe.launches, [(vec![GAFIME_METRIC_PEARSON], generation)]);
+        assert_ne!(plan.plan.flags() & GAFIME_LAUNCH_FLAG_GRAPH, 0);
+        probe.launches.clear();
+    }
 }
 
 #[test]

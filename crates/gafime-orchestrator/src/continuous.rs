@@ -313,10 +313,8 @@ impl PreparedContinuousExecution {
                 "metric extremum backend and matrix must match the prepared plan",
             ));
         }
-        if self.plan.flags() & GAFIME_LAUNCH_FLAG_GRAPH != 0 {
-            return Err(OrchestratorError::Unsupported(
-                "metric extrema require a non-graph permutation plan",
-            ));
+        if self.plan.uses_generated_descriptors() {
+            validate_generated_ranked_execution(&self.plan, rank)?;
         }
         // Keep the original full-width admission limit. Execution separately
         // checks actual resident growth for every submitted descriptor batch.
