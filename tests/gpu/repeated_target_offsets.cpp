@@ -211,8 +211,10 @@ struct Probe {
 
     void reduction_order(bool graph) {
         // The current four-row CUDA tree gives means 2 and 2.25 before
-        // and after swapping the middle elements. Check the same decision
-        // with or without the preceding constant gather (always a miss).
+        // and after swapping the middle elements. The observed cross sum
+        // is -2.5. Using the original mean gives -2.75 on the bijection
+        // (a hit), while the shuffled mean gives -1.875 (a miss).
+        // Require a hit with and without the preceding constant gather.
         const S a = std::ldexp(S{1}, sizeof(R) == 4 ? 25 : 54);
         const S features[]{0, 0, 0, 0, 0, 0, 1, 1}, target[]{a, -a, 9, 0};
         Owner owner;
@@ -224,8 +226,8 @@ struct Probe {
         const auto both = significance(owner, observed, {3, 3, 3, 3, 0, 2, 1, 3}, graph, status);
         check(status, "constant then bijection");
         for (size_t i = 0; i < observed.size(); ++i) {
-            require(std::abs(observed[i]) > 0 && (single[i] == 1 || single[i] == R(0.5)), "threshold");
-            require(both[i] == (R(2) * single[i]) / R(3), "bijection reduction order");
+            require(std::abs(observed[i]) > 0 && single[i] == R(1), "original target moments");
+            require(both[i] == R(2) / R(3), "bijection reduction order");
         }
         require(score(owner, graph) == observed, "restore after constant then bijection");
         check(owner.close(), "free");
