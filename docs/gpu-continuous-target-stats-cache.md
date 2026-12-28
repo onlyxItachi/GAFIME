@@ -65,13 +65,17 @@ column covers fixed arities 1 through 5. For higher arities the ABI 1.0
 compatibility kernel still reduces rows across a whole block at every
 input size.
 
-| Input rows | Candidates in chunk | CUDA | HIP |
-|---|---|---|---|
-| 1–256 | 1–6 | Packed | One 256-thread block per candidate, lane zero scores |
-| 1–256 | 7 or more | Packed | Packed |
-| 257 or more | Any | Parallel row reduction per candidate | Parallel row reduction per candidate |
+| Input rows | Candidates in chunk | CUDA | HIP fp32 | HIP mixed and fp64 |
+|---|---|---|---|---|
+| 1–256 | 1–6 | Independent | Independent | Independent |
+| 1–256 | 7–32 | Independent | Independent | Packed |
+| 1–256 | 33 or more | Packed | Packed | Packed |
+| 257 or more | Any | Parallel | Parallel | Parallel |
 
-Packed blocks assign one candidate to each of 32 threads. HIP requires
+Independent launches assign one candidate to each block. CUDA launches
+one thread per block. HIP keeps the 256-thread block, with only lane zero
+scoring. Packed blocks assign one candidate to each of 32 threads.
+Parallel launches reduce one candidate across an entire block. HIP requires
 [fewer than 2³² work-items per grid dimension](https://rocm.docs.amd.com/projects/HIP/en/develop/doxygen/html/group___execution.html).
 The packed HIP launch rejects a chunk exceeding 4,294,967,264 candidates
 before rounding its lane count up to an unrepresentable grid. This bound
@@ -83,7 +87,8 @@ increasing order without a barrier. Above 256 rows all lanes in each
 block participate in the reduction, even with only six candidates or
 only 256 finite pairs.
 
-The [HIP launch predicate](../src/rocm/kernels.hpp) selects packed
+The [HIP launch predicate](../src/rocm/kernels.hpp) uses the accumulation
+type so mixed follows fp64 even with fp32 storage. Both launchers select
 addressing independently of moment scaling. These choices preserve the
 [paired spread rules](precision-contract.md#pearson-and-r²-spread-on-accelerators),
 the cached unary scorer and the GPU C ABI. The
@@ -91,7 +96,7 @@ the cached unary scorer and the GPU C ABI. The
 seven candidates, partial blocks, graph replay and target replacement
 using distinct orthogonal scores.
 
-The threshold is a scheduling choice. Its effect on latency depends on
+The thresholds are scheduling choices. Their effect on latency depends on
 the workload and device. The [gfx1150 resource record](evidence/v1.1-rocm-short-covariance.md)
 describes three earlier binaries, including the split build that packed
 every short chunk. Its register and shared storage counts apply only to
