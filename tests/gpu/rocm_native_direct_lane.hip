@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 #ifndef GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API
 #define GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API 4
@@ -112,7 +113,9 @@ hipError_t launch_continuous_static(
     hipStream_t stream
 ) {
 #if GAFIME_ROCM_NATIVE_PRODUCT_KERNEL_API >= 4
-#ifdef GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY
+#if defined(GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY) && GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY >= 2
+    const bool packed = use_packed_covariance(rows, candidates, std::is_same_v<AccumT, float>);
+#elif defined(GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY)
     const bool packed = use_packed_covariance(rows, candidates);
 #else
     // Historical split kernels share a signature but their launchers pack

@@ -22,9 +22,12 @@ constexpr uint64_t kSpearmanTargetRankCacheMinUnaryCandidates = 2;
 
 // The direct benchmark links this header without the product launcher.
 // Earlier split kernels had the same signature but different short grids.
-#define GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY 1
-constexpr bool use_packed_covariance(uint64_t n_samples, uint64_t combo_count) {
-    return n_samples <= static_cast<uint64_t>(kThreadsPerBlock) && combo_count > 6;
+#define GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY 2
+constexpr bool use_packed_covariance(uint64_t n_samples, uint64_t combo_count, bool fp32) {
+    // Single-precision row walks can retain scalar loads for up to
+    // one wave of output, with independent blocks on different CUs.
+    const uint32_t limit = fp32 ? kShortCovarianceThreads : 6u;
+    return n_samples <= static_cast<uint64_t>(kThreadsPerBlock) && combo_count > limit;
 }
 
 // Only ABI 1.0 allocates and accounts for these FP32 moments. It

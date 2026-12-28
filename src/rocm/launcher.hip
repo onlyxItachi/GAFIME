@@ -142,7 +142,7 @@ hipError_t launch_precision_continuous_static(
     ResultT* metric_values,
     hipStream_t stream
 ) {
-    if (use_packed_covariance(n_samples, combo_count)) {
+    if (use_packed_covariance(n_samples, combo_count, std::is_same_v<AccumT, float>)) {
         constexpr uint32_t threads = kShortCovarianceThreads;
         const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
         if (!gafime_gpu_abi::hip_grid_x_fits(blocks, threads)) return hipErrorInvalidValue;
