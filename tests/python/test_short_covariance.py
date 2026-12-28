@@ -27,25 +27,27 @@ def _replace_and_check(handle, target, check, sign, graph):
     return scores
 
 
-def _orthogonal_candidates(rows, pairs, dtype, max_arity):
+def _orthogonal_candidates(rows, width, dtype, max_arity):
     # Walsh signs multiply by XOR of their masks. All unary and pair masks
     # are distinct and nonzero, so the columns and products are orthogonal.
     # The four extra masks give 66 pairs in a period of just 256 rows.
     if max_arity > 2:
-        # Use every nonempty subset of six or seven independent signs. The
-        # oracle includes even products outside the requested arity cap.
-        masks = [1 << bit for bit in range(pairs)]
-        size = 1 << pairs
+        # Eight signs give 56, 70 and 56 choices at arities 3, 4 and 5.
+        # Cap the descriptor count independently of the number of signs.
+        # The oracle includes products outside the requested arity cap.
+        assert width in (6, 7, 32, 33)
+        masks = [1 << bit for bit in range(min(8, width))]
+        size = 1 << len(masks)
         coefficients = [*range(1, size - 1), 3 * size // 2 - 1]
-    elif pairs == 1:
+    elif width == 1:
         masks = [1, 2]
         coefficients = [1, 2, 5]
-    elif pairs <= 6:
+    elif width <= 6:
         # Keeping seven unary descriptors would raise the per-arity budget
-        # to seven and miss the last unpacked HIP pair chunk.
+        # and miss the last unpacked HIP mixed/FP64 pair chunk.
         masks = [1, 2, 4, 8]
         coefficients = [*range(1, 10), 19]
-    elif pairs <= 21:
+    elif width <= 21:
         masks = [1 << bit for bit in range(7)]
         coefficients = [*range(1, 28), 134]
     else:
@@ -59,6 +61,11 @@ def _orthogonal_candidates(rows, pairs, dtype, max_arity):
         x[:valid, column] = [(-1) ** (row & mask).bit_count() for row in range(valid)]
     arities = range(1, len(masks) + 1) if max_arity > 2 else (1, 2)
     keys = [key for k in arities for key in combinations(range(len(masks)), k)]
+    if max_arity > 2 and len(masks) == 8:
+        # Assign weights by Walsh mask. The transform of the mask number
+        # and the extra 128 on mask 255 are both multiples of 128, keeping
+        # the serial FP32 sum of squares exact despite the larger weights.
+        keys.sort(key=lambda key: sum(masks[i] for i in key))
     # All weights differ and sum to a power of two. The peak occurs at
     # row zero, so the scaled route still receives exact dyadic inputs.
     weights = dict(zip(keys, coefficients, strict=True))
@@ -69,7 +76,7 @@ def _orthogonal_candidates(rows, pairs, dtype, max_arity):
 
 
 @pytest.mark.parametrize(
-    ("rows", "pairs", "max_arity"),
+    ("rows", "width", "max_arity"),
     [
         (8, 1, 2),
         (129, 7, 2),
@@ -82,13 +89,20 @@ def _orthogonal_candidates(rows, pairs, dtype, max_arity):
         (257, 65, 2),
         (65, 6, 5),
         (129, 7, 5),
+        (256, 32, 5),
+        (256, 33, 5),
     ],
 )
-def test_short_covariance_oracle(rows, pairs, max_arity):
-    x, y, expected = _orthogonal_candidates(rows, pairs, np.float32, max_arity)
+def test_short_covariance_oracle(rows, width, max_arity):
+    x, y, expected = _orthogonal_candidates(rows, width, np.float32, max_arity)
     columns = x.shape[1]
-    assert min(math.comb(columns, 2), max(columns, pairs)) == pairs
+    assert min(math.comb(columns, max_arity), max(columns, width)) == width
     valid = np.isfinite(y)
+    if max_arity > 2:
+        assert all(math.comb(columns, k) >= width for k in (3, 4, 5))
+        assert np.add.accumulate(y[valid] ** 2)[-1] == np.sum(
+            y[valid] ** 2, dtype=np.float64
+        )
     candidates = np.stack([x[valid][:, key].prod(axis=1) for key in expected])
     np.testing.assert_array_equal(candidates.sum(axis=1), 0)
     np.testing.assert_array_equal(
@@ -103,7 +117,7 @@ def test_short_covariance_oracle(rows, pairs, max_arity):
 @pytest.mark.parametrize("backend", ["cuda", "rocm"])
 @pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
 @pytest.mark.parametrize(
-    ("rows", "pairs", "graph", "max_arity"),
+    ("rows", "width", "graph", "max_arity"),
     [
         (8, 1, False, 2),
         (8, 1, True, 2),
@@ -117,8 +131,12 @@ def test_short_covariance_oracle(rows, pairs, max_arity):
         (256, 9, True, 2),
         (255, 16, False, 2),
         (256, 17, True, 2),
+        # The pair chunk alone sets the width. CUDA and HIP FP32 pack
+        # above 32, so 33 leaves a single lane in the second block.
         (256, 31, True, 2),
         (256, 32, False, 2),
+        (256, 32, True, 2),
+        (256, 33, False, 2),
         (256, 33, True, 2),
         (256, 38, True, 2),  # A six-lane tail remains part of a packed chunk.
         (256, 39, True, 2),
@@ -130,23 +148,29 @@ def test_short_covariance_oracle(rows, pairs, max_arity):
         (257, 6, True, 2),
         (257, 7, True, 2),
         (257, 17, False, 2),
+        (257, 32, True, 2),
+        (257, 33, True, 2),
         (257, 65, True, 2),
         # At each arity through five, six and seven candidates straddle
-        # the HIP packing threshold. ABI 1.1 result tables cap arity at five.
+        # the HIP mixed/FP64 threshold. ABI 1.1 caps arity at five.
         (65, 6, False, 5),
         (65, 6, True, 5),
         (129, 7, False, 5),
         (129, 7, True, 5),
+        # Eight unary and 28 pair descriptors. The three higher arities
+        # each reach the requested width on both sides of the cutoff.
+        (256, 32, True, 5),
+        (256, 33, False, 5),
     ],
 )
 def test_short_covariance_lane_ownership(
-    backend, precision, rows, pairs, graph, max_arity
+    backend, precision, rows, width, graph, max_arity
 ):
     _require_payload(backend)
     from gafime import CompileFlags, ComputeBudget, EngineConfig, GafimeEngine
 
     x, y, expected = _orthogonal_candidates(
-        rows, pairs, np.float64 if precision == "fp64" else np.float32, max_arity
+        rows, width, np.float64 if precision == "fp64" else np.float32, max_arity
     )
     # Pair descriptors force the generic route even on fully finite inputs.
     # Graph requests place them after the unary descriptors.
@@ -155,7 +179,7 @@ def test_short_covariance_lane_ownership(
     draws = 3 if rows == 8 and not graph else 0
     budget = ComputeBudget(
         max_comb_size=max_arity,
-        max_combinations_per_k=max(columns, pairs),
+        max_combinations_per_k=max(columns, width),
         top_features_for_higher_k=columns,
     )
     engine = GafimeEngine(
@@ -225,6 +249,8 @@ def _masked_spread_inputs(rows, columns, dtype):
     varying[tip] = np.nextafter(flat[tip], dtype(1))
     directions = np.resize([1, 0, -1], columns)
     directions[-2] = 0  # A constant next to the last active lane.
+    if directions[-1] == 0:
+        directions[-1] = -1
     x = np.repeat(flat[:, None], columns, axis=1)
     x[tip, directions != 0] = varying[tip]
     x[:, directions < 0] *= -1
@@ -236,7 +262,10 @@ def _masked_spread_inputs(rows, columns, dtype):
     return x, flat, varying, directions
 
 
-@pytest.mark.parametrize(("rows", "columns"), [(10, 6), (10, 7), (10, 33), (257, 7)])
+_MASKED_SHAPES = [(10, 6), (10, 7), (10, 32), (10, 33), (257, 7)]
+
+
+@pytest.mark.parametrize(("rows", "columns"), _MASKED_SHAPES)
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_masked_spread_fixture(rows, columns, dtype):
     x, flat, varying, directions = _masked_spread_inputs(rows, columns, dtype)
@@ -256,7 +285,7 @@ def test_masked_spread_fixture(rows, columns, dtype):
 
 @pytest.mark.parametrize("backend", ["cuda", "rocm"])
 @pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
-@pytest.mark.parametrize(("rows", "columns"), [(10, 6), (10, 7), (10, 33), (257, 7)])
+@pytest.mark.parametrize(("rows", "columns"), _MASKED_SHAPES)
 @pytest.mark.parametrize("graph", [False, True])
 def test_short_covariance_masked_spread(backend, precision, rows, columns, graph):
     _require_payload(backend)
