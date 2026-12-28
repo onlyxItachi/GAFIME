@@ -2002,7 +2002,7 @@ int precision_interaction_diagnostics_typed(
         uint64_t{0});
     std::fill_n(
         diagnostics->flags, static_cast<size_t>(diagnostics->row_count), uint32_t{0});
-    if (scan_count == 0) return GAFIME_STATUS_OK;
+    if (scan_plan.output_rows.empty()) return GAFIME_STATUS_OK;
     ScopedHipDevice device(matrix->device_id);
     status = hip_status(device.status());
     if (status != GAFIME_STATUS_OK) {
