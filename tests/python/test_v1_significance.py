@@ -87,6 +87,106 @@ def _extremeness(metric, value):
     return abs(value) if metric in {"pearson", "spearman"} else value
 
 
+def _binary_spearman(n, a, b, overlap, lane):
+    # For a binary column with 'a' ones, centered midranks are -a/2 and
+    # (n-a)/2. These three sums of quarter-integers are exact at n <= 64.
+    # Preserve the public lane for the product, square root and division.
+    xx = lane(n * a * (n - a) / 4)
+    yy = lane(n * b * (n - b) / 4)
+    xy = lane(n * (n * overlap - a * b) / 4)
+    return xy / np.sqrt(xx * yy)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_core_spearman_signed_null_tie_changes_decision_on_target_update(precision):
+    storage = np.float64 if precision == "fp64" else np.float32
+    lane = np.float32 if precision == "fp32" else np.float64
+    x = np.zeros((64, 2), dtype=storage)
+    x[[0, 1, 2, 58], 0] = 1
+    x[[0, 1, 52, 58], 1] = -1
+    before = np.zeros(64, dtype=storage)
+    after = before.copy()
+    before[[0, 1]] = 1
+    after[[1, 58]] = 1
+    config = EngineConfig(
+        backend="core",
+        precision=precision,
+        metric_names=("spearman",),
+        permutation_tests=25,
+        num_repeats=1,
+        random_seed=7,
+        significance_top_n=2,
+        budget=ComputeBudget(max_comb_size=1, keep_in_vram=False),
+    )
+
+    def scores(report):
+        assert report.backend.selected_backend == "core"
+        assert report.backend.effective_precision == precision
+        assert [r.combo for r in report.interactions] == [(0,), (1,)]
+        raw, dims = report.interactions.metric_snapshot()
+        assert dims == (2, 1)
+        assert raw.format == ("f" if precision == "fp32" else "d")
+        assert tuple(raw) == tuple(r.metrics["spearman"] for r in report.interactions)
+        return tuple(raw)
+
+    # Both targets give the same observed signed scores. Each digit below
+    # records one shuffled intersection size, in draw order, per column.
+    # Draw zero moves {0,1} to {52,58}. Only the negative column ties.
+    magnitude = float(_binary_spearman(64, 4, 2, 2, lane))
+    control = replace(config, permutation_tests=0)
+    replay = gafime_compile(x, before, config=control)
+    try:
+        for target, positive, negative, ties in (
+            (before, "1100101001000001100000000", "2100101100000001100000000", [0]),
+            (after, "1100000000100000110000001", "1100010100100000000000001", []),
+        ):
+            hits = []
+            for draw, (a, b) in enumerate(zip(positive, negative, strict=True)):
+                shuffled = _permutation_target(target, 7, draw)
+                overlaps = [
+                    sum(shuffled[j] for j in np.flatnonzero(col)) for col in x.T
+                ]
+                assert overlaps == [int(a), int(b)]
+                expected = (
+                    float(_binary_spearman(64, 4, 2, int(a), lane)),
+                    -float(_binary_spearman(64, 4, 2, int(b), lane)),
+                )
+                replay.update_target(shuffled)
+                assert scores(replay.analyze()) == expected
+                if max(map(abs, expected)) >= magnitude:
+                    hits.append(draw)
+            assert len(positive) == config.permutation_tests
+            assert hits == ties
+    finally:
+        replay.close()
+
+    # The second candidate must still contribute to maxT when hidden.
+    for top in (1, 2):
+        handle = gafime_compile(
+            x, before, config=replace(config, significance_top_n=top)
+        )
+        try:
+            first = handle.analyze()
+            handle.update_target(after)
+            changed = handle.analyze()
+            repeated = handle.analyze()
+            handle.update_target(before)
+            restored = handle.analyze()
+        finally:
+            handle.close()
+        for report, hits in ((first, 1), (changed, 0), (repeated, 0), (restored, 1)):
+            assert scores(report) == (magnitude, -magnitude)
+            native = report.interactions.native_handle
+            assert native.significance_rows() == list(range(top))
+            assert [p.combo for p in report.permutations] == [(i,) for i in range(top)]
+            assert [p.candidate_id for p in report.permutations] == [
+                f"interaction:{i}" for i in range(top)
+            ]
+            p = float(lane(1 + hits) / lane(26))
+            assert [r.p_values for r in report.permutations] == [{"spearman": p}] * top
+            assert report.decision.signal_detected is (hits == 0)
+
+
 def test_strong_signal_is_detected_with_low_pvalue_and_stability():
     X, y = _dataset(lambda a, b, c, rng: 3.0 * a + 0.01 * rng.gauss(0.0, 1.0))
     report = GafimeEngine(_config()).analyze(X, y, feature_names=["f0", "f1", "f2"])
@@ -774,6 +874,74 @@ _GPU_MAXT_PROFILES = [
     for precision in ("fp32", "mixed", "fp64")
     if backend != "metal" or precision == "fp32"
 ]
+
+
+@pytest.mark.parametrize(
+    ("backend", "precision"),
+    [("core", p) for p in ("fp32", "mixed", "fp64")] + _GPU_MAXT_PROFILES,
+)
+def test_generated_lag_host_bootstrap_preserves_paired_draws(backend, precision):
+    if backend != "core" and not os.environ.get(f"GAFIME_{backend.upper()}_V1_LIB"):
+        pytest.skip(f"{backend} payload unavailable")
+    # The GPU routes also bootstrap on the host. Generate a single lag,
+    # then sample the already expanded columns with their original target.
+    config = EngineConfig(
+        backend=backend,
+        precision=precision,
+        enable_time_series_functions=True,
+        time_series_lags=(1,),
+        time_series_windows=(),
+        metric_names=("spearman",),
+        permutation_tests=0,
+        num_repeats=3,
+        random_seed=7,
+        significance_top_n=2,
+        budget=ComputeBudget(
+            max_comb_size=1, max_time_series_candidates=1, keep_in_vram=False
+        ),
+    )
+    x = [[float(i % 7 < 3)] for i in range(64)]
+    y = [float(1 <= i % 7 <= 4) for i in range(64)]
+    report = GafimeEngine(config).analyze(x, y, feature_names=["x"])
+    assert report.backend.selected_backend == backend
+    assert report.backend.effective_precision == precision
+    assert report.feature_names == ["x", "x_lag1"]
+    assert not report.permutations
+    assert len(report.stability) == 2
+    lane = np.float32 if precision == "fp32" else np.float64
+    for column, family in enumerate(("interaction", "time_series")):
+        result = next(r for r in report.stability if r.combo == (column,))
+        assert result.candidate_id == f"{family}:{column}"
+        sizes, samples = [], []
+        for repeat in range(3):
+            _, state = _splitmix64(
+                7
+                ^ ((0xB00757A9 ^ column) * 0x9E3779B97F4A7C15)
+                ^ (repeat * 0xD1B54A32D192ED03)
+            )
+            pairs = []
+            for _ in range(64):
+                state, word = _splitmix64(state)
+                i = word % 64
+                # Lag row zero is missing. It still consumes its draw.
+                if i >= column:
+                    pairs.append((x[i - column][0], y[i]))
+            sizes.append(len(pairs))
+            samples.append(
+                _binary_spearman(
+                    len(pairs),
+                    sum(a for a, _ in pairs),
+                    sum(b for _, b in pairs),
+                    sum(a * b for a, b in pairs),
+                    lane,
+                )
+            )
+        assert sizes == ([64, 63, 62] if column else [64, 64, 64])
+        mean = (samples[0] + samples[1] + samples[2]) / lane(3)
+        a, b, c = (s - mean for s in samples)
+        std = np.sqrt((a * a + b * b + c * c) / lane(3))
+        assert result.metrics_mean == {"spearman": float(mean)}
+        assert result.metrics_std == {"spearman": float(std)}
 
 
 @pytest.mark.parametrize(("backend", "precision"), _GPU_MAXT_PROFILES)

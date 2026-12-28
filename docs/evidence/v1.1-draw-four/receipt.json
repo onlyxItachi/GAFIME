@@ -1,0 +1,131 @@
+{
+  "measurement_source": "5ed7b95ca41174b0245eacfb81ebe62f91e42131",
+  "scripts": {
+    "time_draw_axes.py": "8604bf5850edc44b1040b868b85dfb54303cb0a69b5533ddf8ff05b395349e6f",
+    "time_core_statistics.py": "705e95a10c3e041f3c7fef3c54bb13c95376cf903c6128c1145ca13f9a5f1ddd",
+    "compare_draw_axes.py": "99804c8ac1c2b1c675c2f13d1de0a00d5e4f987e037872e7730f48dd0b8d3d59"
+  },
+  "build": [
+    "maturin 1.16.0",
+    "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "binary: rustc",
+    "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+    "commit-date: 2026-11-25",
+    "host: x86_64-unknown-linux-gnu",
+    "release: 1.100.1",
+    "LLVM version: 23.1.5",
+    "3.15.3 (main, Dec 11 2026, 14:16:08) [Clang 23.1.3 ] 2.2.0 2.5.5"
+  ],
+  "wheel_filename": "gafime-1.0.0-cp315-cp315-manylinux_2_34_x86_64.whl",
+  "arms": {
+    "A": {
+      "source": "4c087046a780a9cc8c4ed417f79b52405a7aa1dd",
+      "tree": "81abada1b6b741718b4e834e84f5221b7e3d0676",
+      "wheel": "19feb7dd2f79b339ab50995a2f78067ca91864d12ba970a6344c60defab2de65",
+      "extension": "e55e001e0271111515ea385b28d4f7209eeb98c76329fcebbf91ff6445a13f6a"
+    },
+    "B": {
+      "source": "63700aa2de155191008710ef87e6bd0c5e382725",
+      "tree": "c3fd116e3432435aa6dc53ca2df113dc37f1f3b3",
+      "wheel": "6bc910610fb8cc52d4b5cc91b05c19cdead46160bceb696100bab53e2208ab30",
+      "extension": "52117172b30b133f8df9b6594310b9d54ba9902918da716cd351eadd61ddf923"
+    },
+    "C": {
+      "source": "88868ac3d7164b135e37c30b08d87c779715e468",
+      "tree": "62ee81b52f54cb2e68d540a5adeae4c39cf6fee8",
+      "wheel": "1ad0ce51d9a6d38181b855b452b8e441ea8f88fc7bc277dd2c3542fd4d75cd3a",
+      "extension": "d7aa534f7fff1decd8ad6e6a886c82cbc124ab1eb54d9a1c02b2037b49e2f2c6"
+    },
+    "D": {
+      "source": "b0e93b0f828b80d5da6d8c0abec17a94beb4632d",
+      "tree": "875d1e0292ab7a0ee7681e0a43da3b392444a76d",
+      "wheel": "de12a7e2b0cf20640fe34468420e3e07a891a642ac7e9fa152b3479cb71b1d9a",
+      "extension": "9692e3ffb471171aade2de8fe1bf25b615c81aab53d9a97d17ba4f55e1c749a7"
+    }
+  },
+  "env": {
+    "runner": "8604bf5850edc44b1040b868b85dfb54303cb0a69b5533ddf8ff05b395349e6f",
+    "helper": "705e95a10c3e041f3c7fef3c54bb13c95376cf903c6128c1145ca13f9a5f1ddd",
+    "cpu": [
+      2,
+      3
+    ],
+    "python": "3.15.3",
+    "numpy": "2.5.5",
+    "rayon": "2",
+    "cache_size": "1",
+    "openblas": "1",
+    "polars": "1"
+  },
+  "fixture_seed": 201,
+  "field_order": [
+    "source",
+    "wheel",
+    "extension",
+    "runner",
+    "helper",
+    "cpu",
+    "pid",
+    "python",
+    "numpy",
+    "reverse",
+    "rayon",
+    "cache_size",
+    "case",
+    "output",
+    "first_ns",
+    "ns",
+    "counters",
+    "replace_ns",
+    "after_replace_ns",
+    "replaced",
+    "resident",
+    "pre_oracle_kib",
+    "signal",
+    "openblas",
+    "polars",
+    "warm_median_ns",
+    "inputs",
+    "metrics",
+    "family",
+    "eager_ns",
+    "compile_ns",
+    "axis_bytes",
+    "eligible",
+    "oracle",
+    "peak_kib"
+  ],
+  "sha256": {
+    "workers.csv": "2de0052a693a29ba1713a034b7c093e46fe40f11435317e7adc0b02eaf599ce5",
+    "samples.csv": "c79dcb84e9398c60bcb4b5b736497b72d546d2e4440ecebbf656a6132cc985cb",
+    "cases.jsonl": "062e8328e281714e3c6374db2c4f1d269d741bde96acbabbf50c435733bb17bc",
+    "chronological": "beff6cf0d022cc1beefbf35f5ca5f5a59e6ea3c98e0dfc2c12a4e388456070d9",
+    "time": "f9b5cd317904fda6eb586d2c95a2cfa841c563904a717a66a8b126e329a7c5a0"
+  },
+  "summaries": {
+    "sm": {
+      "first": "6e051ea919e3ac9cb4e1ebe4d4c29344bcffa2daa340f2c30ba85b71d9aa0b72",
+      "all": "7e5db42331406d5f3488be1c8e445778b93f30772d3bc1bafb1bcc229dd1a7fa"
+    },
+    "no": {
+      "first": "c2d312bea9d98b5c8b5265c4e5b658ac9227157f7726e9ccbdd90fb8fe6fdf04",
+      "all": "1f283a63482abea7b36030a38615ad6b1f0a9811302127d7640a17190d6dce53"
+    },
+    "ctl": {
+      "first": "f47de83674426c5fa90be7568c5e93d4013cdb75175d93f9af6812835e4b44a3",
+      "all": "533dadf420c8ef03a96ffe093aa3df697462558ce9a41ce7081c6606685add3b"
+    },
+    "lg": {
+      "first": "4f4e73275b5b1745c8457dba3675af51a552d70abfca6abeb4e0e77233e10b37",
+      "all": "01ec6d5558f773f9fe6456c794a93e8224e085fecb5e8fbfbf2c94dcde56ba1d"
+    },
+    "lo": {
+      "first": "d16a74635ab4b7f4a28ef76acebd766cf60668e4e67e6f3a2945661f0804f0c3",
+      "all": "c3c679dcd1b27e5cf597881d6b2bb59861cfba1242a8cf232a711711e215f694"
+    },
+    "hi": {
+      "first": "63653ba65874ff413c11d970a49c9a62f9b4c1b4378c7fbb60deaeded37b2f93",
+      "all": "ffc9003a8dccc88c2bfe4317bca0cec68ca1932d324e3e99ffeff88104857d33"
+    }
+  }
+}
