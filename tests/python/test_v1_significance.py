@@ -105,6 +105,36 @@ def test_strong_signal_is_detected_with_low_pvalue_and_stability():
     assert best_pearson_p <= 0.05, f"strong-signal p={best_pearson_p}"
 
 
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_significance_selects_65_rows_across_tied_signed_scores(precision):
+    # All 96 rows are eligible. The first 32 picks have Pearson +/-1,
+    # then the cutoff splits the 64 exactly orthogonal columns by ID.
+    target = np.tile([-1.0, -1.0, 1.0, 1.0], 4)
+    orthogonal = np.tile([-1.0, 1.0, -1.0, 1.0], 4)
+    strong = np.arange(96) % 3 == 1
+    features = np.where(strong, target[:, None], orthogonal[:, None])
+    features[:, 1::2] *= -1
+    config = EngineConfig(
+        backend="core",
+        precision=precision,
+        metric_names=("pearson",),
+        permutation_tests=3,
+        num_repeats=1,
+        random_seed=7,
+        significance_top_n=65,
+        budget=ComputeBudget(max_comb_size=1, max_combinations_per_k=96),
+    )
+    report = GafimeEngine(config).analyze(features, target)
+    native = report.interactions.native_handle
+    expected = sorted(range(96), key=lambda i: (i % 3 != 1, i))
+    assert native.ranked_indices() == expected
+    assert native.significance_rows() == expected[:65]
+    assert [row.combo for row in report.permutations] == [(i,) for i in expected[:65]]
+    # None of the seeded shuffles attains |r|=1. All attain |r|>=0.
+    expected_p = [0.25] * 32 + [1.0] * 33
+    assert [row.p_values["pearson"] for row in report.permutations] == expected_p
+
+
 @pytest.mark.parametrize(
     ("precision", "typecode"),
     [("fp32", "f"), ("mixed", "d"), ("fp64", "d")],
