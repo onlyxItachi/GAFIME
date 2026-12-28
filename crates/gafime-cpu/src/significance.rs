@@ -2408,7 +2408,7 @@ trait BootstrapSignals<T>: Sync {
         if backend != GAFIME_BACKEND_CPU {
             return None;
         }
-        budget.unary_orders(self.resident_matrix(target)?)
+        precision::UnaryOrders::for_permutations(budget, self.resident_matrix(target)?)
     }
 
     fn candidate_count(&self) -> usize;

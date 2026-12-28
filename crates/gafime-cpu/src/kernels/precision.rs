@@ -447,7 +447,7 @@ impl<'a> MiInput<'a, '_> {
     fn unary(self) -> Option<(&'a CpuPrecisionMatrix, usize)> {
         match self.owner? {
             TargetOwner::Resident(matrix) => Some((matrix, self.unary_column?)),
-            TargetOwner::Draw(..) => None,
+            TargetOwner::Draw(draw, _) => Some((draw.source()?, self.unary_column?)),
         }
     }
 }
@@ -672,6 +672,9 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
                     None => x.iter().copied().all(&finite),
                 }
         }
+        // The draw's unary binding requires the same finite column,
+        // generation and a permutation of its complete finite target.
+        Some(TargetOwner::Draw(..)) if unary_column.is_some() => true,
         _ => x.iter().copied().all(&finite) && y.iter().copied().all(&finite),
     };
     let filtered;
@@ -1016,8 +1019,10 @@ fn fill_fixed_histogram_f32(
     stripe_rows: Option<usize>,
     unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> bool {
-    if let Some(stripe_rows) = stripe_rows {
-        let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col));
+    let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col));
+    // A known complete population also needs no pair copies below the
+    // stripe threshold. Use a single stripe over the original slices.
+    if let Some(stripe_rows) = stripe_rows.or_else(|| ranges.map(|_| x.len())) {
         return fixed_mi_stripes::fill_f32(x, y, bins, scratch, stripe_rows, ranges);
     }
     let FixedMiScratch {
@@ -1121,8 +1126,8 @@ fn fill_fixed_histogram_f64(
     stripe_rows: Option<usize>,
     unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> bool {
-    if let Some(stripe_rows) = stripe_rows {
-        let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f64(col));
+    let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f64(col));
+    if let Some(stripe_rows) = stripe_rows.or_else(|| ranges.map(|_| x.len())) {
         return fixed_mi_stripes::fill_f64(x, y, bins, scratch, stripe_rows, ranges);
     }
     let FixedMiScratch {
