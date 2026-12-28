@@ -91,6 +91,7 @@ def _orthogonal_candidates(rows, width, dtype, max_arity):
         (129, 7, 5),
         (256, 32, 5),
         (256, 33, 5),
+        (257, 33, 5),
     ],
 )
 def test_short_covariance_oracle(rows, width, max_arity):
@@ -131,14 +132,14 @@ def test_short_covariance_oracle(rows, width, max_arity):
         (256, 9, True, 2),
         (255, 16, False, 2),
         (256, 17, True, 2),
-        # The pair chunk alone sets the width. CUDA and HIP FP32 pack
-        # above 32, so 33 leaves a single lane in the second block.
+        # The pair chunk alone sets the width. Its 33rd candidate crosses
+        # the CUDA and HIP FP32 cutoff independently of the unary count.
         (256, 31, True, 2),
         (256, 32, False, 2),
         (256, 32, True, 2),
         (256, 33, False, 2),
         (256, 33, True, 2),
-        (256, 38, True, 2),  # A six-lane tail remains part of a packed chunk.
+        (256, 38, True, 2),  # A six-lane HIP tail stays in its packed chunk.
         (256, 39, True, 2),
         (256, 63, False, 2),
         (256, 64, True, 2),
@@ -161,6 +162,7 @@ def test_short_covariance_oracle(rows, width, max_arity):
         # each reach the requested width on both sides of the cutoff.
         (256, 32, True, 5),
         (256, 33, False, 5),
+        (257, 33, True, 5),
     ],
 )
 def test_short_covariance_lane_ownership(
@@ -175,7 +177,8 @@ def test_short_covariance_lane_ownership(
     # Pair descriptors force the generic route even on fully finite inputs.
     # Graph requests place them after the unary descriptors.
     columns = x.shape[1]
-    # Keep the graph replay control separate from permutation target swaps.
+    # Adaptive search re-screens each null. The fixed-family graph and
+    # permutation controls below exercise a separate significance path.
     draws = 3 if rows == 8 and not graph else 0
     budget = ComputeBudget(
         max_comb_size=max_arity,
@@ -236,14 +239,149 @@ def test_short_covariance_lane_ownership(
         handle.close()
 
 
+# Seed 201, fixed-family draws 0..2. Each pair gives the new positions
+# of rows n-1 and 0 under the CUDA ABI 1.1 or Rust Fisher-Yates schedule.
+# Only these rows carry nonzero target values.
+_NULL_POSITIONS = {
+    ("cuda", 33): ((28, 25), (29, 12), (1, 27)),
+    ("rocm", 33): ((30, 15), (11, 21), (29, 7)),
+    ("cuda", 256): ((154, 50), (202, 221), (241, 52)),
+    ("rocm", 256): ((88, 128), (53, 125), (111, 53)),
+    ("cuda", 257): ((206, 26), (191, 248), (122, 5)),
+    ("rocm", 257): ((120, 249), (173, 60), (123, 104)),
+}
+
+
+def _max_t_inputs(backend, rows, dtype):
+    positions = ((rows - 1, 0), *_NULL_POSITIONS[backend, rows])
+    targets = np.zeros((4, rows), dtype=dtype)
+    for target, pair in zip(targets, positions, strict=True):
+        target[list(pair)] = (1, -1)
+    spare = np.flatnonzero(~targets.any(axis=0))
+    x = np.zeros((rows, 33), dtype=dtype)
+    x[:, 0], x[:, 1] = targets[0], -targets[0]
+    x[[rows - 1, spare[0]], 2] = (1, -1)
+    for j, (i, k) in enumerate(combinations(spare[1:-1], 2), start=3):
+        if j == 31:
+            break
+        x[[i, k], j] = (1, -1)
+    # Only these two unreported candidates reach a nonzero null score.
+    x[[positions[2][1], spare[0]], 31] = (1, -1)
+    x[:, 32] = -targets[1]
+    # Drop a zero pair in every column to force generic CUDA covariance.
+    x[spare[-1]] = np.nan
+    return x, targets
+
+
+def test_short_covariance_max_t_oracle():
+    expected = np.zeros((4, 33))
+    expected[0, :3] = (1, -1, 0.5)
+    expected[1, 32], expected[2, 31] = -1, -0.5
+    for backend, rows in _NULL_POSITIONS:
+        x, targets = _max_t_inputs(backend, rows, np.float32)
+        valid = np.isfinite(x[:, 0])
+        assert valid.sum() == rows - 1 and not np.isfinite(x[~valid]).any()
+        # Every paired vector has mean zero and squared norm two.
+        axes = np.vstack((x[valid].T, targets[:, valid]))
+        assert (axes.sum(axis=1) == 0).all() and ((axes**2).sum(axis=1) == 2).all()
+        np.testing.assert_array_equal(targets[:, valid] @ x[valid] / 2, expected)
+
+
+@pytest.mark.parametrize("backend", ["cuda", "rocm"])
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+@pytest.mark.parametrize(
+    ("rows", "graph"), [(33, True), (256, False), (256, True), (257, True)]
+)
+def test_short_covariance_max_t(backend, precision, rows, graph):
+    _require_payload(backend)
+    from gafime import CompileFlags, ComputeBudget, EngineConfig, GafimeEngine
+
+    x, targets = _max_t_inputs(
+        backend, rows, np.float64 if precision == "fp64" else np.float32
+    )
+    budget = ComputeBudget(
+        max_comb_size=1, max_combinations_per_k=33, top_features_for_higher_k=0
+    )
+
+    def compile_for(draws):
+        config = EngineConfig(
+            backend=backend,
+            precision=precision,
+            budget=budget,
+            metric_names=("pearson", "r2"),
+            random_seed=201,
+            permutation_tests=draws,
+            significance_top_n=3,
+            num_repeats=1,
+        )
+        return GafimeEngine(config).compile(
+            x, targets[0], flags=CompileFlags(graph=graph)
+        )
+
+    def read(handle, draws):
+        report = handle.analyze()
+        assert handle.graph_replayed is graph
+        assert report.interactions.native_handle.graph_replayed is graph
+        assert report.backend.selected_backend == backend
+        assert report.backend.effective_precision == precision
+        assert report.config.permutation_tests == draws
+        assert len(report.permutations) == (3 if draws else 0)
+        scores = {}
+        for row in report.interactions:
+            (j,) = row.combo
+            assert j not in scores and row.source_nonfinite
+            assert (
+                row.precision_diagnostics_available
+                and row.interaction_overflow_rows == 0
+            )
+            scores[j] = (row.metrics["pearson"], row.metrics["r2"])
+        # With no truncation the planner emits the unary descriptors in order.
+        assert list(scores) == list(range(33))
+        return scores, {p.combo: p.p_values for p in report.permutations}
+
+    # The graph flag confirms observed scoring. CUDA can also graph its
+    # fixed null loop. ROCm uses Rust-orchestrated ranked calls for maxT.
+    handle = compile_for(3)
+    try:
+        observed, public = read(handle, 3)
+        assert read(handle, 3) == (observed, public)  # Original target restored.
+    finally:
+        handle.close()
+    assert {j: s for j, s in observed.items() if s != (0, 0)} == {
+        0: (1, 1),
+        1: (-1, 1),
+        2: (0.5, 0.25),
+    }
+
+    # Reconstruct each null via the public target replacement path. Check
+    # signed raw equalities before testing the inclusive family-wise count.
+    handle = compile_for(0)
+    nulls = []
+    try:
+        assert read(handle, 0) == (observed, {})
+        for target in targets[1:]:
+            handle.update_target(target)
+            values, p = read(handle, 0)
+            assert not p
+            nulls.append({j: s for j, s in values.items() if s != (0, 0)})
+    finally:
+        handle.close()
+    assert nulls == [{32: observed[1]}, {31: (-observed[2][0], observed[2][1])}, {}]
+    assert public == {
+        (0,): {"pearson": 0.5, "r2": 0.5},
+        (1,): {"pearson": 0.5, "r2": 0.5},
+        (2,): {"pearson": 0.75, "r2": 0.75},
+    }
+
+
 def _masked_spread_inputs(rows, columns, dtype):
     # Seven copies of 0.1 leave a mean residue in serial fp32 and fp64.
     # Both axes also vary outside the intersection of their finite rows.
     flat = np.full(rows, np.nan, dtype=dtype)
     flat[:8] = 0.1
     flat[9] = -2
-    # Put the sole variation in the second stripe of the 257-row control.
-    tip = 6 if rows == 10 else 256
+    # At 257 rows the sole variation falls in the second stripe.
+    tip = 6 if rows == 10 else rows - 1
     flat[tip], flat[6] = flat[6], flat[tip]
     varying = flat.copy()
     varying[tip] = np.nextafter(flat[tip], dtype(1))
@@ -262,7 +400,7 @@ def _masked_spread_inputs(rows, columns, dtype):
     return x, flat, varying, directions
 
 
-_MASKED_SHAPES = [(10, 6), (10, 7), (10, 32), (10, 33), (257, 7)]
+_MASKED_SHAPES = [(10, 6), (10, 7), (10, 32), (10, 33), (256, 33), (257, 7), (257, 33)]
 
 
 @pytest.mark.parametrize(("rows", "columns"), _MASKED_SHAPES)
