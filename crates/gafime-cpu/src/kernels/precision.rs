@@ -25,9 +25,7 @@ use crate::precision::{
 #[cfg(test)]
 mod adaptive_order_tests;
 mod draw;
-pub(crate) use draw::{
-    DrawOrder, DrawOrderBudget, PermutationTarget, UnaryOrders, MAX_UNARY_SLOTS,
-};
+pub(crate) use draw::{DrawOrder, DrawOrderBudget, PermutationTarget, UnaryOrders};
 #[cfg(test)]
 mod fixed_mi_preparation_probe;
 mod fixed_mi_stripes;

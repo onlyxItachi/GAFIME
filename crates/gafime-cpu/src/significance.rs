@@ -3499,19 +3499,11 @@ fn candidate_columns(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
 ) -> Vec<u32> {
-    let mut ids = Vec::new();
-    if count > 0
-        && count < u64::from(matrix.cols())
-        && count <= precision::MAX_UNARY_SLOTS as u64
-        && params.backend_kind == GAFIME_BACKEND_CPU
-        && params.permutation_tests > 1
-        && !matrix.target_has_nonfinite()
-        && (metrics.contains(&MetricKernel::Spearman)
-            || (!params.mi_approximate && metrics.contains(&MetricKernel::MutualInfo)))
-    {
-        let _ = ids.try_reserve_exact(count as usize);
+    if params.backend_kind != GAFIME_BACKEND_CPU {
+        return Vec::new();
     }
-    ids
+    draw_order_budget(matrix.profile(), matrix.rows() as usize, metrics, params)
+        .candidate_columns(matrix, count)
 }
 
 fn remember_unary(ids: &mut Vec<u32>, matrix: &CpuPrecisionMatrix, feature: u32) {
@@ -3914,7 +3906,7 @@ fn finish_precision_f32(
             )
         },
     )?;
-    drop(unary);
+    drop((unary, budget));
     let bootstrap = if params.num_repeats > 1 {
         bootstrap_all_f32(
             PrecisionProfile::Fp32,
@@ -3987,7 +3979,7 @@ fn finish_precision_mixed(
             )
         },
     )?;
-    drop(unary);
+    drop((unary, budget));
     let bootstrap = if params.num_repeats > 1 {
         bootstrap_all_f64_from_f32(
             PrecisionProfile::Mixed,
@@ -4060,7 +4052,7 @@ fn finish_precision_f64(
             )
         },
     )?;
-    drop(unary);
+    drop((unary, budget));
     let bootstrap = if params.num_repeats > 1 {
         bootstrap_all_f64(
             PrecisionProfile::Fp64,
@@ -5874,14 +5866,20 @@ mod tests {
         use gafime_types::GAFIME_METRIC_SPEARMAN;
         let y: Vec<f32> = (0..8).map(|i| i as f32).collect();
         let draw = permutation_target(&y, 7, 0);
-        let mut features = vec![0.; 8 * 12];
+        const WIDTH: usize = 4_097;
+        let mut features = vec![0.; 8 * WIDTH];
         for i in 0..8 {
-            features[i * 12 + 7] = if i < 2 { (1 - i) as f32 } else { i as f32 };
-            features[i * 12 + 11] = draw[i];
+            features[i * WIDTH + 7] = if i < 2 { (1 - i) as f32 } else { i as f32 };
+            features[i * WIDTH + 4_096] = draw[i];
         }
-        let matrix =
-            CpuPrecisionMatrix::from_row_major_f32(PrecisionProfile::Mixed, 8, 12, features, y)
-                .unwrap();
+        let matrix = CpuPrecisionMatrix::from_row_major_f32(
+            PrecisionProfile::Mixed,
+            8,
+            WIDTH as u32,
+            features,
+            y,
+        )
+        .unwrap();
         let params = SignificanceParams {
             permutation_tests: 33,
             num_repeats: 1,
@@ -5891,33 +5889,91 @@ mod tests {
         let metrics = [MetricKernel::Spearman];
         let observed =
             precision::score_precision_continuous_combo(&matrix, &[7], &metrics, 4, false).unwrap();
-        let evaluate = |ids: Vec<u32>| {
-            let plan = CompiledPlan::single_chunk(
+        let plan = |ids| {
+            CompiledPlan::single_chunk(
                 GAFIME_BACKEND_CPU,
                 8,
-                12,
+                WIDTH as u32,
                 GAFIME_FAMILY_CONTINUOUS,
                 1,
                 ids,
                 vec![GAFIME_METRIC_SPEARMAN],
-            );
+            )
+        };
+        let evaluate = |ids: Vec<u32>| {
             let results = evaluate_precision_with_null_family(
                 &matrix,
                 &[vec![7]],
                 std::slice::from_ref(&observed),
                 &[0],
-                &plan,
+                &plan(ids),
                 &metrics,
                 &params,
             )
             .unwrap();
             results[0].pvalues.as_f64().unwrap()[0]
         };
-        // Draw zero exactly matches hidden column 11. It is a strict hit
+        // Draw zero exactly matches hidden column 4096. It is a strict hit
         // against feature 7's observed 41/42 whereas 7 alone misses.
-        let full = evaluate(vec![11, 7]);
+        let full = evaluate(vec![4096, 7]);
         assert!(full > evaluate(vec![7]));
-        assert_eq!(full, evaluate(vec![7, 11]));
+        assert_eq!(full, evaluate(vec![7, 4096]));
+
+        // Adaptive screening visits an extra physical column absent
+        // from the observed family. Check every draw through the tail.
+        let search = AdaptiveSearchSpec {
+            unary_features: &[4096, 7],
+            candidate_feature_count: WIDTH as u32,
+            max_arity: 2,
+            max_combinations_per_arity: 2,
+            top_features_for_higher_arity: 2,
+            planning_seed_words: &[7],
+        };
+        let combos = [vec![7]];
+        let actual = evaluate_precision_with_adaptive_search(
+            &matrix,
+            &combos,
+            std::slice::from_ref(&observed),
+            &[0],
+            &plan(vec![7]),
+            &metrics,
+            &params,
+            &search,
+        )
+        .unwrap();
+        let mut ids = candidate_columns(&matrix, 2, &metrics, &params);
+        for &feature in search.unary_features {
+            remember_unary(&mut ids, &matrix, feature);
+        }
+        let checked = finish_precision_mixed(
+            &SelectedCombos {
+                matrix: &matrix,
+                combos: &combos,
+            },
+            matrix.target_f32().unwrap(),
+            &[observed.as_f64().unwrap()],
+            &[0],
+            &metrics,
+            &params,
+            ids,
+            |shuffled, order| {
+                assert_eq!(order.budget.held_ids(), [7, 4096]);
+                let score = |o| {
+                    adaptive_precision_maxima_mixed(
+                        &matrix, shuffled, &metrics, &params, &search, o,
+                    )
+                };
+                let maxima = score(order)?;
+                assert_eq!(order.unary.unwrap().initialized(), 3);
+                assert_eq!(
+                    maxima[0].to_bits(),
+                    score(DrawOrder::local(order.budget))?[0].to_bits()
+                );
+                Ok(maxima)
+            },
+        )
+        .unwrap();
+        assert_eq!(actual[0].pvalues.as_f64(), checked[0].pvalues.as_f64());
     }
 
     #[test]
@@ -6154,6 +6210,7 @@ mod tests {
                         &[0],
                         &metrics,
                         &params,
+                        Vec::new(),
                         |y, order| {
                             assert_eq!(order.seed, 0x6dcd_50c7_f3ed_c106);
                             assert_eq!(y, matrix.column(0).$input().unwrap());

@@ -39,6 +39,22 @@ impl SharingPlan {
     fn slots(&self) -> usize {
         self.columns + usize::from(self.source)
     }
+
+    // Compare only slots the family can populate. Physical-prefix coverage
+    // can be zero even when the dense table occupies the complete budget.
+    fn requested(&self, ids: &[u32]) -> (usize, bool, usize, usize) {
+        let before = |end| ids.partition_point(|&id| (id as usize) < end);
+        (
+            before(self.columns),
+            self.source,
+            before(self.typed_prefix),
+            self.leases,
+        )
+    }
+
+    fn merits_index(&self, columns: usize, cold: bool, batch: usize) -> bool {
+        self.typed_prefix < columns || (cold && !self.source) || self.leases < batch
+    }
 }
 
 impl DrawOrderBudget {
@@ -154,6 +170,50 @@ impl DrawOrderBudget {
         self.prepare_orders(matrix, Vec::new())
     }
 
+    fn cold_source(&self, matrix: &CpuPrecisionMatrix) -> bool {
+        self.standalone_ranks == Some(matrix.profile()) && matrix.adaptive_target().get().is_none()
+    }
+
+    pub(crate) fn candidate_columns(&self, matrix: &CpuPrecisionMatrix, count: u64) -> Vec<u32> {
+        let mut ids = Vec::new();
+        if count > 0
+            && count < u64::from(matrix.cols())
+            && count <= MAX_UNARY_SLOTS as u64
+            && self.batch > 1
+            && !matrix.target_has_nonfinite()
+        {
+            let columns = matrix.cols() as usize;
+            let cold = self.cold_source(matrix);
+            if self
+                .sharing_plan(columns, rayon::current_num_threads(), cold)
+                .is_some_and(|p| p.merits_index(columns, cold, self.batch))
+            {
+                let _ = ids.try_reserve_exact(count as usize);
+            }
+        }
+        ids
+    }
+
+    fn indexed_plan(
+        &self,
+        dense: &SharingPlan,
+        ids: &mut Vec<u32>,
+        workers: usize,
+        cold: bool,
+    ) -> Option<(SharingPlan, usize)> {
+        if ids.is_empty() || ids.capacity() > MAX_UNARY_SLOTS {
+            return None;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        // Charge the full reserved index, even after deduplication and even
+        // when only a prefix fits. Only a complete table may own a source.
+        let bytes = size_of::<Vec<u32>>() + ids.capacity() * size_of::<u32>();
+        let plan = self.sharing_plan_with_index(ids.len(), workers, cold, bytes)?;
+        let gain = (plan.columns, plan.source, plan.typed_prefix, plan.leases);
+        (gain > dense.requested(ids)).then_some((plan, bytes))
+    }
+
     fn prepare_orders<'a>(
         &mut self,
         matrix: &'a CpuPrecisionMatrix,
@@ -164,27 +224,11 @@ impl DrawOrderBudget {
         }
         // A labels-only resident order still owns the observed cache.
         // Do not add a second source for that generation.
-        let cold = self.standalone_ranks == Some(matrix.profile())
-            && matrix.adaptive_target().get().is_none();
+        let cold = self.cold_source(matrix);
         let columns = matrix.cols() as usize;
         let workers = rayon::current_num_threads();
         let dense = self.sharing_plan(columns, workers, cold)?;
-        let indexed = if !ids.is_empty()
-            && ids.len() < columns
-            && ids.capacity() <= MAX_UNARY_SLOTS
-            && (dense.columns < columns || (cold && !dense.source) || dense.typed_prefix < columns)
-        {
-            ids.sort_unstable();
-            ids.dedup();
-            // Charge reserved capacity, including removed duplicates. Never
-            // sacrifice an admitted column or a worker lease for the index.
-            let bytes = size_of::<Vec<u32>>() + ids.capacity() * size_of::<u32>();
-            self.sharing_plan_with_index(ids.len(), workers, cold, bytes)
-                .filter(|p| p.columns == ids.len())
-                .map(|p| (p, bytes))
-        } else {
-            None
-        };
+        let indexed = self.indexed_plan(&dense, &mut ids, workers, cold);
         let (mut plan, index_bytes) = indexed.unwrap_or_else(|| {
             ids = Vec::new();
             (dense, 0)
@@ -225,9 +269,9 @@ impl DrawOrderBudget {
     }
 }
 
-// Direct indexing avoids a per-draw map build and makes admission independent
-// of the order workers reach different columns. Limit metadata for tiny rows.
-pub(crate) const MAX_UNARY_SLOTS: usize = 4096;
+// Plan once, independently of worker arrival order. Bound both the optional
+// sorted index and the table of memoized orders even for tiny columns.
+const MAX_UNARY_SLOTS: usize = 4096;
 
 enum ColumnOrder {
     Native(AdaptiveTarget),

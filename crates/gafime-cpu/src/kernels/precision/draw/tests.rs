@@ -307,6 +307,12 @@ fn unary_capacity_charges_slot_metadata_after_the_entire_target_window() {
     }
 }
 
+impl DrawOrderBudget {
+    pub(crate) fn held_ids(&self) -> &[u32] {
+        &self.planned_columns
+    }
+}
+
 impl UnaryOrders<'_> {
     pub(crate) fn initialized(&self) -> usize {
         self.slots
@@ -635,6 +641,45 @@ fn cold_rank_source_and_live_draws_fit_at_the_metadata_boundary() {
     assert!(make_draw().axis::<_, f64>(&shuffled).is_some());
     assert_eq!(budget.replays(), limit + 1);
     assert!(matrix.adaptive_target().get().is_none());
+}
+
+#[test]
+fn index_compares_useful_coverage_before_dropping_a_source_or_typed_slots() {
+    // Pick a row count where dropping the last column barely saves the
+    // dense cold source. The ID allocation would consume those savings.
+    let n = 4_093;
+    let payload = MAX_TARGET_ORDER_BYTES
+        - size_of::<UnaryOrders<'_>>()
+        - (n + 1) * size_of::<OnceLock<ColumnOrder>>();
+    let rows = payload / (n * 4 + 3 * 8);
+    let budget = DrawOrderBudget::new(PrecisionProfile::Mixed, rows, &[Spearman], false, 32);
+    let dense = budget.sharing_plan(n, 2, true).unwrap();
+    assert_eq!(dense.columns, n);
+    assert!(dense.source);
+    let mut ids: Vec<_> = (0..n as u32 - 1).collect();
+    assert!(budget.indexed_plan(&dense, &mut ids, 2, true).is_none());
+
+    // A high-ID family can benefit from a partial table. No slot for the
+    // optional source may be mistaken for the last requested column.
+    let budget = DrawOrderBudget::new(PrecisionProfile::Mixed, 256_000, &[Spearman], false, 32);
+    let dense = budget.sharing_plan(26, 2, true).unwrap();
+    let mut ids: Vec<_> = (13..26).rev().collect();
+    let (plan, bytes) = budget.indexed_plan(&dense, &mut ids, 2, true).unwrap();
+    assert_eq!(dense.requested(&ids).0, 0);
+    assert_eq!(plan.columns, 12);
+    assert!(!plan.source);
+    assert_eq!(ids[plan.slots()], 25);
+    assert_eq!(
+        bytes,
+        size_of::<Vec<u32>>() + ids.capacity() * size_of::<u32>()
+    );
+    let mut prefix: Vec<_> = (0..13).collect();
+    assert!(budget.indexed_plan(&dense, &mut prefix, 2, true).is_none());
+    let mut oversized = Vec::with_capacity(MAX_UNARY_SLOTS + 1);
+    oversized.push(25);
+    assert!(budget
+        .indexed_plan(&dense, &mut oversized, 2, true)
+        .is_none());
 }
 
 #[test]
