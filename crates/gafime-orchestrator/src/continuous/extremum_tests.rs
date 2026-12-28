@@ -470,6 +470,26 @@ fn extrema_reject_incompatible_inputs_before_even_querying_peak() {
 }
 
 #[test]
+fn metal_graph_flag_remains_unsupported_before_any_projection() {
+    let kind = GAFIME_BACKEND_METAL;
+    let rank = rank(GAFIME_METRIC_PEARSON, false);
+    let mut probe = Probe {
+        kind,
+        ..Default::default()
+    };
+    for ids in [&METRICS[..], &[GAFIME_METRIC_PEARSON]] {
+        let mut plan = prepared_with_metrics(kind, PrecisionProfile::Fp32, false, ids);
+        plan.plan = plan.plan.with_flags(GAFIME_LAUNCH_FLAG_GRAPH);
+        assert!(matches!(
+            query(&plan, &mut probe, rank, true),
+            Err(OrchestratorError::Unsupported(_))
+        ));
+    }
+    assert!(probe.queries.is_empty());
+    assert!(probe.launches.is_empty());
+}
+
+#[test]
 fn materialized_observation_keeps_its_graph_when_maxima_run_eagerly() {
     let kind = GAFIME_BACKEND_ROCM;
     let rank = rank(GAFIME_METRIC_PEARSON, false);

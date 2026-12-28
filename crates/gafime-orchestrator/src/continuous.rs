@@ -316,6 +316,15 @@ impl PreparedContinuousExecution {
         if self.plan.uses_generated_descriptors() {
             validate_generated_ranked_execution(&self.plan, rank)?;
         }
+        // Projection must never convert an unsupported Metal observation
+        // into a legal eager query by stripping its graph flag.
+        if self.plan.backend_kind() == GAFIME_BACKEND_METAL
+            && self.plan.flags() & GAFIME_LAUNCH_FLAG_GRAPH != 0
+        {
+            return Err(OrchestratorError::Unsupported(
+                "Metal does not support graph capture",
+            ));
+        }
         // Keep the original full-width admission limit. Execution separately
         // checks actual resident growth for every submitted descriptor batch.
         self.validate_rank_device_budget(rank)?;
