@@ -33,7 +33,7 @@ fn first_wide_population_keeps_the_midpoint_below_the_bin_boundary() {
     assert_eq!(twice, (1u128 << 32) - 1);
     assert_eq!(midpoint_bin(twice, 2, rows), 0);
     // Reusing the f32 Spearman rank would incorrectly move the whole tie.
-    let rounded = <f32 as Reduction>::from_twice_rank(twice as u64);
+    let rounded = <f32 as RankValue>::from_twice_rank(twice as u64);
     assert_eq!((rounded * 2.0 / rows as f32) as usize, 1);
 }
 

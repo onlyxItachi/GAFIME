@@ -196,31 +196,46 @@ can use one stripe directly over the paired slices instead of copying
 them. A changed target uses its own facts. See the [installed unary
 comparisons](evidence/v1.1-unary-facts/README.md).
 
-One request has a 16 MiB budget for retained permutation orders. Each
-row costs one byte for an adaptive MI label if needed, plus four bytes
-in `fp32` or eight in `mixed` and `fp64` for a requested rank. A target
-with fewer than two rows needs no order. Windows hold at most 32 draws
-and finish in sequence.
+One request has a 16 MiB budget for retained permutation orders. A
+target order costs one byte per row for an adaptive MI label if needed,
+plus four bytes in `fp32` or eight in `mixed` and `fp64` for a requested
+rank. Both original and shuffled target orders use these widths.
+A target with fewer than two rows needs no order. Windows hold
+at most 32 draws and finish in sequence.
 
 When reuse is possible across at least two draws, the planner first
 leaves room for one target order per configured Rayon worker, up to the
-largest window. The remaining space can hold a prefix of physical
-columns. The table has at most 4,096 slots in total. The planner charges
-the table, all slot headers and each slot's full typed order even if it
-stays cold. The prefix bounds storage only. It does not limit the
-participating features.
+largest window. It then maximizes the prefix of physical columns that
+fit. The table has at most 4,096 slots in total. The planner charges
+the table header, every slot header and the full planned payload of
+each slot, including incomplete or unused columns. This prefix only
+bounds reuse. All participating features still compete.
+
+For `mixed` and `fp64` Spearman, a column may store each doubled
+midrank as a four-byte unsigned integer. At least one full target order
+at eight bytes per rank must fit, limiting such columns to 2,097,152
+rows. Even twice the last zero-based position fits exactly.
+Adaptive MI labels keep their original width and mapping. Each score
+decodes compact positions into temporary binary64 ranks in row order
+before the same correlation reduction. No rank passes through binary32
+in either profile.
 
 When Spearman needs ranks without adaptive MI labels, the matrix may
-have no observed order. In that case, if every physical column fits
-and one more slot is available, the final slot can hold the original
-finite target's ranks. The first complete draw with capacity sorts that
-target once. Each admitted draw copies the ranks and applies the same
-Fisher–Yates swaps as its values, using the same derived seed. This
-also applies alongside fixed-width MI. The source expires with the
-column orders and never populates the matrix cache. Reserving it may
+have no observed order. If every physical column fits and there is
+room for another header and a full target order, the final slot can
+hold the original finite target's ranks. The first complete draw with
+capacity sorts that target once. Each admitted draw copies the ranks
+and applies the same Fisher–Yates swaps as its values, using the
+same derived seed. This also applies alongside fixed-width MI.
+The source expires with the column orders and never populates the
+matrix cache. Reserving it may
 reduce the number of live target orders above the worker reserve.
+
+After these reservations the planner keeps the longest possible
+leading run of column orders at full width. It compacts the remaining
+columns only to retain more columns or enable target reuse.
 If reserving the slot headers fails with the optional source included,
-the planner retries with just the column headers. Later allocations for
+the planner replans with just the column headers. Later allocations for
 rank and label vectors follow the ordinary allocator's failure behavior.
 Without a column table the entire budget remains available for shuffled
 targets.

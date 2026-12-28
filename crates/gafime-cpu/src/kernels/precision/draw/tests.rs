@@ -275,8 +275,8 @@ fn draw_budget_bounds_the_whole_batch_and_leaves_scores_unchanged() {
 fn unary_capacity_charges_slot_metadata_after_the_entire_target_window() {
     let capacity = |n, width, draws| {
         DrawOrderBudget::for_shape(n, width, draws)
-            .sharing_plan(usize::MAX, usize::MAX)
-            .map_or(0, |(c, _)| c)
+            .sharing_plan(usize::MAX, usize::MAX, false)
+            .map_or(0, |p| p.columns)
     };
     assert_eq!(capacity(2, 1, 2), MAX_UNARY_SLOTS);
     for (n, width, draws) in [
@@ -293,7 +293,7 @@ fn unary_capacity_charges_slot_metadata_after_the_entire_target_window() {
     }
     assert_eq!(capacity(65_537, 9, 25), 3);
     let header = size_of::<UnaryOrders<'_>>();
-    let slot = size_of::<OnceLock<AdaptiveTarget>>();
+    let slot = size_of::<OnceLock<ColumnOrder>>();
     for width in [1, 4, 5, 8, 9] {
         for draws in [2, 25, 32] {
             // Last row count that can retain even one column.
@@ -502,18 +502,34 @@ fn cold_rank_source_is_last_and_keeps_the_whole_two_draw_window() {
         CpuPrecisionMatrix::from_row_major_f64(profile, 4, 6, vec![0.; 24], vec![4., 3., -0., 0.])
             .unwrap();
     let header = size_of::<UnaryOrders<'_>>();
-    let metadata = size_of::<OnceLock<AdaptiveTarget>>();
-    let last = (MAX_TARGET_ORDER_BYTES - header - 7 * metadata) / (9 * size_of::<f64>());
-    for (rows, count) in [(last, 7), (last + 1, 6), (350_115, 3)] {
+    let metadata = size_of::<OnceLock<ColumnOrder>>();
+    let payload = MAX_TARGET_ORDER_BYTES - header - 7 * metadata;
+    let last_full = payload / (9 * size_of::<f64>());
+    let last_source = payload / (3 * size_of::<f64>() + 6 * size_of::<u32>());
+    for (rows, count) in [
+        (last_full, 7),
+        (last_full + 1, 7),
+        (last_source, 7),
+        (last_source + 1, 6),
+        (350_115, 6),
+    ] {
         let mut budget = DrawOrderBudget::new(profile, rows, &[Spearman], false, 2);
         let orders = pool.install(|| budget.unary_orders(&matrix).unwrap());
         assert_eq!(orders.slots.len(), count);
         assert!(!orders.identifies(&matrix, 6, matrix.column(0)));
         assert!(budget.available_slots().is_none());
+        let compact = 6 - budget.typed_prefix;
+        let typed = count + 2 - compact;
         assert!(
-            header + count * metadata + (count + 2) * budget.max_order_bytes
-                <= MAX_TARGET_ORDER_BYTES
+            header + count * metadata + (8 * typed + 4 * compact) * rows <= MAX_TARGET_ORDER_BYTES
         );
+        if rows == last_full {
+            assert_eq!(compact, 0);
+        } else if rows == last_full + 1 {
+            assert_eq!(compact, 1);
+        } else if rows == last_source {
+            assert_eq!(compact, 6);
+        }
         let mut shuffled = matrix.target_f32().unwrap().to_vec();
         crate::permutation::for_each_swap(shuffled.len(), 5, |i, j| shuffled.swap(i, j));
         let draw = PermutationTarget::new(
@@ -551,19 +567,31 @@ fn cold_rank_source_and_live_draws_fit_at_the_metadata_boundary() {
     )
     .unwrap();
     let header = size_of::<UnaryOrders<'_>>();
-    let slot = size_of::<OnceLock<AdaptiveTarget>>();
+    let slot = size_of::<OnceLock<ColumnOrder>>();
     let bytes = rows * size_of::<f64>();
     let limit = (MAX_TARGET_ORDER_BYTES - header - 7 * slot) / bytes - 7;
     let mut budget = DrawOrderBudget::new(profile, rows, &[Spearman], false, 25);
-    // Increasing the required reserve by one beyond the available leases
-    // must displace the optional source before any physical column.
-    assert_eq!(budget.sharing_plan(7, limit + 1).unwrap().0, 6);
+    // Increasing the worker reserve can force a spill without losing
+    // the source. An all-typed table would have to give up that source.
+    let pressured = budget.sharing_plan(6, limit + 1, true).unwrap();
+    assert_eq!(pressured.slots(), 7);
+    assert!(pressured.typed_prefix < 6);
+    assert_eq!(pressured.leases, limit + 1);
+    let full = DrawOrderBudget::for_shape(rows, 8, 25)
+        .sharing_plan(6, limit + 1, true)
+        .unwrap();
+    assert!(!full.source);
+    assert_eq!(
+        full.columns,
+        (MAX_TARGET_ORDER_BYTES - header - (limit + 1) * bytes) / (bytes + slot)
+    );
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
         .unwrap();
     let orders = pool.install(|| budget.unary_orders(&matrix).unwrap());
     assert_eq!(orders.slots.len(), 7);
+    assert_eq!(budget.typed_prefix, 6);
     assert_eq!(budget.available_slots(), Some(limit));
     if (header, slot) == (24, 80) {
         assert_eq!(limit, 3);
@@ -610,11 +638,121 @@ fn cold_rank_source_and_live_draws_fit_at_the_metadata_boundary() {
 }
 
 #[test]
+fn first_spill_keeps_a_typed_source_and_the_full_worker_reserve() {
+    // On the 24/80-byte layout 233,009 rows would overrun the budget by
+    // 16 bytes if the optional target were priced as a compact column.
+    let profile = PrecisionProfile::Mixed;
+    let headers = size_of::<UnaryOrders<'_>>() + 7 * size_of::<OnceLock<ColumnOrder>>();
+    let rows = (MAX_TARGET_ORDER_BYTES - headers) / (9 * 8) + 1;
+    let features = (0..rows)
+        .flat_map(|i| {
+            [
+                i as f32,
+                if i == 1 { f32::NAN } else { 0. },
+                0.,
+                0.,
+                0.,
+                (i / 2) as f32,
+            ]
+        })
+        .collect();
+    let matrix = CpuPrecisionMatrix::from_row_major_f32(
+        profile,
+        rows as u64,
+        6,
+        features,
+        (0..rows).rev().map(|i| i as f32).collect(),
+    )
+    .unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let mut budget = DrawOrderBudget::new(profile, rows, &[Spearman], false, 25);
+    // Without a cold source all columns would fit at full width.
+    assert_eq!(budget.sharing_plan(6, 2, false).unwrap().typed_prefix, 6);
+    let orders = pool.install(|| budget.unary_orders(&matrix).unwrap());
+    assert_eq!(orders.slots.len(), 7);
+    assert_eq!(budget.typed_prefix, 5);
+    assert_eq!(budget.available_slots(), Some(2));
+    assert!(headers + 9 * rows * 8 > MAX_TARGET_ORDER_BYTES);
+    assert!(headers + (8 * 8 + 4) * rows <= MAX_TARGET_ORDER_BYTES);
+
+    let shuffled = crate::significance::permutation_target(matrix.target_f32().unwrap(), 7, 0);
+    let values = CpuPrecisionSlice::F32(&shuffled);
+    let draw = PermutationTarget::new(
+        profile,
+        values,
+        &[Spearman],
+        4,
+        false,
+        DrawOrder {
+            unary: Some(&orders),
+            seed: 0x6dcd_50c7_f3ed_c106, // base 7, permutation 0
+            ..DrawOrder::local(&budget)
+        },
+    );
+    let mut scratch = PrecisionScoreScratch::new(profile);
+    let got = bits(
+        draw.score_combo(&matrix, &[5], matrix.column(5), &mut scratch)
+            .unwrap(),
+    );
+    let plain = score_precision_signal_metrics_into(
+        profile,
+        matrix.column(5),
+        values,
+        &[Spearman],
+        4,
+        false,
+        &mut scratch,
+    )
+    .unwrap();
+    assert_eq!(got, bits(plain));
+    draw.score_combo(&matrix, &[0], matrix.column(0), &mut scratch)
+        .unwrap();
+    assert!(matches!(
+        orders.slots[0].get(),
+        Some(ColumnOrder::Native(AdaptiveTarget::F64(_)))
+    ));
+    assert!(orders.slots[1].get().is_none());
+    let Some(ColumnOrder::Twice(x)) = orders.slots[5].get() else {
+        panic!("expected a compact final column");
+    };
+    assert_eq!(x.ranks.len(), rows);
+    for (i, &twice) in x.ranks.iter().enumerate() {
+        let begin = i / 2 * 2;
+        assert_eq!(twice as usize, begin + (begin + 1).min(rows - 1));
+    }
+    let Some(ColumnOrder::Native(AdaptiveTarget::F64(y))) = orders.slots[6].get() else {
+        panic!("expected a typed source");
+    };
+    assert!(y
+        .ranks
+        .iter()
+        .copied()
+        .eq((0..rows).rev().map(|i| i as f64)));
+    assert_eq!(budget.replays(), 1);
+    assert_eq!(budget.available_slots(), Some(1));
+    assert!(matrix.adaptive_target().get().is_none());
+}
+
+#[test]
 fn unary_orders_bind_only_unmodified_complete_columns() {
+    check_unary_columns(false);
+}
+
+#[test]
+fn compact_columns_preserve_ties_labels_and_paired_population() {
+    check_unary_columns(true);
+}
+
+fn check_unary_columns(spill: bool) {
     let x: Vec<_> = (0..129)
         .map(|i| match i % 11 {
             0 => -0.0,
             1 => 0.0,
+            // One additional tie in mixed precision, distinct in fp64.
+            3 if spill => f64::from_bits(2.0f64.to_bits() + 1),
             v => f64::from(v),
         })
         .collect();
@@ -624,7 +762,6 @@ fn unary_orders_bind_only_unmodified_complete_columns() {
         .flat_map(|(i, &v)| [v, if i == 7 || i == 62 { f64::NAN } else { v }, 1.0])
         .collect();
     let y: Vec<_> = (0..129).map(|i| f64::from((i * 43 + i / 9) % 17)).collect();
-    let (ranks, labels, occupied) = reference(&x, 4);
     for profile in [
         PrecisionProfile::Fp32,
         PrecisionProfile::Mixed,
@@ -633,6 +770,11 @@ fn unary_orders_bind_only_unmodified_complete_columns() {
         let matrix =
             CpuPrecisionMatrix::from_row_major_f64(profile, 129, 3, features.clone(), y.clone())
                 .unwrap();
+        let stored = match profile {
+            PrecisionProfile::Fp64 => x.clone(),
+            _ => x.iter().map(|&v| f64::from(v as f32)).collect(),
+        };
+        let (ranks, labels, occupied) = reference(&stored, 4);
         // Model regenerated columns with unchanged dimensions and target.
         let other = CpuPrecisionMatrix::from_row_major_f64(
             profile,
@@ -650,6 +792,17 @@ fn unary_orders_bind_only_unmodified_complete_columns() {
         ] {
             let mut budget = DrawOrderBudget::new(profile, 129, metrics, fixed, 2);
             let orders = budget.unary_orders(&matrix).unwrap();
+            assert_eq!(budget.typed_prefix, 3);
+            if spill {
+                if profile == PrecisionProfile::Fp32 || !metrics.contains(&Spearman) {
+                    assert_eq!(budget.compact_savings, 0);
+                    continue;
+                }
+                // Force the compact representation for the tiny quadratic
+                // oracle. A separate test reaches the real quota boundary.
+                assert_eq!(budget.compact_savings, 4 * 129);
+                budget.typed_prefix = 0;
+            }
             let seed_slot = usize::from(
                 metrics.contains(&Spearman) && (fixed || !metrics.contains(&MutualInfo)),
             );
@@ -722,14 +875,20 @@ fn unary_orders_bind_only_unmodified_complete_columns() {
                 }
             };
             match orders.slots[0].get().unwrap() {
-                AdaptiveTarget::F32(axis) => verify(
+                ColumnOrder::Native(AdaptiveTarget::F32(axis)) if !spill => verify(
                     axis.ranks.iter().copied().map(f64::from).collect(),
                     &axis.labels,
                     axis.occupied,
                 ),
-                AdaptiveTarget::F64(axis) => {
+                ColumnOrder::Native(AdaptiveTarget::F64(axis)) if !spill => {
                     verify(axis.ranks.clone(), &axis.labels, axis.occupied)
                 }
+                ColumnOrder::Twice(axis) if spill => verify(
+                    axis.ranks.iter().map(|&v| f64::from(v) * 0.5).collect(),
+                    &axis.labels,
+                    axis.occupied,
+                ),
+                _ => panic!("unexpected column representation"),
             }
         }
     }
@@ -817,7 +976,10 @@ fn cold_rank_source_tracks_typed_target_replacement_and_stays_unshuffled() {
                 );
                 check_against_uncached(&draw, matrix.column(0));
                 check(draw.cached().unwrap(), &shuffled);
-                check(source.get().unwrap(), &y);
+                let ColumnOrder::Native(axis) = source.get().unwrap() else {
+                    panic!("cold source must retain typed ranks");
+                };
+                check(axis, &y);
             }
             assert_eq!(budget.replays(), 2);
             assert!(matrix.adaptive_target().get().is_none());
@@ -1196,12 +1358,13 @@ fn sharing_retains_full_windows_or_charges_for_every_lease_and_slot() {
                 ] {
                     let budget = DrawOrderBudget::for_shape(rows, width, draws);
                     for cols in [1, 6, 1025, usize::MAX] {
-                        let Some((count, limit)) = budget.sharing_plan(cols, workers) else {
+                        let Some(plan) = budget.sharing_plan(cols, workers, false) else {
                             continue;
                         };
+                        let (count, limit) = (plan.columns, plan.leases);
                         let row_bytes = rows * width;
                         let charged = size_of::<UnaryOrders<'_>>()
-                            + count * (size_of::<OnceLock<AdaptiveTarget>>() + row_bytes)
+                            + count * (size_of::<OnceLock<ColumnOrder>>() + row_bytes)
                             + limit * row_bytes;
                         assert!(charged <= MAX_TARGET_ORDER_BYTES);
                         assert!((1..=cols.min(MAX_UNARY_SLOTS)).contains(&count));
@@ -1211,7 +1374,11 @@ fn sharing_retains_full_windows_or_charges_for_every_lease_and_slot() {
             }
         }
     }
-    let plan = |n, workers| DrawOrderBudget::for_shape(n, 9, 25).sharing_plan(6, workers);
+    let plan = |n, workers| {
+        DrawOrderBudget::for_shape(n, 9, 25)
+            .sharing_plan(6, workers, false)
+            .map(|p| (p.columns, p.leases))
+    };
     assert_eq!(plan(74566, 2), Some((6, 18)));
     assert_eq!(plan(74566, 16), Some((6, 18)));
     assert_eq!(plan(74566, 25), None);
@@ -1219,9 +1386,98 @@ fn sharing_retains_full_windows_or_charges_for_every_lease_and_slot() {
     assert_eq!(plan(65537, 25), Some((3, 25)));
     // Ten orders leave only 496 bytes. The table layout determines whether
     // that fits six columns and four target leases on this toolchain.
-    let metadata = size_of::<UnaryOrders<'_>>() + 6 * size_of::<OnceLock<AdaptiveTarget>>();
+    let metadata = size_of::<UnaryOrders<'_>>() + 6 * size_of::<OnceLock<ColumnOrder>>();
     let leases = (MAX_TARGET_ORDER_BYTES - metadata) / (9 * 186_408) - 6;
     assert_eq!(plan(186_408, 2), Some((6, leases)));
     assert_eq!(plan(350115, 2), Some((3, 2)));
     assert_eq!(plan(131079, 2), Some((6, 8)));
+}
+
+// Independently enumerate every layout for six physical columns. Count
+// headers even when a column is never visited. Lexicographic order selects
+// coverage, typed target source, typed prefix and finally lease count.
+fn exhaustive_plan(
+    rows: usize,
+    rank_bytes: usize,
+    labels: bool,
+    permit_source: bool,
+    workers: usize,
+) -> Option<(usize, bool, usize, usize)> {
+    let header = size_of::<UnaryOrders<'_>>();
+    let slot = size_of::<OnceLock<ColumnOrder>>();
+    let full = rows * (rank_bytes + usize::from(labels));
+    let compact = rows * (4 + usize::from(labels));
+    let mut best = None;
+    for cols in 1..=6 {
+        for source in [false, true] {
+            if source && (!permit_source || cols != 6) {
+                continue;
+            }
+            for typed in 0..=cols {
+                if rank_bytes != 8 && typed != cols {
+                    continue;
+                }
+                let table = header
+                    + slot * (cols + usize::from(source))
+                    + full * (typed + usize::from(source))
+                    + compact * (cols - typed);
+                let leases = (MAX_TARGET_ORDER_BYTES.saturating_sub(table) / full).min(25);
+                if leases >= workers.clamp(1, 25) {
+                    best = best.max(Some((cols, source, typed, leases)));
+                }
+            }
+        }
+    }
+    best
+}
+
+#[test]
+fn spill_plan_matches_exhaustive_layouts() {
+    for (profile, width) in [
+        (PrecisionProfile::Fp32, 4),
+        (PrecisionProfile::Mixed, 8),
+        (PrecisionProfile::Fp64, 8),
+    ] {
+        for (metrics, fixed, rank_bytes, labels) in [
+            (&[Spearman][..], false, width, false),
+            (&[MutualInfo][..], false, 0, true),
+            (&[Spearman, MutualInfo][..], false, width, true),
+            (&[Spearman, MutualInfo][..], true, width, false),
+        ] {
+            for n in [
+                2,
+                74_566,
+                190_644,
+                233_008,
+                233_009,
+                300_079,
+                300_080,
+                349_513,
+                349_514,
+                350_115,
+                1 << 21,
+            ] {
+                let budget = DrawOrderBudget::new(profile, n, metrics, fixed, 25);
+                for workers in [0usize, 2, 4, usize::MAX] {
+                    for cold in [false, true] {
+                        let eligible = rank_bytes != 0 && !labels && cold;
+                        let best = exhaustive_plan(n, rank_bytes, labels, eligible, workers);
+                        let got = budget
+                            .sharing_plan(6, workers, eligible)
+                            .map(|p| (p.columns, p.source, p.typed_prefix, p.leases));
+                        assert_eq!(
+                            got, best,
+                            "{profile:?} {metrics:?} {fixed} {n} {workers} {cold}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let budget = DrawOrderBudget::new(PrecisionProfile::Fp64, 2, &[Spearman], false, 25);
+    for cols in [MAX_UNARY_SLOTS - 1, MAX_UNARY_SLOTS, usize::MAX] {
+        let plan = budget.sharing_plan(cols, 2, true).unwrap();
+        assert_eq!(plan.slots(), MAX_UNARY_SLOTS);
+        assert_eq!(plan.source, cols < MAX_UNARY_SLOTS);
+    }
 }
