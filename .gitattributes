@@ -10,8 +10,11 @@ tests/release_measure/time_core_statistics.py text eol=lf
 tests/release_measure/time_draw_axes.py text eol=lf
 tests/release_measure/compare_draw_axes.py text eol=lf
 tests/release_measure/draw_quota.py text eol=lf
+docs/evidence/v1.1-unary-facts/replay.py text eol=lf
+tests/release_measure/check_unary_facts.py text eol=lf
 docs/evidence/v1.1-core-resampling.jsonl text eol=lf
 docs/evidence/v1.1-unary-facts/raw.json.xz binary
+docs/evidence/v1.1-draw-layout/*.json.xz binary
 # Byte-for-byte inputs to the Pearson decision replays.
 docs/evidence/v1.1-pearson-ties/*.json text eol=lf
 docs/evidence/v1.1-cuda-permutation-ties.csv text eol=lf
