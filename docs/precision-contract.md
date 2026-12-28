@@ -64,9 +64,9 @@ rank-derived covariance, normalization, ranking, and output are fp64.
 Core mixed Pearson and R2 use the shared runtime-dispatched covariance ladder:
 f32 values are loaded and widened at the reduction boundary, and every sum,
 centered product, normalization step, ranking value, and public result remains
-f64. Mixed Spearman constructs exact integer-derived f64 ranks and then uses
-the direct-width f64 covariance ladder. SIMD implementations may regroup
-independent f64 accumulator lanes; the approved absolute public-result
+f64. Mixed Spearman uses integer-derived f64 ranks in the direct-width
+covariance ladder or the order-preserving compact reduction below. SIMD
+implementations may regroup independent f64 accumulator lanes. The approved absolute public-result
 tolerance against the row-ordered scalar f64 oracle is `1e-12` for Pearson,
 R2, and Spearman. Non-finite inputs use the scalar filtering fallback, and
 zero-variance and non-finite result classifications remain exact. This bounded
@@ -77,7 +77,8 @@ NumPy, Arrow, Polars, target replacement, resident storage,
 caches, compiled execution, graph replay, significance, ranking, and output
 tables all remain fp64.
 
-Core fp64 Pearson, R², and Spearman use the direct-width f64 covariance ladder.
+Core fp64 Pearson, R², and typed Spearman use the direct-width f64 covariance ladder.
+Compact rank storage preserves the corresponding typed column's score.
 Independent f64 SIMD accumulator lanes may regroup additions relative to the
 row-ordered scalar f64 oracle. For finite public results, the approved absolute
 SIMD regrouping tolerance is `2e-12` for Pearson, R², and Spearman. This does
@@ -131,7 +132,7 @@ per-worker inner reductions serial.
 
 Core Pearson/R² uses direct-width SIMD for fp32 and fp64, while mixed widens
 its fp32 inputs at the declared f64 reduction boundary. Mixed and fp64
-Spearman reuse the f64 covariance ladder after integer rank construction, and
+Spearman use the f64 ladder or its compact-column equivalent, and
 fp32/mixed fixed-bin MI reuse the shared f32 SIMD bin mapper with integer
 histogram counts. Comparison-based rank construction, adaptive MI control,
 data-dependent histogram scatter, MI probability/logarithm finalization, and
@@ -147,10 +148,36 @@ and typed ranked result handling.
 For typed adaptive MI and Spearman, use the same finite row pairs on both
 axes. The two statistics can share one ascending order per axis. Equal values
 (including the two signs of zero) form one tie block. If it spans zero-based
-positions `i..=j`, the doubled rank is `i + j`. Spearman converts this integer
-to the reduction type and halves it. When quantiles are needed, adaptive MI
+positions `i..=j`, the doubled rank is `i + j`. Ordinary Spearman converts
+this integer to the reduction type and halves it. The compact column
+can instead use the exactly scaled covariance below. For quantiles, adaptive MI
 uses integer division of `(i + j) × bins` by `2 × paired_rows` before compacting
 unoccupied bins. When distinct values already fit, use their ordered labels.
+
+For Core mixed and fp64 Spearman, two complete rank vectors on the same
+paired population have mean `(n−1)/2` on both axes. A permutation preserves
+that mean. After filtering missing pairs, use the new population size and
+recompute ranks on it. Through 300,079 pairs Core may supply the mean
+directly to its existing centered reduction. This applies only to midranks.
+Ordinary Pearson, R² and the fp32 route keep their original reductions.
+
+In doubled units every untied centered axis has squared norm
+`n(n²−1)/3`. Averaging a tie block preserves the sum and can only decrease
+that norm. Cauchy–Schwarz bounds the sum of absolute cross products by the
+same quantity. Through the cutoff it fits in 2⁵³, so each product and
+partial sum in quarter units is exact in binary64. The same holds for
+the first pass in half units since `n(n−1)` also fits. The square root,
+division and clamp still use the original finalizer.
+
+Above this sufficient bound the typed route keeps its previous two passes
+and ISA grouping. The [long tied-rank witness](evidence/v1.1-rank-choice/README.md)
+documents an existing gap against the scalar tolerances above. Switching
+to a row fold there changed a winner and an inclusive maxT decision.
+That discrepancy remains open. The
+[paired cutoff replay](evidence/v1.1-rank-cutoff/README.md) exercises both
+sides of the boundary in one report. The [reduction measurements](evidence/v1.1-midrank-leaf/README.md)
+and [installed analysis controls](evidence/v1.1-midrank-installed/README.md)
+time different parts of the workflow.
 
 Resident Core execution can retain one compatible target ordering per
 matrix. The retained labels and optional ranks together use at most 16 MiB
@@ -196,31 +223,68 @@ can use one stripe directly over the paired slices instead of copying
 them. A changed target uses its own facts. See the [installed unary
 comparisons](evidence/v1.1-unary-facts/README.md).
 
-One request has a 16 MiB budget for retained permutation orders. Each
-row costs one byte for an adaptive MI label if needed, plus four bytes
-in `fp32` or eight in `mixed` and `fp64` for a requested rank. A target
-with fewer than two rows needs no order. Windows hold at most 32 draws
-and finish in sequence.
+One request has a 16 MiB budget for retained permutation orders. A
+target order costs one byte per row for an adaptive MI label if needed,
+plus four bytes in `fp32` or eight in `mixed` and `fp64` for a requested
+rank. Both original and shuffled target orders use these widths.
+A target with fewer than two rows needs no order. Windows hold
+at most 32 draws and finish in sequence.
 
 When reuse is possible across at least two draws, the planner first
 leaves room for one target order per configured Rayon worker, up to the
-largest window. The remaining space can hold a prefix of physical
-columns. The table has at most 4,096 slots in total. The planner charges
-the table, all slot headers and each slot's full typed order even if it
-stays cold. The prefix bounds storage only. It does not limit the
-participating features.
+largest window. It then maximizes the prefix of physical columns that
+fit. The table has at most 4,096 slots in total. The planner charges
+the table header, every slot header and the full planned payload of
+each slot, including incomplete or unused columns. This prefix only
+bounds reuse. All participating features still compete.
+
+For `mixed` and `fp64` Spearman, a column may store each doubled
+midrank as a four-byte unsigned integer. At least one full target order
+at eight bytes per rank must fit, limiting such columns to 2,097,152
+rows. Even twice the last zero-based position fits exactly.
+Adaptive MI labels keep their original width and mapping. A retained
+compact column can be read directly against the shuffled binary64
+target ranks on a matching SIMD path. Subtract the full paired
+population's `n−1` from each doubled column rank in signed integer
+arithmetic and widen the result to binary64. This gives twice the
+usual rank deviation. Divide the column moment by four and
+the cross moment by two before the unchanged correlation finalizer.
+
+Through 300,079 rows the exact quarter-unit bound permits any grouping.
+Above that bound the products still fit, but additions can round. Through
+2²¹ rows both means remain exact because the sum of doubled ranks is
+`n(n−1) < 2⁴²`. A direct implementation must preserve the matching typed
+reduction's two sets of lanes, optional final vector, horizontal sums and
+scalar tail. Scaling by two or four commutes with these rounded additions.
+All nonzero terms and partial sums have magnitudes between ¼ and 2⁶³, so
+neither underflow nor overflow can change the result. A constant axis
+still yields the ordinary zero score.
+
+Where this grouping is unavailable outside the exact domain, Core expands
+the column into temporary binary64 ranks in row order and calls the typed
+reduction. No rank passes through binary32 in either profile. The
+[matching-order experiment](evidence/v1.1-midrank-pairs/README.md) and
+[permutation counterexamples](evidence/v1.1-opposed-rank/README.md)
+explain why changing the order for a subset of candidates can move a
+decision across the significance threshold. Agreement with each ISA's
+existing reduction does not establish agreement between different ISAs.
 
 When Spearman needs ranks without adaptive MI labels, the matrix may
-have no observed order. In that case, if every physical column fits
-and one more slot is available, the final slot can hold the original
-finite target's ranks. The first complete draw with capacity sorts that
-target once. Each admitted draw copies the ranks and applies the same
-Fisher–Yates swaps as its values, using the same derived seed. This
-also applies alongside fixed-width MI. The source expires with the
-column orders and never populates the matrix cache. Reserving it may
+have no observed order. If every physical column fits and there is
+room for another header and a full target order, the final slot can
+hold the original finite target's ranks. The first complete draw with
+capacity sorts that target once. Each admitted draw copies the ranks
+and applies the same Fisher–Yates swaps as its values, using the
+same derived seed. This also applies alongside fixed-width MI.
+The source expires with the column orders and never populates the
+matrix cache. Reserving it may
 reduce the number of live target orders above the worker reserve.
+
+After these reservations the planner keeps the longest possible
+leading run of column orders at full width. It compacts the remaining
+columns only to retain more columns or enable target reuse.
 If reserving the slot headers fails with the optional source included,
-the planner retries with just the column headers. Later allocations for
+the planner replans with just the column headers. Later allocations for
 rank and label vectors follow the ordinary allocator's failure behavior.
 Without a column table the entire budget remains available for shuffled
 targets.
