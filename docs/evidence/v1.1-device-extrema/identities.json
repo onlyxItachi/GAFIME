@@ -1,0 +1,1003 @@
+{
+  "runner_source": "325d2f59a6ccbd0f82cd08e78d8f88cb9640abcb",
+  "runner_sha256": "8cdaa7c641aba395d3e4223832d3e1798062930e627c8c5ec4ef05d1cd2f1da0",
+  "payload_tree": "9ba0c300fd04747d19499a4efc2c6da248b10a77",
+  "wheel_trees": {
+    "on": "0c0f6339a03ce0493e898cc7fb8c7a2824171304",
+    "off": "9262c39dc18278f936305ff6922f8ade9d03684b"
+  },
+  "artifacts": {
+    "on": {
+      "source": "704fcc2e4972856494060d4cbefc021768380cda",
+      "wheel": "d97a5de420a19a401ccac93718bdd506611dde074ca0c565afcee8fdb56e1d08",
+      "native": "a397a2081c93cfd33e94f2c30cf438568101df5e23659c86cbc6a04c614fb359"
+    },
+    "off": {
+      "source": "e9492e169d37e1afc6ae93fbb8019eaa27d95939",
+      "wheel": "a11874b395accc821fd73605ddee6df3c352c26834f39e75be7f7e881957ac3d",
+      "native": "21e03036ae71ecffcbdd3873787c21db8686b95c5b668080a1857327fcef7bd5"
+    }
+  },
+  "launches": {
+    "suite": {
+      "wrapper_sha256": "4c7dfd4e4bb430afeb81b0dd1a74bdd7493526eb5614a3381eb109e33b23059e",
+      "plan_steps_sha256": "e119cc4a2d9e882f28fe91d6cc2531a987f1960986104a3c5384d0a12237adaf",
+      "compare_sha256": {
+        "cuda-fp32": "8611c8a3ffe72f8544ba5252c4a48236eddfa3778330c5f0a727cd3a2d2fa585",
+        "cuda-fp64": "9775e70804d7024f86634e7166ac3e744f3ac40717072c03a86fd94f8b65e031",
+        "cuda-mixed": "459f6d21c55ffe2db1a7e60615868e8a2a387ca06d7698962339ba5a6fdd45eb",
+        "rocm-fp32": "86fac180592c99a549483a4f7d180ed7e182a8dbe924004590b77849f3bc8429",
+        "rocm-fp64": "b2cc9203d6c9a7aff9ae39cf4c7e0386523e6a53f2be9457506e9e70014514d4",
+        "rocm-mixed": "1e5a283bf5d89cc3c970b42681936499db0e9fdc02fb3a101166696270fd568d"
+      }
+    },
+    "isolated": {
+      "wrapper_sha256": "1834ec7d802868b09a9996305c59200bc8e3adc617be14b7992b0443426f9ada",
+      "plan_steps_sha256": "5111ef2ccd8d945632f801bb0ef05ad3e620d46330273678b6017b88684d0afe",
+      "compare_sha256": {
+        "cuda-fp32": "e7954ea75caf7f28fbe24e3f22ad41175d3143e13ff49a10c718d530f6916681",
+        "cuda-fp64": "4ff1591fcfc57ec573c51a4f26c8d8125507b3526c34c7f7393618b662623ab2",
+        "cuda-mixed": "1c211ba6effbfda95459ad85d4cd723e13cbab2934777e52bdc89a7f1130299f",
+        "rocm-fp32": "1b9237bc5b0d68cd2cc964b4f739f2d1c5b0db51f07041f2a901ad438bc07d5c",
+        "rocm-fp64": "85ec9420c21e85534468644512b56baa2ab38b3b2bf07db0e42d5f5f7a589c12",
+        "rocm-mixed": "cedf9df18841c21668e8f7856c7b82c16d64edbb695f9ced42ef55326c724f0e"
+      }
+    }
+  },
+  "cells": {
+    "cuda-fp32": {
+      "common": {
+        "backend": "cuda",
+        "precision": "fp32",
+        "payload_source": "0b4ca2b46836efaa96f59ef6fb0def62e493db72",
+        "payload": "71bf577af5112893963f3c1aadce1c460a0a7bedfa2335bec93c42e80f3b9631",
+        "runner": "8cdaa7c641aba395d3e4223832d3e1798062930e627c8c5ec4ef05d1cd2f1da0",
+        "python": "3.15.3",
+        "numpy": "2.5.5",
+        "kernel": "7.0.0-56-generic",
+        "cpus": [
+          2,
+          3
+        ],
+        "env": {
+          "RAYON_NUM_THREADS": "1",
+          "CUDA_VISIBLE_DEVICES": null,
+          "ROCR_VISIBLE_DEVICES": null,
+          "HIP_VISIBLE_DEVICES": null
+        },
+        "seed": 41,
+        "draws": 5,
+        "tested": 8
+      },
+      "proof": {
+        "tiny_ties": {
+          "rows": 48,
+          "columns": 6,
+          "retained": 4,
+          "arity": 3,
+          "candidates": 16,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "264e59834da20c5116201935f3da32132f60500314156a20eaefb7cfa31ecb44",
+          "original": {
+            "report": "b329fa7268c410ad3505b443ed762664d200c7b9af5a7296fe81b180640c8aa9",
+            "full_draws": "ff6b38e888183f5189446cb0236382f6964137f9a2d969878f6639f6892ae539",
+            "distinct_families": 3,
+            "higher_wins": [
+              3,
+              3,
+              1,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "077ea4813f57b751deae136086e774da09af6cf04ba59ae1d0ddff085c40e583",
+            "full_draws": "cb5a105076403f9bad768b889c11672d76373eaf2ae9e98aed63aa0b5d3d3ba4",
+            "distinct_families": 4,
+            "higher_wins": [
+              2,
+              2,
+              2,
+              2
+            ]
+          }
+        },
+        "all": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "b2428487fb4593abcb5720cd28f2c99ce77de94e73263e9408d6921b56cceb13",
+          "original": {
+            "report": "af1e2bc43f8d7f1cd8813aea4a339b2801d9ebbde7bde513e864e645dd5ce199",
+            "full_draws": "724751716a1d79fbf3baf0187f327a7f161fae35293cda83e286db5400567692",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              3,
+              2,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "36e4288b5f47d3c9c3448e2686b4abb32e39abfe55d1413b846523dc7d028bf0",
+            "full_draws": "4338582e54f633212fdb9fc6515bfac0a9f10f01289eb68c52bdeb45261f64fd",
+            "distinct_families": 5,
+            "higher_wins": [
+              2,
+              2,
+              4,
+              2
+            ]
+          }
+        },
+        "single": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "spearman"
+          ],
+          "inputs": "b2428487fb4593abcb5720cd28f2c99ce77de94e73263e9408d6921b56cceb13",
+          "original": {
+            "report": "520aa8aaef031f2dc284e098b0bdeb4fed4f4bf92441fb6c1f3ae798ec439632",
+            "full_draws": "8e1bb5c090584952047dcbaab8691cb20ed056a2efdc948a097cede58c326566",
+            "distinct_families": 5,
+            "higher_wins": [
+              3
+            ]
+          },
+          "alternate": {
+            "report": "bc2e4c90e11d197b80bef6c699b05314189bf6eed44682984de181f8806d7098",
+            "full_draws": "7ab5034e38b082fb73fa98808b5b263ef366c28acd995bd12fb402490eae4930",
+            "distinct_families": 5,
+            "higher_wins": [
+              2
+            ]
+          }
+        },
+        "mi_cov": {
+          "rows": 2048,
+          "columns": 48,
+          "retained": 16,
+          "arity": 2,
+          "candidates": 168,
+          "metrics": [
+            "pearson",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "1e38ee43147dccc3bc03962dbbcfa446daef5f71db4f7b5f5de6f7e3e4b585ad",
+          "original": {
+            "report": "96a079408605dc1b07866ae640503ec30967559fc9796cb8c4e132590cd5beac",
+            "full_draws": "c870b075573c4b6fec3d2eb6adfb1cfb64b2c683f1324bcb8cac6666e14dcf78",
+            "distinct_families": 5,
+            "higher_wins": [
+              4,
+              3,
+              4
+            ]
+          },
+          "alternate": {
+            "report": "ca0288326940ce36c558ebc9bc9e1e8915ce9baf5a8eafb1ed44646a59afed69",
+            "full_draws": "7b1d9332f8a9cdc72710c99339d2abf2c30ab707b3fec6ba60cd58606c3d102e",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              1,
+              3
+            ]
+          }
+        }
+      }
+    },
+    "cuda-fp64": {
+      "common": {
+        "backend": "cuda",
+        "precision": "fp64",
+        "payload_source": "0b4ca2b46836efaa96f59ef6fb0def62e493db72",
+        "payload": "71bf577af5112893963f3c1aadce1c460a0a7bedfa2335bec93c42e80f3b9631",
+        "runner": "8cdaa7c641aba395d3e4223832d3e1798062930e627c8c5ec4ef05d1cd2f1da0",
+        "python": "3.15.3",
+        "numpy": "2.5.5",
+        "kernel": "7.0.0-56-generic",
+        "cpus": [
+          2,
+          3
+        ],
+        "env": {
+          "RAYON_NUM_THREADS": "1",
+          "CUDA_VISIBLE_DEVICES": null,
+          "ROCR_VISIBLE_DEVICES": null,
+          "HIP_VISIBLE_DEVICES": null
+        },
+        "seed": 41,
+        "draws": 5,
+        "tested": 8
+      },
+      "proof": {
+        "tiny_ties": {
+          "rows": 48,
+          "columns": 6,
+          "retained": 4,
+          "arity": 3,
+          "candidates": 16,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "cff5838416a9beda6b32bbf07b3af884c857a729f7c4d8ec8fa1099108625030",
+          "original": {
+            "report": "b0e9af1ed2f4f9392459be43f433fcd46f7b3c0deaea41ac9963a3b0d11d20fd",
+            "full_draws": "eeea6a933fdd38ce59bec891ed28a9fd0f87bff850731a07573a5ee803062c76",
+            "distinct_families": 3,
+            "higher_wins": [
+              3,
+              3,
+              1,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "42476c44b6be895981063a856ff6b3b56122bcbcec1a312caa5c85056c311b9f",
+            "full_draws": "629bef8c6393a0a5f4c0ebb609e154291ff5df8052e0591e56312138708df420",
+            "distinct_families": 4,
+            "higher_wins": [
+              2,
+              2,
+              3,
+              2
+            ]
+          }
+        },
+        "all": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "589257e5db11b92b95fbe583697fc34a67a2d7c85501e78b80894135b5d8d6fe",
+          "original": {
+            "report": "286cb71b7b0b7eb1ade75d20b0aea563d4c0bae65e35be7490b5d0d5d43fbc0c",
+            "full_draws": "cf4dbd1377d9320a1ca882406fcc75847ad67fb8bd351e1f986d0ef332edeb7b",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              3,
+              2,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "bc6a66e55aebec34cdb9ee2fe07fdc24edcbfb369113d09be7933ff2e3f5228d",
+            "full_draws": "bf128681cda6e51541b9fa90ef5352510a6a897ab43be003b5da7ff2d5172100",
+            "distinct_families": 5,
+            "higher_wins": [
+              2,
+              2,
+              4,
+              2
+            ]
+          }
+        },
+        "single": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "spearman"
+          ],
+          "inputs": "589257e5db11b92b95fbe583697fc34a67a2d7c85501e78b80894135b5d8d6fe",
+          "original": {
+            "report": "49b3028b1ad3a25c8ca32ef7373919c00c0c7ae9f489e8db69ab22afcc7dd3d8",
+            "full_draws": "d73f9e613df7af6a6a486aa21bec2cb8bbcf449f7db4115ebe48e97bef88879e",
+            "distinct_families": 5,
+            "higher_wins": [
+              3
+            ]
+          },
+          "alternate": {
+            "report": "343022260ae0e5db1b9cec8169907c82391b4e765e68758b79ac2f0b970ea41a",
+            "full_draws": "fd4c2bb7f651e0779029f3db173a4427151f60cbaf4bb4cee86b36d99f218a5a",
+            "distinct_families": 5,
+            "higher_wins": [
+              2
+            ]
+          }
+        },
+        "mi_cov": {
+          "rows": 2048,
+          "columns": 48,
+          "retained": 16,
+          "arity": 2,
+          "candidates": 168,
+          "metrics": [
+            "pearson",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "f39cc97af2729b01c6305f7ce309bd4184a4a97faa96c885f7bf289e337c06ad",
+          "original": {
+            "report": "fc33f51157f5d1e2d463015c8cfd7a2ce8ea964e9453d8a217f836e1ae6cdf38",
+            "full_draws": "616171134e5658254fdfa5a5295e8ce052527f4e10ee15b7dca6922cfa699cbf",
+            "distinct_families": 5,
+            "higher_wins": [
+              4,
+              3,
+              4
+            ]
+          },
+          "alternate": {
+            "report": "4d4b1dd4ec27fc27d1a02b7d89f9fec7e64ede93e7bc63773ed232cbd40daeb1",
+            "full_draws": "9a586d87c9d5cfaa5925d92fa0d24eb2f1996b2179ebbf6ca95320d8dbf69f06",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              1,
+              3
+            ]
+          }
+        }
+      }
+    },
+    "cuda-mixed": {
+      "common": {
+        "backend": "cuda",
+        "precision": "mixed",
+        "payload_source": "0b4ca2b46836efaa96f59ef6fb0def62e493db72",
+        "payload": "71bf577af5112893963f3c1aadce1c460a0a7bedfa2335bec93c42e80f3b9631",
+        "runner": "8cdaa7c641aba395d3e4223832d3e1798062930e627c8c5ec4ef05d1cd2f1da0",
+        "python": "3.15.3",
+        "numpy": "2.5.5",
+        "kernel": "7.0.0-56-generic",
+        "cpus": [
+          2,
+          3
+        ],
+        "env": {
+          "RAYON_NUM_THREADS": "1",
+          "CUDA_VISIBLE_DEVICES": null,
+          "ROCR_VISIBLE_DEVICES": null,
+          "HIP_VISIBLE_DEVICES": null
+        },
+        "seed": 41,
+        "draws": 5,
+        "tested": 8
+      },
+      "proof": {
+        "tiny_ties": {
+          "rows": 48,
+          "columns": 6,
+          "retained": 4,
+          "arity": 3,
+          "candidates": 16,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "264e59834da20c5116201935f3da32132f60500314156a20eaefb7cfa31ecb44",
+          "original": {
+            "report": "b0e9af1ed2f4f9392459be43f433fcd46f7b3c0deaea41ac9963a3b0d11d20fd",
+            "full_draws": "eeea6a933fdd38ce59bec891ed28a9fd0f87bff850731a07573a5ee803062c76",
+            "distinct_families": 3,
+            "higher_wins": [
+              3,
+              3,
+              1,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "42476c44b6be895981063a856ff6b3b56122bcbcec1a312caa5c85056c311b9f",
+            "full_draws": "629bef8c6393a0a5f4c0ebb609e154291ff5df8052e0591e56312138708df420",
+            "distinct_families": 4,
+            "higher_wins": [
+              2,
+              2,
+              3,
+              2
+            ]
+          }
+        },
+        "all": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "b2428487fb4593abcb5720cd28f2c99ce77de94e73263e9408d6921b56cceb13",
+          "original": {
+            "report": "5f260db1220ac20a722b042ab5e4093a54caf0fb78b155ec3c47fe2e40f942b5",
+            "full_draws": "b76dd26dcfe4f494bf5b0fce755a8abf2f2597c849903b5ba627626a25cedadd",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              3,
+              2,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "4b5c211151b0f06817266688aa57636d1fb370ebe35c8f1df3d35ec40814f9c4",
+            "full_draws": "f8ea6b3572b24c868fff21e21021f5ccea551eeebf08f7bd20ce1c47aee76b5a",
+            "distinct_families": 5,
+            "higher_wins": [
+              2,
+              2,
+              4,
+              2
+            ]
+          }
+        },
+        "single": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "spearman"
+          ],
+          "inputs": "b2428487fb4593abcb5720cd28f2c99ce77de94e73263e9408d6921b56cceb13",
+          "original": {
+            "report": "9e85065af47ad836b65d57572a99155398a11eefc69a24364c10c818c9a81e18",
+            "full_draws": "c3a794a619e1744d9d2194e90c01a6ca0e143990de3953f3ed136538136fb40a",
+            "distinct_families": 5,
+            "higher_wins": [
+              3
+            ]
+          },
+          "alternate": {
+            "report": "ac844364df3587e624d4c90f7f364843d50640a9ebe3ab8ec014d3965f987606",
+            "full_draws": "7437ffba947e8c29847e20680bd3916f269c80a6273ea2f7df54f8c60c04e867",
+            "distinct_families": 5,
+            "higher_wins": [
+              2
+            ]
+          }
+        },
+        "mi_cov": {
+          "rows": 2048,
+          "columns": 48,
+          "retained": 16,
+          "arity": 2,
+          "candidates": 168,
+          "metrics": [
+            "pearson",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "1e38ee43147dccc3bc03962dbbcfa446daef5f71db4f7b5f5de6f7e3e4b585ad",
+          "original": {
+            "report": "a5fd547b5eab1a67fbed45409f7d274aba19c413acc38bf3844961cff097cbff",
+            "full_draws": "b21ae0e2a1b2b20b0a2110e9cca0e1a26b83368836e5f79f18b330703f598c2c",
+            "distinct_families": 5,
+            "higher_wins": [
+              4,
+              3,
+              4
+            ]
+          },
+          "alternate": {
+            "report": "8d1eca03f0168fb0c330746757315edb326ecc8ab1e0116efef084a799d87940",
+            "full_draws": "2bb0ce516cc0072070cc533a91876f63068055373d1e2ef77d45b9b7f467e02b",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              1,
+              3
+            ]
+          }
+        }
+      }
+    },
+    "rocm-fp32": {
+      "common": {
+        "backend": "rocm",
+        "precision": "fp32",
+        "payload_source": "0b4ca2b46836efaa96f59ef6fb0def62e493db72",
+        "payload": "21949bf45051e8310d7ea41a7ab6bd35193f327fb34b8030d17772eb01420e4d",
+        "runner": "8cdaa7c641aba395d3e4223832d3e1798062930e627c8c5ec4ef05d1cd2f1da0",
+        "python": "3.15.3",
+        "numpy": "2.5.5",
+        "kernel": "7.0.0-56-generic",
+        "cpus": [
+          2,
+          3
+        ],
+        "env": {
+          "RAYON_NUM_THREADS": "1",
+          "CUDA_VISIBLE_DEVICES": null,
+          "ROCR_VISIBLE_DEVICES": null,
+          "HIP_VISIBLE_DEVICES": null
+        },
+        "seed": 41,
+        "draws": 5,
+        "tested": 8
+      },
+      "proof": {
+        "tiny_ties": {
+          "rows": 48,
+          "columns": 6,
+          "retained": 4,
+          "arity": 3,
+          "candidates": 16,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "264e59834da20c5116201935f3da32132f60500314156a20eaefb7cfa31ecb44",
+          "original": {
+            "report": "b329fa7268c410ad3505b443ed762664d200c7b9af5a7296fe81b180640c8aa9",
+            "full_draws": "2611aa642d3fd77e0d170fe95d3700aebf530c44ad549d42dfefe01d1e67931e",
+            "distinct_families": 3,
+            "higher_wins": [
+              3,
+              3,
+              1,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "077ea4813f57b751deae136086e774da09af6cf04ba59ae1d0ddff085c40e583",
+            "full_draws": "dfa5418877ec36c8e1e334093fc12184da1ebe25397c611a5db11f7bb11c86f0",
+            "distinct_families": 4,
+            "higher_wins": [
+              2,
+              2,
+              2,
+              2
+            ]
+          }
+        },
+        "all": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "b2428487fb4593abcb5720cd28f2c99ce77de94e73263e9408d6921b56cceb13",
+          "original": {
+            "report": "bf5dd5457a415c939be2f038934c90076dbc67374d2c557a16aecf6b6e1512de",
+            "full_draws": "872ea82e528a9b9b2431d7648dd334642569392f6ae09f7a2004f974767165a3",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              3,
+              2,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "5a6a0b4cea4a36b7fc1ef8d5efb5594209fb198b1e35e2c40832384197d22ddc",
+            "full_draws": "93abfab67c3f91dd4680476f8d22a699d50ef00c1d90d3b698538073fc45c626",
+            "distinct_families": 5,
+            "higher_wins": [
+              2,
+              2,
+              4,
+              2
+            ]
+          }
+        },
+        "single": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "spearman"
+          ],
+          "inputs": "b2428487fb4593abcb5720cd28f2c99ce77de94e73263e9408d6921b56cceb13",
+          "original": {
+            "report": "520aa8aaef031f2dc284e098b0bdeb4fed4f4bf92441fb6c1f3ae798ec439632",
+            "full_draws": "8e1bb5c090584952047dcbaab8691cb20ed056a2efdc948a097cede58c326566",
+            "distinct_families": 5,
+            "higher_wins": [
+              3
+            ]
+          },
+          "alternate": {
+            "report": "bc2e4c90e11d197b80bef6c699b05314189bf6eed44682984de181f8806d7098",
+            "full_draws": "7ab5034e38b082fb73fa98808b5b263ef366c28acd995bd12fb402490eae4930",
+            "distinct_families": 5,
+            "higher_wins": [
+              2
+            ]
+          }
+        },
+        "mi_cov": {
+          "rows": 2048,
+          "columns": 48,
+          "retained": 16,
+          "arity": 2,
+          "candidates": 168,
+          "metrics": [
+            "pearson",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "1e38ee43147dccc3bc03962dbbcfa446daef5f71db4f7b5f5de6f7e3e4b585ad",
+          "original": {
+            "report": "86fc01d684ed194fbf2a88e590fb53883564faae8b41e67860029f935832428c",
+            "full_draws": "5213ea96ff8358d79d1afadcafd3ac28c4d1c513c9ace377b0825cf64686c995",
+            "distinct_families": 5,
+            "higher_wins": [
+              4,
+              3,
+              4
+            ]
+          },
+          "alternate": {
+            "report": "654a72a4d1f0a3403b85f72c6a7620edd497009470adda72cce58f533f4dba6a",
+            "full_draws": "a11d516f306a09f64a2c1908077bb9b2d2191b4f647d9ebb985887e7af407632",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              1,
+              3
+            ]
+          }
+        }
+      }
+    },
+    "rocm-fp64": {
+      "common": {
+        "backend": "rocm",
+        "precision": "fp64",
+        "payload_source": "0b4ca2b46836efaa96f59ef6fb0def62e493db72",
+        "payload": "21949bf45051e8310d7ea41a7ab6bd35193f327fb34b8030d17772eb01420e4d",
+        "runner": "8cdaa7c641aba395d3e4223832d3e1798062930e627c8c5ec4ef05d1cd2f1da0",
+        "python": "3.15.3",
+        "numpy": "2.5.5",
+        "kernel": "7.0.0-56-generic",
+        "cpus": [
+          2,
+          3
+        ],
+        "env": {
+          "RAYON_NUM_THREADS": "1",
+          "CUDA_VISIBLE_DEVICES": null,
+          "ROCR_VISIBLE_DEVICES": null,
+          "HIP_VISIBLE_DEVICES": null
+        },
+        "seed": 41,
+        "draws": 5,
+        "tested": 8
+      },
+      "proof": {
+        "tiny_ties": {
+          "rows": 48,
+          "columns": 6,
+          "retained": 4,
+          "arity": 3,
+          "candidates": 16,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "cff5838416a9beda6b32bbf07b3af884c857a729f7c4d8ec8fa1099108625030",
+          "original": {
+            "report": "b0e9af1ed2f4f9392459be43f433fcd46f7b3c0deaea41ac9963a3b0d11d20fd",
+            "full_draws": "ffc4d303fd488928048368335f6c6e03f240aed33b7b5a61b419109eacaf3bee",
+            "distinct_families": 3,
+            "higher_wins": [
+              3,
+              3,
+              1,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "42476c44b6be895981063a856ff6b3b56122bcbcec1a312caa5c85056c311b9f",
+            "full_draws": "9935496884cdf91bbcadadd40aac6773b067546a12bbf17aabb8e9712c920e55",
+            "distinct_families": 4,
+            "higher_wins": [
+              2,
+              2,
+              3,
+              2
+            ]
+          }
+        },
+        "all": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "589257e5db11b92b95fbe583697fc34a67a2d7c85501e78b80894135b5d8d6fe",
+          "original": {
+            "report": "8e56686a7ef4cce0b1133a07bf8a7817ad5e7ae303742ef0241f0b43e7c3f5f0",
+            "full_draws": "c45b74d0f09df02ec3ab380f56259394e36ed108d0ad1018374465931a44a183",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              3,
+              2,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "b021e7c21500570efba719e3a0bff23d25aaa8357f05a24ab3a00919c38a09d2",
+            "full_draws": "46af8f4e154ba2591f041a7461aae05287ee7867ce1beb2df4bb5492bbecc3fa",
+            "distinct_families": 5,
+            "higher_wins": [
+              2,
+              2,
+              4,
+              2
+            ]
+          }
+        },
+        "single": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "spearman"
+          ],
+          "inputs": "589257e5db11b92b95fbe583697fc34a67a2d7c85501e78b80894135b5d8d6fe",
+          "original": {
+            "report": "49b3028b1ad3a25c8ca32ef7373919c00c0c7ae9f489e8db69ab22afcc7dd3d8",
+            "full_draws": "d73f9e613df7af6a6a486aa21bec2cb8bbcf449f7db4115ebe48e97bef88879e",
+            "distinct_families": 5,
+            "higher_wins": [
+              3
+            ]
+          },
+          "alternate": {
+            "report": "343022260ae0e5db1b9cec8169907c82391b4e765e68758b79ac2f0b970ea41a",
+            "full_draws": "fd4c2bb7f651e0779029f3db173a4427151f60cbaf4bb4cee86b36d99f218a5a",
+            "distinct_families": 5,
+            "higher_wins": [
+              2
+            ]
+          }
+        },
+        "mi_cov": {
+          "rows": 2048,
+          "columns": 48,
+          "retained": 16,
+          "arity": 2,
+          "candidates": 168,
+          "metrics": [
+            "pearson",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "f39cc97af2729b01c6305f7ce309bd4184a4a97faa96c885f7bf289e337c06ad",
+          "original": {
+            "report": "70d43b0e628c59260fee7909caf28700df4809f83b27d09f07ef96ed711d5633",
+            "full_draws": "5b549198fa352588be621b53aa887f3589886587a59de5684571a771d4c21701",
+            "distinct_families": 5,
+            "higher_wins": [
+              4,
+              3,
+              4
+            ]
+          },
+          "alternate": {
+            "report": "59bada3f717f256caea94044fc3fa785257743e9017ad1a6a244719164e56363",
+            "full_draws": "74fc6e89952351ce7d6dec5798198662f67a37c17a47640b3e0272377c02987d",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              1,
+              3
+            ]
+          }
+        }
+      }
+    },
+    "rocm-mixed": {
+      "common": {
+        "backend": "rocm",
+        "precision": "mixed",
+        "payload_source": "0b4ca2b46836efaa96f59ef6fb0def62e493db72",
+        "payload": "21949bf45051e8310d7ea41a7ab6bd35193f327fb34b8030d17772eb01420e4d",
+        "runner": "8cdaa7c641aba395d3e4223832d3e1798062930e627c8c5ec4ef05d1cd2f1da0",
+        "python": "3.15.3",
+        "numpy": "2.5.5",
+        "kernel": "7.0.0-56-generic",
+        "cpus": [
+          2,
+          3
+        ],
+        "env": {
+          "RAYON_NUM_THREADS": "1",
+          "CUDA_VISIBLE_DEVICES": null,
+          "ROCR_VISIBLE_DEVICES": null,
+          "HIP_VISIBLE_DEVICES": null
+        },
+        "seed": 41,
+        "draws": 5,
+        "tested": 8
+      },
+      "proof": {
+        "tiny_ties": {
+          "rows": 48,
+          "columns": 6,
+          "retained": 4,
+          "arity": 3,
+          "candidates": 16,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "264e59834da20c5116201935f3da32132f60500314156a20eaefb7cfa31ecb44",
+          "original": {
+            "report": "b0e9af1ed2f4f9392459be43f433fcd46f7b3c0deaea41ac9963a3b0d11d20fd",
+            "full_draws": "ffc4d303fd488928048368335f6c6e03f240aed33b7b5a61b419109eacaf3bee",
+            "distinct_families": 3,
+            "higher_wins": [
+              3,
+              3,
+              1,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "42476c44b6be895981063a856ff6b3b56122bcbcec1a312caa5c85056c311b9f",
+            "full_draws": "9935496884cdf91bbcadadd40aac6773b067546a12bbf17aabb8e9712c920e55",
+            "distinct_families": 4,
+            "higher_wins": [
+              2,
+              2,
+              3,
+              2
+            ]
+          }
+        },
+        "all": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "pearson",
+            "spearman",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "b2428487fb4593abcb5720cd28f2c99ce77de94e73263e9408d6921b56cceb13",
+          "original": {
+            "report": "ed6c52a43d452928dea445654b57c25db6d3f7d69983821c45a52c90749f29b3",
+            "full_draws": "b356cb54adf8efe7c0b12d7a9893f89360155b0c5faf379a39b71e5cac8638a1",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              3,
+              2,
+              3
+            ]
+          },
+          "alternate": {
+            "report": "061df001db6b2fd3ccd8d3272b32a17d39558dab41d6ac47f0cdc0e62d293d8f",
+            "full_draws": "38fcb7809192acb1471b8c2a99f274eb152d8a8d391b1a48a8cc562b028a3725",
+            "distinct_families": 5,
+            "higher_wins": [
+              2,
+              2,
+              4,
+              2
+            ]
+          }
+        },
+        "single": {
+          "rows": 384,
+          "columns": 32,
+          "retained": 12,
+          "arity": 2,
+          "candidates": 98,
+          "metrics": [
+            "spearman"
+          ],
+          "inputs": "b2428487fb4593abcb5720cd28f2c99ce77de94e73263e9408d6921b56cceb13",
+          "original": {
+            "report": "9e85065af47ad836b65d57572a99155398a11eefc69a24364c10c818c9a81e18",
+            "full_draws": "c3a794a619e1744d9d2194e90c01a6ca0e143990de3953f3ed136538136fb40a",
+            "distinct_families": 5,
+            "higher_wins": [
+              3
+            ]
+          },
+          "alternate": {
+            "report": "ac844364df3587e624d4c90f7f364843d50640a9ebe3ab8ec014d3965f987606",
+            "full_draws": "7437ffba947e8c29847e20680bd3916f269c80a6273ea2f7df54f8c60c04e867",
+            "distinct_families": 5,
+            "higher_wins": [
+              2
+            ]
+          }
+        },
+        "mi_cov": {
+          "rows": 2048,
+          "columns": 48,
+          "retained": 16,
+          "arity": 2,
+          "candidates": 168,
+          "metrics": [
+            "pearson",
+            "mutual_info",
+            "r2"
+          ],
+          "inputs": "1e38ee43147dccc3bc03962dbbcfa446daef5f71db4f7b5f5de6f7e3e4b585ad",
+          "original": {
+            "report": "e9a13f1be145f620b029ba536105858fa758475c1e6f48a61a0c202bc6a2d12a",
+            "full_draws": "b4e08563ef6e5b3647b09576cff8f8713b2339a27d740a7af53276717b9dc997",
+            "distinct_families": 5,
+            "higher_wins": [
+              4,
+              3,
+              4
+            ]
+          },
+          "alternate": {
+            "report": "879205ce9b6de1fd895b2d77da7a3836d7012edcfc3e4512e48c7e15e7de1a44",
+            "full_draws": "fb1c60c9ae39b71139e4edcc995c4edc3c6a7dc1f498a6ed7e29f1323e14bd43",
+            "distinct_families": 5,
+            "higher_wins": [
+              3,
+              1,
+              3
+            ]
+          }
+        }
+      }
+    }
+  }
+}
