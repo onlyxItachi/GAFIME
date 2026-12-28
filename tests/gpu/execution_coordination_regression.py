@@ -27,6 +27,7 @@ KNOWN_UNFIXED_CUDA_RC2 = (
 )
 SOURCE_FILES = (
     "src/common/gpu_execution_gate.hpp",
+    "src/common/precision_graph.hpp",
     "src/cuda/precision_launcher.cu",
     "src/rocm/launcher.hip",
     "tests/gpu/abi_consumers/abi_1_0_c_consumer.c",
