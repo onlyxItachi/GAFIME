@@ -740,6 +740,9 @@ def test_device_bootstrap_reuses_observed_permutation_rows(
     stability = GafimeEngine(replace(cfg, permutation_tests=0)).analyze(X, y)
     assert len(combined.permutations) == len(combined.stability) == 65
     assert len({item.candidate_id for item in combined.permutations}) == 65
+    if arity == 1:
+        # Identical features 0 and 71 are tied at ranks 64 and 65.
+        assert [item.combo for item in combined.permutations][-2:] == [(0,), (71,)]
     assert list(combined.permutations) == list(nulls.permutations)
     assert list(combined.stability) == list(stability.stability)
     for perm, stable in zip(combined.permutations, combined.stability, strict=True):
