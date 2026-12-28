@@ -491,8 +491,126 @@ fn unary_orders_use_a_physical_prefix_even_when_the_uncached_column_wins() {
 }
 
 #[test]
+fn cold_rank_source_is_last_and_keeps_the_whole_two_draw_window() {
+    // Charge full-size orders while keeping the actual matrix tiny.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let profile = PrecisionProfile::Mixed;
+    let matrix =
+        CpuPrecisionMatrix::from_row_major_f64(profile, 4, 6, vec![0.; 24], vec![4., 3., -0., 0.])
+            .unwrap();
+    let header = size_of::<UnaryOrders<'_>>();
+    let metadata = size_of::<OnceLock<AdaptiveTarget>>();
+    let last = (MAX_TARGET_ORDER_BYTES - header - 7 * metadata) / (9 * size_of::<f64>());
+    for (rows, count) in [(last, 7), (last + 1, 6), (350_115, 3)] {
+        let mut budget = DrawOrderBudget::new(profile, rows, &[Spearman], false, 2);
+        let orders = pool.install(|| budget.unary_orders(&matrix).unwrap());
+        assert_eq!(orders.slots.len(), count);
+        assert!(!orders.identifies(&matrix, 6, matrix.column(0)));
+        assert!(budget.available_slots().is_none());
+        assert!(
+            header + count * metadata + (count + 2) * budget.max_order_bytes
+                <= MAX_TARGET_ORDER_BYTES
+        );
+        let mut shuffled = matrix.target_f32().unwrap().to_vec();
+        crate::permutation::for_each_swap(shuffled.len(), 5, |i, j| shuffled.swap(i, j));
+        let draw = PermutationTarget::new(
+            profile,
+            CpuPrecisionSlice::F32(&shuffled),
+            &[Spearman],
+            4,
+            false,
+            DrawOrder {
+                budget: &budget,
+                unary: Some(&orders),
+                resident: None,
+                seed: 5,
+            },
+        );
+        check_against_uncached(&draw, CpuPrecisionSlice::F32(&[1., 2., 4., 3.]));
+        assert!(draw.cached().is_some());
+        assert_eq!(budget.replays(), usize::from(count == 7));
+    }
+}
+
+#[test]
+fn cold_rank_source_and_live_draws_fit_at_the_metadata_boundary() {
+    // Six physical columns, one shared source, and the actual row count.
+    // The source fits above a two-worker reserve. Its header alone can
+    // make the difference between three and four live target orders.
+    let profile = PrecisionProfile::Mixed;
+    let rows = 190_644;
+    let matrix = CpuPrecisionMatrix::from_row_major_f32(
+        profile,
+        rows as u64,
+        6,
+        vec![0.; rows * 6],
+        (0..rows).map(|i| (i / 2) as f32).collect(),
+    )
+    .unwrap();
+    let header = size_of::<UnaryOrders<'_>>();
+    let slot = size_of::<OnceLock<AdaptiveTarget>>();
+    let bytes = rows * size_of::<f64>();
+    let limit = (MAX_TARGET_ORDER_BYTES - header - 7 * slot) / bytes - 7;
+    let mut budget = DrawOrderBudget::new(profile, rows, &[Spearman], false, 25);
+    // Increasing the required reserve by one beyond the available leases
+    // must displace the optional source before any physical column.
+    assert_eq!(budget.sharing_plan(7, limit + 1).unwrap().0, 6);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let orders = pool.install(|| budget.unary_orders(&matrix).unwrap());
+    assert_eq!(orders.slots.len(), 7);
+    assert_eq!(budget.available_slots(), Some(limit));
+    if (header, slot) == (24, 80) {
+        assert_eq!(limit, 3);
+    }
+    let shuffled = crate::significance::permutation_target(matrix.target_f32().unwrap(), 7, 0);
+    let make_draw = || {
+        PermutationTarget::new(
+            profile,
+            CpuPrecisionSlice::F32(&shuffled),
+            &[Spearman],
+            96,
+            false,
+            DrawOrder {
+                budget: &budget,
+                unary: Some(&orders),
+                resident: None,
+                seed: 0x6dcd_50c7_f3ed_c106, // base 7, permutation 0
+            },
+        )
+    };
+    let held: Vec<_> = (0..limit).map(|_| make_draw()).collect();
+    for draw in &held {
+        let ranks = &draw.axis::<_, f64>(&shuffled).unwrap().ranks;
+        assert_eq!(ranks.len(), rows);
+        // Each input value occurs twice. The zero-based midrank of v
+        // is exactly 2*v + 1/2, independent of any sorting algorithm.
+        assert!(ranks
+            .iter()
+            .zip(&shuffled)
+            .all(|(&r, &v)| r == 2.0 * f64::from(v) + 0.5));
+    }
+    assert_eq!(orders.initialized(), 1);
+    assert!(orders.slots[6].get().is_some());
+    assert_eq!(budget.available_slots(), Some(0));
+    let denied = make_draw();
+    assert!(denied.axis::<_, f64>(&shuffled).is_none());
+    drop(held);
+    assert_eq!(budget.available_slots(), Some(limit));
+    assert!(denied.axis::<_, f64>(&shuffled).is_none());
+    assert_eq!(budget.replays(), limit);
+    assert!(make_draw().axis::<_, f64>(&shuffled).is_some());
+    assert_eq!(budget.replays(), limit + 1);
+    assert!(matrix.adaptive_target().get().is_none());
+}
+
+#[test]
 fn unary_orders_bind_only_unmodified_complete_columns() {
-    use crate::significance::precision_permutation_target;
     let x: Vec<_> = (0..129)
         .map(|i| match i % 11 {
             0 => -0.0,
@@ -532,13 +650,18 @@ fn unary_orders_bind_only_unmodified_complete_columns() {
         ] {
             let mut budget = DrawOrderBudget::new(profile, 129, metrics, fixed, 2);
             let orders = budget.unary_orders(&matrix).unwrap();
-            assert_eq!(orders.slots.len(), 3);
+            let seed_slot = usize::from(
+                metrics.contains(&Spearman) && (fixed || !metrics.contains(&MutualInfo)),
+            );
+            assert_eq!(orders.slots.len(), 3 + seed_slot);
             for index in 0..2 {
-                let shuffled =
-                    precision_permutation_target(profile, matrix.target(), 7, index).unwrap();
-                let target = match &shuffled {
-                    CpuPrecisionValues::F32(v) => CpuPrecisionSlice::F32(v),
-                    CpuPrecisionValues::F64(v) => CpuPrecisionSlice::F64(v),
+                let seed = 7 + index;
+                let mut shuffled = y.clone();
+                crate::permutation::for_each_swap(129, seed, |i, j| shuffled.swap(i, j));
+                let narrow: Vec<_> = shuffled.iter().map(|&v| v as f32).collect();
+                let target = match profile {
+                    PrecisionProfile::Fp64 => CpuPrecisionSlice::F64(&shuffled),
+                    _ => CpuPrecisionSlice::F32(&narrow),
                 };
                 let draw = PermutationTarget::new(
                     profile,
@@ -548,6 +671,7 @@ fn unary_orders_bind_only_unmodified_complete_columns() {
                     fixed,
                     DrawOrder {
                         unary: Some(&orders),
+                        seed,
                         ..DrawOrder::local(&budget)
                     },
                 );
@@ -567,17 +691,23 @@ fn unary_orders_bind_only_unmodified_complete_columns() {
                         .unwrap();
                         assert_eq!(got, bits(plain));
                     };
-                compare(&other, &[0], other.column(0));
-                compare(&matrix, &[0], other.column(0));
-                compare(&matrix, &[0, 1], matrix.column(0));
                 compare(&matrix, &[1], matrix.column(1)); // 127 pairs
                 if index == 0 {
                     assert_eq!(orders.initialized(), 0);
+                }
+                compare(&other, &[0], other.column(0));
+                compare(&matrix, &[0], other.column(0));
+                compare(&matrix, &[0, 1], matrix.column(0));
+                if index == 0 {
+                    assert!(orders.slots[..3].iter().all(|s| s.get().is_none()));
+                    assert_eq!(orders.initialized(), seed_slot);
                 }
                 compare(&matrix, &[0], matrix.column(0));
                 compare(&matrix, &[2], matrix.column(2)); // constant
                 assert!(orders.slots[1].get().is_none());
             }
+            assert_eq!(budget.replays(), 2 * seed_slot);
+            assert!(matrix.adaptive_target().get().is_none());
             let verify = |r: Vec<f64>, b: &[u8], count| {
                 if metrics.contains(&Spearman) {
                     assert_eq!(r, ranks);
@@ -602,6 +732,100 @@ fn unary_orders_bind_only_unmodified_complete_columns() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn cold_rank_source_tracks_typed_target_replacement_and_stays_unshuffled() {
+    let initial = [
+        0.,
+        -0.,
+        1.,
+        f64::from_bits(1.0f64.to_bits() + 1),
+        -1.,
+        3.,
+        1.,
+        2.,
+    ];
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let mut matrix = CpuPrecisionMatrix::from_row_major_f64(
+            profile,
+            8,
+            1,
+            (0..8).map(f64::from).collect(),
+            initial.to_vec(),
+        )
+        .unwrap();
+        let mut changed = initial;
+        changed.reverse();
+        let mut missing = initial;
+        missing[2] = f64::NAN;
+        for mut y in [initial, missing, changed, initial] {
+            if profile == PrecisionProfile::Fp64 {
+                matrix.replace_target_f64(y.to_vec()).unwrap();
+            } else {
+                let narrow = y.map(|v| v as f32);
+                matrix.replace_target_f32(narrow.to_vec()).unwrap();
+                y = narrow.map(f64::from);
+            }
+            let check = |axis: &AdaptiveTarget, values: &[f64]| {
+                let ranks = reference(values, 2).0;
+                match (profile, axis) {
+                    (PrecisionProfile::Fp32, AdaptiveTarget::F32(a)) => {
+                        assert!(a.labels.is_empty());
+                        assert_eq!(a.ranks, ranks.iter().map(|&r| r as f32).collect::<Vec<_>>());
+                    }
+                    (PrecisionProfile::Mixed | PrecisionProfile::Fp64, AdaptiveTarget::F64(a)) => {
+                        assert!(a.labels.is_empty());
+                        assert_eq!(a.ranks, ranks);
+                    }
+                    _ => panic!("unexpected rank precision"),
+                }
+            };
+            let mut budget = DrawOrderBudget::new(profile, 8, &[Spearman], false, 25);
+            let orders = UnaryOrders::for_permutations(&mut budget, &matrix);
+            if y[2].is_nan() {
+                assert!(orders.is_none());
+                continue;
+            }
+            let orders = orders.unwrap();
+            let source = &orders.slots[1];
+            assert!(source.get().is_none());
+            for seed in [0, u64::MAX] {
+                let mut shuffled = y;
+                crate::permutation::for_each_swap(8, seed, |i, j| shuffled.swap(i, j));
+                let narrow = shuffled.map(|v| v as f32);
+                let values = match profile {
+                    PrecisionProfile::Fp64 => CpuPrecisionSlice::F64(&shuffled),
+                    _ => CpuPrecisionSlice::F32(&narrow),
+                };
+                let draw = PermutationTarget::new(
+                    profile,
+                    values,
+                    &[Spearman],
+                    4,
+                    false,
+                    DrawOrder {
+                        unary: Some(&orders),
+                        seed,
+                        ..DrawOrder::local(&budget)
+                    },
+                );
+                check_against_uncached(&draw, matrix.column(0));
+                check(draw.cached().unwrap(), &shuffled);
+                check(source.get().unwrap(), &y);
+            }
+            assert_eq!(budget.replays(), 2);
+            assert!(matrix.adaptive_target().get().is_none());
+        }
+        score_precision_continuous_combo(&matrix, &[0], &[Spearman, MutualInfo], 4, false).unwrap();
+        assert!(matrix.adaptive_target().get().is_some());
+        let mut budget = DrawOrderBudget::new(profile, 8, &[Spearman], false, 25);
+        assert_eq!(budget.unary_orders(&matrix).unwrap().slots.len(), 1);
     }
 }
 
@@ -909,6 +1133,49 @@ fn rankless_order_falls_back_without_being_upgraded() {
             .len(),
         4
     );
+}
+
+#[test]
+fn standalone_rank_draw_respects_an_existing_labels_only_order() {
+    let profile = PrecisionProfile::Mixed;
+    let matrix = CpuPrecisionMatrix::from_row_major_f32(
+        profile,
+        6,
+        1,
+        vec![1., 2., 4., 3., 8., 7.],
+        vec![2., 3., -0., 0., 7., -3.],
+    )
+    .unwrap();
+    score_precision_continuous_combo(&matrix, &[0], &[MutualInfo], 4, false).unwrap();
+    let resident = matrix.adaptive_target().get().unwrap();
+    let labels = f64::borrow_axis(resident).unwrap().labels.clone();
+    assert_eq!(labels.len(), 6);
+    let mut budget = DrawOrderBudget::new(profile, 6, &[Spearman], false, 25);
+    let orders = budget.unary_orders(&matrix).unwrap();
+    assert_eq!(orders.slots.len(), 1);
+    let mut shuffled = matrix.target_f32().unwrap().to_vec();
+    crate::permutation::for_each_swap(6, 29, |i, j| shuffled.swap(i, j));
+    let draw = PermutationTarget::new(
+        profile,
+        CpuPrecisionSlice::F32(&shuffled),
+        &[Spearman],
+        4,
+        false,
+        DrawOrder {
+            budget: &budget,
+            unary: Some(&orders),
+            resident: Some(resident),
+            seed: 29,
+        },
+    );
+    check_against_uncached(&draw, matrix.column(0));
+    assert_eq!(budget.replays(), 0);
+    let local = f64::borrow_axis(draw.cached().unwrap()).unwrap();
+    assert!(local.labels.is_empty());
+    assert_eq!(local.ranks.len(), 6);
+    let original = f64::borrow_axis(matrix.adaptive_target().get().unwrap()).unwrap();
+    assert!(original.ranks.is_empty());
+    assert_eq!(original.labels, labels);
 }
 
 #[test]
