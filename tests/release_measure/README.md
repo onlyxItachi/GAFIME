@@ -23,6 +23,17 @@ $PY tests/release_measure/artifact_01_release_composition.py --scope source-tree
 $PY tests/release_measure/v1_architecture_gate.py
 ```
 
+To inspect the current private implementation layout without running Cargo
+or GPU payloads, use the optional diagnostics below. The mutation tests
+cover Core fixed-width MI stripes, Metal descriptor reuse and the Metal
+wheel installation step. These are source checks. Device results and
+numerical equivalence require separate execution.
+
+```bash
+$PY tests/release_measure/v1_architecture_gate.py --skip-cargo --check-current-layout
+$PY -m pytest -q tests/release_measure/test_v1_layout_checks.py
+```
+
 `backend_01_availability_smoke.py` and
 `backend_03_e2e_smoke_per_backend.py` accept a comma-separated
 `GAFIME_BACKENDS` selection. They report missing optional payloads as skips only
