@@ -735,6 +735,7 @@ fn replay_keeps_narrow_input_ties_with_the_requested_rank_precision() {
                 DrawOrder {
                     budget: &budget,
                     resident: Some(&resident),
+                    unary: None,
                     seed,
                 },
             );
