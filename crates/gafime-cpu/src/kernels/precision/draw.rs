@@ -13,6 +13,7 @@ use super::*;
 pub(crate) struct DrawOrderBudget {
     max_order_bytes: usize,
     available: Option<AtomicUsize>,
+    batch: usize,
     // Count successful replay in the scorer, independently of helper calls.
     #[cfg(test)]
     replays: AtomicUsize,
@@ -37,6 +38,7 @@ impl DrawOrderBudget {
             return Self {
                 max_order_bytes: 0,
                 available: None,
+                batch: 0,
                 #[cfg(test)]
                 replays: AtomicUsize::new(0),
             };
@@ -47,9 +49,56 @@ impl DrawOrderBudget {
         Self {
             max_order_bytes: bytes,
             available: (capacity < batch).then(|| AtomicUsize::new(capacity)),
+            batch,
             #[cfg(test)]
             replays: AtomicUsize::new(0),
         }
+    }
+
+    // Keep room for two target orders per active worker, up to the
+    // full window. This is a planning preference, never a concurrency
+    // bound. Nested work can overlap more orders, so leases enforce the
+    // resulting count even in pools with very few workers.
+    fn sharing_plan(&self, columns: usize, workers: usize) -> Option<(usize, usize)> {
+        if self.batch < 2 || columns == 0 {
+            return None;
+        }
+        let target = self.max_order_bytes;
+        let reserve = self.batch.min(workers.max(1).saturating_mul(2));
+        let header = size_of::<UnaryOrders<'_>>();
+        let per_column = target + size_of::<OnceLock<AdaptiveTarget>>();
+        let free = MAX_TARGET_ORDER_BYTES.checked_sub(header)?;
+        let space = free.checked_sub(reserve.checked_mul(target)?)?;
+        let count = (space / per_column).min(columns).min(MAX_UNARY_SLOTS);
+        if count == 0 {
+            return None;
+        }
+        Some((
+            count,
+            ((free - count * per_column) / target).min(self.batch),
+        ))
+    }
+
+    pub(crate) fn unary_orders<'a>(
+        &mut self,
+        matrix: &'a CpuPrecisionMatrix,
+    ) -> Option<UnaryOrders<'a>> {
+        if matrix.target_has_nonfinite() || self.batch < 2 {
+            return None;
+        }
+        let (count, limit) =
+            self.sharing_plan(matrix.cols() as usize, rayon::current_num_threads())?;
+        let mut slots = Vec::new();
+        slots.try_reserve_exact(count).ok()?;
+        slots.resize_with(count, OnceLock::new);
+        // Commit the changed reservation only after allocation succeeds.
+        // For ordinary small plans limit == batch and there is no CAS.
+        self.available = (limit < self.batch).then(|| AtomicUsize::new(limit));
+        self.batch = 0; // only one shared table for this request
+        Some(UnaryOrders {
+            matrix,
+            slots: slots.into_boxed_slice(),
+        })
     }
 
     #[cfg(test)]
@@ -62,6 +111,37 @@ impl DrawOrderBudget {
         self.available
             .as_ref()
             .map(|free| free.load(AtomicOrdering::Relaxed))
+    }
+}
+
+// Direct indexing avoids a per-draw map build and makes admission independent
+// of the order workers reach different columns. Limit metadata for tiny rows.
+const MAX_UNARY_SLOTS: usize = 4096;
+
+pub(crate) struct UnaryOrders<'a> {
+    matrix: &'a CpuPrecisionMatrix,
+    slots: Box<[OnceLock<AdaptiveTarget>]>,
+}
+
+impl UnaryOrders<'_> {
+    fn slot(
+        &self,
+        matrix: &CpuPrecisionMatrix,
+        col: usize,
+        signal: CpuPrecisionSlice<'_>,
+    ) -> Option<&OnceLock<AdaptiveTarget>> {
+        let slot = self.slots.get(col)?;
+        if !std::ptr::eq(self.matrix, matrix) || matrix.column_has_nonfinite(col) {
+            return None;
+        }
+        // Only the original unary slice can populate this slot. A fitted
+        // signal, copied column or interaction has no such identity.
+        let same = match (matrix.column(col), signal) {
+            (CpuPrecisionSlice::F32(x), CpuPrecisionSlice::F32(y)) => std::ptr::eq(x, y),
+            (CpuPrecisionSlice::F64(x), CpuPrecisionSlice::F64(y)) => std::ptr::eq(x, y),
+            _ => false,
+        };
+        same.then_some(slot)
     }
 }
 
@@ -94,6 +174,7 @@ struct RetainedOrder<'a> {
 pub(crate) struct DrawOrder<'a> {
     pub(crate) budget: &'a DrawOrderBudget,
     pub(crate) resident: Option<&'a AdaptiveTarget>,
+    pub(crate) unary: Option<&'a UnaryOrders<'a>>,
     pub(crate) seed: u64,
 }
 
@@ -103,6 +184,7 @@ impl<'a> DrawOrder<'a> {
         Self {
             budget,
             resident: None,
+            unary: None,
             seed: 0,
         }
     }
@@ -155,9 +237,9 @@ impl<'a> DrawOrder<'a> {
     }
 }
 
-/// The values and metric schedule are bound together. Scoring takes only a
-/// signal, so even an equally sized second draw needs a new owner. The inner
-/// family is serial and the order dies before returning the maxima.
+/// Each draw binds one immutable shuffled target and metric schedule. Its
+/// private target order dies before returning the maxima. A verified unary
+/// signal can borrow its own column order across draws in this request.
 pub(crate) struct PermutationTarget<'a> {
     profile: PrecisionProfile,
     values: CpuPrecisionSlice<'a>,
@@ -199,18 +281,74 @@ impl<'a> PermutationTarget<'a> {
         }
     }
 
+    pub(crate) fn score_combo<'s>(
+        &self,
+        matrix: &CpuPrecisionMatrix,
+        combo: &[u32],
+        signal: CpuPrecisionSlice<'_>,
+        scratch: &'s mut PrecisionScoreScratch,
+    ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
+        let slot = match (self.order.unary, combo) {
+            (Some(orders), &[col])
+                if self.profile == matrix.profile()
+                    && self.values.len() as u64 == matrix.rows() =>
+            {
+                orders.slot(matrix, col as usize, signal)
+            }
+            _ => None,
+        };
+        self.score_with_slot(signal, slot, scratch)
+    }
+
+    #[cfg(test)]
     pub(crate) fn score<'s>(
         &self,
         signal: CpuPrecisionSlice<'_>,
         scratch: &'s mut PrecisionScoreScratch,
     ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
+        self.score_with_slot(signal, None, scratch)
+    }
+
+    fn score_with_slot<'s>(
+        &self,
+        signal: CpuPrecisionSlice<'_>,
+        slot: Option<&OnceLock<AdaptiveTarget>>,
+        scratch: &'s mut PrecisionScoreScratch,
+    ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
         let mi = MiInput {
             bins: self.bins,
             approximate: self.approximate,
-            owner: self.reuse.then_some(TargetOwner::Draw(self)),
+            owner: self.reuse.then_some(TargetOwner::Draw(self, slot)),
             unary_column: None,
         };
         score_signal_metrics_into(self.profile, signal, self.values, self.metrics, mi, scratch)
+    }
+
+    fn sorted_axis<T: PartialOrd, R: Reduction>(&self, values: &[T]) -> AdaptiveAxis<R> {
+        if let Some(template) = self.template {
+            ordered_axis(values, template, self.with_ranks)
+        } else {
+            AdaptiveAxis {
+                template: 0,
+                labels: Vec::new(),
+                occupied: 0,
+                ranks: rank_axis(values, &mut Vec::new()),
+            }
+        }
+    }
+
+    // The kernel has already filtered the pairs in row order. Only a full
+    // population can use the column order across different target shuffles.
+    // OnceLock runs one serial sort per slot with no calls into Rayon.
+    pub(super) fn unary_axis<'s, T: PartialOrd, R: Reduction>(
+        &self,
+        slot: &'s OnceLock<AdaptiveTarget>,
+        paired_signal: &[T],
+    ) -> Option<&'s AdaptiveAxis<R>> {
+        if paired_signal.len() != self.values.len() || !self.reuse {
+            return None;
+        }
+        R::borrow_axis(slot.get_or_init(|| R::store_axis(self.sorted_axis(paired_signal))))
     }
 
     // Called only after paired finite filtering or the complete Spearman
@@ -257,17 +395,8 @@ impl<'a> PermutationTarget<'a> {
                     .replays
                     .fetch_add(1, AtomicOrdering::Relaxed);
                 replayed
-            } else if let Some(template) = self.template {
-                // Even when the first signal is constant and MI exits early,
-                // prepare the joint order if Spearman requested it.
-                ordered_axis(paired_target, template, self.with_ranks)
             } else {
-                AdaptiveAxis {
-                    template: 0,
-                    labels: Vec::new(),
-                    occupied: 0,
-                    ranks: rank_axis(paired_target, &mut Vec::new()),
-                }
+                self.sorted_axis(paired_target)
             };
             Some(RetainedOrder {
                 target: R::store_axis(axis),

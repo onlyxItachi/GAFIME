@@ -272,6 +272,223 @@ fn draw_budget_bounds_the_whole_batch_and_leaves_scores_unchanged() {
 }
 
 #[test]
+fn unary_capacity_charges_slot_metadata_after_the_entire_target_window() {
+    let capacity = |n, width, draws| {
+        DrawOrderBudget::for_shape(n, width, draws)
+            .sharing_plan(usize::MAX, usize::MAX)
+            .map_or(0, |(c, _)| c)
+    };
+    assert_eq!(capacity(2, 1, 2), MAX_UNARY_SLOTS);
+    for (n, width, draws) in [
+        (1, 9, 25),
+        (128, 0, 25),
+        (128, 9, 0),
+        (128, 9, 1),
+        (74_565, 9, 25),
+        (74_566, 9, 25),
+        (usize::MAX, 9, 2),
+        (3, 1, usize::MAX),
+    ] {
+        assert_eq!(capacity(n, width, draws), 0);
+    }
+    assert_eq!(capacity(65_537, 9, 25), 3);
+    let header = size_of::<UnaryOrders<'_>>();
+    let slot = size_of::<OnceLock<AdaptiveTarget>>();
+    for width in [1, 4, 5, 8, 9] {
+        for draws in [2, 25, 32] {
+            // Last row count that can retain even one column.
+            let n = (MAX_TARGET_ORDER_BYTES - header - slot) / (width * (draws + 1));
+            assert_eq!(capacity(n, width, draws), 1);
+            assert_eq!(capacity(n + 1, width, draws), 0);
+            assert!(DrawOrderBudget::for_shape(n + 1, width, draws)
+                .available
+                .is_none());
+        }
+    }
+}
+
+impl UnaryOrders<'_> {
+    pub(crate) fn initialized(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| slot.get().is_some())
+            .count()
+    }
+}
+
+#[test]
+fn unary_orders_use_a_physical_prefix_even_when_the_uncached_column_wins() {
+    // Reach the real metadata limit with four rows. Visit the first
+    // excluded column before the last admitted one in both draws.
+    let profile = PrecisionProfile::Mixed;
+    let metrics = [Spearman, MutualInfo];
+    let cols = MAX_UNARY_SLOTS + 1;
+    let last = MAX_UNARY_SLOTS - 1;
+    let first = [-2., -1., -0., 0.];
+    let second = [-2., -0., -1., 0.];
+    let mut features = vec![0.; 4 * cols];
+    for (i, row) in features.chunks_exact_mut(cols).enumerate() {
+        row[last] = first[i];
+        row[last + 1] = second[i];
+    }
+    let matrix =
+        CpuPrecisionMatrix::from_row_major_f32(profile, 4, cols as u32, features, first.to_vec())
+            .unwrap();
+    let mut budget = DrawOrderBudget::new(profile, 4, &metrics, false, 2);
+    let orders = budget.unary_orders(&matrix).unwrap();
+    assert_eq!(orders.slots.len(), MAX_UNARY_SLOTS);
+    let mut scratch = PrecisionScoreScratch::new(profile);
+    let mut seen_cacheable = false;
+    for (target, winner) in [(&first, last), (&second, last + 1)] {
+        let draw = PermutationTarget::new(
+            profile,
+            CpuPrecisionSlice::F32(target),
+            &metrics,
+            2,
+            false,
+            DrawOrder {
+                unary: Some(&orders),
+                ..DrawOrder::local(&budget)
+            },
+        );
+        for col in [last + 1, last] {
+            let scores = draw
+                .score_combo(&matrix, &[col as u32], matrix.column(col), &mut scratch)
+                .unwrap()
+                .as_f64()
+                .unwrap();
+            // Swapping the middle ranks 1 and 2.5 changes their centered
+            // dot product from 4.5 to 2.25. The balanced labels 0011 and
+            // 0101 give one count in each joint cell when mismatched.
+            if col == winner {
+                assert_eq!(scores[0], 1.);
+                assert!((scores[1] - (std::f64::consts::LN_2 - 0.125)).abs() < 1e-14);
+            } else {
+                assert_eq!(scores, &[0.5, 0.]);
+            }
+            seen_cacheable |= col == last;
+            assert_eq!(orders.initialized(), usize::from(seen_cacheable));
+        }
+    }
+    assert!(orders.slots[last].get().is_some());
+}
+
+#[test]
+fn unary_orders_bind_only_unmodified_complete_columns() {
+    use crate::significance::precision_permutation_target;
+    let x: Vec<_> = (0..129)
+        .map(|i| match i % 11 {
+            0 => -0.0,
+            1 => 0.0,
+            v => f64::from(v),
+        })
+        .collect();
+    let features: Vec<_> = x
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &v)| [v, if i == 7 || i == 62 { f64::NAN } else { v }, 1.0])
+        .collect();
+    let y: Vec<_> = (0..129).map(|i| f64::from((i * 43 + i / 9) % 17)).collect();
+    let (ranks, labels, occupied) = reference(&x, 4);
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let matrix =
+            CpuPrecisionMatrix::from_row_major_f64(profile, 129, 3, features.clone(), y.clone())
+                .unwrap();
+        // Model regenerated columns with unchanged dimensions and target.
+        let other = CpuPrecisionMatrix::from_row_major_f64(
+            profile,
+            129,
+            3,
+            features.rchunks_exact(3).flatten().copied().collect(),
+            y.clone(),
+        )
+        .unwrap();
+        for (metrics, fixed) in [
+            (&[Spearman, MutualInfo][..], false),
+            (&[MutualInfo][..], false),
+            (&[Spearman][..], false),
+            (&[MutualInfo, Spearman][..], true),
+        ] {
+            let mut budget = DrawOrderBudget::new(profile, 129, metrics, fixed, 2);
+            let orders = budget.unary_orders(&matrix).unwrap();
+            assert_eq!(orders.slots.len(), 3);
+            for index in 0..2 {
+                let shuffled =
+                    precision_permutation_target(profile, matrix.target(), 7, index).unwrap();
+                let target = match &shuffled {
+                    CpuPrecisionValues::F32(v) => CpuPrecisionSlice::F32(v),
+                    CpuPrecisionValues::F64(v) => CpuPrecisionSlice::F64(v),
+                };
+                let draw = PermutationTarget::new(
+                    profile,
+                    target,
+                    metrics,
+                    96,
+                    fixed,
+                    DrawOrder {
+                        unary: Some(&orders),
+                        ..DrawOrder::local(&budget)
+                    },
+                );
+                let compare =
+                    |m: &CpuPrecisionMatrix, combo: &[u32], signal: CpuPrecisionSlice<'_>| {
+                        let mut scratch = PrecisionScoreScratch::new(profile);
+                        let got = bits(draw.score_combo(m, combo, signal, &mut scratch).unwrap());
+                        let plain = score_precision_signal_metrics_into(
+                            profile,
+                            signal,
+                            target,
+                            metrics,
+                            96,
+                            fixed,
+                            &mut scratch,
+                        )
+                        .unwrap();
+                        assert_eq!(got, bits(plain));
+                    };
+                compare(&other, &[0], other.column(0));
+                compare(&matrix, &[0], other.column(0));
+                compare(&matrix, &[0, 1], matrix.column(0));
+                compare(&matrix, &[1], matrix.column(1)); // 127 pairs
+                if index == 0 {
+                    assert_eq!(orders.initialized(), 0);
+                }
+                compare(&matrix, &[0], matrix.column(0));
+                compare(&matrix, &[2], matrix.column(2)); // constant
+                assert!(orders.slots[1].get().is_none());
+            }
+            let verify = |r: Vec<f64>, b: &[u8], count| {
+                if metrics.contains(&Spearman) {
+                    assert_eq!(r, ranks);
+                } else {
+                    assert!(r.is_empty());
+                }
+                if !fixed && metrics.contains(&MutualInfo) {
+                    assert_eq!(b, labels.as_slice());
+                    assert_eq!(count, occupied);
+                } else {
+                    assert!(b.is_empty());
+                }
+            };
+            match orders.slots[0].get().unwrap() {
+                AdaptiveTarget::F32(axis) => verify(
+                    axis.ranks.iter().copied().map(f64::from).collect(),
+                    &axis.labels,
+                    axis.occupied,
+                ),
+                AdaptiveTarget::F64(axis) => {
+                    verify(axis.ranks.clone(), &axis.labels, axis.occupied)
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn draw_slots_cross_the_old_cliff_without_materializing_large_orders() {
     let metrics = &[Spearman, MutualInfo];
     for profile in [PrecisionProfile::Mixed, PrecisionProfile::Fp64] {
@@ -341,6 +558,7 @@ fn draw_slots_follow_live_orders_across_nested_rayon_work() {
                 DrawOrder {
                     budget: &budget,
                     resident: Some(&resident),
+                    unary: None,
                     seed: 7,
                 },
             )
@@ -428,6 +646,7 @@ fn shuffling_a_resident_axis_preserves_ties_and_adaptive_labels() {
             let order = DrawOrder {
                 budget: &budget,
                 resident: Some(&resident),
+                unary: None,
                 seed,
             };
             let draw = PermutationTarget::new(
@@ -548,6 +767,7 @@ fn rankless_order_falls_back_without_being_upgraded() {
     let order = DrawOrder {
         budget: &budget,
         resident: Some(&resident),
+        unary: None,
         seed: 8,
     };
     assert!(order.replay::<f32>(4, Some(2), true).is_none());
@@ -571,4 +791,44 @@ fn rankless_order_falls_back_without_being_upgraded() {
             .len(),
         4
     );
+}
+
+#[test]
+fn sharing_retains_full_windows_or_charges_for_every_lease_and_slot() {
+    for width in [1, 4, 5, 8, 9] {
+        for workers in [1, 2, 4, 16, usize::MAX] {
+            for draws in [1, 2, 7, 25, 32] {
+                for rows in [
+                    2,
+                    1025,
+                    58255,
+                    65537,
+                    74565,
+                    74566,
+                    131079,
+                    1_864_135,
+                    usize::MAX,
+                ] {
+                    let budget = DrawOrderBudget::for_shape(rows, width, draws);
+                    for cols in [1, 6, 1025, usize::MAX] {
+                        let Some((count, limit)) = budget.sharing_plan(cols, workers) else {
+                            continue;
+                        };
+                        let row_bytes = rows * width;
+                        let charged = size_of::<UnaryOrders<'_>>()
+                            + count * (size_of::<OnceLock<AdaptiveTarget>>() + row_bytes)
+                            + limit * row_bytes;
+                        assert!(charged <= MAX_TARGET_ORDER_BYTES);
+                        assert!((1..=cols.min(MAX_UNARY_SLOTS)).contains(&count));
+                        assert!((workers.saturating_mul(2).min(draws)..=draws).contains(&limit));
+                    }
+                }
+            }
+        }
+    }
+    let plan = |n, workers| DrawOrderBudget::for_shape(n, 9, 25).sharing_plan(6, workers);
+    assert_eq!(plan(74566, 2), Some((6, 18)));
+    assert_eq!(plan(74566, 16), None);
+    assert_eq!(plan(65537, 16), Some((3, 25)));
+    assert_eq!(plan(131079, 2), Some((6, 8)));
 }
