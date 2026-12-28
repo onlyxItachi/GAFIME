@@ -1,0 +1,272 @@
+// Device 0, linked CUDA or ROCm payload. Build with -std=c++20 -Isrc/common
+// and -DGAFIME_OFFSET_BACKEND=GAFIME_BACKEND_CUDA (or GAFIME_BACKEND_ROCM).
+// The ABI accepts in-range offsets with replacement. Only a bijection is
+// guaranteed to preserve the original target moments.
+#include "precision_abi_smoke_adapter.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+namespace {
+using namespace gafime_precision_smoke;
+constexpr uint32_t backend = GAFIME_OFFSET_BACKEND;
+static_assert(backend == GAFIME_BACKEND_CUDA || backend == GAFIME_BACKEND_ROCM);
+constexpr uint32_t rows = 4, cols = 2;
+constexpr uint32_t columns[]{0, 1}, metrics[]{GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2};
+constexpr uint64_t ids[]{0, 1};
+
+// Orthogonal unit-sign columns X, Z. Original y = 2X + Z has Syy=20.
+// Every sum, mean and centered product for these bijections is exact in
+// binary32. A fresh upload and a cached permutation therefore see the same
+// moments even though re-reducing arbitrary permuted data can change bits.
+enum Draw { original, swap_axes, weak, narrow, negative, wide, flat, invalid };
+constexpr uint64_t offsets[][rows]{
+    {0, 1, 2, 3}, {0, 2, 1, 3}, {0, 3, 2, 1},
+    {1, 1, 2, 2},  // X. Using old Syy misses a perfect hit.
+    {2, 1, 2, 1},  // -Z. The other column alone wins the absolute maximum.
+    {0, 2, 3, 3},  // Syy=24, Sxy=8. Old Syy creates a false inclusive tie.
+    {2, 2, 2, 2},  // Constant. Neither observed threshold is reached.
+    {0, 1, 2, rows},
+};
+
+void require(bool condition, const char* what) {
+    if (!condition) throw std::runtime_error(what);
+}
+
+void check(int rc, const char* what, int expected = GAFIME_STATUS_OK) {
+    if (rc != expected) {
+        std::fprintf(stderr, "%s returned %d, expected %d\n", what, rc, expected);
+        throw std::runtime_error(what);
+    }
+}
+
+template <uint32_t Profile>
+struct Probe {
+    static constexpr bool legacy = Profile == 0;
+    using S = std::conditional_t<Profile == GAFIME_PRECISION_FP64, double, float>;
+    using R = std::conditional_t<legacy || Profile == GAFIME_PRECISION_FP32, float, double>;
+    using Grid = std::array<R, 4>;  // X Pearson, X R2, Z Pearson, Z R2
+    static constexpr uint32_t result_type = sizeof(R) == 4 ? GAFIME_DTYPE_F32 : GAFIME_DTYPE_F64;
+    static constexpr S x[]{-1, -1, -1, 1, 1, -1, 1, 1}, y[]{-3, -1, 1, 3};
+
+    struct Owner {
+        GafimeGpuMatrix handle{};
+        Owner() {
+            std::conditional_t<legacy, GafimeMatrixDesc, GafimePrecisionMatrixDesc> desc{};
+            desc.abi_version = legacy ? GAFIME_ABI_VERSION : GAFIME_PRECISION_ABI_VERSION;
+            desc.layout = GAFIME_MATRIX_ROW_MAJOR;
+            desc.dtype = sizeof(S) == 4 ? GAFIME_DTYPE_F32 : GAFIME_DTYPE_F64;
+            desc.rows = rows;
+            desc.cols = desc.row_stride = cols;
+            desc.bytes = sizeof(x);
+            if constexpr (legacy) {
+                check(gafime_gpu_matrix_alloc(0, &desc, &handle), "legacy alloc");
+            } else {
+                desc.profile = Profile;
+                check(matrix_alloc(0, &desc, &handle), "alloc");
+            }
+        }
+        Owner(const Owner&) = delete;
+        Owner& operator=(const Owner&) = delete;
+        ~Owner() { if (handle) close(); }
+
+        int close() {
+            const auto owned = handle;
+            handle = nullptr;
+            if constexpr (legacy) {
+                gafime_gpu_matrix_free(owned);
+                return GAFIME_STATUS_OK;
+            }
+            return matrix_free(owned);
+        }
+
+        void upload(Draw draw) {
+            S target[rows];
+            for (uint32_t i = 0; i < rows; ++i) target[i] = y[offsets[draw][i]];
+            if constexpr (legacy) {
+                check(gafime_gpu_matrix_upload(handle, x, target, rows, cols), "legacy upload");
+            } else {
+                check(matrix_upload(handle, route_for_profile(Profile).storage_dtype,
+                                    x, target, rows, cols), "upload");
+            }
+        }
+    };
+
+    GafimeArityChunk chunk{};
+    GafimeLaunchProtocol base{};
+    GafimePrecisionLaunchProtocol typed{};
+    Grid reference[invalid]{};
+
+    Probe() {
+        chunk.arity = 1;
+        chunk.family = GAFIME_FAMILY_CONTINUOUS;
+        chunk.combo_count = chunk.descriptor_count = cols;
+        base.abi_version = GAFIME_ABI_VERSION;
+        base.backend_kind = backend;
+        base.max_arity = base.family_count = base.chunk_count = 1;
+        base.n_samples = rows;
+        base.n_features = cols;
+        base.combo_indices = {columns, cols};
+        base.metric_ids = {metrics, 2};
+        base.chunks = &chunk;
+        base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 1;
+        typed.abi_version = GAFIME_PRECISION_ABI_VERSION;
+        typed.profile = Profile;
+        typed.base = &base;
+    }
+
+    void request(bool graph) {
+        base.flags = GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL |
+            (graph ? GAFIME_LAUNCH_FLAG_GRAPH : 0u);
+    }
+
+    Grid score(const Owner& owner, bool graph) {
+        request(graph);
+        Grid grid;
+        grid.fill(-99);
+        uint32_t combo[cols], rank[cols], family[cols], flags[cols];
+        uint64_t candidate[cols];
+        for (uint32_t i = 0; i < cols; ++i) {
+            combo[i] = rank[i] = family[i] = flags[i] = UINT32_MAX;
+            candidate[i] = UINT64_MAX;
+        }
+        std::conditional_t<sizeof(R) == 4, GafimeResultTable, GafimeResultTableF64> out{};
+        out.abi_version = sizeof(R) == 4 ? GAFIME_ABI_VERSION : GAFIME_PRECISION_ABI_VERSION;
+        out.max_arity = 1;
+        out.capacity = cols;
+        out.metric_count = 2;
+        out.combo_indices = combo;
+        out.metric_values = grid.data();
+        out.ranks = rank;
+        out.families = family;
+        out.candidate_ids = candidate;
+        out.row_flags = flags;
+        if constexpr (legacy) check(gafime_gpu_execute(owner.handle, &base, &out), "legacy score");
+        else check(execute(owner.handle, &typed, &out, result_type), "score");
+        require(out.row_count == cols &&
+                out.flags == (graph ? GAFIME_RESULT_FLAG_GRAPH_REPLAYED : 0u), "score shape");
+        for (uint32_t i = 0; i < cols; ++i) {
+            require(combo[i] == i && rank[i] == i && family[i] == chunk.family &&
+                    candidate[i] == i && flags[i] == 0, "score metadata");
+        }
+        return grid;
+    }
+
+    void fresh_scores() {
+        Owner fresh;
+        const double a = 1 / std::sqrt(5.0), b = 1 / std::sqrt(6.0);
+        const double expected[][2]{{2*a, a}, {a, 2*a}, {0, a}, {1, 0}, {0, -1}, {2*b, b}, {0, 0}};
+        for (Draw d : {original, swap_axes, weak, narrow, negative, wide, flat}) {
+            fresh.upload(d);
+            reference[d] = score(fresh, false);
+            for (uint32_t c = 0; c < cols; ++c) {
+                const double r = expected[d][c];
+                const double tol = sizeof(R) == 4 ? 1e-6 : 1e-13;
+                require(std::abs(reference[d][2*c] - r) <= tol &&
+                        std::abs(reference[d][2*c+1] - r*r) <= tol, "fresh Pearson or R2");
+            }
+        }
+        check(fresh.close(), "fresh free");
+    }
+
+    int run(const char* name, bool graph) {
+        Owner owner;
+        owner.upload(original);
+        const auto observed = score(owner, graph);
+        require(observed == reference[original], "observed");
+        int failures = 0;
+        const auto schedule = [&](const char* label, std::initializer_list<Draw> draws) {
+            std::vector<uint64_t> order;
+            Grid expected{};
+            bool reject = false;
+            for (Draw d : draws) {
+                order.insert(order.end(), offsets[d], offsets[d] + rows);
+                if (d == invalid) {
+                    reject = true;
+                    continue;
+                }
+                for (size_t i = 0; i < observed.size(); ++i) {
+                    const size_t m = i % 2;
+                    const R maximum = std::max(std::abs(reference[d][m]), std::abs(reference[d][2+m]));
+                    if (maximum >= std::abs(observed[i])) ++expected[i];
+                }
+            }
+            for (R& p : expected) p = reject ? R(-99) : (p + 1) / R(draws.size() + 1);
+            request(graph);
+            base.permutations.permutation_count = static_cast<uint32_t>(draws.size());
+            base.permutations.target_offsets = {order.data(), order.size()};
+            Grid actual;
+            actual.fill(-99);
+            std::conditional_t<sizeof(R) == 4, GafimePermutationSignificanceTable,
+                               GafimePermutationSignificanceTableF64> out{};
+            out.abi_version = sizeof(R) == 4 ? GAFIME_ABI_VERSION : GAFIME_PRECISION_ABI_VERSION;
+            out.metric_count = 2;
+            out.row_count = cols;
+            out.candidate_ids = ids;
+            out.observed_metric_values = observed.data();
+            out.p_values = actual.data();
+            int status;
+            if constexpr (legacy) status = gafime_gpu_permutation_pvalues(owner.handle, &base, &out);
+            else status = permutation_pvalues(owner.handle, &typed, &out, result_type);
+            base.permutations = {};
+            check(status, label, reject ? GAFIME_STATUS_INVALID_ARGUMENT : GAFIME_STATUS_OK);
+            // Eager verification leaves a CUDA target-copy graph available to
+            // the next schedule. Recheck observed capture at the end as well.
+            const auto restored = score(owner, false);
+            require(!std::memcmp(restored.data(), observed.data(), sizeof(R)*observed.size()), "restore");
+            std::printf("%s %s %s rc=%d actual=%g,%g,%g,%g expected=%g,%g,%g,%g %s\n",
+                        name, graph ? "G" : "E", label, status, actual[0], actual[1], actual[2],
+                        actual[3], expected[0], expected[1], expected[2], expected[3],
+                        actual == expected ? "PASS" : "FAIL");
+            failures += actual != expected;
+        };
+        schedule("bijections", {swap_axes, weak, original});
+        schedule("miss", {narrow});
+        schedule("extra", {wide});
+        schedule("mixed", {narrow, swap_axes, negative, weak, narrow, original, flat});
+        schedule("reject", {narrow, swap_axes, invalid});
+        schedule("recover", {weak, original, swap_axes});
+        schedule("repeat", {negative, original, narrow});
+        require(score(owner, graph) == observed, "final score");
+        check(owner.close(), "free");
+        return failures;
+    }
+};
+
+template <uint32_t Profile>
+int exercise(const char* name) {
+    Probe<Profile> probe;
+    probe.fresh_scores();
+    int failures = probe.run(name, false);
+    return failures + probe.run(name, true);
+}
+}  // namespace
+
+int main() try {
+    GafimeGpuDeviceInfo device{};
+    GafimeGpuGraphCapability graph{};
+    check(gafime_gpu_device_info(0, &device), "device");
+    check(gafime_gpu_graph_capability(0, &graph), "graph capability");
+    require(device.backend_kind == backend && graph.backend_kind == backend &&
+            (device.flags & GAFIME_GPU_DEVICE_FLAG_DESCRIPTOR_GENERATION) &&
+            graph.graph_mode == GAFIME_GRAPH_STREAM_CAPTURE, "backend or graph capability");
+    std::printf("backend=%u device=0 driver=%u runtime=%u\n", backend, device.driver_version,
+                device.runtime_version);
+    int failures = 0;
+    if constexpr (backend == GAFIME_BACKEND_CUDA) failures += exercise<0>("legacy");
+    failures += exercise<GAFIME_PRECISION_FP32>("fp32");
+    failures += exercise<GAFIME_PRECISION_MIXED>("mixed");
+    failures += exercise<GAFIME_PRECISION_FP64>("fp64");
+    std::printf("schedule mismatches=%d\n", failures);
+    return failures ? 1 : 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "offset check failed: %s\n", e.what());
+    return 2;
+}
