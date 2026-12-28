@@ -117,6 +117,12 @@ fn continuous_artifact(
 pub(crate) fn execute_compiled_artifact(
     artifact: &mut PyCompiledContinuousArtifact,
 ) -> Result<ContinuousReport, PyBoundaryError> {
+    artifact.during_native_call(execute_compiled_inner)
+}
+
+fn execute_compiled_inner(
+    artifact: &mut PyCompiledContinuousArtifact,
+) -> Result<ContinuousReport, PyBoundaryError> {
     if artifact.closed {
         return Err(PyBoundaryError::InvalidInput(
             "compiled artifact is closed".to_string(),
@@ -215,7 +221,96 @@ impl PyCompiledContinuousArtifact {
         self.config.precision != PrecisionProfile::Fp32
     }
 
-    fn replace_target(&mut self, mut target: PrecisionTarget) -> PyResult<()> {
+    // PyO3 can catch a Rust panic and return control to the same owner. A
+    // draw may still own the resident target or a rebuild may have taken the
+    // generated state. No part of that interrupted transaction is reusable.
+    // Normal returns, including explicit errors, keep the operation's own
+    // rollback policy (e.g. an invalid target length leaves a usable plan).
+    fn during_native_call<T>(&mut self, call: impl FnOnce(&mut Self) -> T) -> T {
+        struct InFlight<'a> {
+            artifact: &'a mut PyCompiledContinuousArtifact,
+            returned: bool,
+        }
+        impl Drop for InFlight<'_> {
+            fn drop(&mut self) {
+                if !self.returned {
+                    self.artifact.close();
+                }
+            }
+        }
+
+        let mut active = InFlight {
+            artifact: self,
+            returned: false,
+        };
+        let output = call(active.artifact);
+        active.returned = true;
+        output
+    }
+
+    fn reseed_plans(&mut self, config: EngineConfig) -> PyResult<()> {
+        if let Some(mut decision_state) = self.decision_path_state.take() {
+            let rebuild = decision_state.rebuild_current(&config);
+            return match rebuild {
+                Ok(rebuild) => self
+                    .apply_decision_path_rebuild(rebuild, decision_state)
+                    .map_err(PyErr::from),
+                Err(error) => {
+                    self.decision_path_state = Some(decision_state);
+                    Err(PyErr::from(error))
+                }
+            };
+        }
+        if let Some(mut temporal_state) = self.time_series_state.take() {
+            return match temporal_state.rebuild_current(&config) {
+                Ok(rebuilt) => {
+                    *self = rebuilt;
+                    self.time_series_state = Some(temporal_state);
+                    Ok(())
+                }
+                Err(error) => {
+                    self.time_series_state = Some(temporal_state);
+                    Err(PyErr::from(error))
+                }
+            };
+        }
+        #[cfg(feature = "local-cmake-experiment")]
+        if self.local_cmake_experiment_state.is_some() {
+            // The compact route is admitted only for the complete unary plan,
+            // so reseeding cannot alter its candidate order or score rows.
+            self.config = config;
+            return Ok(());
+        }
+        let run_result = match self.state.as_ref() {
+            Some(state) => {
+                prepare_screened_continuous_execution(&config, self.rows, self.cols, &state.backend)
+            }
+            None => return Err(PyValueError::new_err("compiled artifact is closed")),
+        };
+        let run = match run_result {
+            Ok(run) => run,
+            Err(error) => {
+                if backend_is_gpu(self.backend_kind()) {
+                    self.state = None;
+                    self.closed = true;
+                }
+                return Err(PyErr::from(error));
+            }
+        };
+        self.max_arity = run.result_max_arity;
+        self.config = config;
+        let Some(state) = self.state.as_mut() else {
+            return Err(PyValueError::new_err("compiled artifact is closed"));
+        };
+        state.replace_plans(run);
+        Ok(())
+    }
+
+    fn replace_target(&mut self, target: PrecisionTarget) -> PyResult<()> {
+        self.during_native_call(|artifact| artifact.replace_target_inner(target))
+    }
+
+    fn replace_target_inner(&mut self, mut target: PrecisionTarget) -> PyResult<()> {
         if self.closed {
             return Err(PyValueError::new_err("compiled artifact is closed"));
         }
@@ -608,61 +703,7 @@ impl PyCompiledContinuousArtifact {
         let mut config = self.config.clone();
         config.random_seed = random_seed;
         config.planning_seed_words = planning_seed_words;
-        if let Some(mut decision_state) = self.decision_path_state.take() {
-            let rebuild = decision_state.rebuild_current(&config);
-            return match rebuild {
-                Ok(rebuild) => self
-                    .apply_decision_path_rebuild(rebuild, decision_state)
-                    .map_err(PyErr::from),
-                Err(error) => {
-                    self.decision_path_state = Some(decision_state);
-                    Err(PyErr::from(error))
-                }
-            };
-        }
-        if let Some(mut temporal_state) = self.time_series_state.take() {
-            return match temporal_state.rebuild_current(&config) {
-                Ok(rebuilt) => {
-                    *self = rebuilt;
-                    self.time_series_state = Some(temporal_state);
-                    Ok(())
-                }
-                Err(error) => {
-                    self.time_series_state = Some(temporal_state);
-                    Err(PyErr::from(error))
-                }
-            };
-        }
-        #[cfg(feature = "local-cmake-experiment")]
-        if self.local_cmake_experiment_state.is_some() {
-            // The compact route is admitted only for the complete unary plan,
-            // so reseeding cannot alter its candidate order or score rows.
-            self.config = config;
-            return Ok(());
-        }
-        let run_result = match self.state.as_ref() {
-            Some(state) => {
-                prepare_screened_continuous_execution(&config, self.rows, self.cols, &state.backend)
-            }
-            None => return Err(PyValueError::new_err("compiled artifact is closed")),
-        };
-        let run = match run_result {
-            Ok(run) => run,
-            Err(error) => {
-                if backend_is_gpu(self.backend_kind()) {
-                    self.state = None;
-                    self.closed = true;
-                }
-                return Err(PyErr::from(error));
-            }
-        };
-        self.max_arity = run.result_max_arity;
-        self.config = config;
-        let Some(state) = self.state.as_mut() else {
-            return Err(PyValueError::new_err("compiled artifact is closed"));
-        };
-        state.replace_plans(run);
-        Ok(())
+        self.during_native_call(|artifact| artifact.reseed_plans(config))
     }
 
     /// Resident-session reuse: swap the target in place and re-analyze without
@@ -996,6 +1037,43 @@ mod tests {
             assert!(artifact.closed);
             assert!(artifact.state.is_none());
         }
+    }
+
+    #[test]
+    fn unwinding_after_replacing_the_target_retires_the_artifact() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let config = continuous_config_for_cpu(1, 10, vec![GAFIME_METRIC_PEARSON]).unwrap();
+        let mut artifact = compile_continuous_cpu_rows(
+            config,
+            4,
+            1,
+            vec![1.0, 2.0, 4.0, 8.0],
+            vec![2.0, 3.0, 5.0, 9.0],
+        )
+        .unwrap();
+        assert!(execute_compiled_artifact(&mut artifact).is_ok());
+        assert!(artifact
+            .replace_target(PrecisionTarget::F32(vec![1.0]))
+            .is_err());
+        assert!(execute_compiled_artifact(&mut artifact).is_ok());
+
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            artifact.during_native_call(|active| {
+                active
+                    .replace_target_inner(PrecisionTarget::F32(vec![5.0, 2.0, 1.0, 4.0]))
+                    .unwrap();
+                panic!("interrupted before target restoration");
+            });
+        }))
+        .unwrap_err();
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"interrupted before target restoration")
+        );
+        assert!(artifact.closed);
+        assert!(artifact.state.is_none());
+        assert!(execute_compiled_artifact(&mut artifact).is_err());
     }
 
     #[test]
