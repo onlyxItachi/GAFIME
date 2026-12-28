@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -16,12 +17,16 @@ using namespace gafime_precision_smoke;
 constexpr uint32_t rows = 128;
 
 int exercise(GafimeGpuMatrix matrix, const std::vector<uint32_t>& combos) {
-    float x[rows], replacement[rows];
+    float x[rows], y[rows], replacement[rows];
     for (uint32_t i = 0; i < rows; ++i) {
         x[i] = i % 2 ? 1.0f : -1.0f;
+        y[i] = x[i];
         replacement[i] = -x[i];
     }
-    if (matrix_upload_f32(matrix, x, x, rows, 1) != GAFIME_STATUS_OK) return 1;
+    // Keep the finite pairs balanced and explicitly exclude a complete
+    // unary fast path even if the precision launcher starts using one.
+    y[0] = y[1] = std::numeric_limits<float>::quiet_NaN();
+    if (matrix_upload_f32(matrix, x, y, rows, 1) != GAFIME_STATUS_OK) return 1;
 
     // At 2^24 unary descriptors the short covariance grid fits. The
     // following per-candidate Spearman launch would require 2^32 lanes.
@@ -58,6 +63,19 @@ int exercise(GafimeGpuMatrix matrix, const std::vector<uint32_t>& combos) {
     result.families = &family;
     result.candidate_ids = &id;
     result.row_flags = &flags;
+    // First prove that this descriptor count reaches a real covariance
+    // result. A front-door rejection of both calls must fail the probe.
+    base.metric_ids.len = result.metric_count = 1;
+    const int positive = execute_f32(matrix, &protocol, &result);
+    std::printf("covariance status=%d rows=%llu Pearson=%g\n", positive,
+        static_cast<unsigned long long>(result.row_count), scores[0]);
+    if (positive != GAFIME_STATUS_OK || result.row_count != 1 ||
+        combo != 0 || scores[0] != 1.0f || scores[1] != 7.0f) return 1;
+    base.metric_ids.len = result.metric_count = 2;
+    result.row_count = 0;
+    scores[0] = 3.0f;
+    combo = UINT32_MAX;
+    id = UINT64_MAX;
     if (hipDeviceSynchronize() != hipSuccess) return 1;
     const int status = execute_f32(matrix, &protocol, &result);
     const hipError_t completion = hipStreamQuery(nullptr);
