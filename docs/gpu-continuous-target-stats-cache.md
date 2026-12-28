@@ -111,6 +111,11 @@ describes three earlier binaries, including the split build that packed
 every short chunk. Its register and shared storage counts apply only to
 those binaries.
 
+The [paired replay study](evidence/v1.1-grid-pairs/README.md) covers the
+small-grid cutoffs, larger candidate families, held-out inputs, adverse
+measurements and report-return timing on sm_89 and gfx1150. Its recovery
+controls are [documented separately](native-boundary-snapshots.md#short-grid-failure-recovery).
+
 ## Local Evidence
 
 Temporary C ABI benchmark shape:

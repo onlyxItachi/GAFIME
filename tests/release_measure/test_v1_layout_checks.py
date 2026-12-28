@@ -204,10 +204,13 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
     reject(1, hip, "row += blockDim.x", "++row")
     reject(1, hip, ": blockIdx.x;", ": threadIdx.x;")
     cuda_launch = "launch_continuous_erased"
+    reject(0, cuda_launch, "AccumulationFor<Profile>", "StorageFor<Profile>")
     reject(0, cuda_launch, "blocks, threads,", "blocks, 1,")
     reject(0, None, "kCudaWarpSize = 32;", "kCudaWarpSize = 16;")
     reject(0, cuda_launch, "threads = 1;", "threads = 32;")
-    reject(0, cuda_launch, "combo_count > target_blocks", "combo_count >= target_blocks")
+    reject(
+        0, cuda_launch, "combo_count > target_blocks", "combo_count >= target_blocks"
+    )
     reject(0, cuda_launch, "128u : 32u", "32u : 128u")
     reject(0, cuda_launch, "<Accumulation, float>", "<Storage, float>")
     reject(0, cuda_launch, "threads *= 2;", "threads *= 4;")

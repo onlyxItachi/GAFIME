@@ -3079,6 +3079,7 @@ def _check_short_covariance_topology(
 
     ceiling = "combo_count / threads + (combo_count % threads != 0)"
     launch = code(cuda_kernels, "launch_continuous_erased")
+    assert "using Accumulation = AccumulationFor<Profile>;" in launch
     branch = "if (n_samples <= static_cast<uint64_t>(kThreads)) {"
     bounds = (
         "constexpr uint32_t target_blocks = "

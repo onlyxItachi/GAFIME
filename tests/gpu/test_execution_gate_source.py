@@ -317,7 +317,9 @@ class ExecutionGateSourceTest(unittest.TestCase):
 
     def test_hip_topk_does_not_clear_the_first_error_twice(self):
         source = (ROOT / "src/rocm/launcher.hip").read_text()
-        topk = scoped_native_function(source, "hipError_t launch_precision_select_topk(")
+        topk = scoped_native_function(
+            source, "hipError_t launch_precision_select_topk("
+        )
         for order in ("true", "false"):
             with self.subTest(descending=order):
                 self.assert_source_order(
