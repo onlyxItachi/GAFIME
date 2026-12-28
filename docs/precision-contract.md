@@ -170,14 +170,23 @@ calculation. Fixed-width MI keeps its estimator. Each draw discards the
 order before returning its maxima. The serial candidate loop shares no
 order with another draw, the resident matrix or a bootstrap repeat.
 
-The additional retained vectors across one request's simultaneous draws
-use at most 16 MiB. Divide that budget by the smaller of the permutation
-count and the 32-draw batch limit. A target needs one byte per label and
-four bytes per rank in `fp32` or eight in `mixed` and `fp64`. Over-budget
-draws keep per-candidate ordering. The limit excludes transient scoring
-scratch and other independent requests. The [installed comparison driver](../tests/release_measure/time_draw_axes.py)
-checks every shuffled family against a separate analysis with significance
-disabled.
+One request may retain up to 16 MiB of shuffled target order vectors.
+Each row costs one byte for an adaptive MI label if needed, plus four bytes
+in `fp32` or eight in `mixed` and `fp64` for a requested rank. Windows hold
+at most 32 draws and finish in sequence. If all orders in the largest
+window fit, each draw can retain its own order. Otherwise the number of
+slots is the byte limit divided by the bytes per order, rounded down.
+The first complete candidate needing an order tries to claim a slot.
+A draw that cannot get one continues with local ordering throughout.
+Each holder drops its vectors before returning its slot, including on
+early exit. A target with fewer than two rows needs no order.
+
+This limit excludes resident matrix caches, shuffled values, transient
+scoring scratch and independent requests. The [installed comparison
+driver](../tests/release_measure/time_draw_axes.py) verifies permutation
+counts using separate analyses with significance disabled. Its historical
+`eligible` flag models whole-window capacity. The [slot measurements](evidence/v1.1-draw-limits/README.md)
+also cover partial capacity and explain the scope of that flag.
 
 Typed Core MI computes its correction and final score from counts and
 marginals over all contributing pairs. If a count could exceed `u32::MAX`,
