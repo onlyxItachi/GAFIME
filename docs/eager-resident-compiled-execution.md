@@ -101,7 +101,20 @@ both use the same selected rows of the observed table. The binding checks
 candidate identity and order before moving the bootstrap statistics. Each
 adaptive permutation still screens its own target. If separate unary and
 higher-order tables would exceed the host storage budget, the ranked replay
-uses the complete plan built for that draw. The host limit is unchanged.
+uses the complete plan built for that draw. The 512 MiB limit applies to the
+candidate storage for that plan, including both tables when split. Observed
+and replay plans can overlap. Their combined storage, input matrices,
+allocator overhead and device staging can raise process RSS above this limit.
+
+If Rust unwinds during analysis, target replacement or reseeding, the
+compiled artifact closes before control returns to Python. A subsequent
+call must use a newly compiled artifact. Explicit errors still follow the
+operation's rollback rules. For example, rejecting an invalid target length
+before mutation leaves the artifact usable.
+
+See the [host RSS comparison](evidence/v1.1-host-retention/README.md) and
+[device query timings](evidence/v1.1-device-extrema/README.md) for the
+measured effects and their controls.
 
 ## Host metric snapshots
 
