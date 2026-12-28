@@ -2391,8 +2391,24 @@ fn score_all_f64_into<'a>(
 trait BootstrapSignals<T>: Sync {
     /// A cached order belongs to one immutable generation. A generated
     /// target or other slice of equal length is not an identity witness.
-    fn resident_order(&self, _target: &[T]) -> Option<&AdaptiveTarget> {
+    fn resident_matrix(&self, _target: &[T]) -> Option<&CpuPrecisionMatrix> {
         None
+    }
+
+    fn resident_order(&self, target: &[T]) -> Option<&AdaptiveTarget> {
+        self.resident_matrix(target)?.adaptive_target().get()
+    }
+
+    fn unary_orders(
+        &self,
+        target: &[T],
+        backend: BackendKind,
+        budget: &precision::DrawOrderBudget,
+    ) -> Option<precision::UnaryOrders<'_>> {
+        if backend != GAFIME_BACKEND_CPU {
+            return None;
+        }
+        budget.unary_orders(self.resident_matrix(target)?)
     }
 
     fn candidate_count(&self) -> usize;
@@ -2419,11 +2435,11 @@ struct SelectedCombos<'a> {
 }
 
 impl BootstrapSignals<f32> for SelectedCombos<'_> {
-    fn resident_order(&self, target: &[f32]) -> Option<&AdaptiveTarget> {
+    fn resident_matrix(&self, target: &[f32]) -> Option<&CpuPrecisionMatrix> {
         if !std::ptr::eq(target, self.matrix.target_f32()?) || self.matrix.target_has_nonfinite() {
             return None;
         }
-        self.matrix.adaptive_target().get()
+        Some(self.matrix)
     }
 
     fn candidate_count(&self) -> usize {
@@ -2447,11 +2463,11 @@ impl BootstrapSignals<f32> for SelectedCombos<'_> {
 }
 
 impl BootstrapSignals<f64> for SelectedCombos<'_> {
-    fn resident_order(&self, target: &[f64]) -> Option<&AdaptiveTarget> {
+    fn resident_matrix(&self, target: &[f64]) -> Option<&CpuPrecisionMatrix> {
         if !std::ptr::eq(target, self.matrix.target_f64()?) || self.matrix.target_has_nonfinite() {
             return None;
         }
-        self.matrix.adaptive_target().get()
+        Some(self.matrix)
     }
 
     fn candidate_count(&self) -> usize {
@@ -3814,6 +3830,7 @@ fn finish_precision_f32(
     }
     let budget = draw_order_budget(PrecisionProfile::Fp32, target.len(), metrics, params);
     let resident = signals.resident_order(target);
+    let unary = signals.unary_orders(target, params.backend_kind, &budget);
     let exceedances = parallel_precision_exceedances_f32(
         params.permutation_tests,
         observed,
@@ -3827,11 +3844,13 @@ fn finish_precision_f32(
                 DrawOrder {
                     budget: &budget,
                     resident,
+                    unary: unary.as_ref(),
                     seed,
                 },
             )
         },
     )?;
+    drop(unary);
     let bootstrap = if params.num_repeats > 1 {
         bootstrap_all_f32(
             PrecisionProfile::Fp32,
@@ -3882,6 +3901,7 @@ fn finish_precision_mixed(
     }
     let budget = draw_order_budget(PrecisionProfile::Mixed, target.len(), metrics, params);
     let resident = signals.resident_order(target);
+    let unary = signals.unary_orders(target, params.backend_kind, &budget);
     let exceedances = parallel_precision_exceedances_f64(
         params.permutation_tests,
         observed,
@@ -3895,11 +3915,13 @@ fn finish_precision_mixed(
                 DrawOrder {
                     budget: &budget,
                     resident,
+                    unary: unary.as_ref(),
                     seed,
                 },
             )
         },
     )?;
+    drop(unary);
     let bootstrap = if params.num_repeats > 1 {
         bootstrap_all_f64_from_f32(
             PrecisionProfile::Mixed,
@@ -3950,6 +3972,7 @@ fn finish_precision_f64(
     }
     let budget = draw_order_budget(PrecisionProfile::Fp64, target.len(), metrics, params);
     let resident = signals.resident_order(target);
+    let unary = signals.unary_orders(target, params.backend_kind, &budget);
     let exceedances = parallel_precision_exceedances_f64(
         params.permutation_tests,
         observed,
@@ -3963,11 +3986,13 @@ fn finish_precision_f64(
                 DrawOrder {
                     budget: &budget,
                     resident,
+                    unary: unary.as_ref(),
                     seed,
                 },
             )
         },
     )?;
+    drop(unary);
     let bootstrap = if params.num_repeats > 1 {
         bootstrap_all_f64(
             PrecisionProfile::Fp64,
@@ -4005,8 +4030,9 @@ fn finish_precision_f64(
 }
 
 // A request owns one budget across all complete and partial maxT windows.
-// Each permutation can create at most one retained order before its maxima
-// return. No order survives into exceedance counting or bootstrap.
+// Each permutation drops its target order before returning its maxima.
+// Shared column orders occupy only the remaining capacity. They survive
+// across windows and are released before any bootstrap work.
 fn draw_order_budget(
     profile: PrecisionProfile,
     rows: usize,
@@ -4134,7 +4160,12 @@ fn score_precision_combo_f32_into<'a>(
     };
     scratch
         .draw
-        .score(CpuPrecisionSlice::F32(signal), &mut scratch.score)?
+        .score_combo(
+            matrix,
+            combo,
+            CpuPrecisionSlice::F32(signal),
+            &mut scratch.score,
+        )?
         .as_f32()
         .ok_or(OrchestratorError::InvalidPlan(
             "f32 permutation score has the wrong result width",
@@ -4158,7 +4189,12 @@ fn score_precision_combo_mixed_into<'a>(
     };
     scratch
         .draw
-        .score(CpuPrecisionSlice::F32(signal), &mut scratch.score)?
+        .score_combo(
+            matrix,
+            combo,
+            CpuPrecisionSlice::F32(signal),
+            &mut scratch.score,
+        )?
         .as_f64()
         .ok_or(OrchestratorError::InvalidPlan(
             "mixed permutation score has the wrong result width",
@@ -4182,7 +4218,12 @@ fn score_precision_combo_f64_into<'a>(
     };
     scratch
         .draw
-        .score(CpuPrecisionSlice::F64(signal), &mut scratch.score)?
+        .score_combo(
+            matrix,
+            combo,
+            CpuPrecisionSlice::F64(signal),
+            &mut scratch.score,
+        )?
         .as_f64()
         .ok_or(OrchestratorError::InvalidPlan(
             "f64 permutation score has the wrong result width",
@@ -5634,6 +5675,85 @@ mod tests {
             observe(&matrix, &metrics, false);
             verify(&matrix, false);
         }
+    }
+
+    #[test]
+    fn unary_orders_follow_the_null_family_across_windows() {
+        let profile = PrecisionProfile::Mixed;
+        let mut matrix = precision_parity_matrix(profile, 129, 3);
+        let metrics = [MetricKernel::Spearman, MetricKernel::MutualInfo];
+        let params = SignificanceParams {
+            permutation_tests: 33,
+            num_repeats: 1,
+            mi_approximate: false,
+            ..precision_parity_params()
+        };
+        // One reported candidate, two fixed unaries, three screened unaries.
+        let combos = [vec![1], vec![0], vec![0, 1]];
+        let signals = SelectedCombos {
+            matrix: &matrix,
+            combos: &combos[..1],
+        };
+        let family = NullFamily::Selected(&combos);
+        let search = AdaptiveSearchSpec {
+            unary_features: &[2, 1, 0],
+            candidate_feature_count: 3,
+            max_arity: 2,
+            max_combinations_per_arity: 3,
+            top_features_for_higher_arity: 2,
+            planning_seed_words: &[201],
+        };
+        let y = matrix.target_f32().unwrap();
+        let observed =
+            precision::score_precision_continuous_combo(&matrix, &[1], &metrics, 4, false).unwrap();
+        let budget = draw_order_budget(profile, y.len(), &metrics, &params);
+        let copied = y.to_vec();
+        assert!(signals
+            .unary_orders(&copied, GAFIME_BACKEND_CPU, &budget)
+            .is_none());
+        assert!(signals
+            .unary_orders(y, GAFIME_BACKEND_CUDA, &budget)
+            .is_none());
+        for adaptive in [false, true] {
+            finish_precision_mixed(
+                &signals,
+                y,
+                &[observed.as_f64().unwrap()],
+                &[1],
+                &metrics,
+                &params,
+                |shuffled, order| {
+                    let maxima = |o| {
+                        if adaptive {
+                            adaptive_precision_maxima_mixed(
+                                &matrix, shuffled, &metrics, &params, &search, o,
+                            )
+                        } else {
+                            fixed_precision_maxima_mixed(
+                                &matrix, shuffled, &family, &metrics, &params, o,
+                            )
+                        }
+                    };
+                    let actual = maxima(order)?;
+                    assert_eq!(
+                        order.unary.unwrap().initialized(),
+                        if adaptive { 3 } else { 2 }
+                    );
+                    let ordinary = maxima(DrawOrder::local(order.budget))?;
+                    for (a, b) in actual.iter().zip(ordinary) {
+                        assert_eq!(a.to_bits(), b.to_bits());
+                    }
+                    Ok(actual)
+                },
+            )
+            .unwrap();
+        }
+        // One missing target moves under permutation, changing the valid
+        // signal rows even if every draw still has exactly 128 pairs.
+        let mut masked = copied;
+        masked[17] = f32::NAN;
+        matrix.replace_target_f32(masked).unwrap();
+        assert!(budget.unary_orders(&matrix).is_none());
     }
 
     #[test]

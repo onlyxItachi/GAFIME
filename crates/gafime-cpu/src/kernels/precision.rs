@@ -7,6 +7,7 @@
 
 use core::cmp::Ordering;
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use gafime_orchestrator::{
     plan::combos::{
@@ -25,7 +26,7 @@ use crate::precision::{
 #[cfg(test)]
 mod adaptive_order_tests;
 mod draw;
-pub(crate) use draw::{DrawOrder, DrawOrderBudget, PermutationTarget};
+pub(crate) use draw::{DrawOrder, DrawOrderBudget, PermutationTarget, UnaryOrders};
 #[cfg(test)]
 mod fixed_mi_preparation_probe;
 mod fixed_mi_stripes;
@@ -428,7 +429,10 @@ fn build_interaction_f64(
 #[derive(Clone, Copy)]
 enum TargetOwner<'a, 'data> {
     Resident(&'a CpuPrecisionMatrix),
-    Draw(&'a PermutationTarget<'data>),
+    Draw(
+        &'a PermutationTarget<'data>,
+        Option<&'a OnceLock<AdaptiveTarget>>,
+    ),
 }
 
 #[derive(Clone, Copy)]
@@ -443,7 +447,7 @@ impl<'a> MiInput<'a, '_> {
     fn unary(self) -> Option<(&'a CpuPrecisionMatrix, usize)> {
         match self.owner? {
             TargetOwner::Resident(matrix) => Some((matrix, self.unary_column?)),
-            TargetOwner::Draw(_) => None,
+            TargetOwner::Draw(..) => None,
         }
     }
 }
@@ -678,7 +682,7 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
             Some(TargetOwner::Resident(matrix)) => {
                 matrix.adaptive_target().get().and_then(R::borrow_axis)
             }
-            Some(TargetOwner::Draw(draw)) => draw.axis(y),
+            Some(TargetOwner::Draw(draw, _)) => draw.axis(y),
             None => None,
         };
         let ranks = axis
@@ -692,6 +696,14 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         }
         (filtered.0.as_slice(), filtered.1.as_slice(), None)
     };
+    if let (Some(y_ranks), Some(TargetOwner::Draw(draw, Some(slot)))) = (cached, owner) {
+        if let Some(axis) = draw
+            .unary_axis::<_, R>(slot, x)
+            .filter(|axis| axis.ranks.len() == x.len())
+        {
+            return R::rank_correlation(&axis.ranks, y_ranks);
+        }
+    }
     let mut order = Vec::with_capacity(x.len());
     let x_ranks = rank_axis::<_, R>(x, &mut order);
     let y_ranks: Cow<'_, [R]> = match cached {
@@ -860,6 +872,32 @@ fn resident_target_order<'a, T: PartialOrd, R: Reduction>(
     (axis.template == template && (!with_spearman || !axis.ranks.is_empty())).then_some(axis)
 }
 
+fn axis_parts<'a, T: PartialOrd, R: Reduction>(
+    values: &[T],
+    bins: u32,
+    with_spearman: bool,
+    cached: Option<&'a AdaptiveAxis<R>>,
+) -> (Cow<'a, [u8]>, usize, Cow<'a, [R]>) {
+    if let Some(axis) = cached.filter(|axis| {
+        axis.template == bins
+            && axis.labels.len() == values.len()
+            && (!with_spearman || axis.ranks.len() == values.len())
+    }) {
+        (
+            Cow::Borrowed(axis.labels.as_slice()),
+            axis.occupied,
+            Cow::Borrowed(axis.ranks.as_slice()),
+        )
+    } else {
+        let axis = ordered_axis::<_, R>(values, bins, with_spearman);
+        (
+            Cow::Owned(axis.labels),
+            axis.occupied,
+            Cow::Owned(axis.ranks),
+        )
+    }
+}
+
 /// Resident ranges certify that the finite-pair population is the whole
 /// column and target. They can prove constancy but never define adaptive
 /// bin edges. Preserve the existing tie handling and precision-specific
@@ -891,47 +929,33 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     };
     let bins = select_adaptive_mi_bins(x.len(), max_bins);
     let mut scores = AdaptiveScores::default();
-    let x_order = ordered_axis::<_, R>(x, bins, with_spearman);
+    let cached_x = match owner {
+        Some(TargetOwner::Draw(draw, Some(slot))) => draw.unary_axis::<_, R>(slot, x),
+        _ => None,
+    };
+    let (x_bins, x_count, x_ranks) = axis_parts(x, bins, with_spearman, cached_x);
     let cached = match owner {
         Some(TargetOwner::Resident(matrix)) => {
             resident_target_order::<_, R>(matrix, y, bins, with_spearman)
         }
-        Some(TargetOwner::Draw(draw)) => draw.axis::<_, R>(y).filter(|axis| {
-            axis.template == bins
-                && axis.labels.len() == y.len()
-                && (!with_spearman || axis.ranks.len() == y.len())
-        }),
+        Some(TargetOwner::Draw(draw, _)) => draw.axis::<_, R>(y),
         None => None,
     };
-    let (y_bins, y_count, y_ranks) = if let Some(axis) = cached {
-        (
-            Cow::Borrowed(axis.labels.as_slice()),
-            axis.occupied,
-            Cow::Borrowed(axis.ranks.as_slice()),
-        )
-    } else {
-        let axis = ordered_axis::<_, R>(y, bins, with_spearman);
-        (
-            Cow::Owned(axis.labels),
-            axis.occupied,
-            Cow::Owned(axis.ranks),
-        )
-    };
+    let (y_bins, y_count, y_ranks) = axis_parts(y, bins, with_spearman, cached);
     if with_spearman {
-        scores.spearman = Some(R::rank_correlation(&x_order.ranks, &y_ranks));
+        scores.spearman = Some(R::rank_correlation(&x_ranks, &y_ranks));
     }
-    drop(x_order.ranks);
+    drop(x_ranks);
     drop(y_ranks);
-    let x_count = x_order.occupied;
     if x_count < 2 || y_count < 2 {
         return scores;
     }
     // Labels already use the complete paired population. Only their
     // counters need widening, including for two balanced, low-cardinality axes.
-    scores.mi = if wide_counts(x_order.labels.len()) {
-        adaptive_from_labels::<u64, R>(&x_order.labels, &y_bins, x_count, y_count)
+    scores.mi = if wide_counts(x_bins.len()) {
+        adaptive_from_labels::<u64, R>(&x_bins, &y_bins, x_count, y_count)
     } else {
-        adaptive_from_labels::<u32, R>(&x_order.labels, &y_bins, x_count, y_count)
+        adaptive_from_labels::<u32, R>(&x_bins, &y_bins, x_count, y_count)
     };
     scores
 }
