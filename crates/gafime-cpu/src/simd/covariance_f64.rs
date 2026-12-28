@@ -855,7 +855,7 @@ mod tests {
         for n in [300_080, 350_115, 524_291] {
             let x = (0..n).map(f64::from).collect::<Vec<_>>();
             let mut y = x.clone();
-            for pair in y.chunks_exact_mut(2) {
+            for pair in y.as_chunks_mut::<2>().0 {
                 pair.fill(pair[0] + 0.5);
             }
             assert_eq!(
