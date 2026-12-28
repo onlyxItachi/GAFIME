@@ -45,6 +45,8 @@ descriptor range. Even if the device buffers keep their addresses, a
 different launch layout requires a new capture. This comparison does
 not extend the caller's descriptor epoch or permit changing an immutable
 array in place.
+See the [CUDA transition trace](evidence/v1.1-cuda-marker/README.md) for
+an observed request where the old dispatch mismatch preserved both scores.
 
 Metal stores both shader addressing and covariance conditioning in a private
 shared chunk buffer. On a storage hit it checks the same partition fields,
