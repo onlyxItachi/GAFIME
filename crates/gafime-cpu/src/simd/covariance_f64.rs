@@ -857,6 +857,45 @@ mod tests {
                     pearson_corr_f64(a, b).to_bits(),
                     "n={n}"
                 );
+                // Compare each rung to its own two-pass implementation.
+                // Different groupings may legitimately round differently.
+                let mean = exact_midrank_mean(n).unwrap();
+                assert_eq!(
+                    centered_moments_scalar_f64(a, b, n, mean, mean)
+                        .finish()
+                        .to_bits(),
+                    pearson_moments_scalar_f64(a, b).finish().to_bits()
+                );
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                {
+                    macro_rules! check_rung {
+                        ($centered:ident, $ordinary:ident) => {{
+                            let parts = EqualVectorParts::new(a, b).unwrap();
+                            // SAFETY: Checked ISA or AArch64 baseline, bounds
+                            // proven for both vectors by EqualVectorParts.
+                            unsafe {
+                                assert_eq!(
+                                    $centered(parts, mean, mean).finish().to_bits(),
+                                    $ordinary(a, b).finish().to_bits()
+                                );
+                            }
+                        }};
+                    }
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        if std::is_x86_feature_detected!("avx512f") {
+                            check_rung!(centered_moments_avx512, pearson_moments_avx512);
+                        }
+                        if std::is_x86_feature_detected!("avx2") {
+                            check_rung!(centered_moments_avx2, pearson_moments_avx2);
+                        }
+                        if std::is_x86_feature_detected!("sse4.2") {
+                            check_rung!(centered_moments_sse42, pearson_moments_sse42);
+                        }
+                    }
+                    #[cfg(target_arch = "aarch64")]
+                    check_rung!(centered_moments_neon, pearson_moments_neon);
+                }
             }
         }
     }
