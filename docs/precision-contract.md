@@ -378,14 +378,18 @@ sample and is generally **not a permutation test**. The caller owns the
 choice and interpretation of an explicit schedule. Ordinary generated
 shuffles use each row once.
 
-For Pearson and R², CUDA reuses the original-order target moments on a
-bijection, including after a gather. Recomputing the same moments in
-shuffled order can change a floating-point tie. When offsets repeat,
-the scorer instead uses the gathered values, their finite status, their
-moments and the appropriate per-chunk covariance scaling. A scored draw
-uses the complete family for maxT even when only selected observations
-receive p-values. Invalid offsets reject the request without returning
-partial p-values.
+For Pearson and R², the unscaled, all-finite CUDA unary fast path
+reuses original-order target moments on a bijection, including after a
+gather with repeated offsets. Recomputing those same moments in shuffled
+order can change a floating-point tie. On the repeated draw itself the
+scorer uses the gathered target's moments, finite status and per-chunk
+covariance scaling. The general kernels for interactions, scaling or
+pair filtering still compute moments on the actual paired values.
+
+A scored draw uses the complete family for maxT even when only selected
+observations receive p-values. An out-of-range target offset rejects a
+nonempty scoring request without returning partial p-values. Empty
+requests do not inspect individual offsets.
 
 This corrects native ABI 1.0 and 1.1 CUDA results that could previously
 count or miss a hit by using the original target variance after repeated
