@@ -1258,7 +1258,12 @@ def _layout_code(source: str, skip: Callable[[str, int], int]) -> str:
         else:
             code.append(" ")
             i = end
-    return " ".join("".join(code).split()).replace("( ", "(").replace(" )", ")")
+    compact = " ".join("".join(code).split()).replace("( ", "(").replace(" )", ")")
+    # Permit a wrapped Rust call with a trailing comma. This is an
+    # implementation inventory, not a parser for arbitrary expressions.
+    return (
+        compact.replace(",)", ")") if skip is _skip_rust_comment_or_literal else compact
+    )
 
 
 def _check_fixed_mi_stripes(source: str) -> None:
@@ -1278,6 +1283,16 @@ def _check_fixed_mi_stripes(source: str) -> None:
         "for (&a, &b) in x.iter().zip(y)",
         "if finite(a) && finite(b)",
         "bounds.all_finite = false;",
+    )
+    ordered(
+        "wide_joint",
+        "for (x, y) in x.chunks(rows).zip(y.chunks(rows)) { "
+        "count(x, y, scratch); merge_joint(&mut joint, &scratch.joint); }",
+    )
+    ordered(
+        "merge_joint",
+        "joint.iter_mut().zip(group)",
+        ".checked_add(u64::from(partial))",
     )
     for dtype in ("f32", "f64"):
         # Both callers compute one set of paired bounds before counting.
@@ -1305,11 +1320,12 @@ def _check_fixed_mi_stripes(source: str) -> None:
             f"count_{dtype}",
             "let (min_x, max_x) = bounds.x;",
             "let (min_y, max_y) = bounds.y;",
+            "resize_fixed_histograms(hist_x, hist_y, joint, bins);",
             "clear_fixed_histograms(hist_x, hist_y, joint);",
             loop,
         )
         assert body.count("clear_fixed_histograms(") == 1
-        assert f"bounds_{dtype}(" not in body
+        assert f"bounds_{dtype}(" not in body and "finite_pair_bounds(" not in body
         start = body.index(loop) + len(loop) - 1
         end = _matching_rust_delimiter(body, start, "{", "}")
         stripe = body[start + 1 : end]
@@ -1322,7 +1338,7 @@ def _check_fixed_mi_stripes(source: str) -> None:
             assert "bounds.all_finite || (a.is_finite() && b.is_finite())" in stripe
             assert "fixed_bin_f64((a - min_x) * inv_x, bins)" in stripe
             assert "fixed_bin_f64((b - min_y) * inv_y, bins)" in stripe
-            assert "joint[i * bins + j] += 1;" in stripe
+            assert "hist_x[i] += 1; hist_y[j] += 1; joint[i * bins + j] += 1;" in stripe
 
 
 def _check_metal_descriptor_reuse(launcher: str) -> None:
@@ -1332,26 +1348,32 @@ def _check_metal_descriptor_reuse(launcher: str) -> None:
     _require_function_markers(
         code,
         "metal_protocol_descriptors_cacheable",
-        "GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL",
-        "descriptor_generation != 0",
+        "return (protocol->flags & GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL) != 0 && "
+        "descriptor_generation != 0;",
     )
     _require_function_markers(
         code,
         "metal_descriptor_storage_resident",
-        "metal_protocol_descriptors_cacheable(protocol)",
-        "matrix->descriptor_generation == descriptor_generation",
-        "matrix->descriptor_chunk_count == protocol->chunk_count",
+        "return metal_protocol_descriptors_cacheable(protocol) &&",
+        "matrix->descriptor_profile == matrix->precision_profile && "
+        "matrix->descriptor_generation == descriptor_generation && "
+        "matrix->descriptor_combo_len == protocol->combo_indices.len && "
+        "matrix->descriptor_metric_id_len == protocol->metric_ids.len && "
+        "matrix->descriptor_chunk_count == protocol->chunk_count && "
+        "matrix->descriptor_shape_hint_count == protocol->shape_hint_count;",
     )
     preflight = _require_function_markers(
-        code, "metal_execution_peak_device_bytes", resident
+        code, "metal_execution_peak_device_bytes", f"if (!{resident}) {{"
     )
     assert "metal_refresh_chunk_layout(" not in preflight
     execute = _require_function_markers(
         code,
         "metal_execute_shared",
-        f"const bool storage_resident = {resident};",
+        f"storage_resident = {resident};",
         "if (storage_resident) { if (!metal_refresh_chunk_layout(matrix, protocol, chunk_bytes)) "
-        "{ return GAFIME_STATUS_DEVICE_ERROR; }",
+        "{ return GAFIME_STATUS_DEVICE_ERROR; } } else {",
+        "chunk_buffer = [matrix->device newBufferWithBytes:chunks.data() "
+        "length:chunk_bytes options:MTLResourceStorageModeShared];",
         "computeCommandEncoder",
     )
     assert execute.index("metal_refresh_chunk_layout(") < execute.index(
@@ -1360,13 +1382,13 @@ def _check_metal_descriptor_reuse(launcher: str) -> None:
     _require_function_markers(
         code,
         "metal_refresh_chunk_layout",
-        "saved.arity == chunk.arity",
-        "saved.descriptor_offset == chunk.descriptor_offset",
-        "saved.combo_count == chunk.combo_count",
-        "saved.global_row_offset == chunk.combo_row_offset",
-        "saved.mi_bins == metal_mi_bins_for_chunk(protocol, chunk)",
-        "metal_launch_chunk(matrix, protocol, chunk)",
-        "std::memcpy(slot, &refreshed, sizeof(refreshed))",
+        "if (saved.arity == chunk.arity && "
+        "saved.descriptor_offset == chunk.descriptor_offset && "
+        "saved.combo_count == chunk.combo_count && "
+        "saved.global_row_offset == chunk.combo_row_offset && "
+        "saved.mi_bins == metal_mi_bins_for_chunk(protocol, chunk)) { continue; } "
+        "const auto refreshed = metal_launch_chunk(matrix, protocol, chunk); "
+        "std::memcpy(slot, &refreshed, sizeof(refreshed));",
     )
 
 
@@ -1380,20 +1402,27 @@ def _check_metal_wheel_install(workflow: str) -> None:
         "wheelhouse/gafime-*.whl",
     }
     for step in _workflow_run_scalars(job.group(1)):
-        installed = checked = False
+        installed = checked = outside = False
         for line in step.replace("\\\n", " ").splitlines():
             command = line.partition("#")[0].split()
-            if command[:4] == ["python", "-m", "pip", "install"]:
-                installed |= set(command[4:]) == required
-            elif command == ["python", "-m", "pip", "check"]:
+            if command[:1] == ["cd"]:
+                outside = command == ["cd", "/tmp"]
+            if not command or command[0].strip('"').split("/")[-1] != "python":
+                continue
+            args = [arg for arg in command[1:] if arg not in {"-I", "-u", "-B"}]
+            if args[:3] == ["-m", "pip", "install"]:
+                installed = set(args[3:]) == required
+                checked = False
+            elif args == ["-m", "pip", "check"]:
                 checked = installed
-            elif (
-                command[:1] == ["python"]
-                and "--execute-metal" in command
-                and command[1].strip('"').endswith("/installed_payload_smoke.py")
+            elif "--execute-metal" in args and args[0].strip('"').endswith(
+                "/installed_payload_smoke.py"
             ):
-                assert checked, (
-                    "install NumPy and the local wheel, then run pip check before Metal"
+                assert args.count("--backend") == 1 and args[
+                    args.index("--backend") + 1 :
+                ][:1] == ["metal"]
+                assert checked and outside, (
+                    "install NumPy and the local wheel, then run pip check and smoke from /tmp"
                 )
                 return
     raise AssertionError("missing installed Metal execution")
@@ -1557,7 +1586,11 @@ def check_native_kernel_structure() -> None:
     )
     resize_offset = fixed_mi_f32_body.index("resize_fixed_histograms")
     histogram_offset = fixed_mi_f32_body.index("crate::simd::fixed_bin_histogram2d")
-    assert resize_offset < histogram_offset
+    assert (
+        fixed_mi_f32_body.index("return fixed_mi_stripes::fill_f32(")
+        < resize_offset
+        < histogram_offset
+    )
     assert (
         "clear_fixed_histograms"
         not in fixed_mi_f32_body[resize_offset:histogram_offset]
@@ -1571,7 +1604,8 @@ def check_native_kernel_structure() -> None:
         "for (&x_value, &y_value)",
     )
     assert (
-        fixed_mi_f64_body.index("resize_fixed_histograms")
+        fixed_mi_f64_body.index("return fixed_mi_stripes::fill_f64(")
+        < fixed_mi_f64_body.index("resize_fixed_histograms")
         < fixed_mi_f64_body.index("clear_fixed_histograms")
         < fixed_mi_f64_body.index("for (&x_value, &y_value)")
     )
