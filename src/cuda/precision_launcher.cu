@@ -182,6 +182,14 @@ int cuda_status(cudaError_t status) {
     return GAFIME_STATUS_DEVICE_ERROR;
 }
 
+// A later metric, chunk, or reduction can fail after earlier work was
+// submitted. Complete that work before reusing the matrix or restoring a
+// permutation target. Keep the original submission error when both fail.
+int finish_eager_batch(int status) {
+    const int sync_status = cuda_status(cudaDeviceSynchronize());
+    return status == GAFIME_STATUS_OK ? sync_status : status;
+}
+
 // CUDA's current-device selection belongs to the caller thread. Payload entry
 // points borrow it only for this scope; restoration on every return path keeps
 // GAFIME from leaking its matrix/device choice into the embedding application.
@@ -1084,7 +1092,7 @@ int execute_precision_score_kernels(
     if (status != GAFIME_STATUS_OK) return status;
     if (!graph_requested(base)) {
         status = launch_precision_score_kernels(matrix, base, nullptr);
-        return status == GAFIME_STATUS_OK ? cuda_status(cudaDeviceSynchronize()) : status;
+        return finish_eager_batch(status);
     }
     status = order_graph_after_preparation(matrix);
     if (status != GAFIME_STATUS_OK) return status;
@@ -1438,8 +1446,7 @@ int execute_precision(
         primary_metric_index(base), static_cast<uint32_t>(requested_rows), base->rank.descending,
         matrix->selected_indices, matrix->topk_partial_scores, matrix->topk_partial_indices,
         partial_blocks, matrix->launch_policy, nullptr));
-    if (status != GAFIME_STATUS_OK) return status;
-    status = cuda_status(cudaDeviceSynchronize());
+    status = finish_eager_batch(status);
     if (status != GAFIME_STATUS_OK) return status;
 
     std::vector<uint32_t> selected_indices(static_cast<size_t>(requested_rows), UINT32_MAX);
@@ -1671,7 +1678,7 @@ int execute_permutation_iteration(
             matrix->target, matrix->permutation_target_host, target_bytes, cudaMemcpyHostToDevice));
         if (status != GAFIME_STATUS_OK) return status;
         status = launch_precision_score_kernels(matrix, base, nullptr);
-        return status == GAFIME_STATUS_OK ? cuda_status(cudaDeviceSynchronize()) : status;
+        return finish_eager_batch(status);
     }
     if (!graph_shape_matches(matrix, protocol, metric_value_count, true)) {
         destroy_precision_graph(matrix);
@@ -1828,7 +1835,7 @@ int permutation_precision(
                 significance->row_count, matrix->significance_exceedance_counts,
                 matrix->launch_policy, nullptr));
         }
-        if (status == GAFIME_STATUS_OK) status = cuda_status(cudaDeviceSynchronize());
+        status = finish_eager_batch(status);
         if (status != GAFIME_STATUS_OK) break;
     }
     const auto& original_target = precision_target_host<Storage>(matrix);
@@ -2164,6 +2171,9 @@ int precision_interaction_diagnostics(
             diagnostics->combo_indices, diagnostics->combo_index_count,
             sizeof(uint32_t), &combo_span)) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
+    }
+    if (!gafime_gpu_abi::cuda_grid_x_fits(diagnostics->row_count)) {
+        return GAFIME_STATUS_DEVICE_ERROR;
     }
     const bool combo_overlaps_output = std::any_of(
         output_spans.begin(), output_spans.end(), [&](const auto& output) {

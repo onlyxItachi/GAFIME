@@ -9,6 +9,36 @@
 
 namespace gafime_gpu_abi {
 
+// Check the actual x dimension before narrowing to dim3. Packed covariance
+// uses one block per group of candidates, unpacked one per candidate.
+constexpr bool cuda_grid_x_fits(uint64_t blocks) {
+    return blocks != 0 && blocks <= INT32_MAX;
+}
+
+constexpr bool hip_grid_x_fits(uint64_t blocks, uint32_t threads) {
+    // HSA counts work-items, including unused lanes in the final block.
+    return blocks != 0 && threads != 0 && blocks <= UINT32_MAX / threads;
+}
+
+// One lane per item. Zero means no representable nonempty launch. Bound
+// both factors to 32 bits before multiplying, then check the rounded grid.
+constexpr uint64_t item_blocks(uint64_t rows, uint64_t width, uint32_t threads) {
+    if (rows == 0 || rows > UINT32_MAX || width == 0 || width > UINT32_MAX || threads == 0) {
+        return 0;
+    }
+    return 1 + (rows * width - 1) / threads;
+}
+
+constexpr uint32_t cuda_item_blocks(uint64_t rows, uint64_t width, uint32_t threads) {
+    const uint64_t blocks = item_blocks(rows, width, threads);
+    return cuda_grid_x_fits(blocks) ? static_cast<uint32_t>(blocks) : 0;
+}
+
+constexpr uint32_t hip_item_blocks(uint64_t rows, uint64_t width, uint32_t threads) {
+    const uint64_t blocks = item_blocks(rows, width, threads);
+    return hip_grid_x_fits(blocks, threads) ? static_cast<uint32_t>(blocks) : 0;
+}
+
 constexpr int kZeroMagnitudeExponent = std::numeric_limits<int>::min() / 4;
 constexpr int kCovarianceSafeExponent = 120;
 

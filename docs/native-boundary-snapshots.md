@@ -89,12 +89,23 @@ and required execution checks. This does not put RT into normal distributions.
 - `tests/gpu/cuda_descriptor_state_test.cu` is compiled by NVCC and exercises
   actual host cache/graph helpers without allocating or executing on a GPU.
   The Linux CUDA CTest build registers it; this is not Windows CUDA evidence.
-- `tests/gpu/device_descriptor_partition.cpp` requires device 0 on the
-  selected backend. Both ABI generations exercise repartitioning and target
-  replacement on ROCm and Metal. ROCm also exercises graph execution.
-  Metal checks changes in the MI hint at fixed descriptor lengths, including
-  the effective bin limit. The CTest targets are
+- [Device partition tests](../tests/gpu/device_descriptor_partition.cpp)
+  exercise repartitioning and target replacement on device 0 through both
+  ABI generations. The CUDA and ROCm tests change chunk boundaries between
+  graph launches. Different MI bin counts expose stale partitions
+  even when Pearson scores agree. The graph flag confirms execution but
+  cannot distinguish capture from reuse. Metal checks changes in the MI
+  hint at fixed descriptor lengths, including the effective bin limit.
+  The CTest targets are `gafime_cuda_covariance_partition`,
   `gafime_rocm_covariance_partition` and `gafime_metal_descriptor_partition`.
+  CUDA reports a skip (exit 77) for a missing device or insufficient driver.
+- [Installed score tests](../tests/python/test_short_covariance.py) check
+  the [short covariance grids](gpu-continuous-target-stats-cache.md#generic-covariance-launches)
+  through the public API. At 256 rows the wider CUDA cases leave one active
+  lane in the last block at each of 8, 16 and 32 threads. Omitting its
+  candidate changes the expected inclusive maxT counts and p-values. Set
+  `GAFIME_REQUIRE_SHORT_COVARIANCE=1` and select the intended backend with
+  `-k cuda` or `-k rocm` to require execution on that backend.
 - `tests/python/test_gpu_gate_smoke_paths.py` checks every developer smoke
   selector without running any smoke, Cargo or GPU work. Ownership cases are
   emulated; they are not a cross-UID deployment test.
@@ -103,3 +114,44 @@ Host sanitizers and these focused checks supplement, not replace, the configured
 CI, installed-payload numerical/ABI/lifecycle checks and exact-source security
 qualification. Historical sealed scans remain tied to their original SHA;
 these local source changes are not already qualified by those scans.
+
+## Short grid failure recovery
+
+A valid first submission does not guarantee that the next metric fits.
+Check dimensions before narrowing, complete any eager work already submitted
+and report the original error. Otherwise an immediate target or descriptor
+update can race a reader. Graph construction has a different lifetime.
+Discard a failed capture before instantiation and never publish a replay flag
+or any result rows for it.
+
+The opt-in [ROCm ABI probe](../tests/gpu/experiments/rocm_partial_grid.cpp)
+uses 2²⁴ candidates and 128 samples. The packed FP32 covariance launch
+fits. A 256-thread Spearman block for every candidate would require 2³²
+work-items. Only run this test with the grid guard in place. It checks a
+full covariance result before adding Spearman. The eager probe requires
+a drained default stream, unchanged output and a successful replacement.
+
+The graph probe checks the rejected capture, drains before reading the
+poisoned outputs and verifies repeated launches after changing the target.
+A query of the default stream cannot certify completion on a private
+nonblocking stream. The [standalone stream control](../tests/gpu/experiments/rocm_graph_control.cpp)
+distinguishes a discarded capture from deliberately pending writes.
+On gfx1150 with HIP runtime 71726434, the default query reported
+`hipErrorNotReady` once after a discarded capture in managed mode. The
+private stream was ready and all 262,144 bytes retained their original
+value. During a delayed private write the default query returned success
+while both the private stream and its recorded event reported pending.
+These observations establish why the graph probe treats that default
+query as diagnostic. The exact timing of a query can vary across runs.
+This test covers a host rejection during capture. It does not inject
+failures into an already executing graph.
+
+On the same Radeon 890M, the guarded payload at `983d6718` with the
+`69e5de4b` probes returned device error −4 and zero rows on both
+rejections. In eager mode the default stream was ready. Before the
+drain fix, the guarded `d48ef637` control still had work pending.
+For the graph test all 16,777,216 output rows remained untouched on
+rejection. Each of two retries returned 33 rows with both correlations
+equal to −1. After a second replacement both runs gave Pearson 0.125
+and Spearman 0. All four retries set the graph flag. The flag makes no
+distinction between capture and reuse.

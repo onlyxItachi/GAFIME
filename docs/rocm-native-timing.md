@@ -57,7 +57,26 @@ forecast, Pearson/R2/MI/Spearman, top-k plus selected-row gather, result
 visibility/readback, and host report construction. The direct helper also
 times a common-harness target-rank preparation and materialization helper; its
 metric/ranking/gather operations are launched from the exact clean product
-source. Direct Spearman uses the product static rank kernel for every arity;
+source. The direct Pearson/R2 lane uses the product's unscaled kernel.
+For current products it shares the [grid predicate](../src/rocm/kernels.hpp)
+with the launcher. Up to 256 rows the 32-thread packed path starts at
+33 candidates in fp32 and seven candidates in mixed and fp64. The threshold
+depends on accumulation precision. Smaller short chunks score on lane zero
+of each 256-thread block. Longer inputs use the full block for the row reduction.
+
+Earlier split kernels (API 4) share a signature across three short-grid
+policies. When the selected product header lacks the shared predicate,
+the current direct helper returns `hipErrorNotSupported` for up to six
+candidates at up to 256 rows. Use the canonical payload lane to exercise
+that product's own launcher. Wider short chunks and longer inputs have
+unambiguous grids. For the combined-kernel experiments at `5da1530a` and
+`1dee2c54` the API 3 device code accepts both eight and 32 lanes.
+The helper recognizes the serial lane mapping in the selected source
+and refuses short direct timings for both. Use each product's canonical
+payload to reproduce its grid. Other API 1–3 launches and archived
+timings retain their original scope.
+
+Direct Spearman uses the product static rank kernel for every arity;
 the candidate-only cached-unary optimization remains a canonical payload path,
 not a direct-lane substitute. The fp32 route stores/reduces/returns float;
 mixed stores float input but reduces/returns double; fp64 uses double
@@ -160,30 +179,46 @@ combined or not observable. The native GPU helpers intentionally have no
 `--cold-once` branch, so their release-mode sample contract cannot be weakened
 by a one-sample startup path.
 
-Example (gfx1150):
+This gfx1150 launch check uses the same clean checkout for the product
+and harness. Run it in Bash. Each helper binds the invoking shell's PID
+and a fresh invocation ID. Use the [A/B runner](../tests/release_measure/run_gpu_native_ab.py)
+for timing evidence, including its canonical lifecycle and immutable loop plans.
 
-```sh
+```bash
+set -eu
 cmake -S src/rocm -B /tmp/gafime-rocm-timing \
   -DGAFIME_ROCM_BUILD_TESTS=ON -DGAFIME_ROCM_BUILD_BENCHMARKS=ON \
   -DCMAKE_HIP_ARCHITECTURES=gfx1150 \
-  -DGAFIME_ROCM_BENCHMARK_PRODUCT_ROOT=/path/to/clean-product-source
+  -DGAFIME_ROCM_BENCHMARK_PRODUCT_ROOT="$PWD"
 cmake --build /tmp/gafime-rocm-timing --target \
   gafime_rocm_v1 gafime_rocm_native_timing \
   gafime_rocm_native_timing_canonical gafime_rocm_native_timing_host -j2
-/tmp/gafime-rocm-timing/gafime_rocm_native_timing \
-  --payload /tmp/gafime-rocm-timing/libgafime_rocm_v1.so \
-  --source-root /path/to/product-source \
-  --harness-source-root /path/to/clean-common-harness-source \
-  --input-policy common-f64 \
-  --evidence-lane supplemental_internal_kernel --artifact-kind rocm_events \
-  --variant baseline --ab-block 0 \
-  --variant-sequence baseline,candidate \
-  --canonical-evidence /path/to/rocm-canonical-lifecycle.json \
-  --json /tmp/rocm-native-timing.json \
-  --workload release-small \
-  --rows 4096 --features 8 --candidates 8 --arity 1 --mi-bins 64 \
-  --top-k 2 --warmups 10 --repeats 30
+build=/tmp/gafime-rocm-timing
+results=$(mktemp -d)
+export GAFIME_NATIVE_RUNNER_PID=$BASHPID
+export GAFIME_NATIVE_RUNNER_INVOCATION_ID
+for n in 256 257; do
+  for k in 6 7 32 33; do
+    common=(--payload "$build/libgafime_rocm_v1.so" --source-root "$PWD"
+      --harness-source-root "$PWD" --input-policy common-f64
+      --artifact-kind rocm_events --variant candidate --calibration-only
+      --workload release-small --rows "$n" --features 9 --candidates "$k"
+      --arity 2 --mi-bins 8 --top-k 2 --warmups 1 --repeats 1 --order-repetitions 1)
+    canonical="$results/$n-$k-canonical.json"
+    GAFIME_NATIVE_RUNNER_INVOCATION_ID=$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)')
+    "$build/gafime_rocm_native_timing_canonical" "${common[@]}" \
+      --evidence-lane canonical_payload_api --json "$canonical"
+    GAFIME_NATIVE_RUNNER_INVOCATION_ID=$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)')
+    "$build/gafime_rocm_native_timing" "${common[@]}" \
+      --evidence-lane supplemental_internal_kernel --canonical-evidence "$canonical" \
+      --json "$results/$n-$k-direct.json"
+  done
+done
+printf '%s\n' "$results"
 ```
+
+These checks straddle both short cutoffs and the transition to full
+reductions. Calibration outputs cannot establish a timing comparison.
 
 Workload label, rows, features, candidates, arity, MI bins, top-k, warmups,
 repeats, seeds, device, and an optional wheel path are configurable. The benchmark itself does

@@ -25,8 +25,8 @@ $PY tests/release_measure/v1_architecture_gate.py
 
 To inspect the current private implementation layout without running Cargo
 or GPU payloads, use the optional diagnostics below. The mutation tests
-cover Core fixed-width MI stripes, Metal descriptor reuse and the Metal
-wheel installation step. These are source checks. Device results and
+cover Core fixed-width MI stripes, short CUDA and HIP covariance launches,
+Metal descriptor reuse and the Metal wheel installation step. These are source checks. Device results and
 numerical equivalence require separate execution.
 
 ```bash
