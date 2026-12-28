@@ -37,6 +37,57 @@ pub fn pearson_corr_f64(x: &[f64], y: &[f64]) -> f64 {
     pearson_moments_f64(x, y).finish()
 }
 
+// A tie block replaces consecutive zero-based positions by their average,
+// preserving the sum. All twice-ranks are nonnegative integers. Every
+// partial sum in every reduction tree therefore fits exactly if their
+// total n(n-1) fits in the consecutive-integer range of binary64.
+fn exact_midrank_mean(n: usize) -> Option<f64> {
+    let last = n.checked_sub(1)?;
+    let doubled_sum = (n as u64).checked_mul(last as u64)?;
+    (doubled_sum <= (1 << f64::MANTISSA_DIGITS)).then_some((last as f64) * 0.5)
+}
+
+/// Both inputs must be complete zero-based midrank vectors on the same
+/// paired population. Only the rank constructor and its permutation replay
+/// establish this invariant. Raw features still require Pearson's first pass.
+#[inline]
+pub(crate) fn midrank_corr_f64(x: &[f64], y: &[f64]) -> f64 {
+    let Some(mean) = exact_midrank_mean(x.len()) else {
+        return pearson_corr_f64(x, y);
+    };
+    if x.len() != y.len() {
+        return 0.0;
+    }
+    // Reuse the very same centered reduction, including its SIMD grouping
+    // and scalar tail. A constant rank vector equals the exact mean in
+    // every lane, so finish() returns the original zero-variance result.
+    let moments = match finite_dispatch_isa() {
+        #[cfg(target_arch = "x86_64")]
+        super::isa::IsaLevel::Avx512 => EqualVectorParts::new(x, y).map(|parts| {
+            // SAFETY: The selector checked AVX-512F. The constructor
+            // establishes both vector and tail bounds.
+            unsafe { centered_moments_avx512(parts, mean, mean) }
+        }),
+        #[cfg(target_arch = "x86_64")]
+        super::isa::IsaLevel::Avx2 => EqualVectorParts::new(x, y).map(|parts| {
+            // SAFETY: AVX2 is present and both bounds are checked above.
+            unsafe { centered_moments_avx2(parts, mean, mean) }
+        }),
+        #[cfg(target_arch = "x86_64")]
+        super::isa::IsaLevel::Sse42 => EqualVectorParts::new(x, y).map(|parts| {
+            // SAFETY: SSE4.2 is present and both bounds are checked above.
+            unsafe { centered_moments_sse42(parts, mean, mean) }
+        }),
+        #[cfg(target_arch = "aarch64")]
+        super::isa::IsaLevel::Neon => EqualVectorParts::new(x, y).map(|parts| {
+            // SAFETY: NEON is baseline on AArch64. Both bounds are checked.
+            unsafe { centered_moments_neon(parts, mean, mean) }
+        }),
+        _ => Some(centered_moments_scalar_f64(x, y, x.len(), mean, mean)),
+    };
+    moments.unwrap_or_default().finish()
+}
+
 #[inline]
 fn pearson_moments_f64(x: &[f64], y: &[f64]) -> PearsonMomentsF64 {
     if x.len() != y.len() || x.is_empty() {
@@ -771,6 +822,44 @@ mod tests {
 
     use super::super::covariance_common::{finalize_r2_f64, FP64_SIMD_REGROUPING_TOLERANCE};
     use super::*;
+
+    #[test]
+    fn exact_center_stops_before_a_possible_rounded_half_rank_sum() {
+        assert_eq!(exact_midrank_mean(0), None);
+        assert_eq!(exact_midrank_mean(1), Some(0.0));
+        assert_eq!(exact_midrank_mean(2), Some(0.5));
+        assert_eq!(exact_midrank_mean(94_906_266), Some(47_453_132.5));
+        assert_eq!(exact_midrank_mean(94_906_267), None);
+        assert_eq!(exact_midrank_mean(usize::MAX), None);
+    }
+
+    #[test]
+    fn exact_center_matches_the_public_pearson_reduction_bit_for_bit() {
+        for n in (1..=65).chain([255, 256, 257, 4097, 65_537, 350_115]) {
+            let x = (0..n).map(|i| i as f64).collect::<Vec<_>>();
+            let mut y = x.clone();
+            for block in y.chunks_mut(7) {
+                let mid = (block[0] + block[block.len() - 1]) * 0.5;
+                block.fill(mid);
+            }
+            y.reverse();
+            y.rotate_left(n / 3);
+            let constant = vec![(n - 1) as f64 * 0.5; n];
+            for (a, b) in [
+                (&x, &y),
+                (&y, &x),
+                (&y, &y),
+                (&x, &constant),
+                (&constant, &y),
+            ] {
+                assert_eq!(
+                    midrank_corr_f64(a, b).to_bits(),
+                    pearson_corr_f64(a, b).to_bits(),
+                    "n={n}"
+                );
+            }
+        }
+    }
 
     fn dataset(len: usize) -> (Vec<f64>, Vec<f64>) {
         let x = (0..len)
