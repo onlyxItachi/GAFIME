@@ -27,6 +27,10 @@ STAGES = {
         "a640d0f22b85708f3fdcde8fe4cda1186bd7b546",
         "4904f8c55d4db174c86ef2ab5713f80b5fccba43565ad96333b45e38946b708e",
     ),
+    "v2": (
+        "902cbbf007bf5d98eefda3e1684c2c11d74c99ff",
+        "2de4830470b2e7b0d42c4c601c5b2b51fb9616d5b7949e81ef835e8f7d7d205a",
+    ),
 }
 SHAPES = (
     "mixed-131079-47-no",
@@ -113,11 +117,51 @@ def verify_fixtures(cells, fixture):
         )
 
 
+def pilot(pair):
+    # Stage v2 puts both trial and regular jobs in fit.plan.
+    return pair["job"].startswith(("proj-trial-", "fit-proj-trial-"))
+
+
+def check_schedule(data, stage):
+    checks = data.get("checks", [])
+    if stage == "v2":
+        require(len(checks) == 2, "missing checks")
+        for check, backend in zip(checks, ("cuda", "rocm"), strict=True):
+            require(
+                check["job"] == f"fit-proj-tests-{backend}"
+                and check["backend"] == backend
+                and check["plan"] == "fit.plan"
+                and check["passed"] == 83
+                and check["guard"]["exit"] == 0,
+                "installed checks",
+            )
+    finish = None
+    for item in checks + data["pairs"]:
+        guard = item["guard"]
+        start = datetime.fromisoformat(guard["start"])
+        require(finish is None or finish <= start, "guard order")
+        finish = datetime.fromisoformat(guard["finish"])
+        require(start <= finish, "guard duration")
+    for i, pair in enumerate(data["pairs"]):
+        backend, shape = pair["cell"].split("-", 1)
+        block = i // len(CELLS) + 1
+        trial = block == 1 and shape == "mixed-131079-47-no"
+        job = f"proj-trial-{backend}" if trial else f"psrc-{block}-{shape}-{backend}"
+        plan = "proj-trial.plan" if trial else "proj-timing.plan"
+        if stage == "v2":
+            job, plan = "fit-" + job, "fit.plan"
+        require(
+            pair["job"] == job and pair["plan"] == plan and pair["block"] == block,
+            "job identity",
+        )
+
+
 def replay(data, stage, fixtures=False):
     require(digest(CLOCK.read_bytes()) == data["common"]["runner"] == RUNNER, "runner")
     clock = runpy.run_path(str(CLOCK))
     builds = {arm: build(lines) for arm, lines in data["receipts"].items()}
     require(set(data["cells"]) == set(CELLS), "wrong cells")
+    check_schedule(data, stage)
     require(data["common"]["samples"] == 3, "sample count")
     for payload in data["payloads"].values():
         require(
@@ -204,11 +248,12 @@ def summarize(pairs):
     return out
 
 
-def summaries(data, groups, exclude_pilots=False):
+def summaries(data, groups, exclude_pilots=False, first_arm=None):
     excluded = {
         (pair["cell"], pair["block"])
         for pair in data["pairs"]
-        if exclude_pilots and pair["plan"] == "proj-trial.plan"
+        if (exclude_pilots and pilot(pair))
+        or (first_arm and pair["planned_order"][0] != first_arm)
     }
     return {
         key: summarize(
@@ -245,6 +290,11 @@ def main():
         "--fixtures", action="store_true", help="regenerate input and projected hashes"
     )
     parser.add_argument("--exclude-pilots", action="store_true")
+    parser.add_argument(
+        "--first-arm",
+        choices=("control", "change"),
+        help="summarize only pairs that ran this arm first, after checking the full stage",
+    )
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--raw", help="relative original worker name")
     output.add_argument(
@@ -266,7 +316,7 @@ def main():
             parser.error("unknown worker name")
         sys.stdout.buffer.write(raw[args.raw])
         return
-    rows = summaries(data, groups, args.exclude_pilots)
+    rows = summaries(data, groups, args.exclude_pilots, args.first_arm)
     if args.json:
         print(json.dumps(rows, allow_nan=False))
     else:
@@ -279,6 +329,27 @@ class ProjectionReplay(unittest.TestCase):
             groups, raw = replay(read(stage), stage)
             self.assertEqual(len(raw), 112)
             self.assertEqual(set(groups), set(CELLS))
+
+    def test_stage_controls(self):
+        a, b = (read(name) for name in ("v1", "v2"))
+        for key in ("cells", "common", "payloads", "runner_source"):
+            self.assertEqual(a[key], b[key])
+        self.assertEqual(a["receipts"]["control"], b["receipts"]["control"])
+        workers = [
+            {w["sha256"] for p in stage["pairs"] for w in p["workers"]}
+            for stage in (a, b)
+        ]
+        self.assertTrue(workers[0].isdisjoint(workers[1]))
+        for first, second in zip(a["pairs"], b["pairs"], strict=True):
+            for key in ("cell", "block", "planned_order"):
+                self.assertEqual(first[key], second[key])
+        b["pairs"][0]["job"] = "fit-psrc-1-mixed-131079-47-no-cuda"
+        with self.assertRaisesRegex(ValueError, "job identity"):
+            replay(b, "v2")
+        b = read("v2")
+        b["checks"][1]["guard"]["exit"] = 1
+        with self.assertRaisesRegex(ValueError, "installed checks"):
+            replay(b, "v2")
 
     def test_integrity(self):
         for field in ("x", "report", "projected", "fitted"):
@@ -317,14 +388,28 @@ class ProjectionReplay(unittest.TestCase):
                 replay(data, "v1")
 
     def test_paired_statistics(self):
-        data = read("v1")
-        groups, _ = replay(data, "v1")
-        sensitivity = summaries(data, groups, exclude_pilots=True)
-        for key, result in sensitivity.items():
-            actual = result["warm_compile_wall_ns"]["control"]
-            expected = summarize(groups[key])["warm_compile_wall_ns"]["control"]
-            start = int(key.endswith("-mixed-131079-47-no"))
-            self.assertEqual(actual, expected[start:])
+        for stage in STAGES:
+            data = read(stage)
+            groups, _ = replay(data, stage)
+            sensitivity = summaries(data, groups, exclude_pilots=True)
+            odd = summaries(data, groups, first_arm="control")
+            even = summaries(data, groups, first_arm="change")
+            odd_no_trial = summaries(
+                data, groups, exclude_pilots=True, first_arm="control"
+            )
+            for key, result in sensitivity.items():
+                metric = "warm_compile_wall_ns"
+                expected = summarize(groups[key])[metric]["control"]
+                start = int(key.endswith("-mixed-131079-47-no"))
+                self.assertEqual(result[metric]["control"], expected[start:])
+                self.assertEqual(odd[key][metric]["control"], expected[::2])
+                self.assertEqual(even[key][metric]["control"], expected[1::2])
+                self.assertEqual(
+                    odd_no_trial[key][metric]["control"], expected[::2][start:]
+                )
+
+    def test_median_reversal(self):
+        groups, _ = replay(read("v1"), "v1")
         # The two summaries point in different directions for this cell.
         row = summarize(groups["rocm-mixed-131079-47-no"])["warm_compile_wall_ns"]
         self.assertGreater(row["median_paired"], 1)

@@ -1,11 +1,15 @@
 # Installed nonlinear projection and source fitting
 
-The uncentered CUDA mixed cases with 131,079 rows improved warm compilation
+In v1 the uncentered CUDA mixed cases with 131,079 rows improved warm compilation
 in all 12 matched blocks. ROCm FP64 warm compilation slowed in three of four. The
 CUDA case keeping every column also took longer on first use and had a
 higher process peak. These measurements support a workload-specific
 trade-off on the [opt-in backend projection route](../../feature-recipes.md#experimental-gpu-projection).
 They leave the default projector, release wheels and other devices open.
+
+[Stage v2](#stage-v2) measures requested means and host storage reuse
+against a fresh run of the original control. Warm compilation favored
+the change in 48 of 56 pairs. First analysis favored it in 22 of 56.
 
 ## Stage v1
 
@@ -162,6 +166,127 @@ Four blocks per cell give descriptive measurements. The control arms were
 paired within this stage only. These data cannot establish a generally
 faster path or resolve the first-use, centered and FP64 regressions.
 
+## Stage v2
+
+The [v2 archive](v2.json) compares A with
+C (`902cbbf007bf5d98eefda3e1684c2c11d74c99ff`). Each arm used
+fresh processes. A used the same wheel as v1. Both stages used
+the same driver, payloads, workload, clocks and cell order. All 112
+v2 worker digests are distinct from the v1 set. The two schedules
+provide separate A/B and A/C comparisons. B and C never ran as a
+matched pair. These timings cannot isolate a single code change.
+
+C descends from B. After synchronous source upload, the
+[host fitter](../../../crates/gafime-cpu/src/recipes.rs) sums only the
+distinct columns needed by centered terms. It preserves row order and
+the precision profile. The projection can overwrite the owned feature
+vector if both length and capacity match the space for all declared
+recipes. Otherwise it allocates a new buffer. Accepted columns are
+compacted after evaluation. The centered cell now exercises the
+changed fitter on each backend. All fixtures have 48 inputs and 48
+declarations, including when only four survive. The workers do not
+record pointers, allocation counts or which allocation branch ran.
+
+The guard recorded all 58 jobs in `fit.plan` in order on 2026-12-28.
+Two installed checks with C ran first. Each reported 83 passing tests
+across `test_recipe_discovery.py` and `test_discovery_cuda_delivery.py`
+with backend projection requested on CUDA or ROCm. This includes
+host fixtures. The [archive](v2.json) keeps check summaries and log
+digests. Only the following 56 jobs contributed timing pairs. Every
+cell matched its v1 input, workload, partition, fitted state, report
+and projection digests. The A and C workers agreed within every pair.
+
+### Wall time and peak RSS for A and C
+
+Values show A / C. As in v1, times are milliseconds and peak RSS is
+in MiB. Each warm worker value is the median of three samples. The table
+then takes separate medians over four workers per arm.
+
+| Backend, profile | Rows | K | Center | First compile | First analyze | Warm compile | Warm analyze | Warm combined | Peak RSS |
+|---|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| CUDA, mixed | 131,079 | 47 | no | 232.732 / 226.749 | 0.923 / 1.027 | 65.435 / 61.924 | 0.783 / 0.810 | 66.263 / 62.909 | 362.283 / 361.803 |
+| CUDA, mixed | 131,079 | 47 | yes | 254.943 / 208.928 | 0.935 / 0.925 | 71.742 / 48.244 | 0.784 / 0.785 | 72.548 / 49.034 | 362.480 / 361.965 |
+| CUDA, mixed | 131,079 | 48 | no | 209.726 / 215.407 | 1.123 / 1.045 | 65.781 / 52.929 | 0.791 / 0.784 | 66.571 / 53.710 | 362.371 / 361.984 |
+| CUDA, mixed | 131,079 | 4 | no | 289.696 / 207.444 | 0.734 / 1.878 | 50.111 / 33.272 | 0.604 / 0.561 | 50.754 / 33.880 | 362.457 / 361.867 |
+| CUDA, mixed | 257 | 47 | no | 217.922 / 154.713 | 0.258 / 0.208 | 2.486 / 2.344 | 0.088 / 0.076 | 2.563 / 2.419 | 288.498 / 288.531 |
+| CUDA, fp32 | 131,079 | 47 | no | 240.257 / 233.283 | 0.600 / 0.641 | 70.582 / 58.931 | 0.509 / 0.491 | 71.091 / 59.452 | 362.451 / 361.934 |
+| CUDA, fp64 | 131,079 | 47 | no | 315.794 / 276.844 | 1.087 / 1.228 | 139.947 / 110.993 | 0.907 / 0.944 | 141.148 / 111.937 | 437.230 / 437.318 |
+| ROCm, mixed | 131,079 | 47 | no | 249.926 / 228.423 | 13.785 / 13.315 | 162.922 / 139.375 | 3.152 / 3.096 | 166.786 / 142.372 | 293.438 / 253.301 |
+| ROCm, mixed | 131,079 | 47 | yes | 246.030 / 269.580 | 14.521 / 17.753 | 155.544 / 144.282 | 3.542 / 3.316 | 159.284 / 148.337 | 293.514 / 253.305 |
+| ROCm, mixed | 131,079 | 48 | no | 233.570 / 244.448 | 13.210 / 16.274 | 186.795 / 138.861 | 3.575 / 3.387 | 189.984 / 142.584 | 293.309 / 253.271 |
+| ROCm, mixed | 131,079 | 4 | no | 200.610 / 167.106 | 13.616 / 12.668 | 118.970 / 96.690 | 2.112 / 1.226 | 120.818 / 97.959 | 293.293 / 253.297 |
+| ROCm, mixed | 257 | 47 | no | 154.249 / 162.514 | 11.115 / 10.969 | 79.603 / 75.631 | 0.438 / 0.439 | 80.033 / 76.050 | 169.754 / 169.951 |
+| ROCm, fp32 | 131,079 | 47 | no | 242.715 / 220.528 | 13.001 / 13.718 | 165.976 / 141.256 | 3.298 / 2.502 | 169.732 / 144.055 | 293.312 / 253.289 |
+| ROCm, fp64 | 131,079 | 47 | no | 284.189 / 300.809 | 14.074 / 18.045 | 209.551 / 196.344 | 4.534 / 4.110 | 219.050 / 201.111 | 374.904 / 326.818 |
+
+Paired ratios use the median of the four A/C block ratios. Values above
+one favor C. Parentheses count blocks where C took less time.
+
+| Backend, profile | Rows | K | Center | First compile | First analyze | Warm compile | Warm analyze | Warm combined |
+|---|---:|---:|---|---:|---:|---:|---:|---:|
+| CUDA, mixed | 131,079 | 47 | no | 1.013 (2/4) | 0.917 (0/4) | 1.053 (2/4) | 0.969 (1/4) | 1.052 (2/4) |
+| CUDA, mixed | 131,079 | 47 | yes | 1.162 (3/4) | 1.005 (2/4) | 1.362 (4/4) | 0.988 (1/4) | 1.356 (4/4) |
+| CUDA, mixed | 131,079 | 48 | no | 0.963 (2/4) | 1.184 (2/4) | 1.238 (4/4) | 1.012 (3/4) | 1.235 (4/4) |
+| CUDA, mixed | 131,079 | 4 | no | 1.291 (3/4) | 0.633 (1/4) | 1.506 (4/4) | 1.048 (2/4) | 1.506 (4/4) |
+| CUDA, mixed | 257 | 47 | no | 1.569 (3/4) | 1.222 (4/4) | 1.059 (3/4) | 1.161 (3/4) | 1.058 (3/4) |
+| CUDA, fp32 | 131,079 | 47 | no | 1.038 (2/4) | 0.933 (1/4) | 1.160 (3/4) | 1.049 (2/4) | 1.162 (3/4) |
+| CUDA, fp64 | 131,079 | 47 | no | 1.195 (4/4) | 0.959 (1/4) | 1.223 (4/4) | 0.961 (1/4) | 1.221 (4/4) |
+| ROCm, mixed | 131,079 | 47 | no | 1.166 (4/4) | 1.027 (2/4) | 1.220 (3/4) | 1.044 (3/4) | 1.221 (3/4) |
+| ROCm, mixed | 131,079 | 47 | yes | 0.896 (2/4) | 0.902 (0/4) | 1.173 (3/4) | 1.043 (2/4) | 1.168 (3/4) |
+| ROCm, mixed | 131,079 | 48 | no | 0.961 (2/4) | 0.876 (1/4) | 1.323 (4/4) | 1.053 (2/4) | 1.312 (4/4) |
+| ROCm, mixed | 131,079 | 4 | no | 1.174 (4/4) | 1.070 (4/4) | 1.197 (4/4) | 1.747 (4/4) | 1.200 (4/4) |
+| ROCm, mixed | 257 | 47 | no | 0.973 (2/4) | 1.015 (2/4) | 1.037 (3/4) | 1.021 (3/4) | 1.037 (3/4) |
+| ROCm, fp32 | 131,079 | 47 | no | 1.092 (3/4) | 0.936 (1/4) | 1.196 (4/4) | 1.194 (3/4) | 1.200 (4/4) |
+| ROCm, fp64 | 131,079 | 47 | no | 0.869 (1/4) | 0.766 (1/4) | 1.069 (3/4) | 1.138 (2/4) | 1.093 (3/4) |
+
+Warm compilation and warm combined time each favored C in all 14 cell
+medians and 48 of 56 pairs. First compilation favored C in nine cells
+and 37 pairs. First analysis favored C in six cells and 22 pairs,
+warm analysis in 11 cells and 32 pairs.
+
+- For ROCm FP64, C lost three first compilations and three first
+  analyses. For centered ROCm mixed it lost every first analysis.
+  Block 2 took 231.35 / 380.24 ms for centered first compilation.
+- For CUDA mixed 131,079/47, C lost every first analysis without
+  centering. With or without centering it lost three warm analyses.
+  At K = 4, block 1 first analysis took 0.670 / 3.009 ms despite
+  four warm compilation wins. CUDA FP32 block 1 warm compilation
+  took 62.17 / 91.00 ms.
+- On large ROCm inputs the median first-compile peak fell by about
+  24 MiB for FP32 and mixed, 48 MiB for FP64. The median total peak
+  fell by about 40 and 48 MiB respectively. The difference between
+  the two snapshots matters when interpreting the effect of storage
+  reuse. On CUDA the median total peak changed by under 0.6 MiB in
+  either direction. Both small-row cells and CUDA FP64 had slightly
+  higher total arm medians with C. These are process high-water marks.
+
+### Pilot, timing gaps and arm order
+
+The 56 timing jobs ran from 01:47:18 to 01:54:45 UTC. Their worker
+intervals are strictly disjoint. Within-pair gaps ranged from 0.193
+to 0.383 s. The first two pairs, uncentered mixed 131,079/47 block 1
+on each backend, have trial job names in the same plan. The next worker
+began 1.656 s later. All four blocks contribute to the main tables.
+
+- For the CUDA trial cell the four warm compile ratios in block order
+  were 0.878, 0.983, 1.122 and 1.354. Removing block 1 shifts the paired
+  median from 1.053 to 1.122. For ROCm the four were 1.395, 1.424, 0.994
+  and 1.045. Removing block 1 shifts 1.220 to 1.045. This sensitivity
+  check leaves one A-first and two C-first pairs per affected cell.
+- A 281.499 s gap after pair 31 preceded CUDA mixed 257/47 block 3.
+  Its warm compile ratio was 1.434. The cell median is 1.059 with
+  that block and 1.046 without it. The largest other gap between
+  pairs was 1.749 s. The guard's CUDA utilization snapshot was 61%
+  at the start of CUDA mixed 131,079/48 block 4. These observations
+  cannot establish what caused timing variation.
+- C won 24 of 28 warm compile pairs in each order, but only two
+  observations per order are available in each cell. A-first and
+  C-first warm compile medians pointed in opposite directions for
+  ROCm centered mixed (1.347 / 0.955), ROCm mixed 257/47
+  (1.105 / 0.971) and ROCm FP64 (0.960 / 1.273). The schedule ties
+  order to block parity. It cannot separate order from time effects
+  or establish a general improvement.
+
 ## Offline audit and recovery
 
 Use a Linux checkout with LF source files, Python 3.11+ and NumPy.
@@ -172,13 +297,22 @@ root. The last command uses pytest.
 ```sh
 p=tests/gpu/experiments/test_projection_replay.py
 python3 -I -B "$p" --stage v1 --fixtures
+python3 -I -B "$p" --stage v2 --fixtures
+python3 -I -B "$p" --stage v2 --exclude-pilots
+python3 -I -B "$p" --stage v2 --first-arm control
+python3 -I -B "$p" --stage v2 --first-arm change
 python3 -I -B "$p" --exclude-pilots
 python3 -I -B "$p" --json
 python3 -I -B "$p" --raw cuda-1-mixed-131079-47-no/control.json
 python3 -I -B -m pytest -p no:cacheprovider -q "$p"
 ```
 
-The archive keeps common fields once and cell proofs once per workload.
+The default stage remains v1. Select `--stage v2` for A/C, including
+when retrieving raw files with the same relative name in both stages.
+The pilot and first-arm filters affect only the summaries. They apply
+after validation of the full stage.
+
+Each archive keeps common fields once and cell proofs once per workload.
 Pairs and workers are in actual launch order. Each worker's five `ns`
 vectors hold compile wall, compile CPU, analyze wall and analyze CPU.
 `peak_kib` captures setup, first compile, pre-readback and final peaks.
@@ -192,7 +326,7 @@ JSON lines with the original LF, checks each SHA-256 and the concatenated
 stream digest, and runs the driver's `verify_pair` on every pair. It
 checks complete block coverage and chronological containment inside each
 guard interval. Packaging also matched every worker digest to its wrapper
-log and the job order to both original plans. Supply `--against DIR` for
+log and the job order to the original plans. Supply `--against DIR` for
 an exact comparison to the original stage directory. `--fixtures`
 regenerates the typed inputs and accepted square bytes. `--json` gives
 both arm vectors, block ratios, strict wins and both median summaries
@@ -201,7 +335,8 @@ the warm-up spans.
 
 ## Live reproduction
 
-Use the driver source above and the exact two Core commits. From separate
+Use the driver source above and the exact Core commits for the selected
+stage (A and B for v1, A and C for v2). From separate
 clean `git archive` trees use empty Cargo target directories,
 `CARGO_INCREMENTAL=0` and `maturin build --locked --offline --release
 --features local-cuda-recipe-dlpack --interpreter "$PY" --out "$BUILD/dist"`.
