@@ -25,14 +25,23 @@ fn prepared(
     precision: PrecisionProfile,
     streamed: bool,
 ) -> PreparedContinuousExecution {
+    prepared_with_metrics(kind, precision, streamed, &METRICS)
+}
+
+fn prepared_with_metrics(
+    kind: BackendKind,
+    precision: PrecisionProfile,
+    streamed: bool,
+    metrics: &[u32],
+) -> PreparedContinuousExecution {
     let config = EngineConfig {
         backend_kind: kind,
         precision,
-        metric_ids: METRICS.to_vec(),
+        metric_ids: metrics.to_vec(),
         permutation_tests: 7,
         ..Default::default()
     };
-    let request = continuous_plan_request(&config, 128, 3, kind, rank(METRICS[0], true));
+    let request = continuous_plan_request(&config, 128, 3, kind, rank(metrics[0], true));
     let materialized = build_continuous_plan(request).unwrap();
     let plan = if streamed {
         // Force two small batches using the same three unary and three pair rows.
@@ -48,7 +57,7 @@ fn prepared(
             3,
             2,
             CombinationDescriptorSource::new(&[0, 1, 2], &[0, 1, 2]),
-            METRICS.to_vec(),
+            metrics.to_vec(),
             materialized.chunks().to_vec(),
             hints,
             materialized.rank(),
@@ -225,13 +234,15 @@ fn query(
 ) -> OrchestratorResult<Option<(u64, f64)>> {
     let matrix = MatrixHandle::host_with_precision(probe.kind, prepared.precision(), 128, 3);
     let original_column = || {
-        METRICS
+        prepared
+            .plan()
+            .metric_ids()
             .iter()
             .position(|&m| m == rank.primary_metric)
             .unwrap()
     };
     if prepared.precision() == PrecisionProfile::Fp32 {
-        let mut result = OwnedBatchResultTable::new(1, 2, METRICS.len() as u32)?;
+        let mut result = OwnedBatchResultTable::new(1, 2, prepared.result_metric_count())?;
         // SAFETY: this owner backs all full-width slots for the synchronous probe.
         let column = unsafe {
             if project {
@@ -248,7 +259,7 @@ fn query(
             )
         }))
     } else {
-        let mut result = OwnedBatchResultTableF64::new(1, 2, METRICS.len() as u32)?;
+        let mut result = OwnedBatchResultTableF64::new(1, 2, prepared.result_metric_count())?;
         // SAFETY: this owner backs all full-width slots for the synchronous probe.
         let column = unsafe {
             if project {
@@ -260,6 +271,59 @@ fn query(
         };
         Ok((result.raw.row_count > 0)
             .then(|| (result.candidate_ids[0], result.metric_values[column])))
+    }
+}
+
+#[test]
+fn extrema_single_metric_keeps_generation_and_one_preflight_per_launch() {
+    let ids = [GAFIME_METRIC_SPEARMAN];
+    for (kind, profile) in [
+        (GAFIME_BACKEND_CUDA, PrecisionProfile::Fp32),
+        (GAFIME_BACKEND_ROCM, PrecisionProfile::Mixed),
+        (GAFIME_BACKEND_CUDA, PrecisionProfile::Fp64),
+        (GAFIME_BACKEND_METAL, PrecisionProfile::Fp32),
+    ] {
+        for streamed in [false, true] {
+            let mut plan = prepared_with_metrics(kind, profile, streamed, &ids);
+            let high = rank(ids[0], true);
+            let budget =
+                continuous_plan_device_footprint_bytes_for_rank(128, 3, plan.plan(), profile, high);
+            let mut probe = Probe {
+                kind,
+                projected_peak: budget,
+                ..Default::default()
+            };
+            plan.device_budget_bytes = Some(budget - 1);
+            assert!(query(&plan, &mut probe, high, true).is_err());
+            assert!(probe.queries.is_empty() && probe.launches.is_empty());
+
+            plan.device_budget_bytes = Some(budget);
+            let generation = if streamed {
+                0
+            } else {
+                plan.descriptor_generation
+            };
+            let batches = if streamed { 2 } else { 1 };
+            for descending in [true, false] {
+                let spec = rank(ids[0], descending);
+                let actual = query(&plan, &mut probe, spec, true).unwrap();
+                assert_eq!(actual, query(&plan, &mut probe, spec, false).unwrap());
+                let (winner, score) = actual.unwrap();
+                assert_eq!(winner, if descending { 5 } else { 0 });
+                assert_eq!(score.is_sign_positive(), descending);
+            }
+            assert_eq!(
+                probe.launches,
+                vec![(ids.to_vec(), generation); 4 * batches]
+            );
+            assert_eq!(probe.queries, vec![1; 4 * batches]);
+            probe.queries.clear();
+            probe.launches.clear();
+            probe.projected_peak = budget + 1;
+            assert!(query(&plan, &mut probe, high, true).is_err());
+            assert_eq!(probe.queries, [1]);
+            assert!(probe.launches.is_empty());
+        }
     }
 }
 

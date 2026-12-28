@@ -858,14 +858,16 @@ def _assert_device_maxt_matches_full_draws(backend, precision, X, y):
     finally:
         oracle_artifact.close()
 
+    scalar = np.float32 if precision == "fp32" else float
     for item in observed_report.permutations:
         observed_metrics = observed_by_combo[item.combo]
         for metric in metrics:
             observed = _extremeness(metric, observed_metrics[metric])
             exceedances = sum(maximum[metric] >= observed for maximum in null_maxima)
-            scalar = np.float32 if precision == "fp32" else float
-            expected = scalar(exceedances + 1) / scalar(permutations + 1)
-            assert item.p_values[metric] == float(expected)
+            # Widen only after typed division. A NumPy scalar comparison
+            # could otherwise silently round the reported Python float.
+            expected = float(scalar(exceedances + 1) / scalar(permutations + 1))
+            assert float(item.p_values[metric]) == expected
 
     assert [(item.combo, item.p_values) for item in replay_report.permutations] == [
         (item.combo, item.p_values) for item in observed_report.permutations
