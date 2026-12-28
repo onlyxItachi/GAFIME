@@ -323,7 +323,7 @@ impl Deref for CpuPrecisionMatrixHandle<'_> {
 // finite tests without a data-dependent branch per element. Stop at the
 // first failing chunk to bound extra reads on early rejection. No values
 // are combined arithmetically, so signs, NaN payloads and sums are untouched.
-fn contains_nonfinite<T: Copy>(target: &[T], finite: impl Fn(T) -> bool) -> bool {
+pub(crate) fn contains_nonfinite<T: Copy>(target: &[T], finite: impl Fn(T) -> bool) -> bool {
     target
         .chunks(256)
         .any(|chunk| chunk.iter().fold(false, |bad, &value| bad | !finite(value)))
