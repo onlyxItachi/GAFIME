@@ -24,10 +24,12 @@ sha256sum -c "$out/inputs"
 python3 -IB "$src.py" check "$out/log" "$out/direct"
 ```
 
-The final check requires guarded dispatch. To characterize the earlier
-`aabd148232b8aee71cdeff552d047a0d118a291b` control only, append
-`--historical-aabd1482` to that check. Record both source revisions,
-build flags and runtime versions. Compare the two direct transcripts
+The default check expects draw-local eager ranks at
+`922bff9c8ee3fc5fdd1384331367cf0bee96c56b`. Append
+`--historical-aabd1482` for `aabd148232b8aee71cdeff552d047a0d118a291b`
+or `--guarded-66a87b9b` for `66a87b9bca89317a62e850b7c36544ec7cadda96`.
+Record source revisions, build flags and runtime versions.
+Compare the three direct transcripts
 byte-for-byte on the same device. Avoid publishing local paths from GDB
 or the loader. This is a correctness and dispatch probe without timing.
 
@@ -56,6 +58,7 @@ mixed. All eager, captured and replayed score comparisons are bitwise.
   return after each successful or rejected schedule. The guarded path
   uses direct ranks and eager launches on every draw. The historical
   path rebuilds ranks every draw and also recaptures when graphs are requested.
+  The default policy rebuilds ranks every draw and always submits eagerly.
 
 The decoder matches host rank-builder, scorer and MI stubs, graph
 instantiation and launch calls in order. A replay emits no new kernel

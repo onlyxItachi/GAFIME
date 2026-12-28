@@ -168,7 +168,7 @@ void run(unsigned pair, unsigned index, unsigned n, unsigned width, uint32_t met
 }  // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 3 || std::strlen(argv[2]) != 1 || *argv[2] < '1' || *argv[2] > '4') return 2;
+    if (argc != 3 || std::strlen(argv[2]) != 1 || *argv[2] < '1' || *argv[2] > '6') return 2;
     const unsigned pair = unsigned(*argv[2] - '0');
     Dl_info info{};
     void* symbol = dlsym(RTLD_DEFAULT, "gafime_gpu_permutation_pvalues_v2");
@@ -186,7 +186,7 @@ int main(int argc, char** argv) try {
         pair, device.reserved[1], device.warp_size, device.driver_version, device.runtime_version);
     constexpr unsigned rows[]{128, 512, 2048, 4096}, widths[]{1, 2, 8};
     for (unsigned i = 0; i < 14; ++i) {
-        const unsigned j = ((pair % 2 ? i : 13 - i) + (pair > 2 ? 7 : 0)) % 14;
+        const unsigned j = ((pair <= 3 ? i : 13 - i) + 5 * ((pair - 1) % 3)) % 14;
         if (j < 12) run(pair, j, rows[j / 3], widths[j % 3], GAFIME_METRIC_SPEARMAN);
         else run(pair, j, j == 12 ? 512 : 4096, j == 12 ? 2 : 8, GAFIME_METRIC_PEARSON);
     }

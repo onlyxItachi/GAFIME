@@ -46,7 +46,7 @@ start""")
     print("continue\nquit")
 
 
-def expected(old):
+def expected(old, guarded):
     yield "legacy.prime", ["EAGER"]
     yield "legacy.cold", ["legacy.direct", "instantiate", "launch", "GRAPH"]
     yield "legacy.warm", ["build", "legacy.cached", "EAGER"]
@@ -73,9 +73,9 @@ def expected(old):
         ("reject", "recover", 1),
     ):
         draw = ["mixed.mi4"] * 2
-        if old:
+        if not guarded:
             draw = ["build"] + draw + ["mixed.cached"] * 2
-            if name != "draw_eager":
+            if old and name != "draw_eager":
                 draw += ["instantiate", "launch"]
         else:
             draw += ["mixed.direct"] * 2
@@ -83,7 +83,7 @@ def expected(old):
         yield trio("mixed", after, True)
 
 
-def verify(trace, direct, old):
+def verify(trace, direct, old, guarded):
     if not any("exited normally" in line for line in trace):
         raise ValueError("GDB inferior did not exit normally")
     transcript, cases = [], []
@@ -102,14 +102,18 @@ def verify(trace, direct, old):
                 cases[-1][1].append(line.split()[0])
     if transcript != direct or not transcript or transcript[-1] != "DONE":
         raise ValueError("traced results differ from the standalone transcript")
-    for actual, wanted in zip(cases, expected(old), strict=True):
+    for actual, wanted in zip(cases, expected(old, guarded), strict=True):
         if actual != wanted:
             raise ValueError(f"got {actual}, expected {wanted}")
     print(
         "verified",
         len(cases),
         "cases for",
-        "historical aabd1482" if old else "guarded dispatch",
+        "historical aabd1482"
+        if old
+        else "guarded 66a87b9b"
+        if guarded
+        else "eager draw-local ranks 922bff9c",
     )
 
 
@@ -120,7 +124,9 @@ if __name__ == "__main__":
     check = modes.add_parser("check")
     check.add_argument("trace", type=Path)
     check.add_argument("direct", type=Path)
-    check.add_argument("--historical-aabd1482", action="store_true")
+    policy = check.add_mutually_exclusive_group()
+    policy.add_argument("--historical-aabd1482", action="store_true")
+    policy.add_argument("--guarded-66a87b9b", action="store_true")
     args = parser.parse_args()
     if args.mode == "emit":
         commands(args.library)
@@ -129,4 +135,5 @@ if __name__ == "__main__":
             args.trace.read_text().splitlines(),
             args.direct.read_text().splitlines(),
             args.historical_aabd1482,
+            args.guarded_66a87b9b,
         )
