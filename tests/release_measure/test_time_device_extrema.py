@@ -22,7 +22,9 @@ def test_signed_tie_order_exceedances_and_typed_division(scalar):
     scores = np.array([[-0.75, 0.5], [0.75, np.nan]], dtype=scalar)
     metrics = ("spearman", "mutual_info")
     maxima = [
-        study.extreme(np.array([[v, 0.25], [np.inf, 0.0]], dtype=scalar), metrics).max(axis=0)
+        study.extreme(np.array([[v, 0.25], [np.inf, 0.0]], dtype=scalar), metrics).max(
+            axis=0
+        )
         for v in (-0.75, -0.5, 0.125, 0.25, 0.5)
     ]
     tested, signal = study.expected(ids, scores, maxima, metrics, 0.2)
@@ -31,15 +33,15 @@ def test_signed_tie_order_exceedances_and_typed_division(scalar):
     assert signal
 
 
-def receipts():
+def receipts(single_only=False):
     records = []
     for i, arm in enumerate(("off", "on", "on", "off", "off", "on", "on", "off")):
         pair = 1 + i // 2
         w = pair if arm == "off" else 2
         cases = {}
-        for name in study.CASES:
+        for name in ("single",) if single_only else study.CASES:
             ns = {phase: [[w, 1]] for phase in study.PHASES}
-            ns["warm"] = [[1, 1], [w, 1], [200, 1]]
+            ns["warm"] = [[1, 1], [w, 1], [200, 1]] * (5 if single_only else 1)
             cases[name] = dict(proof=name, ns=ns)
         records.append(
             dict(
@@ -49,7 +51,7 @@ def receipts():
                 pair=pair,
                 arm=arm,
                 artifact=dict(source=arm, wheel=arm, native=arm),
-                common=dict(payload="same"),
+                common=dict(payload="same", single_only=single_only),
                 cases=cases,
             )
         )
@@ -59,6 +61,24 @@ def receipts():
 def test_process_medians_follow_actual_pair_order_and_keep_regressions():
     ratios = study.compare(receipts()[::-1])["off_over_on_wall"]
     assert ratios["all"]["warm"] == dict(pairs=[0.5, 1, 1.5, 2], median=1.25)
+
+
+def test_single_metric_requires_all_fifteen_replays():
+    records = receipts(single_only=True)
+    ratios = study.compare(records)["off_over_on_wall"]
+    assert list(ratios) == ["single"]
+    assert ratios["single"]["warm"] == dict(pairs=[0.5, 1, 1.5, 2], median=1.25)
+    records[-1]["cases"]["single"]["ns"]["warm"] = [[1, 1]] * 3
+    with pytest.raises(ValueError, match="timings"):
+        study.compare(records)
+
+
+@pytest.mark.parametrize("row,value", [(0, None), (1, True), (2, 0)])
+def test_invalid_or_changed_mode(row, value):
+    records = receipts()
+    records[row]["common"]["single_only"] = value
+    with pytest.raises(ValueError):
+        study.compare(records)
 
 
 @pytest.mark.parametrize(

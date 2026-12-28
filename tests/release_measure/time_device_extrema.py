@@ -40,7 +40,16 @@ CASES = {
     "single": (384, 32, 12, 2, ("spearman",)),
     "mi_cov": (2048, 48, 16, 2, ("pearson", "mutual_info", "r2")),
 }
-PHASES = ("compile", "first", "warm", "update", "changed", "restore", "restored", "close")
+PHASES = (
+    "compile",
+    "first",
+    "warm",
+    "update",
+    "changed",
+    "restore",
+    "restored",
+    "close",
+)
 SEED, DRAWS, TESTED, REPEATS = 41, 5, 8, 3
 
 
@@ -77,7 +86,9 @@ def check_mappings(native, payload):
         if len(parts) != 6 or "x" not in parts[1]:
             continue
         path = Path(parts[5])
-        if path in (native, payload) or path.name.startswith(("libgafime_", "gafime_py.")):
+        if path in (native, payload) or path.name.startswith(
+            ("libgafime_", "gafime_py.")
+        ):
             dev = os.makedev(*(int(part, 16) for part in parts[3].split(":")))
             mapped.add((path, dev, int(parts[4])))
     if mapped != {(p, p.stat().st_dev, p.stat().st_ino) for p in (native, payload)}:
@@ -88,10 +99,15 @@ def inputs(name, precision):
     n, width, *_ = CASES[name]
     dtype = np.float64 if precision == "fp64" else np.float32
     if name == "tiny_ties":
-        a, b, c, d = (np.where(np.arange(n) & bit, 1, -1).astype(dtype) for bit in (1, 2, 4, 8))
+        a, b, c, d = (
+            np.where(np.arange(n) & bit, 1, -1).astype(dtype) for bit in (1, 2, 4, 8)
+        )
         x = np.column_stack((a, b, c, c, d, -d))
         return x, -c + a / 2 + b / 4 + d / 8, d - b / 2 + a / 4
-    x = np.random.default_rng(29).integers(-128, 129, size=(n, width)).astype(dtype) / 64
+    x = (
+        np.random.default_rng(29).integers(-128, 129, size=(n, width)).astype(dtype)
+        / 64
+    )
     return x, -2 * x[:, 0] + x[:, 1] * x[:, 2], x[:, 3] - x[:, 4] * x[:, 5]
 
 
@@ -126,7 +142,10 @@ def table(report, cfg, count):
     ):
         raise RuntimeError("wrong execution placement, profile or family size")
     ids = [(r.candidate_id, r.combo) for r in report.interactions]
-    if len(set(ids)) != count or max(len(combo) for _, combo in ids) != cfg.budget.max_comb_size:
+    if (
+        len(set(ids)) != count
+        or max(len(combo) for _, combo in ids) != cfg.budget.max_comb_size
+    ):
         raise RuntimeError("incomplete adaptive search")
     return fingerprint((ids, digest(values))), ids, np.asarray(values).reshape(shape)
 
@@ -135,7 +154,9 @@ def extreme(values, metrics):
     result = np.where(np.isfinite(values), values, -np.inf)
     for i, metric in enumerate(metrics):
         if metric in ("pearson", "spearman"):
-            result[:, i] = np.where(np.isfinite(values[:, i]), abs(values[:, i]), -np.inf)
+            result[:, i] = np.where(
+                np.isfinite(values[:, i]), abs(values[:, i]), -np.inf
+            )
     return result
 
 
@@ -167,7 +188,9 @@ def oracle(x, y, cfg, count, ties):
             handle.update_target(shuffled(y, draw))
             proof, candidates, scores = table(handle.analyze(), cfg, count)
             hashes.append(proof)
-            families.add(frozenset(i for _, combo in candidates if len(combo) > 1 for i in combo))
+            families.add(
+                frozenset(i for _, combo in candidates if len(combo) > 1 for i in combo)
+            )
             strengths = extreme(scores, metrics)
             unary = np.array([len(combo) == 1 for _, combo in candidates])
             higher_wins += strengths[~unary].max(axis=0) > strengths[unary].max(axis=0)
@@ -245,7 +268,9 @@ def measure(name, args, native, payload):
     original = oracle(x, y, cfg, count, name == "tiny_ties")
     alternate = oracle(x, other, cfg, count, False)
     if first != original["report"] or changed != alternate["report"]:
-        raise RuntimeError(f"{name}: original or changed report disagrees with full-draw maxT")
+        raise RuntimeError(
+            f"{name}: original or changed report disagrees with full-draw maxT"
+        )
     proof = dict(
         rows=n,
         columns=width,
@@ -264,7 +289,9 @@ def run(args):
     import resource
 
     start = time_ns()
-    payload = Path(os.environ[f"GAFIME_{args.backend.upper()}_V1_LIB"]).resolve(strict=True)
+    payload = Path(os.environ[f"GAFIME_{args.backend.upper()}_V1_LIB"]).resolve(
+        strict=True
+    )
     native = installed(args.wheel)
     artifact = dict(
         source=args.source,
@@ -312,15 +339,27 @@ def run(args):
 
 def compare(records):
     ordered = sorted(records, key=lambda r: r["start_ns"])
-    order = [(p, arm) for p in range(1, 5) for arm in (("off", "on") if p % 2 else ("on", "off"))]
-    if [(r["pair"], r["arm"]) for r in ordered] != order or len({r["pid"] for r in ordered}) != 8:
+    order = [
+        (p, arm)
+        for p in range(1, 5)
+        for arm in (("off", "on") if p % 2 else ("on", "off"))
+    ]
+    if [(r["pair"], r["arm"]) for r in ordered] != order or len(
+        {r["pid"] for r in ordered}
+    ) != 8:
         raise ValueError("expected four fresh off/on, on/off, off/on, on/off pairs")
     common, artifacts, proof = ordered[0]["common"], {}, {}
+    if type(common.get("single_only")) is not bool:
+        raise ValueError("missing or invalid single_only flag")
     names = ("single",) if common["single_only"] else tuple(CASES)
     repeats = 15 if common["single_only"] else REPEATS
     last = 0
     for r in ordered:
-        if not last < r["start_ns"] < r["end_ns"] or r["common"] != common:
+        if (
+            not last < r["start_ns"] < r["end_ns"]
+            or r["common"] != common
+            or r["common"]["single_only"] is not common["single_only"]
+        ):
             raise ValueError("overlapping processes or mismatched configuration")
         last = r["end_ns"]
         if artifacts.setdefault(r["arm"], r["artifact"]) != r["artifact"]:
@@ -333,10 +372,13 @@ def compare(records):
             for phase in PHASES:
                 samples = case["ns"][phase]
                 if len(samples) != (repeats if phase == "warm" else 1) or any(
-                    type(w) is not int or w <= 0 or type(c) is not int or c < 0 for w, c in samples
+                    type(w) is not int or w <= 0 or type(c) is not int or c < 0
+                    for w, c in samples
                 ):
                     raise ValueError("missing or invalid timings")
-    if any(artifacts["off"][k] == artifacts["on"][k] for k in ("source", "wheel", "native")):
+    if any(
+        artifacts["off"][k] == artifacts["on"][k] for k in ("source", "wheel", "native")
+    ):
         raise ValueError("expected distinct sources, wheels and installed extensions")
     pairs = {(r["pair"], r["arm"]): r["cases"] for r in ordered}
 
@@ -347,9 +389,14 @@ def compare(records):
     for name in names:
         ratios[name] = {}
         for phase in PHASES:
-            values = [wall(p, "off", name, phase) / wall(p, "on", name, phase) for p in range(1, 5)]
+            values = [
+                wall(p, "off", name, phase) / wall(p, "on", name, phase)
+                for p in range(1, 5)
+            ]
             ratios[name][phase] = dict(pairs=values, median=median(values))
-    return dict(common=common, artifacts=artifacts, proof=proof, off_over_on_wall=ratios)
+    return dict(
+        common=common, artifacts=artifacts, proof=proof, off_over_on_wall=ratios
+    )
 
 
 def main():
@@ -362,15 +409,21 @@ def main():
     runner.add_argument("source")
     runner.add_argument("wheel", type=Path)
     runner.add_argument("payload_source")
-    runner.add_argument("--precision", choices=("fp32", "mixed", "fp64"), default="mixed")
+    runner.add_argument(
+        "--precision", choices=("fp32", "mixed", "fp64"), default="mixed"
+    )
     runner.add_argument("--single-only", action="store_true")
     modes.add_parser("compare").add_argument("files", nargs=8, type=Path)
     args = parser.parse_args()
     if args.mode == "compare":
         result = compare([json.loads(path.read_bytes()) for path in args.files])
     else:
-        if not all(re.fullmatch("[0-9a-f]{40}", s) for s in (args.source, args.payload_source)):
-            parser.error("supply full commits from the wheel and payload build receipts")
+        if not all(
+            re.fullmatch("[0-9a-f]{40}", s) for s in (args.source, args.payload_source)
+        ):
+            parser.error(
+                "supply full commits from the wheel and payload build receipts"
+            )
         result = run(args)
     print(json.dumps(result, allow_nan=False))
 
