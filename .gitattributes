@@ -10,8 +10,11 @@ tests/release_measure/time_core_statistics.py text eol=lf
 tests/release_measure/time_draw_axes.py text eol=lf
 tests/release_measure/compare_draw_axes.py text eol=lf
 tests/release_measure/draw_quota.py text eol=lf
+docs/evidence/v1.1-unary-facts/replay.py text eol=lf
+tests/release_measure/check_unary_facts.py text eol=lf
 docs/evidence/v1.1-core-resampling.jsonl text eol=lf
 docs/evidence/v1.1-unary-facts/raw.json.xz binary
+docs/evidence/v1.1-draw-layout/*.json.xz binary
 # Byte-for-byte inputs to the Pearson decision replays.
 docs/evidence/v1.1-pearson-ties/*.json text eol=lf
 docs/evidence/v1.1-cuda-permutation-ties.csv text eol=lf
@@ -32,3 +35,9 @@ src/common/precision_abi_smoke_adapter.hpp text eol=lf
 
 # Bind the captured native maxT schedules to the exact printed bytes.
 docs/evidence/v1.1-explicit-gathers/*.txt text eol=lf
+
+# Keep the recorded Core rank probes portable across checkout settings.
+docs/evidence/v1.1-rank-choice/*.json.xz binary
+docs/evidence/v1.1-rank-cutoff/*.json.xz binary
+tests/release_measure/core_rank_selection.py text eol=lf
+tests/release_measure/core_midrank_leaf.rs text eol=lf
