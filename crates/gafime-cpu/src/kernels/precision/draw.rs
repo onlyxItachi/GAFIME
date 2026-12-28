@@ -268,6 +268,10 @@ pub(crate) struct PermutationTarget<'a> {
 }
 
 impl<'a> PermutationTarget<'a> {
+    /// If `order.unary` is present, `values` must be a full permutation of
+    /// that exact matrix generation's target. A copied, filtered, resampled
+    /// or generated target cannot establish this just by matching its length.
+    /// The finish_precision_* callers establish it before the first swap.
     pub(crate) fn new(
         profile: PrecisionProfile,
         values: CpuPrecisionSlice<'a>,
