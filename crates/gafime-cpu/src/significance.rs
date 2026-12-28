@@ -960,7 +960,7 @@ fn evaluate_expanded_decision_path_f32(
         candidate_ids,
         metrics,
         params,
-        |permuted| {
+        |permuted, budget| {
             let sources = discovery_features_for_draw(
                 screen,
                 search.discovery_features,
@@ -986,7 +986,14 @@ fn evaluate_expanded_decision_path_f32(
                 permuted,
                 search,
             )?;
-            expanded_decision_path_maxima_f32(&null_matrix, permuted, metrics, params, search)
+            expanded_decision_path_maxima_f32(
+                &null_matrix,
+                permuted,
+                metrics,
+                params,
+                search,
+                budget,
+            )
         },
     )
 }
@@ -1026,7 +1033,7 @@ fn evaluate_expanded_decision_path_mixed(
         candidate_ids,
         metrics,
         params,
-        |permuted| {
+        |permuted, budget| {
             let sources = discovery_features_for_draw(
                 screen,
                 search.discovery_features,
@@ -1058,7 +1065,14 @@ fn evaluate_expanded_decision_path_mixed(
                 permuted,
                 search,
             )?;
-            expanded_decision_path_maxima_mixed(&null_matrix, permuted, metrics, params, search)
+            expanded_decision_path_maxima_mixed(
+                &null_matrix,
+                permuted,
+                metrics,
+                params,
+                search,
+                budget,
+            )
         },
     )
 }
@@ -1097,7 +1111,7 @@ fn evaluate_expanded_decision_path_f64(
         candidate_ids,
         metrics,
         params,
-        |permuted| {
+        |permuted, budget| {
             let sources = discovery_features_for_draw(
                 screen,
                 search.discovery_features,
@@ -1128,7 +1142,14 @@ fn evaluate_expanded_decision_path_f64(
                 permuted,
                 search,
             )?;
-            expanded_decision_path_maxima_f64(&null_matrix, permuted, metrics, params, search)
+            expanded_decision_path_maxima_f64(
+                &null_matrix,
+                permuted,
+                metrics,
+                params,
+                search,
+                budget,
+            )
         },
     )
 }
@@ -1524,6 +1545,7 @@ fn expanded_decision_path_maxima_f32(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &ExpandedDecisionPathSearchSpec<'_>,
+    budget: &precision::DrawOrderBudget,
 ) -> OrchestratorResult<Vec<f32>> {
     let unary_features = legacy_unary_feature_order(
         matrix.cols(),
@@ -1539,7 +1561,7 @@ fn expanded_decision_path_maxima_f32(
             top_features_for_higher_arity: search.top_features_for_higher_arity,
             planning_seed_words: search.planning_seed_words,
         };
-        return adaptive_precision_maxima_f32(matrix, target, metrics, params, &adaptive);
+        return adaptive_precision_maxima_f32(matrix, target, metrics, params, &adaptive, budget);
     }
     let mut maxima = vec![f32::NEG_INFINITY; metrics.len()];
     let mut score_scratch = precision::PrecisionScoreScratch::new(PrecisionProfile::Fp32);
@@ -1568,6 +1590,7 @@ fn expanded_decision_path_maxima_mixed(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &ExpandedDecisionPathSearchSpec<'_>,
+    budget: &precision::DrawOrderBudget,
 ) -> OrchestratorResult<Vec<f64>> {
     let unary_features = legacy_unary_feature_order(
         matrix.cols(),
@@ -1583,7 +1606,7 @@ fn expanded_decision_path_maxima_mixed(
             top_features_for_higher_arity: search.top_features_for_higher_arity,
             planning_seed_words: search.planning_seed_words,
         };
-        return adaptive_precision_maxima_mixed(matrix, target, metrics, params, &adaptive);
+        return adaptive_precision_maxima_mixed(matrix, target, metrics, params, &adaptive, budget);
     }
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut score_scratch = precision::PrecisionScoreScratch::new(PrecisionProfile::Mixed);
@@ -1612,6 +1635,7 @@ fn expanded_decision_path_maxima_f64(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &ExpandedDecisionPathSearchSpec<'_>,
+    budget: &precision::DrawOrderBudget,
 ) -> OrchestratorResult<Vec<f64>> {
     let unary_features = legacy_unary_feature_order(
         matrix.cols(),
@@ -1627,7 +1651,7 @@ fn expanded_decision_path_maxima_f64(
             top_features_for_higher_arity: search.top_features_for_higher_arity,
             planning_seed_words: search.planning_seed_words,
         };
-        return adaptive_precision_maxima_f64(matrix, target, metrics, params, &adaptive);
+        return adaptive_precision_maxima_f64(matrix, target, metrics, params, &adaptive, budget);
     }
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut score_scratch = precision::PrecisionScoreScratch::new(PrecisionProfile::Fp64);
@@ -3563,8 +3587,15 @@ pub fn evaluate_precision_with_null_family(
                 candidate_ids,
                 metrics,
                 params,
-                |permuted| {
-                    fixed_precision_maxima_f32(matrix, permuted, &null_family, metrics, params)
+                |permuted, budget| {
+                    fixed_precision_maxima_f32(
+                        matrix,
+                        permuted,
+                        &null_family,
+                        metrics,
+                        params,
+                        budget,
+                    )
                 },
             )
         }
@@ -3580,8 +3611,15 @@ pub fn evaluate_precision_with_null_family(
                 candidate_ids,
                 metrics,
                 params,
-                |permuted| {
-                    fixed_precision_maxima_mixed(matrix, permuted, &null_family, metrics, params)
+                |permuted, budget| {
+                    fixed_precision_maxima_mixed(
+                        matrix,
+                        permuted,
+                        &null_family,
+                        metrics,
+                        params,
+                        budget,
+                    )
                 },
             )
         }
@@ -3597,8 +3635,15 @@ pub fn evaluate_precision_with_null_family(
                 candidate_ids,
                 metrics,
                 params,
-                |permuted| {
-                    fixed_precision_maxima_f64(matrix, permuted, &null_family, metrics, params)
+                |permuted, budget| {
+                    fixed_precision_maxima_f64(
+                        matrix,
+                        permuted,
+                        &null_family,
+                        metrics,
+                        params,
+                        budget,
+                    )
                 },
             )
         }
@@ -3651,7 +3696,9 @@ pub fn evaluate_precision_with_adaptive_search(
                 candidate_ids,
                 metrics,
                 params,
-                |permuted| adaptive_precision_maxima_f32(matrix, permuted, metrics, params, search),
+                |permuted, budget| {
+                    adaptive_precision_maxima_f32(matrix, permuted, metrics, params, search, budget)
+                },
             )
         }
         PrecisionProfile::Mixed => {
@@ -3666,8 +3713,10 @@ pub fn evaluate_precision_with_adaptive_search(
                 candidate_ids,
                 metrics,
                 params,
-                |permuted| {
-                    adaptive_precision_maxima_mixed(matrix, permuted, metrics, params, search)
+                |permuted, budget| {
+                    adaptive_precision_maxima_mixed(
+                        matrix, permuted, metrics, params, search, budget,
+                    )
                 },
             )
         }
@@ -3683,7 +3732,9 @@ pub fn evaluate_precision_with_adaptive_search(
                 candidate_ids,
                 metrics,
                 params,
-                |permuted| adaptive_precision_maxima_f64(matrix, permuted, metrics, params, search),
+                |permuted, budget| {
+                    adaptive_precision_maxima_f64(matrix, permuted, metrics, params, search, budget)
+                },
             )
         }
     }
@@ -3759,11 +3810,13 @@ fn finish_precision_f32(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    maxima_for_permutation: impl Fn(&[f32]) -> OrchestratorResult<Vec<f32>> + Sync,
+    maxima_for_permutation: impl Fn(&[f32], &precision::DrawOrderBudget) -> OrchestratorResult<Vec<f32>>
+        + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
         return Ok(Vec::new());
     }
+    let budget = draw_order_budget(PrecisionProfile::Fp32, target.len(), metrics, params);
     let exceedances = parallel_precision_exceedances_f32(
         params.permutation_tests,
         observed,
@@ -3772,7 +3825,7 @@ fn finish_precision_f32(
         |permutation| {
             let permuted =
                 precision_permutation_target_f32(target, params.random_seed, permutation);
-            maxima_for_permutation(&permuted)
+            maxima_for_permutation(&permuted, &budget)
         },
     )?;
     let bootstrap = if params.num_repeats > 1 {
@@ -3818,11 +3871,13 @@ fn finish_precision_mixed(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    maxima_for_permutation: impl Fn(&[f32]) -> OrchestratorResult<Vec<f64>> + Sync,
+    maxima_for_permutation: impl Fn(&[f32], &precision::DrawOrderBudget) -> OrchestratorResult<Vec<f64>>
+        + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
         return Ok(Vec::new());
     }
+    let budget = draw_order_budget(PrecisionProfile::Mixed, target.len(), metrics, params);
     let exceedances = parallel_precision_exceedances_f64(
         params.permutation_tests,
         observed,
@@ -3831,7 +3886,7 @@ fn finish_precision_mixed(
         |permutation| {
             let permuted =
                 precision_permutation_target_f32(target, params.random_seed, permutation);
-            maxima_for_permutation(&permuted)
+            maxima_for_permutation(&permuted, &budget)
         },
     )?;
     let bootstrap = if params.num_repeats > 1 {
@@ -3877,11 +3932,13 @@ fn finish_precision_f64(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    maxima_for_permutation: impl Fn(&[f64]) -> OrchestratorResult<Vec<f64>> + Sync,
+    maxima_for_permutation: impl Fn(&[f64], &precision::DrawOrderBudget) -> OrchestratorResult<Vec<f64>>
+        + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
         return Ok(Vec::new());
     }
+    let budget = draw_order_budget(PrecisionProfile::Fp64, target.len(), metrics, params);
     let exceedances = parallel_precision_exceedances_f64(
         params.permutation_tests,
         observed,
@@ -3890,7 +3947,7 @@ fn finish_precision_f64(
         |permutation| {
             let permuted =
                 precision_permutation_target_f64(target, params.random_seed, permutation);
-            maxima_for_permutation(&permuted)
+            maxima_for_permutation(&permuted, &budget)
         },
     )?;
     let bootstrap = if params.num_repeats > 1 {
@@ -3929,6 +3986,26 @@ fn finish_precision_f64(
         .collect())
 }
 
+// A request owns one budget across all complete and partial maxT windows.
+// Each permutation can create at most one retained order before its maxima
+// return. No order survives into exceedance counting or bootstrap.
+fn draw_order_budget(
+    profile: PrecisionProfile,
+    rows: usize,
+    metrics: &[MetricKernel],
+    params: &SignificanceParams,
+) -> precision::DrawOrderBudget {
+    precision::DrawOrderBudget::new(
+        profile,
+        rows,
+        metrics,
+        significance_uses_fixed_width_mi(params),
+        params
+            .permutation_tests
+            .min(PRECISION_MAXT_PERMUTATION_BATCH_SIZE) as usize,
+    )
+}
+
 struct PrecisionSignificanceScratch<'a> {
     interaction_f32: Vec<f32>,
     interaction_f64: Vec<f64>,
@@ -3942,10 +4019,8 @@ impl<'a> PrecisionSignificanceScratch<'a> {
         shuffled: CpuPrecisionSlice<'a>,
         metrics: &'a [MetricKernel],
         params: &SignificanceParams,
+        budget: &'a precision::DrawOrderBudget,
     ) -> Self {
-        let slots = params
-            .permutation_tests
-            .clamp(1, PRECISION_MAXT_PERMUTATION_BATCH_SIZE);
         Self {
             interaction_f32: Vec::new(),
             interaction_f64: Vec::new(),
@@ -3956,7 +4031,7 @@ impl<'a> PrecisionSignificanceScratch<'a> {
                 metrics,
                 significance_mi_bins(shuffled.len() as u64, params),
                 significance_uses_fixed_width_mi(params),
-                slots as usize,
+                budget,
             ),
         }
     }
@@ -4332,6 +4407,7 @@ fn fixed_precision_maxima_f32(
     null_family: &NullFamily<'_>,
     metrics: &[MetricKernel],
     params: &SignificanceParams,
+    budget: &precision::DrawOrderBudget,
 ) -> OrchestratorResult<Vec<f32>> {
     let mut maxima = vec![f32::NEG_INFINITY; metrics.len()];
     let mut scratch = PrecisionSignificanceScratch::new(
@@ -4339,6 +4415,7 @@ fn fixed_precision_maxima_f32(
         CpuPrecisionSlice::F32(shuffled),
         metrics,
         params,
+        budget,
     );
     null_family.try_for_each_combo_with_batch_words(DEFAULT_DESCRIPTOR_BATCH_WORDS, |combo| {
         let scores = score_precision_combo_f32_into(matrix, combo, &mut scratch)?;
@@ -4354,6 +4431,7 @@ fn fixed_precision_maxima_mixed(
     null_family: &NullFamily<'_>,
     metrics: &[MetricKernel],
     params: &SignificanceParams,
+    budget: &precision::DrawOrderBudget,
 ) -> OrchestratorResult<Vec<f64>> {
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut scratch = PrecisionSignificanceScratch::new(
@@ -4361,6 +4439,7 @@ fn fixed_precision_maxima_mixed(
         CpuPrecisionSlice::F32(shuffled),
         metrics,
         params,
+        budget,
     );
     null_family.try_for_each_combo_with_batch_words(DEFAULT_DESCRIPTOR_BATCH_WORDS, |combo| {
         let scores = score_precision_combo_mixed_into(matrix, combo, &mut scratch)?;
@@ -4376,6 +4455,7 @@ fn fixed_precision_maxima_f64(
     null_family: &NullFamily<'_>,
     metrics: &[MetricKernel],
     params: &SignificanceParams,
+    budget: &precision::DrawOrderBudget,
 ) -> OrchestratorResult<Vec<f64>> {
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut scratch = PrecisionSignificanceScratch::new(
@@ -4383,6 +4463,7 @@ fn fixed_precision_maxima_f64(
         CpuPrecisionSlice::F64(shuffled),
         metrics,
         params,
+        budget,
     );
     null_family.try_for_each_combo_with_batch_words(DEFAULT_DESCRIPTOR_BATCH_WORDS, |combo| {
         let scores = score_precision_combo_f64_into(matrix, combo, &mut scratch)?;
@@ -4406,6 +4487,7 @@ fn adaptive_precision_maxima_f32(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &AdaptiveSearchSpec<'_>,
+    budget: &precision::DrawOrderBudget,
 ) -> OrchestratorResult<Vec<f32>> {
     let mut maxima = vec![f32::NEG_INFINITY; metrics.len()];
     let mut unary_strengths = Vec::with_capacity(search.unary_features.len());
@@ -4414,6 +4496,7 @@ fn adaptive_precision_maxima_f32(
         CpuPrecisionSlice::F32(shuffled),
         metrics,
         params,
+        budget,
     );
     for &feature in search.unary_features {
         let scores = score_precision_combo_f32_into(matrix, &[feature], &mut scratch)?;
@@ -4462,6 +4545,7 @@ fn adaptive_precision_maxima_mixed(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &AdaptiveSearchSpec<'_>,
+    budget: &precision::DrawOrderBudget,
 ) -> OrchestratorResult<Vec<f64>> {
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut unary_strengths = Vec::with_capacity(search.unary_features.len());
@@ -4470,6 +4554,7 @@ fn adaptive_precision_maxima_mixed(
         CpuPrecisionSlice::F32(shuffled),
         metrics,
         params,
+        budget,
     );
     for &feature in search.unary_features {
         let scores = score_precision_combo_mixed_into(matrix, &[feature], &mut scratch)?;
@@ -4516,6 +4601,7 @@ fn adaptive_precision_maxima_f64(
     metrics: &[MetricKernel],
     params: &SignificanceParams,
     search: &AdaptiveSearchSpec<'_>,
+    budget: &precision::DrawOrderBudget,
 ) -> OrchestratorResult<Vec<f64>> {
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut unary_strengths = Vec::with_capacity(search.unary_features.len());
@@ -4524,6 +4610,7 @@ fn adaptive_precision_maxima_f64(
         CpuPrecisionSlice::F64(shuffled),
         metrics,
         params,
+        budget,
     );
     for &feature in search.unary_features {
         let scores = score_precision_combo_f64_into(matrix, &[feature], &mut scratch)?;
@@ -5531,32 +5618,61 @@ mod tests {
             precision::score_precision_continuous_combo(&matrix, &[1], &metrics, 4, false).unwrap();
             assert!(matrix.adaptive_target().get().is_some());
             macro_rules! compare {
-                ($draw:expr, $uncached:ident, $fixed:ident, $screen:ident) => {{
+                ($draw:expr, $lane:ident, $uncached:ident, $fixed:ident, $screen:ident) => {{
                     let expected = $uncached(profile, $draw, $draw, &metrics, &params);
-                    let fixed = $fixed(&matrix, $draw, &family, &metrics, &params).unwrap();
-                    let adaptive = $screen(&matrix, $draw, &metrics, &params, &search).unwrap();
                     assert!(expected[0] > 0.99 && expected[1] > 0.0);
-                    for m in 0..metrics.len() {
-                        assert_eq!(fixed[m].to_bits(), expected[m].to_bits());
-                        assert_eq!(adaptive[m].to_bits(), expected[m].to_bits());
-                    }
+                    let check = |budget: &precision::DrawOrderBudget| {
+                        let fixed =
+                            $fixed(&matrix, $draw, &family, &metrics, &params, budget).unwrap();
+                        let adaptive =
+                            $screen(&matrix, $draw, &metrics, &params, &search, budget).unwrap();
+                        for m in 0..metrics.len() {
+                            assert_eq!(fixed[m].to_bits(), expected[m].to_bits());
+                            assert_eq!(adaptive[m].to_bits(), expected[m].to_bits());
+                        }
+                    };
+                    check(&draw_order_budget(profile, 128, &metrics, &params));
+                    // Charge the tiny fixture for a full-size order. At both
+                    // five and nine bytes per row only one such order fits.
+                    let budget =
+                        precision::DrawOrderBudget::new(profile, 1_800_000, &metrics, false, 25);
+                    assert_eq!(budget.available_slots(), Some(1));
+                    check(&budget);
+                    let target = CpuPrecisionSlice::$lane($draw);
+                    let mut held = PrecisionSignificanceScratch::new(
+                        profile, target, &metrics, &params, &budget,
+                    );
+                    held.draw.score(target, &mut held.score).unwrap();
+                    assert_eq!(budget.available_slots(), Some(0));
+                    check(&budget);
+                    assert_eq!(budget.available_slots(), Some(0));
+                    drop(held);
+                    // An invalid descriptor follows a complete, scored unary.
+                    let invalid = [vec![0], vec![]];
+                    let invalid = NullFamily::Selected(&invalid);
+                    assert!($fixed(&matrix, $draw, &invalid, &metrics, &params, &budget).is_err());
+                    assert_eq!(budget.available_slots(), Some(1));
+                    check(&budget);
                 }};
             }
             match profile {
                 PrecisionProfile::Fp32 => compare!(
                     &y32,
+                    F32,
                     score_all_f32,
                     fixed_precision_maxima_f32,
                     adaptive_precision_maxima_f32
                 ),
                 PrecisionProfile::Mixed => compare!(
                     &y32,
+                    F32,
                     score_all_f64_from_f32,
                     fixed_precision_maxima_mixed,
                     adaptive_precision_maxima_mixed
                 ),
                 PrecisionProfile::Fp64 => compare!(
                     &y,
+                    F64,
                     score_all_f64,
                     fixed_precision_maxima_f64,
                     adaptive_precision_maxima_f64
@@ -6183,7 +6299,7 @@ mod tests {
                 &ids,
                 &metrics,
                 &params,
-                |_| Ok(vec![0.125]),
+                |_, _| Ok(vec![0.125]),
             )
             .unwrap();
             let mixed = finish_precision_mixed(
@@ -6193,7 +6309,7 @@ mod tests {
                 &ids,
                 &metrics,
                 &params,
-                |_| Ok(vec![0.125]),
+                |_, _| Ok(vec![0.125]),
             )
             .unwrap();
             let fp64 = finish_precision_f64(
@@ -6203,7 +6319,7 @@ mod tests {
                 &ids,
                 &metrics,
                 &params,
-                |_| Ok(vec![0.125]),
+                |_, _| Ok(vec![0.125]),
             )
             .unwrap();
             assert_precision_results_bit_equal(&mixed, &fp64, "no bootstrap");
@@ -7310,6 +7426,12 @@ mod tests {
             &metrics,
             &typed_significance_params(),
             &search,
+            &draw_order_budget(
+                PrecisionProfile::Fp32,
+                target.len(),
+                &metrics,
+                &typed_significance_params(),
+            ),
         )
         .unwrap();
         assert!(

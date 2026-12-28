@@ -43,6 +43,12 @@ fn bits(values: CpuPrecisionSlice<'_>) -> Vec<u64> {
     }
 }
 
+impl PermutationTarget<'_> {
+    fn cached(&self) -> Option<&AdaptiveTarget> {
+        self.axis.get()?.as_ref().map(|order| &order.target)
+    }
+}
+
 fn check_against_uncached(draw: &PermutationTarget<'_>, signal: CpuPrecisionSlice<'_>) {
     let mut scratch = PrecisionScoreScratch::new(draw.profile);
     let actual = bits(draw.score(signal, &mut scratch).unwrap());
@@ -78,16 +84,18 @@ fn draw_order_matches_counted_ranks_and_labels() {
                 y[5..107].fill(3.0);
             }
             let x: Vec<_> = (0..n).map(|i| ((i * 7) % 13) as f64).collect();
+            let budget =
+                DrawOrderBudget::new(PrecisionProfile::Fp64, n, &[MutualInfo, Spearman], false, 1);
             let draw = PermutationTarget::new(
                 PrecisionProfile::Fp64,
                 CpuPrecisionSlice::F64(&y),
                 &[MutualInfo, Spearman],
                 4,
                 false,
-                1,
+                &budget,
             );
             check_against_uncached(&draw, CpuPrecisionSlice::F64(&x));
-            let Some(AdaptiveTarget::F64(axis)) = draw.axis.get() else {
+            let Some(AdaptiveTarget::F64(axis)) = draw.cached() else {
                 panic!("missing joint axis")
             };
             let bins = if n < 128 { 2 } else { 4 };
@@ -133,7 +141,8 @@ fn draw_orders_keep_profile_bits_and_paired_populations() {
                 (&[MutualInfo, Spearman, MutualInfo][..], true),
                 (&[MutualInfo, Spearman, Spearman][..], false),
             ] {
-                let draw = PermutationTarget::new(profile, target, metrics, 4, fixed, 32);
+                let budget = DrawOrderBudget::new(profile, target.len(), metrics, fixed, 32);
+                let draw = PermutationTarget::new(profile, target, metrics, 4, fixed, &budget);
                 let check = |signal: &[f64]| {
                     if profile == PrecisionProfile::Fp64 {
                         check_against_uncached(&draw, CpuPrecisionSlice::F64(signal));
@@ -144,12 +153,12 @@ fn draw_orders_keep_profile_bits_and_paired_populations() {
                 // A partial draw cannot publish an order. Complete population
                 // at n=128 can. A later missing pair crosses back to two bins.
                 check(&missing);
-                assert!(draw.axis.get().is_none());
+                assert!(draw.cached().is_none());
                 check(&constant);
                 check(&x);
                 let ranks = metrics.contains(&Spearman);
                 let labels = !fixed && metrics.contains(&MutualInfo);
-                let first = draw.axis.get();
+                let first = draw.cached();
                 assert_eq!(first.is_some(), finite && (ranks || labels));
                 match (first, profile) {
                     (Some(AdaptiveTarget::F32(a)), PrecisionProfile::Fp32) => {
@@ -179,18 +188,19 @@ fn draw_orders_keep_profile_bits_and_paired_populations() {
 fn omitted_middle_pair_changes_spearman_even_with_warm_target_order() {
     let y = [0.0, 1.0, 2.0, 3.0];
     let x = [0.0, f64::NAN, 1.0, 2.0];
+    let budget = DrawOrderBudget::new(PrecisionProfile::Fp64, y.len(), &[Spearman], false, 1);
     let draw = PermutationTarget::new(
         PrecisionProfile::Fp64,
         CpuPrecisionSlice::F64(&y),
         &[Spearman],
         2,
         false,
-        1,
+        &budget,
     );
     let mut scratch = PrecisionScoreScratch::new(PrecisionProfile::Fp64);
     draw.score(CpuPrecisionSlice::F64(&y), &mut scratch)
         .unwrap();
-    assert!(draw.axis.get().is_some());
+    assert!(draw.cached().is_some());
     let actual = draw
         .score(CpuPrecisionSlice::F64(&x), &mut scratch)
         .unwrap()
@@ -204,26 +214,157 @@ fn omitted_middle_pair_changes_spearman_even_with_warm_target_order() {
 
 #[test]
 fn draw_budget_bounds_the_whole_batch_and_leaves_scores_unchanged() {
-    for slots in [1, 7, 32] {
+    for batch in [1, 7, 25, 32] {
         for width in [1, 4, 5, 8, 9] {
-            let limit = MAX_TARGET_ORDER_BYTES / slots / width;
-            assert!(fits_draw_order(limit, width, slots));
-            assert!(!fits_draw_order(limit + 1, width, slots));
-            assert!(!fits_draw_order(usize::MAX, width, slots));
+            let limit = MAX_TARGET_ORDER_BYTES / batch / width;
+            let ordinary = DrawOrderBudget::for_shape(limit, width, batch);
+            assert_eq!(ordinary.max_order_bytes, limit * width);
+            assert!(ordinary.available.is_none());
+            let larger = DrawOrderBudget::for_shape(limit + 1, width, batch);
+            if batch == 1 {
+                assert_eq!(larger.max_order_bytes, 0);
+            } else {
+                let cap = larger.available.unwrap().into_inner();
+                let bytes = (limit + 1) * width;
+                assert!(cap < batch && cap * bytes <= MAX_TARGET_ORDER_BYTES);
+                assert!((cap + 1) * bytes > MAX_TARGET_ORDER_BYTES);
+            }
+            assert_eq!(
+                DrawOrderBudget::for_shape(usize::MAX, width, batch).max_order_bytes,
+                0
+            );
         }
     }
-    assert!(!fits_draw_order(10, 0, 1));
-    assert!(!fits_draw_order(10, 1, 0));
-    // Force a tiny per-draw allowance without allocating a large fixture.
+    for (n, w, b) in [
+        (0, 1, 1),
+        (1, 1, 1),
+        (10, 0, 1),
+        (10, 1, 0),
+        (2, usize::MAX, 32),
+    ] {
+        assert_eq!(DrawOrderBudget::for_shape(n, w, b).max_order_bytes, 0);
+    }
     let y = [4.0, 3.0, -0.0, 0.0];
+    let disabled = DrawOrderBudget::for_shape(MAX_TARGET_ORDER_BYTES / 9 + 1, 9, 25);
     let draw = PermutationTarget::new(
         PrecisionProfile::Fp64,
         CpuPrecisionSlice::F64(&y),
         &[Spearman, MutualInfo],
         2,
         false,
-        MAX_TARGET_ORDER_BYTES,
+        &disabled,
     );
     check_against_uncached(&draw, CpuPrecisionSlice::F64(&y));
-    assert!(draw.axis.get().is_none());
+    assert!(draw.cached().is_none());
+}
+
+#[test]
+fn draw_slots_cross_the_old_cliff_without_materializing_large_orders() {
+    let metrics = &[Spearman, MutualInfo];
+    for profile in [PrecisionProfile::Mixed, PrecisionProfile::Fp64] {
+        let low = DrawOrderBudget::new(profile, 74_565, metrics, false, 25);
+        assert!(low.available.is_none());
+        assert_eq!(low.max_order_bytes, 74_565 * 9);
+        let high = DrawOrderBudget::new(profile, 74_566, metrics, false, 25);
+        assert_eq!(high.available.unwrap().into_inner(), 24);
+        for (schedule, fixed, width) in [
+            (&[Spearman][..], true, 8),
+            (&[MutualInfo][..], false, 1),
+            (&metrics[..], true, 8),
+            (&metrics[..], false, 9),
+            (&[MutualInfo][..], true, 0),
+            (&[Pearson, R2][..], false, 0),
+        ] {
+            let budget = DrawOrderBudget::new(profile, 74_566, schedule, fixed, 25);
+            assert_eq!(budget.max_order_bytes, 74_566 * width);
+        }
+    }
+    let narrow = DrawOrderBudget::new(PrecisionProfile::Fp32, 74_566, metrics, false, 25);
+    assert!(narrow.available.is_none());
+    assert_eq!(narrow.max_order_bytes, 74_566 * 5);
+}
+
+fn tiny_draw(budget: &DrawOrderBudget) -> PermutationTarget<'_> {
+    PermutationTarget::new(
+        PrecisionProfile::Fp64,
+        CpuPrecisionSlice::F64(&[4.0, 3.0, -0.0, 0.0]),
+        &[Spearman, MutualInfo],
+        2,
+        false,
+        budget,
+    )
+}
+
+const COMPLETE: CpuPrecisionSlice<'static> = CpuPrecisionSlice::F64(&[1.0, 3.0, 2.0, 4.0]);
+
+#[test]
+fn draw_slots_follow_live_orders_across_nested_rayon_work() {
+    // Charge the same bytes as a full-size order for a tiny fixture. One
+    // worker can have several suspended draws, even within a single request.
+    let budget = DrawOrderBudget::for_shape(MAX_TARGET_ORDER_BYTES / 9, 9, 25);
+    let free = budget.available.as_ref().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let outer = tiny_draw(&budget);
+        check_against_uncached(&outer, CpuPrecisionSlice::F64(&[1.0, f64::NAN, 2.0, 4.0]));
+        assert_eq!(free.load(AtomicOrdering::Relaxed), 1);
+        check_against_uncached(&outer, COMPLETE);
+        assert!(outer.cached().is_some());
+        assert_eq!(free.load(AtomicOrdering::Relaxed), 0);
+        let nested = || {
+            let inner = tiny_draw(&budget);
+            check_against_uncached(&inner, COMPLETE);
+            assert!(inner.cached().is_none());
+            inner
+        };
+        let (denied, _) = rayon::join(nested, nested);
+        drop(outer);
+        assert_eq!(free.load(AtomicOrdering::Relaxed), 1);
+        // The first denied access is final for that draw. A new draw can
+        // immediately use the returned slot, independent of scheduling.
+        check_against_uncached(&denied, COMPLETE);
+        assert!(denied.cached().is_none());
+        let next = tiny_draw(&budget);
+        check_against_uncached(&next, COMPLETE);
+        assert!(next.cached().is_some());
+    });
+    assert_eq!(free.load(AtomicOrdering::Relaxed), 1);
+}
+
+#[test]
+fn draw_slots_are_request_local_and_returned_on_unwind() {
+    use rayon::prelude::*;
+    let budget = DrawOrderBudget::for_shape(MAX_TARGET_ORDER_BYTES / 3, 1, 32);
+    let other = DrawOrderBudget::for_shape(MAX_TARGET_ORDER_BYTES / 3, 1, 32);
+    let free = budget.available.as_ref().unwrap();
+    let held: Vec<_> = (0..32usize)
+        .into_par_iter()
+        .map(|_| {
+            let draw = tiny_draw(&budget);
+            check_against_uncached(&draw, COMPLETE);
+            draw
+        })
+        .collect();
+    assert_eq!(held.iter().filter(|d| d.cached().is_some()).count(), 3);
+    assert_eq!(free.load(AtomicOrdering::Relaxed), 0);
+    let separate = tiny_draw(&other);
+    check_against_uncached(&separate, COMPLETE);
+    assert!(separate.cached().is_some());
+    drop(held);
+    assert_eq!(free.load(AtomicOrdering::Relaxed), 3);
+    let result = std::panic::catch_unwind(|| {
+        let draw = tiny_draw(&budget);
+        check_against_uncached(&draw, COMPLETE);
+        assert_eq!(free.load(AtomicOrdering::Relaxed), 2);
+        panic!("discard current permutation");
+    });
+    let panic = result.unwrap_err();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"discard current permutation")
+    );
+    assert_eq!(free.load(AtomicOrdering::Relaxed), 3);
 }
