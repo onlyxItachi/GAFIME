@@ -149,7 +149,10 @@ impl<'a> PermutationTarget<'a> {
                 Some(free) => {
                     let mut count = free.load(AtomicOrdering::Relaxed);
                     loop {
-                        match free.compare_exchange_weak(
+                        // A retry requires an intervening count change. Each
+                        // draw in this finite batch can acquire and release
+                        // at most once. Never spin waiting for a return.
+                        match free.compare_exchange(
                             count,
                             count.checked_sub(1)?,
                             AtomicOrdering::Acquire,

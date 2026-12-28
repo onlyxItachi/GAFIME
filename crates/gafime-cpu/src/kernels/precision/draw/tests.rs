@@ -125,7 +125,13 @@ fn draw_orders_keep_profile_bits_and_paired_populations() {
         PrecisionProfile::Fp64,
     ] {
         let narrow = |v: &[f64]| v.iter().map(|&v| v as f32).collect::<Vec<_>>();
-        for (values, finite) in [(&y, true), (&bad_y, false)] {
+        // For a constant target, adaptive MI exits before sorting.
+        // A following Spearman still needs the complete single tie run.
+        for (values, finite, varying) in [
+            (&y, true, true),
+            (&bad_y, false, false),
+            (&constant, true, false),
+        ] {
             let y32 = narrow(values);
             let target = if profile == PrecisionProfile::Fp64 {
                 CpuPrecisionSlice::F64(values)
@@ -159,7 +165,7 @@ fn draw_orders_keep_profile_bits_and_paired_populations() {
                 let ranks = metrics.contains(&Spearman);
                 let labels = !fixed && metrics.contains(&MutualInfo);
                 let first = draw.cached();
-                assert_eq!(first.is_some(), finite && (ranks || labels));
+                assert_eq!(first.is_some(), finite && (ranks || (labels && varying)));
                 match (first, profile) {
                     (Some(AdaptiveTarget::F32(a)), PrecisionProfile::Fp32) => {
                         assert_eq!(a.ranks.len(), if ranks { x.len() } else { 0 });
