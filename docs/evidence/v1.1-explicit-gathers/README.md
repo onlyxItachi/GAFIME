@@ -72,8 +72,8 @@ c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc/common \
 LD_LIBRARY_PATH="$(dirname "$LIB"):${LD_LIBRARY_PATH:-}" ./check
 ```
 
-Full library commits and local SHA-256 digests, in table order, followed
-by the probe source and the two probe executable digests follow.
+The first three lines give the library commits and local SHA-256 digests
+in table order. The last three identify the probe source and executables.
 
 ```text
 aabd148232b8aee71cdeff552d047a0d118a291b  a310087c9ad05128288d8e3f90558cd1a5f6210e405f95897500543502177dd8
