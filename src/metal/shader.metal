@@ -509,6 +509,29 @@ kernel void gafime_score_continuous(
     }
 }
 
+// The launch protocol preserves metric order and permits repeated IDs.
+// Keep the missing-metric exit uniform, then let lane zero publish the
+// single reduction result to every matching column in this candidate row.
+static inline uint first_metric_column(
+    device const uint* metric_ids, uint metric_count, uint metric_id
+) {
+    for (uint m = 0; m < metric_count; ++m) {
+        if (metric_ids[m] == metric_id) return m;
+    }
+    return metric_count;
+}
+
+static inline void write_metric_columns(
+    device float* metric_values, device const uint* metric_ids,
+    uint metric_count, uint candidate, uint first, float value
+) {
+    const ulong base = static_cast<ulong>(candidate) * metric_count;
+    metric_values[base + first] = value;
+    for (uint m = first + 1; m < metric_count; ++m) {
+        if (metric_ids[m] == metric_ids[first]) metric_values[base + m] = value;
+    }
+}
+
 // Fixed-bin mutual information, one threadgroup per candidate. Mirrors the CUDA
 // score_mutual_info_chunk_kernel algorithm (min/max scan -> equal-width binning
 // -> joint histogram -> bias-corrected, normalized MI). fp32 accumulation and a
@@ -526,14 +549,8 @@ kernel void gafime_score_mutual_info(
     uint lane [[thread_position_in_threadgroup]],
     uint lane_count [[threads_per_threadgroup]]
 ) {
-    int metric_index = -1;
-    for (uint m = 0; m < info.metric_count; ++m) {
-        if (metric_ids[m] == GAFIME_METRIC_MUTUAL_INFO) {
-            metric_index = static_cast<int>(m);
-            break;
-        }
-    }
-    if (metric_index < 0) {
+    const uint first = first_metric_column(metric_ids, info.metric_count, GAFIME_METRIC_MUTUAL_INFO);
+    if (first == info.metric_count) {
         return;
     }
     ulong local_row = 0;
@@ -604,7 +621,7 @@ kernel void gafime_score_mutual_info(
 
     if (valid <= 1 || max_x <= min_x || max_y <= min_y) {
         if (lane == 0) {
-            metric_values[candidate * info.metric_count + metric_index] = 0.0f;
+            write_metric_columns(metric_values, metric_ids, info.metric_count, candidate, first, 0.0f);
         }
         return;
     }
@@ -663,8 +680,8 @@ kernel void gafime_score_mutual_info(
         const float corrected = max(0.0f, mi - correction);
         const uint normalizer_bins = min(active_x, active_y);
         const float normalizer = normalizer_bins > 1 ? log(static_cast<float>(normalizer_bins)) : 0.0f;
-        metric_values[candidate * info.metric_count + metric_index] =
-            normalizer > 0.0f ? corrected / normalizer : 0.0f;
+        write_metric_columns(metric_values, metric_ids, info.metric_count, candidate, first,
+            normalizer > 0.0f ? corrected / normalizer : 0.0f);
     }
 }
 
@@ -721,14 +738,8 @@ kernel void gafime_score_spearman(
     uint lane [[thread_position_in_threadgroup]],
     uint lane_count [[threads_per_threadgroup]]
 ) {
-    int metric_index = -1;
-    for (uint m = 0; m < info.metric_count; ++m) {
-        if (metric_ids[m] == GAFIME_METRIC_SPEARMAN) {
-            metric_index = static_cast<int>(m);
-            break;
-        }
-    }
-    if (metric_index < 0) {
+    const uint first = first_metric_column(metric_ids, info.metric_count, GAFIME_METRIC_SPEARMAN);
+    if (first == info.metric_count) {
         return;
     }
     ulong local_row = 0;
@@ -847,7 +858,7 @@ kernel void gafime_score_spearman(
                 out = finalize_correlation(vx, vy, cov);
             }
         }
-        metric_values[candidate * info.metric_count + metric_index] = out;
+        write_metric_columns(metric_values, metric_ids, info.metric_count, candidate, first, out);
     }
 }
 
