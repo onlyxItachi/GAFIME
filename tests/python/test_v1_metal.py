@@ -6,6 +6,8 @@ variable, not at backend parsing or a Python fallback.
 
 from __future__ import annotations
 
+from array import array
+from dataclasses import replace
 import os
 import sys
 from pathlib import Path
@@ -68,6 +70,82 @@ def test_metal_backend_is_wired_and_reaches_library_load(metric_names):
     assert "GAFIME_METAL_V1_LIB" in message
     assert "not wired" not in message.lower()
     assert "unsupported" not in message.lower()
+
+
+@pytest.mark.parametrize(
+    "metrics",
+    [
+        ("spearman", "mutual_info", "spearman", "mutual_info"),
+        ("mutual_info", "pearson", "mutual_info", "r2"),
+        ("r2", "spearman", "spearman", "pearson"),
+    ],
+)
+def test_metal_repeated_metric_columns_and_maxt(metrics):
+    if not os.environ.get("GAFIME_METAL_V1_LIB"):
+        pytest.skip("Metal payload not configured")
+    # Complete unary inputs at the target-rank cache threshold. Replacing
+    # y masks one row, switches the signal and requires paired ranks.
+    x = [[float(i), float((37 * i) % 128), 0.0] for i in range(128)]
+    y = [row[0] for row in x]
+    other = [row[1] for row in x]
+    other[3] = float("nan")
+    config = EngineConfig(
+        backend="metal",
+        precision="fp32",
+        metric_names=metrics,
+        permutation_tests=3,
+        permutation_p_threshold=0.25,
+        significance_top_n=3,
+        num_repeats=1,
+        random_seed=19,
+        mi_approximate=True,
+        mi_bins=8,
+        budget=ComputeBudget(
+            max_comb_size=1, max_combinations_per_k=3, keep_in_vram=False
+        ),
+    )
+    unique = tuple(dict.fromkeys(metrics))
+
+    def check(report, target, signal):
+        fresh = GafimeEngine(replace(config, metric_names=unique)).analyze(x, target)
+        for result in (report, fresh):
+            assert result.backend.selected_backend == "metal" and result.backend.is_gpu
+            assert result.backend.effective_precision == "fp32"
+            assert len(result.permutations) == 3
+        raw, shape = report.interactions.metric_snapshot()
+        reference, ref_shape = fresh.interactions.metric_snapshot()
+        assert shape == (3, len(metrics)) and ref_shape == (3, len(unique))
+        assert raw.format == reference.format == "f"
+        expected = array(
+            "f",
+            (
+                reference[row * len(unique) + unique.index(name)]
+                for row in range(3)
+                for name in metrics
+            ),
+        )
+        assert raw.tobytes() == expected.tobytes()
+        # A name-keyed dictionary exposes the last copy. Check both that
+        # projection and significance against a separate, unique-ID plan.
+        assert list(report.interactions) == list(fresh.interactions)
+        assert list(report.permutations) == list(fresh.permutations)
+        assert report.decision == fresh.decision
+        values = {row.combo: row.metrics for row in report.interactions}
+        pvalues = {row.combo: row.p_values for row in report.permutations}
+        for name in set(metrics) & {"spearman", "mutual_info"}:
+            assert values[signal,][name] > 0.5 and pvalues[signal,][name] == 0.25
+            assert values[2,][name] == 0.0 and pvalues[2,][name] == 1.0
+        return raw.tobytes()
+
+    handle = GafimeEngine(config).compile(x, y)
+    try:
+        first = check(handle.analyze(), y, 0)
+        handle.update_target(other)
+        assert check(handle.analyze(), other, 1) != first
+        handle.update_target(y)
+        assert check(handle.analyze(), y, 0) == first
+    finally:
+        handle.close()
 
 
 def test_auto_selects_metal_when_it_is_the_configured_gpu_payload():
