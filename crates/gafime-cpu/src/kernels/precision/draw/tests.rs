@@ -737,6 +737,75 @@ fn first_spill_keeps_a_typed_source_and_the_full_worker_reserve() {
 }
 
 #[test]
+fn compact_foil_keeps_the_long_population_reduction_through_the_scorer() {
+    // This is draw zero of tests/release_measure/core_rank_selection.py.
+    // Comparing against the same machine's ordinary scorer matters. A
+    // particular vector width or the scalar hit is not a universal oracle.
+    let profile = PrecisionProfile::Mixed;
+    let rows = 524_291;
+    let target: Vec<_> = (0..rows).map(|i| (i / 2) as f32).collect();
+    let shuffled = crate::significance::permutation_target(&target, 7, 0);
+    let mut foil = shuffled.clone();
+    assert_eq!((foil[13_731], foil[109_852]), (0.0, 64.0));
+    foil.swap(13_731, 109_852);
+    let features = foil
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, x)| [i as f32, x])
+        .collect();
+    let matrix =
+        CpuPrecisionMatrix::from_row_major_f32(profile, rows as u64, 2, features, target).unwrap();
+    let mut budget = DrawOrderBudget::new(profile, rows, &[Spearman], false, 20);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let orders = pool.install(|| budget.unary_orders(&matrix).unwrap());
+    assert_eq!(orders.slots.len(), 2);
+    assert_eq!(budget.typed_prefix, 1);
+    let values = CpuPrecisionSlice::F32(&shuffled);
+    let draw = PermutationTarget::new(
+        profile,
+        values,
+        &[Spearman],
+        4,
+        false,
+        DrawOrder {
+            unary: Some(&orders),
+            seed: 0x6dcd_50c7_f3ed_c106,
+            ..DrawOrder::local(&budget)
+        },
+    );
+    let mut scratch = PrecisionScoreScratch::new(profile);
+    let column = matrix.column(1);
+    let expected = bits(
+        score_precision_signal_metrics_into(
+            profile,
+            column,
+            values,
+            &[Spearman],
+            4,
+            false,
+            &mut scratch,
+        )
+        .unwrap(),
+    );
+    for _ in 0..2 {
+        let got = draw
+            .score_combo(&matrix, &[1], column, &mut scratch)
+            .unwrap();
+        assert_eq!(bits(got), expected);
+    }
+    // The comparison loads only the foil, leaving the first slot cold.
+    assert!(orders.slots[0].get().is_none());
+    let Some(ColumnOrder::Twice(x)) = orders.slots[1].get() else {
+        panic!("long foil did not exercise the compact order");
+    };
+    assert_eq!(x.ranks.len(), rows);
+    assert_eq!(budget.available_slots(), Some(1));
+}
+
+#[test]
 fn unary_orders_bind_only_unmodified_complete_columns() {
     check_unary_columns(false);
 }

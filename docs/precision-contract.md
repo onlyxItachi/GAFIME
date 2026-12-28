@@ -64,8 +64,8 @@ rank-derived covariance, normalization, ranking, and output are fp64.
 Core mixed Pearson and R2 use the shared runtime-dispatched covariance ladder:
 f32 values are loaded and widened at the reduction boundary, and every sum,
 centered product, normalization step, ranking value, and public result remains
-f64. Mixed Spearman constructs exact integer-derived f64 ranks and then uses
-the direct-width f64 covariance ladder. SIMD implementations may regroup
+f64. Mixed Spearman uses integer-derived f64 ranks in the direct-width
+covariance ladder or the exact compact-column reduction below. SIMD implementations may regroup
 independent f64 accumulator lanes; the approved absolute public-result
 tolerance against the row-ordered scalar f64 oracle is `1e-12` for Pearson,
 R2, and Spearman. Non-finite inputs use the scalar filtering fallback, and
@@ -77,7 +77,8 @@ NumPy, Arrow, Polars, target replacement, resident storage,
 caches, compiled execution, graph replay, significance, ranking, and output
 tables all remain fp64.
 
-Core fp64 Pearson, R², and Spearman use the direct-width f64 covariance ladder.
+Core fp64 Pearson, R², and typed Spearman use the direct-width f64 covariance ladder.
+The compact-column route below has a separate exact-moment proof.
 Independent f64 SIMD accumulator lanes may regroup additions relative to the
 row-ordered scalar f64 oracle. For finite public results, the approved absolute
 SIMD regrouping tolerance is `2e-12` for Pearson, R², and Spearman. This does
@@ -131,7 +132,7 @@ per-worker inner reductions serial.
 
 Core Pearson/R² uses direct-width SIMD for fp32 and fp64, while mixed widens
 its fp32 inputs at the declared f64 reduction boundary. Mixed and fp64
-Spearman reuse the f64 covariance ladder after integer rank construction, and
+Spearman use the f64 ladder or the exact compact-column reduction, and
 fp32/mixed fixed-bin MI reuse the shared f32 SIMD bin mapper with integer
 histogram counts. Comparison-based rank construction, adaptive MI control,
 data-dependent histogram scatter, MI probability/logarithm finalization, and
@@ -147,8 +148,9 @@ and typed ranked result handling.
 For typed adaptive MI and Spearman, use the same finite row pairs on both
 axes. The two statistics can share one ascending order per axis. Equal values
 (including the two signs of zero) form one tie block. If it spans zero-based
-positions `i..=j`, the doubled rank is `i + j`. Spearman converts this integer
-to the reduction type and halves it. When quantiles are needed, adaptive MI
+positions `i..=j`, the doubled rank is `i + j`. Ordinary Spearman converts
+this integer to the reduction type and halves it. The compact column
+can instead use the exactly scaled covariance below. For quantiles, adaptive MI
 uses integer division of `(i + j) × bins` by `2 × paired_rows` before compacting
 unoccupied bins. When distinct values already fit, use their ordered labels.
 
@@ -242,8 +244,10 @@ at eight bytes per rank must fit, limiting such columns to 2,097,152
 rows. Even twice the last zero-based position fits exactly.
 Adaptive MI labels keep their original width and mapping. Through
 300,079 paired rows, a retained compact column can be read directly
-against the shuffled binary64 target ranks. Its centered values are
-twice the usual rank deviations. Divide the column moment by four and
+against the shuffled binary64 target ranks. Subtract the full paired
+population's `n−1` from each doubled column rank in signed integer
+arithmetic and widen the result to binary64. This gives twice the
+usual rank deviation. Divide the column moment by four and
 the cross moment by two before the unchanged correlation finalizer.
 The same exact quarter-unit bound applies. Longer columns decode into
 temporary binary64 ranks in row order and use the ordinary reduction.
