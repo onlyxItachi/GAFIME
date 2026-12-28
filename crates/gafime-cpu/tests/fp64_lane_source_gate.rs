@@ -132,15 +132,17 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
     let reduction = precision_item("impl Reduction for f64 {");
     assert!(standalone.contains("R::rank_correlation(&x_ranks, &y_ranks)"));
     assert!(standalone.contains("draw.unary_axis::<_, R>(col, x)"));
-    assert!(standalone.contains("R::rank_correlation(&x_ranks, y_ranks)"));
+    assert!(standalone.contains("return x_ranks.correlation(y_ranks)"));
     let axis = precision_item("fn axis_parts<");
     assert!(axis.contains("Cow::Borrowed(axis.ranks.as_slice())"));
     assert!(axis.contains("ordered_axis::<_, R>(values, bins, with_spearman)"));
     assert!(axis.contains("Cow::Owned(axis.ranks)"));
     assert!(shared.contains("draw.unary_axis::<_, R>(col, x)"));
-    assert!(shared.contains("cached_x.unwrap_or_else(|| axis_parts(x, bins, with_spearman, None))"));
+    assert!(shared.contains("cached_x.unwrap_or_else(||"));
+    assert!(shared.contains("axis_parts(x, bins, with_spearman, None)"));
+    assert!(shared.contains("ColumnRanks::Native(ranks)"));
     assert!(shared.contains("axis_parts(y, bins, with_spearman, cached)"));
-    assert!(shared.contains("R::rank_correlation(&x_ranks, &y_ranks)"));
+    assert!(shared.contains("scores.spearman = Some(x_ranks.correlation(&y_ranks))"));
     let draw = include_str!("../src/kernels/precision/draw.rs")
         .split_once("fn unary_axis<")
         .expect("shared column ranks")
@@ -150,10 +152,16 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
         .0;
     assert!(draw.contains("Cow::Borrowed(&axis.ranks)"));
     assert!(draw.contains("ColumnOrder::Twice(axis)"));
-    assert!(draw.contains("R::from_twice_rank(u64::from(r))"));
+    assert!(draw.contains("ColumnRanks::Twice(&axis.ranks)"));
+    let column = precision_item("impl<R: Reduction> ColumnRanks<'_, R> {");
+    assert!(column.contains("Self::Native(x) => R::rank_correlation(x, target)"));
+    assert!(column.contains("R::compact_correlation(codes, target).unwrap_or_else(||"));
+    assert!(column.contains("R::from_twice_rank(u64::from(r))"));
+    assert!(column.contains("R::rank_correlation(&x, target)"));
     let conversion = precision_item("impl RankValue for f64 {");
     assert!(conversion.contains("position as f64 * 0.5"));
     assert!(reduction.contains("crate::simd::midrank_corr_f64(x, y)"));
+    assert!(reduction.contains("crate::simd::compact_midrank_corr_f64(x, y)"));
     let simd = include_str!("../src/simd/covariance_f64.rs");
     let item = |name| {
         simd.split_once(name)
@@ -175,8 +183,14 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
     }
     assert!(ranks.contains("centered_moments_scalar_f64(x, y, x.len(), mean, mean)"));
     assert!(ranks.contains("moments.unwrap_or_default().finish()"));
+    let compact = item("fn compact_midrank_corr_f64(");
+    assert!(compact.contains("exact_midrank_mean(x.len())?"));
+    assert!(compact.contains("Some(moments.finish())"));
+    let fold = item("fn compact_moments<");
+    assert!(fold.contains("variance_x: xx * 0.25"));
+    assert!(fold.contains("covariance: xy * 0.5"));
     for body in [
-        standalone, axis, shared, draw, conversion, reduction, guard, ranks,
+        standalone, axis, shared, draw, column, conversion, reduction, guard, ranks, compact, fold,
     ] {
         for forbidden in ["pearson_f32", "pearson_mixed", " as f32", "Vec<f32>"] {
             assert!(

@@ -471,7 +471,7 @@ impl<'a> PermutationTarget<'a> {
         &self,
         col: usize,
         paired_signal: &[T],
-    ) -> Option<AxisParts<'_, R>> {
+    ) -> Option<ColumnParts<'_, R>> {
         if paired_signal.len() != self.values.len() || !self.reuse {
             return None;
         }
@@ -505,24 +505,17 @@ impl<'a> PermutationTarget<'a> {
                 compatible(axis.template, axis.labels.len(), axis.ranks.len()).then_some((
                     Cow::Borrowed(&axis.labels),
                     axis.occupied,
-                    Cow::Borrowed(&axis.ranks),
+                    ColumnRanks::Native(Cow::Borrowed(&axis.ranks)),
                 ))
             }
             ColumnOrder::Twice(axis) => {
                 if !compatible(axis.template, axis.labels.len(), axis.ranks.len()) {
                     return None;
                 }
-                // Temporary for this score only. Hand exactly the same
-                // ordered input to the profile's original correlation.
-                let ranks = axis
-                    .ranks
-                    .iter()
-                    .map(|&r| R::from_twice_rank(u64::from(r)))
-                    .collect();
                 Some((
                     Cow::Borrowed(&axis.labels),
                     axis.occupied,
-                    Cow::Owned(ranks),
+                    ColumnRanks::Twice(&axis.ranks),
                 ))
             }
         }

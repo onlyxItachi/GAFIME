@@ -697,7 +697,7 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
     };
     if let (Some(y_ranks), Some(TargetOwner::Draw(draw, Some(col)))) = (cached, owner) {
         if let Some((_, _, x_ranks)) = draw.unary_axis::<_, R>(col, x) {
-            return R::rank_correlation(&x_ranks, y_ranks);
+            return x_ranks.correlation(y_ranks);
         }
     }
     let mut order = Vec::with_capacity(x.len());
@@ -769,6 +769,9 @@ trait Reduction: RankValue {
     fn store_axis(axis: AdaptiveAxis<Self>) -> AdaptiveTarget;
     fn borrow_axis(target: &AdaptiveTarget) -> Option<&AdaptiveAxis<Self>>;
     fn rank_correlation(x: &[Self], y: &[Self]) -> Self;
+    fn compact_correlation(_x: &[u32], _y: &[Self]) -> Option<Self> {
+        None
+    }
     fn r2(correlation: Self) -> Self;
     fn adaptive_mi<C: MiCount>(joint: &[C], rows: usize, cols: usize) -> Self;
 }
@@ -812,6 +815,10 @@ impl Reduction for f64 {
 
     fn rank_correlation(x: &[Self], y: &[Self]) -> Self {
         crate::simd::midrank_corr_f64(x, y)
+    }
+
+    fn compact_correlation(x: &[u32], y: &[Self]) -> Option<Self> {
+        crate::simd::compact_midrank_corr_f64(x, y)
     }
 
     fn r2(correlation: Self) -> Self {
@@ -885,6 +892,31 @@ fn resident_target_order<'a, T: PartialOrd, R: Reduction>(
 
 type AxisParts<'a, R> = (Cow<'a, [u8]>, usize, Cow<'a, [R]>);
 
+// Only a retained complete feature can be compact. Target ranks always
+// keep their reduction type through the shuffle and the final dot product.
+enum ColumnRanks<'a, R: Reduction> {
+    Native(Cow<'a, [R]>),
+    Twice(&'a [u32]),
+}
+
+impl<R: Reduction> ColumnRanks<'_, R> {
+    fn correlation(&self, target: &[R]) -> R {
+        match self {
+            Self::Native(x) => R::rank_correlation(x, target),
+            Self::Twice(codes) => R::compact_correlation(codes, target).unwrap_or_else(|| {
+                // Outside the exact domain, keep the existing reduction order.
+                let x: Vec<_> = codes
+                    .iter()
+                    .map(|&r| R::from_twice_rank(u64::from(r)))
+                    .collect();
+                R::rank_correlation(&x, target)
+            }),
+        }
+    }
+}
+
+type ColumnParts<'a, R> = (Cow<'a, [u8]>, usize, ColumnRanks<'a, R>);
+
 fn axis_parts<'a, T: PartialOrd, R: Reduction>(
     values: &[T],
     bins: u32,
@@ -946,8 +978,10 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
         Some(TargetOwner::Draw(draw, Some(col))) => draw.unary_axis::<_, R>(col, x),
         _ => None,
     };
-    let (x_bins, x_count, x_ranks) =
-        cached_x.unwrap_or_else(|| axis_parts(x, bins, with_spearman, None));
+    let (x_bins, x_count, x_ranks) = cached_x.unwrap_or_else(|| {
+        let (labels, occupied, ranks) = axis_parts(x, bins, with_spearman, None);
+        (labels, occupied, ColumnRanks::Native(ranks))
+    });
     let cached = match owner {
         Some(TargetOwner::Resident(matrix)) => {
             resident_target_order::<_, R>(matrix, y, bins, with_spearman)
@@ -957,7 +991,7 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     };
     let (y_bins, y_count, y_ranks) = axis_parts(y, bins, with_spearman, cached);
     if with_spearman {
-        scores.spearman = Some(R::rank_correlation(&x_ranks, &y_ranks));
+        scores.spearman = Some(x_ranks.correlation(&y_ranks));
     }
     drop(x_ranks);
     drop(y_ranks);

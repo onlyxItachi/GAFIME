@@ -215,10 +215,14 @@ For `mixed` and `fp64` Spearman, a column may store each doubled
 midrank as a four-byte unsigned integer. At least one full target order
 at eight bytes per rank must fit, limiting such columns to 2,097,152
 rows. Even twice the last zero-based position fits exactly.
-Adaptive MI labels keep their original width and mapping. Each score
-decodes compact positions into temporary binary64 ranks in row order
-before the same correlation reduction. No rank passes through binary32
-in either profile.
+Adaptive MI labels keep their original width and mapping. Through
+300,079 paired rows, a retained compact column can be read directly
+against the shuffled binary64 target ranks. Its centered values are
+twice the usual rank deviations. Divide the column moment by four and
+the cross moment by two before the unchanged correlation finalizer.
+The same exact quarter-unit bound applies. Longer columns decode into
+temporary binary64 ranks in row order and use the ordinary reduction.
+No rank passes through binary32 in either profile.
 
 When Spearman needs ranks without adaptive MI labels, the matrix may
 have no observed order. If every physical column fits and there is

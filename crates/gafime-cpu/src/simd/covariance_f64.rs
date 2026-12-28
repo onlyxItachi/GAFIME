@@ -143,6 +143,82 @@ fn pearson_moments_f64(x: &[f64], y: &[f64]) -> PearsonMomentsF64 {
     }
 }
 
+/// A complete zero-based paired population with X in doubled midranks and
+/// Y in typed midranks. Outside the proof, the caller must expand in row
+/// order and use the original reduction, including its original grouping.
+pub(crate) fn compact_midrank_corr_f64(x: &[u32], y: &[f64]) -> Option<f64> {
+    let mean = exact_midrank_mean(x.len())?;
+    if x.len() != y.len() {
+        return None;
+    }
+    let moments = match finite_dispatch_isa() {
+        #[cfg(target_arch = "x86_64")]
+        super::isa::IsaLevel::Avx512 => {
+            // SAFETY: The dispatch guard checks AVX-512F on this machine.
+            unsafe { compact_wide(x, y, mean) }
+        }
+        #[cfg(target_arch = "x86_64")]
+        super::isa::IsaLevel::Avx2 => {
+            // SAFETY: The dispatch guard checks AVX2 on this machine.
+            unsafe { compact_medium(x, y, mean) }
+        }
+        _ => compact_moments::<4>(x, y, mean),
+    };
+    Some(moments.finish())
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+fn compact_wide(x: &[u32], y: &[f64], mean: f64) -> PearsonMomentsF64 {
+    compact_moments::<16>(x, y, mean)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn compact_medium(x: &[u32], y: &[f64], mean: f64) -> PearsonMomentsF64 {
+    compact_moments::<8>(x, y, mean)
+}
+
+// The exact-midrank bound applies to the sum of absolute products in
+// quarter units. Keep X in doubled units and undo the scale once, before
+// the usual finalizer. Every code is <= 2*(n-1) <= 600156. Converting the
+// signed difference directly also allows packed signed widening on AVX2.
+#[inline(always)]
+fn compact_moments<const N: usize>(x: &[u32], y: &[f64], mean: f64) -> PearsonMomentsF64 {
+    debug_assert_eq!(x.len(), y.len());
+    let center = (x.len() - 1) as i32;
+    let mut xx = [0.0; N];
+    let mut yy = [0.0; N];
+    let mut xy = [0.0; N];
+    let (xs, x_tail) = x.as_chunks::<N>();
+    let (ys, y_tail) = y.as_chunks::<N>();
+    for (a, b) in xs.iter().zip(ys) {
+        for k in 0..N {
+            let u = f64::from(a[k] as i32 - center);
+            let v = b[k] - mean;
+            xx[k] += u * u;
+            yy[k] += v * v;
+            xy[k] += u * v;
+        }
+    }
+    let mut xx = xx.iter().sum::<f64>();
+    let mut yy = yy.iter().sum::<f64>();
+    let mut xy = xy.iter().sum::<f64>();
+    for (&a, &b) in x_tail.iter().zip(y_tail) {
+        let u = f64::from(a as i32 - center);
+        let v = b - mean;
+        xx += u * u;
+        yy += v * v;
+        xy += u * v;
+    }
+    PearsonMomentsF64 {
+        n: x.len(),
+        variance_x: xx * 0.25,
+        variance_y: yy,
+        covariance: xy * 0.5,
+    }
+}
+
 #[inline(never)]
 fn pearson_moments_scalar_f64(x: &[f64], y: &[f64]) -> PearsonMomentsF64 {
     if x.len() != y.len() || x.is_empty() {
@@ -851,6 +927,15 @@ mod tests {
     }
 
     #[test]
+    fn compact_ranks_decline_missing_or_incompatible_inputs() {
+        assert_eq!(compact_midrank_corr_f64(&[], &[]), None);
+        assert_eq!(compact_midrank_corr_f64(&[0], &[]), None);
+        assert_eq!(compact_midrank_corr_f64(&[0, 2], &[0.0]), None);
+        assert_eq!(compact_midrank_corr_f64(&[0], &[0.0, 1.0]), None);
+        assert_eq!(compact_midrank_corr_f64(&[0], &[0.0]), Some(0.0));
+    }
+
+    #[test]
     fn long_ties_retain_the_existing_grouping_and_clamp() {
         for n in [300_080, 350_115, 524_291] {
             let x = (0..n).map(f64::from).collect::<Vec<_>>();
@@ -858,6 +943,8 @@ mod tests {
             for pair in y.as_chunks_mut::<2>().0 {
                 pair.fill(pair[0] + 0.5);
             }
+            let codes = (0..n).map(|r| (2 * r) as u32).collect::<Vec<_>>();
+            assert_eq!(compact_midrank_corr_f64(&codes, &y), None);
             assert_eq!(
                 midrank_corr_f64(&x, &y).to_bits(),
                 pearson_corr_f64(&x, &y).to_bits()
@@ -901,6 +988,12 @@ mod tests {
                     assert_eq!(m.finish().to_bits(), scalar.finish().to_bits());
                 };
                 check(centered_moments_scalar_f64(a, b, n, mean, mean));
+                let codes: Vec<_> = a.iter().map(|v| (2.0 * v) as u32).collect();
+                assert_eq!(
+                    compact_midrank_corr_f64(&codes, b).unwrap().to_bits(),
+                    scalar.finish().to_bits()
+                );
+                check(compact_moments::<4>(&codes, b, mean));
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 {
                     macro_rules! check_rung {
@@ -917,9 +1010,13 @@ mod tests {
                     #[cfg(target_arch = "x86_64")]
                     {
                         if std::is_x86_feature_detected!("avx512f") {
+                            // SAFETY: The AVX-512F feature was detected above.
+                            check(unsafe { compact_wide(&codes, b, mean) });
                             check_rung!(centered_moments_avx512, pearson_moments_avx512);
                         }
                         if std::is_x86_feature_detected!("avx2") {
+                            // SAFETY: The AVX2 feature was detected above.
+                            check(unsafe { compact_medium(&codes, b, mean) });
                             check_rung!(centered_moments_avx2, pearson_moments_avx2);
                         }
                         if std::is_x86_feature_detected!("sse4.2") {
