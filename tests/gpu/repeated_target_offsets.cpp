@@ -352,6 +352,7 @@ struct Probe {
         schedule("extra", {wide});
         schedule("mixed", {narrow, swap_axes, negative, weak, narrow, original, flat});
         schedule("reject", {narrow, swap_axes, invalid});
+        schedule("reject-live-gather", {narrow, invalid});
         schedule("recover", {weak, original, swap_axes});
         schedule("repeat", {negative, original, narrow});
         require(score(owner, graph) == observed, "final score");

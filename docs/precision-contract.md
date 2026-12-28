@@ -396,7 +396,9 @@ count or miss a hit by using the original target variance after repeated
 offsets. Recompute affected explicit schedules. The fix uses one host
 bitmap and a temporary scale flag per chunk for explicit covariance
 schedules, with payload size `8 × ceil(rows / 64) + chunk_count` bytes.
-It adds no device allocation. See the [ABI regression](../tests/gpu/repeated_target_offsets.cpp).
+It adds no scorer-owned device buffer. Switching between gathers and
+bijections can require a new graph instance and extra target transfers.
+See the [ABI regression](../tests/gpu/repeated_target_offsets.cpp).
 
 ### Fixed-width mutual information
 
