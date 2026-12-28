@@ -28,7 +28,20 @@ from zipfile import ZipFile
 
 RUNNER = Path(__file__).resolve()
 COMMON = RUNNER.with_name("time_covariance.py")
+HELD_OUT = {
+    "n63": (63, 8, 2),
+    "n194": (194, 7, 2),
+    "n252": (252, 5, 2),
+    "n255": (255, 8, 2),
+    "n256": (256, 8, 2),
+    "n257": (257, 8, 2),
+    "scaled_n253": (253, 6, 3),
+    "n239": (239, 5, 4),
+    "past": (256, 9, 2),
+    "side": (255, 23, 2),
+}
 SHAPES = {
+    "held": tuple(HELD_OUT),
     "tiny": ("one", "four", "five", "six", "tail", "block", "combo_multi"),
     "width": (
         "low_four",
@@ -82,7 +95,7 @@ def execute(backend, wheel):
     from gafime import ComputeBudget, EngineConfig, compile, gafime_py
 
     f = runpy.run_path(str(COMMON))
-    shapes = f["GRID_CASES"] | f["CASES"]
+    shapes = f["GRID_CASES"] | f["CASES"] | HELD_OUT
     native = Path(gafime_py.__file__).resolve(strict=True)
     check(native.is_relative_to(Path(sys.prefix).resolve()), "foreign Core")
     with ZipFile(wheel) as z:
