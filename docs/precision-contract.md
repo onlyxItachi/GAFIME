@@ -175,9 +175,9 @@ documents an existing gap against the scalar tolerances above. Switching
 to a row fold there changed a winner and an inclusive maxT decision.
 That discrepancy remains open. The
 [paired cutoff replay](evidence/v1.1-rank-cutoff/README.md) exercises both
-sides of the boundary in one report. See the [reduction measurements](evidence/v1.1-midrank-leaf/README.md)
-and [installed analysis controls](evidence/v1.1-draw-layout/README.md)
-for their separate timing scopes.
+sides of the boundary in one report. The [reduction measurements](evidence/v1.1-midrank-leaf/README.md)
+and [installed analysis controls](evidence/v1.1-midrank-installed/README.md)
+time different parts of the workflow.
 
 Resident Core execution can retain one compatible target ordering per
 matrix. The retained labels and optional ranks together use at most 16 MiB
