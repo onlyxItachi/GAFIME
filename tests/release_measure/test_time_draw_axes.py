@@ -1,6 +1,6 @@
 """Host-only maxT checks using synthetic reports and no installed payload."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import importlib.util
 import json
 from pathlib import Path
@@ -12,6 +12,14 @@ import numpy as np
 import pytest
 
 
+@dataclass(frozen=True)
+class Budget:
+    max_comb_size: int = 2
+    top_features_for_higher_k: int = 50
+    max_combinations_per_k: int = 5000
+    keep_in_vram: bool = True
+
+
 @dataclass
 class Config:
     precision: str
@@ -20,6 +28,11 @@ class Config:
     num_repeats: int = 1
     permutation_p_threshold: float = 2 / 34
     stability_std_threshold: float = 0.1
+    random_seed: int = 201
+    budget: Budget = Budget()
+    significance_top_n: int = 50
+    mi_bins: int = 96
+    mi_approximate: bool = False
 
 
 @dataclass
@@ -105,7 +118,7 @@ def runner(monkeypatch):
         NS(
             GafimeEngine=Control,
             EngineConfig=Config,
-            ComputeBudget=None,
+            ComputeBudget=Budget,
             gafime_py=None,
         ),
     )
@@ -225,3 +238,138 @@ def test_joint_decision_uses_selected_stability_rows(runner):
     observed.stability[0].metrics_std["pearson"] = float(np.float32(0.1))
     with pytest.raises(RuntimeError, match="decision"):
         verify(runner, config, observed)
+
+
+@pytest.mark.parametrize(
+    "shape, family",
+    [
+        ("signal-default", 21),
+        ("signal-fixed", 6),
+        ("signal-screen", 12),
+        ("signal-masked", 12),
+        ("screen", 12),
+        ("partial", 6),
+        ("overflow", 10),
+    ],
+)
+def test_case_settings_and_inputs(runner, shape, family):
+    defaults = ("pearson", "spearman", "mutual_info", "r2")
+    runner.EngineConfig = lambda backend, **kwargs: Config(
+        "mixed",
+        defaults,
+        permutation_tests=25,
+        num_repeats=3,
+        permutation_p_threshold=0.05,
+        **{"random_seed": 7, **kwargs},
+    )
+    x, y = runner.fixture(1025, "mixed", shape)
+    args = NS(draws=25, bootstrap=3)
+    config, width = runner.settings(args, "mixed", shape, "default", x.shape[1])
+    assert config.metric_names == defaults and family == width
+    if shape in runner.SIGNALS:
+        assert config.budget.keep_in_vram and config.random_seed == 7
+        assert config.significance_top_n == 50
+        assert x.dtype == y.dtype == np.float32
+        assert np.corrcoef(x[:, 0], y)[0, 1] < -0.95
+        masks = (~np.isfinite(x)).sum(axis=0).tolist()
+        assert masks == ([0, 61, 0, 34, 0, 24] if shape == "signal-masked" else [0] * 6)
+    else:
+        assert not config.budget.keep_in_vram and config.random_seed == 201
+        assert config.significance_top_n == width
+
+
+def test_lookup_and_snapshot_independence(runner):
+    config = Config("fp32", ("pearson",), random_seed=7)
+    rows = Interactions(
+        [Row((i,), f"interaction:{10 + i}", {"pearson": -1.0}, 0) for i in range(2)]
+    )
+    rows.dtype = np.float32
+    rows.native_handle = NS(
+        metric_ids=[1],
+        candidate_id=lambda i: 10 + i,
+        combo=lambda i: [i],
+        metric_values=lambda i: [-1.0],
+        significance_rows=lambda: [1, 0],
+    )
+    backend = NS(selected_backend="core", is_gpu=False, effective_precision="fp32")
+    p = float(np.float32(2 / 34))
+    perms = [
+        NS(candidate_id=row.candidate_id, p_values={"pearson": p}, combo=row.combo)
+        for row in reversed(rows)
+    ]
+    observed = Report(backend, rows, perms, [], NS(signal_detected=True))
+    x = np.zeros((5, 2), np.float32)
+    table = runner.snapshot(observed, config, 2, "signal-fixed")
+    details = runner.check_signal(config, observed, x, table)
+    assert details["p_values"] == [details["p_limit"]] == [p]
+    assert details["metric_ids"] == [1] and details["anchor"] == "interaction:10"
+    rows.native_handle.metric_ids = [2]
+    with pytest.raises(RuntimeError, match="metric IDs"):
+        runner.check_signal(config, observed, x, table)
+    rows.native_handle.metric_ids = [1]
+    rows.native_handle.combo = lambda i: [i + 1]
+    with pytest.raises(RuntimeError, match="lookup"):
+        runner.check_signal(config, observed, x, table)
+    rows.native_handle.combo = lambda i: [i]
+    rows.metric_snapshot = lambda: (memoryview(table.ravel()), table.shape)
+    with pytest.raises(RuntimeError, match="aliased"):
+        runner.check_signal(config, observed, x, table)
+
+
+@pytest.mark.parametrize("profile", ["fp32", "mixed", "fp64"])
+def test_paired_replay_uses_id_row_order_and_original_means(runner, profile):
+    # Seed 7, native candidate 11. Repeats must draw the *same* indices on
+    # both sides, including the missing row.
+    indices = [[1, 3, 4, 0, 2], [0, 4, 1, 0, 0], [2, 1, 3, 0, 1]]
+    storage = np.float64 if profile == "fp64" else np.float32
+    scalar = np.float32 if profile == "fp32" else np.float64
+    x = np.array([[0, 1], [2, 2], [3, 3], [1, 0], [4, 4]], dtype=storage)
+    y = np.array([1, 2, np.nan, 4, 5], dtype=storage)
+    config = Config(
+        profile, ("spearman",), permutation_tests=0, num_repeats=3, random_seed=7
+    )
+    calls = []
+    backend = NS(selected_backend="core", is_gpu=False, effective_precision=profile)
+
+    class Unary:
+        def __init__(self, cfg):
+            assert cfg.num_repeats == 1 and not cfg.permutation_tests
+            assert cfg.budget.max_comb_size == 1 and not cfg.budget.keep_in_vram
+
+        def analyze(self, signal, target):
+            idx = indices[len(calls) % 3]
+            assert signal.dtype == target.dtype == storage
+            np.testing.assert_array_equal(target, y[idx])
+            np.testing.assert_array_equal(signal[:, 0], np.array([2, 0, 1, 2, 4])[idx])
+            scores = [0.25, 0.5, 0.75]
+            rows = Interactions(
+                [Row((0,), "interaction:0", {"spearman": scores[len(calls) % 3]}, 0)]
+            )
+            calls.append(True)
+            rows.dtype = scalar
+            return Report(backend, rows, [], [], NS(signal_detected=True))
+
+    runner.GafimeEngine = Unary
+    rows = Interactions([Row((0, 1), "interaction:11", {"spearman": 0.5}, 0)])
+    rows.dtype = scalar
+    rows.native_handle = NS(candidate_id=lambda i: 11)
+    std = float(np.sqrt(scalar(0.125) / scalar(3)))
+    stable = NS(
+        candidate_id="interaction:11",
+        combo=(0, 1),
+        metrics_mean={"spearman": 0.5},
+        metrics_std={"spearman": std},
+    )
+    observed = Report(backend, rows, [], [stable], NS(signal_detected=False))
+
+    def replay(cfg):
+        return runner.verify_draws(
+            cfg, x, y, observed, 1, "signal-screen", runner.tools["digest"]
+        )
+
+    assert replay(config)["bootstrap"]["checked"] == len(calls) == 3
+    with pytest.raises(RuntimeError, match="decision"):
+        replay(replace(config, stability_std_threshold=std))
+    stable.metrics_std["spearman"] = 0.0
+    with pytest.raises(RuntimeError, match="paired bootstrap mismatch"):
+        replay(config)
