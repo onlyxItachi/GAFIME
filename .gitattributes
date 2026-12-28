@@ -43,3 +43,4 @@ tests/release_measure/core_rank_selection.py text eol=lf
 tests/release_measure/core_midrank_leaf.rs text eol=lf
 docs/evidence/v1.1-draw-layout/replay.py text eol=lf
 docs/evidence/v1.1-midrank-installed/*.json.xz binary
+docs/evidence/v1.1-midrank-pairs/*.json.xz binary

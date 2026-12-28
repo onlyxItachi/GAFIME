@@ -65,8 +65,8 @@ Core mixed Pearson and R2 use the shared runtime-dispatched covariance ladder:
 f32 values are loaded and widened at the reduction boundary, and every sum,
 centered product, normalization step, ranking value, and public result remains
 f64. Mixed Spearman uses integer-derived f64 ranks in the direct-width
-covariance ladder or the exact compact-column reduction below. SIMD implementations may regroup
-independent f64 accumulator lanes; the approved absolute public-result
+covariance ladder or the order-preserving compact reduction below. SIMD
+implementations may regroup independent f64 accumulator lanes. The approved absolute public-result
 tolerance against the row-ordered scalar f64 oracle is `1e-12` for Pearson,
 R2, and Spearman. Non-finite inputs use the scalar filtering fallback, and
 zero-variance and non-finite result classifications remain exact. This bounded
@@ -78,7 +78,7 @@ caches, compiled execution, graph replay, significance, ranking, and output
 tables all remain fp64.
 
 Core fp64 Pearson, R², and typed Spearman use the direct-width f64 covariance ladder.
-The compact-column route below has a separate exact-moment proof.
+Compact rank storage preserves the corresponding typed column's score.
 Independent f64 SIMD accumulator lanes may regroup additions relative to the
 row-ordered scalar f64 oracle. For finite public results, the approved absolute
 SIMD regrouping tolerance is `2e-12` for Pearson, R², and Spearman. This does
@@ -132,7 +132,7 @@ per-worker inner reductions serial.
 
 Core Pearson/R² uses direct-width SIMD for fp32 and fp64, while mixed widens
 its fp32 inputs at the declared f64 reduction boundary. Mixed and fp64
-Spearman use the f64 ladder or the exact compact-column reduction, and
+Spearman use the f64 ladder or its compact-column equivalent, and
 fp32/mixed fixed-bin MI reuse the shared f32 SIMD bin mapper with integer
 histogram counts. Comparison-based rank construction, adaptive MI control,
 data-dependent histogram scatter, MI probability/logarithm finalization, and
@@ -169,8 +169,8 @@ partial sum in quarter units is exact in binary64. The same holds for
 the first pass in half units since `n(n−1)` also fits. The square root,
 division and clamp still use the original finalizer.
 
-Above this sufficient bound Core keeps its previous two passes and ISA
-grouping. The [long tied-rank witness](evidence/v1.1-rank-choice/README.md)
+Above this sufficient bound the typed route keeps its previous two passes
+and ISA grouping. The [long tied-rank witness](evidence/v1.1-rank-choice/README.md)
 documents an existing gap against the scalar tolerances above. Switching
 to a row fold there changed a winner and an inclusive maxT decision.
 That discrepancy remains open. The
@@ -242,16 +242,32 @@ For `mixed` and `fp64` Spearman, a column may store each doubled
 midrank as a four-byte unsigned integer. At least one full target order
 at eight bytes per rank must fit, limiting such columns to 2,097,152
 rows. Even twice the last zero-based position fits exactly.
-Adaptive MI labels keep their original width and mapping. Through
-300,079 paired rows, a retained compact column can be read directly
-against the shuffled binary64 target ranks. Subtract the full paired
+Adaptive MI labels keep their original width and mapping. A retained
+compact column can be read directly against the shuffled binary64
+target ranks on a matching SIMD path. Subtract the full paired
 population's `n−1` from each doubled column rank in signed integer
 arithmetic and widen the result to binary64. This gives twice the
 usual rank deviation. Divide the column moment by four and
 the cross moment by two before the unchanged correlation finalizer.
-The same exact quarter-unit bound applies. Longer columns decode into
-temporary binary64 ranks in row order and use the ordinary reduction.
-No rank passes through binary32 in either profile.
+
+Through 300,079 rows the exact quarter-unit bound permits any grouping.
+Above that bound the products still fit, but additions can round. Through
+2²¹ rows both means remain exact because the sum of doubled ranks is
+`n(n−1) < 2⁴²`. A direct implementation must preserve the matching typed
+reduction's two sets of lanes, optional final vector, horizontal sums and
+scalar tail. Scaling by two or four commutes with these rounded additions.
+All nonzero terms and partial sums have magnitudes between ¼ and 2⁶³, so
+neither underflow nor overflow can change the result. A constant axis
+still yields the ordinary zero score.
+
+Where this grouping is unavailable outside the exact domain, Core expands
+the column into temporary binary64 ranks in row order and calls the typed
+reduction. No rank passes through binary32 in either profile. The
+[matching-order experiment](evidence/v1.1-midrank-pairs/README.md) and
+[permutation counterexamples](evidence/v1.1-opposed-rank/README.md)
+explain why changing the order for a subset of candidates can move a
+decision across the significance threshold. Agreement with each ISA's
+existing reduction does not establish agreement between different ISAs.
 
 When Spearman needs ranks without adaptive MI labels, the matrix may
 have no observed order. If every physical column fits and there is
