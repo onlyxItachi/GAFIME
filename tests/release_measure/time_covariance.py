@@ -100,10 +100,10 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def inputs(case, profile, shape):
+def inputs(case, profile, shape, *, seed=201):
     rows, cols, _ = shape
     dtype = np.float64 if profile == "fp64" else np.float32
-    rng = np.random.default_rng(201)
+    rng = np.random.default_rng(seed)
     x = rng.integers(-128, 129, (rows, cols)).astype(dtype) / 64
     y = rng.integers(-128, 129, rows).astype(dtype) / 64 + x[:, 0] * x[:, 1] / 4
     if case.startswith("scaled"):
