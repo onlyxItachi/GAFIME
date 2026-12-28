@@ -133,7 +133,7 @@ def test_short_covariance_oracle(rows, width, max_arity):
         (255, 16, False, 2),
         (256, 17, True, 2),
         # The pair chunk alone sets the width. Its 33rd candidate crosses
-        # the CUDA and HIP FP32 cutoff independently of the unary count.
+        # the HIP FP32 and CUDA mixed/FP64 cutoffs regardless of unary count.
         (256, 31, True, 2),
         (256, 32, False, 2),
         (256, 32, True, 2),
@@ -159,7 +159,7 @@ def test_short_covariance_oracle(rows, width, max_arity):
         (129, 7, False, 5),
         (129, 7, True, 5),
         # Eight unary and 28 pair descriptors. The three higher arities
-        # each reach the requested width on both sides of the cutoff.
+        # each reach the requested width on both sides of 32/33.
         (256, 32, True, 5),
         (256, 33, False, 5),
         (257, 33, True, 5),
@@ -252,33 +252,48 @@ _NULL_POSITIONS = {
 }
 
 
-def _max_t_inputs(backend, rows, dtype):
+# The Walsh construction above supplies at most 66 distinct pairs.
+# Sparse unary axes let the two hidden null winners sit at the far end
+# of a wider generic chunk. Vary row count independently of width.
+_CUDA_FP32_MAX_T = [
+    (256, 128, True),
+    (256, 129, True),
+    (256, 129, False),
+    (256, 256, True),
+    (256, 257, True),
+    (257, 129, True),
+]
+
+
+def _max_t_inputs(backend, rows, columns, dtype):
     positions = ((rows - 1, 0), *_NULL_POSITIONS[backend, rows])
     targets = np.zeros((4, rows), dtype=dtype)
     for target, pair in zip(targets, positions, strict=True):
         target[list(pair)] = (1, -1)
     spare = np.flatnonzero(~targets.any(axis=0))
-    x = np.zeros((rows, 33), dtype=dtype)
+    x = np.zeros((rows, columns), dtype=dtype)
     x[:, 0], x[:, 1] = targets[0], -targets[0]
     x[[rows - 1, spare[0]], 2] = (1, -1)
     for j, (i, k) in enumerate(combinations(spare[1:-1], 2), start=3):
-        if j == 31:
+        if j == columns - 2:
             break
         x[[i, k], j] = (1, -1)
     # Only these two unreported candidates reach a nonzero null score.
-    x[[positions[2][1], spare[0]], 31] = (1, -1)
-    x[:, 32] = -targets[1]
+    x[[positions[2][1], spare[0]], -2] = (1, -1)
+    x[:, -1] = -targets[1]
     # Drop a zero pair in every column to force generic CUDA covariance.
     x[spare[-1]] = np.nan
     return x, targets
 
 
 def test_short_covariance_max_t_oracle():
-    expected = np.zeros((4, 33))
-    expected[0, :3] = (1, -1, 0.5)
-    expected[1, 32], expected[2, 31] = -1, -0.5
-    for backend, rows in _NULL_POSITIONS:
-        x, targets = _max_t_inputs(backend, rows, np.float32)
+    shapes = {(backend, rows, 33) for backend, rows in _NULL_POSITIONS}
+    shapes.update(("cuda", rows, columns) for rows, columns, _ in _CUDA_FP32_MAX_T)
+    for backend, rows, columns in sorted(shapes):
+        expected = np.zeros((4, columns))
+        expected[0, :3] = (1, -1, 0.5)
+        expected[1, -1], expected[2, -2] = -1, -0.5
+        x, targets = _max_t_inputs(backend, rows, columns, np.float32)
         valid = np.isfinite(x[:, 0])
         assert valid.sum() == rows - 1 and not np.isfinite(x[~valid]).any()
         # Every paired vector has mean zero and squared norm two.
@@ -293,14 +308,23 @@ def test_short_covariance_max_t_oracle():
     ("rows", "graph"), [(33, True), (256, False), (256, True), (257, True)]
 )
 def test_short_covariance_max_t(backend, precision, rows, graph):
+    _check_short_covariance_max_t(backend, precision, rows, 33, graph)
+
+
+@pytest.mark.parametrize(("rows", "columns", "graph"), _CUDA_FP32_MAX_T)
+def test_short_covariance_cuda_fp32_max_t_cutoff(rows, columns, graph):
+    _check_short_covariance_max_t("cuda", "fp32", rows, columns, graph)
+
+
+def _check_short_covariance_max_t(backend, precision, rows, columns, graph):
     _require_payload(backend)
     from gafime import CompileFlags, ComputeBudget, EngineConfig, GafimeEngine
 
     x, targets = _max_t_inputs(
-        backend, rows, np.float64 if precision == "fp64" else np.float32
+        backend, rows, columns, np.float64 if precision == "fp64" else np.float32
     )
     budget = ComputeBudget(
-        max_comb_size=1, max_combinations_per_k=33, top_features_for_higher_k=0
+        max_comb_size=1, max_combinations_per_k=columns, top_features_for_higher_k=0
     )
 
     def compile_for(draws):
@@ -336,7 +360,7 @@ def test_short_covariance_max_t(backend, precision, rows, graph):
             )
             scores[j] = (row.metrics["pearson"], row.metrics["r2"])
         # With no truncation the planner emits the unary descriptors in order.
-        assert list(scores) == list(range(33))
+        assert list(scores) == list(range(columns))
         return scores, {p.combo: p.p_values for p in report.permutations}
 
     # The graph flag confirms observed scoring. CUDA can also graph its
@@ -364,9 +388,15 @@ def test_short_covariance_max_t(backend, precision, rows, graph):
             values, p = read(handle, 0)
             assert not p
             nulls.append({j: s for j, s in values.items() if s != (0, 0)})
+        handle.update_target(targets[0])
+        assert read(handle, 0) == (observed, {})
     finally:
         handle.close()
-    assert nulls == [{32: observed[1]}, {31: (-observed[2][0], observed[2][1])}, {}]
+    assert nulls == [
+        {columns - 1: observed[1]},
+        {columns - 2: (-observed[2][0], observed[2][1])},
+        {},
+    ]
     assert public == {
         (0,): {"pearson": 0.5, "r2": 0.5},
         (1,): {"pearson": 0.5, "r2": 0.5},

@@ -236,11 +236,10 @@ int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
 
 enum class ShortCase { ScaledUnary, MaskedUnary, MaskedPair, BinnedUnary };
 
-template <bool Mixed = false>
+template <bool Mixed = false, uint32_t split = Mixed ? 6u : 32u>
 int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
-    // Both FP32 ABIs pack above 32 generic candidates. HIP mixed keeps
-    // its six-candidate limit and uses float storage with double results.
-    constexpr uint32_t split = Mixed ? 6 : 32;
+    // The split counts candidates in a chunk, independent of sample count.
+    // HIP mixed uses float storage with double results.
     constexpr uint32_t columns = 2 * split + 1, paired = 128, rows = paired + 1;
     constexpr uint32_t profile = Mixed ? GAFIME_PRECISION_MIXED : GAFIME_PRECISION_FP32;
     using Score = std::conditional_t<Mixed, double, float>;
@@ -298,16 +297,16 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
         }
     } else {
         // Last target row forces generic unary covariance on both ABIs.
-        // Flip f balanced sign pairs for r = 1 - 4*f/128. Rotate the
-        // flip counts so the descriptor crossing the split has nonzero
-        // covariance. All 65 signed scores are distinct and exact in FP32.
+        // Flip f balanced sign pairs for r = 1 - 4*f/128. Cycle through
+        // the 65 exact signed scores. The descriptor crossing the split
+        // has nonzero covariance for both 32 and 128.
         target[paired] = missing;
         for (uint32_t i = 0; i < paired; ++i) {
             target[i] = (i & 1u) ? 1.0f : -1.0f;
             for (uint32_t j = 0; j < columns; ++j) {
                 // The middle column changes chunks. Its square overflows
                 // without scaling, exposing stale per-chunk modes.
-                const uint32_t flips = (j + 1) % columns;
+                const uint32_t flips = (j + 1) % (paired / 2 + 1);
                 const float amplitude = j == split ? 0x1p66f : 1.0f;
                 features[i * stride + j] = amplitude * (i < 2 * flips ? -target[i] : target[i]);
                 expected[j] = 1.0f - static_cast<float>(flips) / 32.0f;
@@ -433,16 +432,16 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
         }
         return true;
     };
-    // Same generation, buffers and total descriptor count. Swap
-    // 32+33 <-> 33+32 (HIP mixed 6+7 <-> 7+6). On FP32 also move
-    // a full two-block chunk across the single-candidate chunk.
+    // Same generation, buffers and descriptor count. Swap adjacent
+    // widths (6/7, 32/33 or 128/129). Also move a single descriptor
+    // across the other 64 or 256 on FP32.
     auto replay = [&](uint32_t width, float sign) {
         return check(width, sign) && check(width, sign);
     };
     bool ok = status == GAFIME_STATUS_OK &&
         replay(split, 1) && replay(split + 1, 1) && check(split);
     if constexpr (!Mixed) {
-        ok = ok && replay(1, 1) && replay(64, 1) && check(split);
+        ok = ok && replay(1, 1) && replay(columns - 1, 1) && check(split);
     }
     auto update = [&] {
         status = legacy ? gafime_gpu_matrix_update_target(matrix, target, rows)
@@ -587,6 +586,16 @@ int main() {
         } else {
             failed += short_covariance_partition(legacy, true, ShortCase::BinnedUnary);
             ++cases;
+            if (kBackend == GAFIME_BACKEND_CUDA) {
+                // Move descriptor 128 between two chunks on one graph-enabled
+                // matrix. The MI hint makes stale partition reuse observable
+                // even when all covariance scores would still be correct.
+                for (auto mode : {ShortCase::ScaledUnary, ShortCase::MaskedPair,
+                                  ShortCase::BinnedUnary}) {
+                    failed += short_covariance_partition<false, 128>(legacy, true, mode);
+                    ++cases;
+                }
+            }
             if (kBackend == GAFIME_BACKEND_ROCM && !legacy) {
                 failed += short_covariance_partition<true>(false, true, ShortCase::BinnedUnary);
                 ++cases;
