@@ -1573,9 +1573,12 @@ cudaError_t launch_continuous_erased(
     if (n_samples <= static_cast<uint64_t>(kThreads)) {
         // Each lane computes an independent candidate in the prescribed
         // row order. The short kernel has no block-wide communication.
-        // A single packed warp would serialize all the row walks on
-        // one SM. Expose independent blocks for these short chunks.
-        const uint32_t threads = combo_count <= 32 ? 1u : 32u;
+        // Spread modest chunks over up to 32 independent blocks before
+        // filling whole warps. Zero maps to a rejected empty grid.
+        constexpr uint32_t lanes = kCudaWarpSize;
+        const uint32_t threads = combo_count <= lanes ? 1u :
+            combo_count < lanes * lanes
+                ? static_cast<uint32_t>(1 + (combo_count - 1) / lanes) : lanes;
         const uint64_t blocks = combo_count / threads + (combo_count % threads != 0);
         if (!gafime_gpu_abi::cuda_grid_x_fits(blocks)) return cudaErrorInvalidConfiguration;
         if (scaled != 0u) {
