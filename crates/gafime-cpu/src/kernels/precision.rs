@@ -24,6 +24,7 @@ use crate::precision::{
 
 #[cfg(test)]
 mod adaptive_order_tests;
+mod adaptive_terms;
 mod draw;
 pub(crate) use draw::{DrawOrder, DrawOrderBudget, PermutationTarget, UnaryOrders};
 #[cfg(test)]
@@ -1500,7 +1501,7 @@ fn midpoint_bin(midpoint_twice: u128, bins: usize, rows: usize) -> usize {
 // All counts are nonnegative partitions of the same paired population.
 // The dispatcher bounds that population by the counter width. Cast each
 // integer directly to the reduction type, avoiding double rounding in FP32.
-trait MiCount: Copy + Eq + core::ops::AddAssign {
+trait MiCount: Copy + Eq + Into<u64> + core::ops::AddAssign {
     const ZERO: Self;
     const ONE: Self;
     fn to_f32(self) -> f32;
@@ -1603,19 +1604,14 @@ fn corrected_mi_f32_with_marginals_and_total<C: MiCount>(
         return 0.0;
     }
     let total_f = total.to_f32();
-    let mut mi = 0.0f32;
-    for row in 0..rows.len() {
-        for col in 0..cols.len() {
-            let count = joint[row * cols.len() + col];
-            if count == C::ZERO {
-                continue;
-            }
-            let pxy = count.to_f32() / total_f;
-            let px = rows[row].to_f32() / total_f;
-            let py = cols[col].to_f32() / total_f;
-            mi += pxy * (pxy / (px * py)).ln();
-        }
-    }
+    let mi = adaptive_terms::sum(
+        joint,
+        rows,
+        cols,
+        !normalize,
+        |count| count.to_f32() / total_f,
+        |pxy, product| pxy * (pxy / product).ln(),
+    );
     let correction = ((nonzero_rows - 1) as f32 * (nonzero_cols - 1) as f32) / (2.0 * total_f);
     let corrected = (mi - correction).max(0.0);
     if !normalize {
@@ -1679,19 +1675,14 @@ fn corrected_mi_f64_with_marginals_and_total<C: MiCount>(
         return 0.0;
     }
     let total_f = total.to_f64();
-    let mut mi = 0.0f64;
-    for row in 0..rows.len() {
-        for col in 0..cols.len() {
-            let count = joint[row * cols.len() + col];
-            if count == C::ZERO {
-                continue;
-            }
-            let pxy = count.to_f64() / total_f;
-            let px = rows[row].to_f64() / total_f;
-            let py = cols[col].to_f64() / total_f;
-            mi += pxy * (pxy / (px * py)).ln();
-        }
-    }
+    let mi = adaptive_terms::sum(
+        joint,
+        rows,
+        cols,
+        !normalize,
+        |count| count.to_f64() / total_f,
+        |pxy, product| pxy * (pxy / product).ln(),
+    );
     let correction = ((nonzero_rows - 1) as f64 * (nonzero_cols - 1) as f64) / (2.0 * total_f);
     let corrected = (mi - correction).max(0.0);
     if !normalize {
