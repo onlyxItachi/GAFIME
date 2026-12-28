@@ -2709,22 +2709,115 @@ mod tests {
         }
     }
 
-    #[test]
-    fn split_and_complete_draws_retain_the_same_unary_and_pair_extrema() {
-        // Use the actual Core ranked executor at small scale. A bootstrap
-        // request retains both representations of the same screened plan.
-        for pair_wins in [false, true] {
-            let mut config = EngineConfig {
-                backend_kind: GAFIME_BACKEND_CPU,
-                precision: PrecisionProfile::Fp64,
-                metric_ids: vec![GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2],
-                num_repeats: 2,
-                permutation_tests: 0,
-                ..EngineConfig::default()
+    const DRAW_METRICS: [u32; 3] = [
+        GAFIME_METRIC_PEARSON,
+        GAFIME_METRIC_R2,
+        GAFIME_METRIC_SPEARMAN,
+    ];
+
+    fn compare_draw_maxima<T: HostSignificanceScalar + std::fmt::Debug + Into<f64>>(
+        backend: &CompiledContinuousBackend,
+        mut draw: PreparedContinuousRun,
+        invalid_covariances: usize,
+    ) -> [f64; 3] {
+        assert!(draw.screened.is_some());
+        let mut split = [T::NEG_INFINITY; 3];
+        let mut complete = split;
+        update_draw_maxima(backend, &draw, &DRAW_METRICS, &mut split).unwrap();
+        let prepared = draw.primary.take().unwrap();
+        let table = execute_prepared_continuous(backend, &prepared).unwrap();
+        assert_eq!(table.row_count(), draw.result_capacity as usize);
+        let direct = PreparedContinuousRun::direct(prepared);
+        update_draw_maxima(backend, &direct, &DRAW_METRICS, &mut complete).unwrap();
+        assert_eq!(complete, split);
+
+        // Compare with the complete unranked rows, independently of both maxT
+        // reducers. Check empty rankings before maxT can map a stray NaN to -inf.
+        let values = T::metric_values(&table).unwrap();
+        assert_eq!(values.len(), table.row_count() * DRAW_METRICS.len());
+        let maxima = complete.map(Into::<f64>::into);
+        for (slot, metric) in DRAW_METRICS.into_iter().enumerate() {
+            let descending = metric == GAFIME_METRIC_R2;
+            let mut invalid = 0;
+            let mut best = None::<f64>;
+            for row in values.chunks_exact(DRAW_METRICS.len()) {
+                let value: f64 = row[slot].into();
+                if value.is_nan() {
+                    invalid += 1;
+                    continue;
+                }
+                assert!(value.is_finite());
+                if best.is_none_or(|old| if descending { value > old } else { value < old }) {
+                    best = Some(value);
+                }
+            }
+            assert_eq!(
+                invalid,
+                if metric == GAFIME_METRIC_SPEARMAN {
+                    0
+                } else {
+                    invalid_covariances
+                }
+            );
+            let ranked: f64 = execute_ranked_metric_extremum::<T>(
+                backend,
+                direct.primary.as_ref().unwrap(),
+                metric,
+                descending,
+            )
+            .unwrap()
+            .into();
+            assert_eq!(ranked, best.unwrap_or(f64::NEG_INFINITY));
+            // These fixtures have negative winners for both signed metrics.
+            assert_eq!(
+                maxima[slot],
+                best.map_or(f64::NEG_INFINITY, |v| if descending { v } else { -v })
+            );
+        }
+        let empty = PreparedContinuousRun::empty(3);
+        assert!(update_draw_maxima(backend, &empty, &DRAW_METRICS, &mut split).is_err());
+        maxima
+    }
+
+    fn check_split_and_complete_draws(backend_kind: u32, precision: PrecisionProfile) {
+        // Bootstrap retains both representations at this scale. Exercise the
+        // actual ranked fallback without allocating a 512 MiB observed table.
+        let mut config = EngineConfig {
+            backend_kind,
+            precision,
+            metric_ids: DRAW_METRICS.to_vec(),
+            num_repeats: 2,
+            permutation_tests: 0,
+            ..EngineConfig::default()
+        };
+        config.budget.max_comb_size = 2;
+        config.budget.max_combinations_per_k = 8;
+        config.budget.top_features_for_higher_k = 2;
+        let run = |features: Vec<f64>, target: Vec<f64>, invalid| {
+            let rows = target.len() as u64;
+            let cols = (features.len() / target.len()) as u32;
+            // Every fixture input is exactly representable in its storage lane.
+            let input = match precision {
+                PrecisionProfile::Fp64 => OwnedNumericInput::F64 { features, target },
+                PrecisionProfile::Fp32 | PrecisionProfile::Mixed => OwnedNumericInput::F32 {
+                    features: features.into_iter().map(|x| x as f32).collect(),
+                    target: target.into_iter().map(|y| y as f32).collect(),
+                },
             };
-            config.budget.max_comb_size = 2;
-            config.budget.max_combinations_per_k = 8;
-            config.budget.top_features_for_higher_k = 2;
+            let state = build_continuous_state(&config, rows, cols, input).unwrap();
+            let backend = &state.backend;
+            assert_eq!(backend.precision(), precision);
+            if backend_kind != GAFIME_BACKEND_CPU {
+                require_device_ranking(backend).unwrap();
+            }
+            let draw = prepare_screened_continuous_execution(&config, rows, cols, backend).unwrap();
+            match precision {
+                PrecisionProfile::Fp32 => compare_draw_maxima::<f32>(backend, draw, invalid),
+                _ => compare_draw_maxima::<f64>(backend, draw, invalid),
+            }
+        };
+
+        for pair_wins in [false, true] {
             let mut features = vec![];
             let mut target = vec![];
             for i in 0..8 {
@@ -2736,29 +2829,82 @@ mod tests {
                     -2. * a - b
                 });
             }
-            let input = OwnedNumericInput::F64 { features, target };
-            let state = build_continuous_state(&config, 8, 3, input).unwrap();
-            let mut draw =
-                prepare_screened_continuous_execution(&config, 8, 3, &state.backend).unwrap();
-            assert!(draw.screened.is_some());
-            let mut split = [f64::NEG_INFINITY; 2];
-            let mut complete = split;
-            update_draw_maxima(&state.backend, &draw, &config.metric_ids, &mut split).unwrap();
-            let direct = PreparedContinuousRun::direct(draw.primary.take().unwrap());
-            update_draw_maxima(&state.backend, &direct, &config.metric_ids, &mut complete).unwrap();
-            assert_eq!(complete, split);
+            let [pearson, r2, spearman] = run(features, target, 0);
             let expected = 4.
                 / if pair_wins {
                     4. + 0.25 * 0.25 + 0.125 * 0.125
                 } else {
                     5.
                 };
-            assert!((split[0] * split[0] - expected).abs() < 1e-13);
-            assert!((split[1] - expected).abs() < 1e-13);
-            let empty = PreparedContinuousRun::empty(2);
-            assert!(
-                update_draw_maxima(&state.backend, &empty, &config.metric_ids, &mut split).is_err()
-            );
+            // The winning binary splits the four equally frequent target
+            // levels into two consecutive pairs, hence squared rank r = 4/5.
+            let tol = if precision == PrecisionProfile::Fp32 {
+                1e-6
+            } else {
+                1e-13
+            };
+            assert!((pearson * pearson - expected).abs() < tol);
+            assert!((r2 - expected).abs() < tol);
+            assert!((spearman * spearman - 0.8).abs() < tol);
+        }
+
+        // A zero axis leaves the opposite variance unscaled. Its overflow
+        // invalidates Pearson and R², but Spearman is still a rankable zero.
+        // Mixed stores 2^70 exactly and its wider variance remains finite.
+        let wide = if precision == PrecisionProfile::Fp64 {
+            2_f64.powi(520)
+        } else {
+            2_f64.powi(70)
+        };
+        let mixed = precision == PrecisionProfile::Mixed;
+        let extreme = if mixed { 0.0 } else { f64::NEG_INFINITY };
+        assert_eq!(
+            run(
+                vec![0.; 8],
+                vec![wide, -wide, wide, -wide],
+                if mixed { 0 } else { 3 }
+            ),
+            [extreme, extreme, 0.]
+        );
+        // One valid unary row survives even when the other unary row and
+        // the only pair cannot be ranked for the covariance metrics.
+        assert_eq!(
+            run(
+                vec![wide, 1., -wide, 1., wide, -1., -wide, -1.],
+                vec![0.; 4],
+                if mixed { 0 } else { 2 }
+            ),
+            [0.; 3]
+        );
+    }
+
+    #[test]
+    fn split_and_complete_draws_retain_the_same_unary_and_pair_extrema() {
+        check_split_and_complete_draws(GAFIME_BACKEND_CPU, PrecisionProfile::Fp64);
+    }
+
+    // Select one trusted device-0 payload with GAFIME_{CUDA,ROCM,METAL}_V1_LIB.
+    // GAFIME_DRAW_BACKEND=cuda cargo test -p gafime-py --lib -- --ignored --exact continuous::tests::physical_gpu_draw_maxima
+    #[test]
+    #[ignore = "requires an explicit GPU backend and its trusted ABI 1.1 payload"]
+    fn physical_gpu_draw_maxima() {
+        use PrecisionProfile::{Fp32, Fp64, Mixed};
+
+        let name = std::env::var("GAFIME_DRAW_BACKEND").expect("set GAFIME_DRAW_BACKEND");
+        let backend = match name.as_str() {
+            "cuda" => GAFIME_BACKEND_CUDA,
+            "rocm" => GAFIME_BACKEND_ROCM,
+            "metal" => GAFIME_BACKEND_METAL,
+            _ => panic!("expected cuda, rocm or metal"),
+        };
+        let profiles: &[PrecisionProfile] = if backend == GAFIME_BACKEND_METAL {
+            &[Fp32]
+        } else {
+            &[Fp32, Mixed, Fp64]
+        };
+        for &profile in profiles {
+            eprintln!("checking {name} {profile:?} split and complete draw extrema");
+            check_split_and_complete_draws(backend, profile);
         }
     }
 
