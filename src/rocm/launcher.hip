@@ -3469,8 +3469,11 @@ int precision_permutation_pvalues_host(
     GafimeLaunchProtocol iteration = *protocol;
     iteration.rank.top_k = 0;
     iteration.rank.include_ties = 0;
-    // Preserve the draw marker for graph and rank-cache admission. execute
-    // dispatches only the scorer here. This loop alone owns significance.
+    // Each successful update installs a new target and invalidates its graph
+    // and ranks. Score that one target eagerly. A captured graph could only
+    // run once here, but eligible unaries can share ranks within this draw.
+    iteration.flags &= ~GAFIME_LAUNCH_FLAG_GRAPH;
+    iteration.permutations = {};
     uint32_t result_flags = 0;
     uint64_t result_rows = 0;
     PrecisionResultSink sink{

@@ -19,13 +19,22 @@ The cache is enabled only when all of these conditions hold:
 - the matrix features and target are finite,
 - the launch contains Spearman and at least two unary candidates,
 - the row count is in the inclusive range `128..4096`, and
-- the launch is not a backend permutation pass.
+- the scorer sees one installed target with no permutation schedule.
 
 Target upload or update invalidates the cached ranks. Interactions, non-finite
-inputs, one-candidate launches, permutations, and shapes outside the bounded row
-range retain the previous pairwise-rank kernel. The cached path is exact: it
+inputs, one-candidate launches, scorers with a pending permutation schedule,
+and shapes outside the bounded row range retain the pairwise-rank kernel.
+The cached path is exact. It
 removes repeated target comparisons but leaves feature-rank construction and
 therefore overall large-row scaling at `O(candidates * rows^2)`.
+
+The ROCm ABI 1.1 host permutation loop installs each draw as a fresh
+target before calling the eager scorer. Eligible unaries can share its
+new ranks within that draw. The next update, including restoration of
+the original target, invalidates them. No draw reuses another target's
+ranks or captures a single-use graph. A later ordinary launch must
+prepare its own cache. This rule also applies when a draw uses explicit
+offsets. It does not require the offsets to form a bijection.
 
 ## Reproduction
 
