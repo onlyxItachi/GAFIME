@@ -55,7 +55,7 @@ impl DrawOrderBudget {
         }
     }
 
-    // Keep room for two target orders per active worker, up to the
+    // Keep room for one target order per configured worker, up to the
     // full window. This is a planning preference, never a concurrency
     // bound. Nested work can overlap more orders, so leases enforce the
     // resulting count even in pools with very few workers.
@@ -64,7 +64,7 @@ impl DrawOrderBudget {
             return None;
         }
         let target = self.max_order_bytes;
-        let reserve = self.batch.min(workers.max(1).saturating_mul(2));
+        let reserve = self.batch.min(workers.max(1));
         let header = size_of::<UnaryOrders<'_>>();
         let per_column = target + size_of::<OnceLock<AdaptiveTarget>>();
         let free = MAX_TARGET_ORDER_BYTES.checked_sub(header)?;

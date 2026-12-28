@@ -938,7 +938,7 @@ fn sharing_retains_full_windows_or_charges_for_every_lease_and_slot() {
                             + limit * row_bytes;
                         assert!(charged <= MAX_TARGET_ORDER_BYTES);
                         assert!((1..=cols.min(MAX_UNARY_SLOTS)).contains(&count));
-                        assert!((workers.saturating_mul(2).min(draws)..=draws).contains(&limit));
+                        assert!((workers.max(1).min(draws)..=draws).contains(&limit));
                     }
                 }
             }
@@ -946,7 +946,11 @@ fn sharing_retains_full_windows_or_charges_for_every_lease_and_slot() {
     }
     let plan = |n, workers| DrawOrderBudget::for_shape(n, 9, 25).sharing_plan(6, workers);
     assert_eq!(plan(74566, 2), Some((6, 18)));
-    assert_eq!(plan(74566, 16), None);
-    assert_eq!(plan(65537, 16), Some((3, 25)));
+    assert_eq!(plan(74566, 16), Some((6, 18)));
+    assert_eq!(plan(74566, 25), None);
+    assert_eq!(plan(65537, 16), Some((6, 22)));
+    assert_eq!(plan(65537, 25), Some((3, 25)));
+    assert_eq!(plan(186408, 2), Some((6, 3)));
+    assert_eq!(plan(350115, 2), Some((3, 2)));
     assert_eq!(plan(131079, 2), Some((6, 8)));
 }

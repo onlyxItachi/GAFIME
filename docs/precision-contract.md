@@ -202,7 +202,7 @@ with fewer than two rows needs no order. Windows hold at most 32 draws
 and finish in sequence.
 
 When reuse is possible across at least two draws, the planner first
-leaves room for two target orders per Rayon worker, up to the largest
+leaves room for one target order per Rayon worker, up to the largest
 window. Any remaining space can hold a prefix of up to 4,096 physical
 columns. It charges the table, all slot headers and each column's full
 order even if a slot stays cold. A shortfall or failed table reservation
