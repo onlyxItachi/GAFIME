@@ -35,6 +35,17 @@ count before reusing host covariance modes. A changed chunk count or split
 refreshes those modes without re-uploading the same device arrays. Graph
 matching and capture see the refreshed modes and current chunk shapes.
 
+CUDA and HIP keep a private [capture key](../src/common/precision_graph.hpp)
+for the ordered metric IDs, including repeated positions, the ABI adapter
+and whether permutations are requested. Four IDs fit inline. A longer
+validated list costs four host bytes per ID plus allocation overhead until
+the capture is discarded. The chunk comparison checks the metric mask and
+effective MI bin count alongside arity, family, covariance scaling and
+descriptor range. Even if the device buffers keep their addresses, a
+different launch layout requires a new capture. This comparison does
+not extend the caller's descriptor epoch or permit changing an immutable
+array in place.
+
 Metal stores both shader addressing and covariance conditioning in a private
 shared chunk buffer. On a storage hit it checks the same partition fields,
 the global output row offset and the effective MI bins after applying the

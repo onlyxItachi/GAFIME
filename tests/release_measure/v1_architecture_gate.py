@@ -2337,6 +2337,7 @@ def check_native_kernel_structure() -> None:
     assert '"covariance_policy.hpp"' in stage_gpu_payload
 
     assert '"feature_major.hpp"' in stage_gpu_payload
+    assert '"precision_graph.hpp"' in stage_gpu_payload
     for launcher in (cuda_launcher, rocm_launcher):
         assert '#include "../common/feature_major.hpp"' in launcher
         assert "gafime_gpu_abi::build_feature_major_host<" in launcher
@@ -2447,7 +2448,7 @@ def check_native_kernel_structure() -> None:
     assert "CudaPrecisionKernelSet" in cuda_precision_header
     cuda_score_body = cuda_precision_launcher.split(
         "int launch_precision_score_kernels(", 1
-    )[1].split("uint64_t metric_signature(", 1)[0]
+    )[1].split("bool graph_requested(", 1)[0]
     assert (
         "const uint64_t* chunk_cached_ranks = chunk.arity == 1 ? cached_ranks : nullptr;"
         in cuda_score_body
@@ -3327,10 +3328,19 @@ def check_gpu_precision_execution_topology(
     # reuse identity; a changed route must rebuild rather than reuse a graph.
     _require_function_markers(
         cuda_launcher,
+        "store_graph_shape",
+        "matrix->graph_metrics.capture(*base, matrix->legacy_abi10)",
+        "mi_bins_for_chunk(base, chunk)",
+        "matrix->graph_chunk_shapes.swap(shapes)",
+    )
+    _require_function_markers(
+        cuda_launcher,
         "graph_shape_matches",
         "matrix->graph_profile != protocol->profile",
         "matrix->graph_chunk_shapes",
-        "matrix->graph_metric_signature != metric_signature(protocol)",
+        "!matrix->graph_metrics.matches(*base, matrix->legacy_abi10)",
+        "matrix->graph_chunk_shapes[index] == current",
+        "mi_bins_for_chunk(base, chunk)",
     )
     _require_function_markers(
         cuda_launcher,
@@ -3460,10 +3470,19 @@ def check_gpu_precision_execution_topology(
     )
     _require_function_markers(
         rocm_launcher,
+        "precision_store_graph_shape",
+        "matrix->graph_metrics.capture(*protocol, matrix->legacy_abi10)",
+        "precision_mi_bins_for_chunk(protocol, chunk)",
+        "matrix->graph_chunk_shapes.swap(shapes)",
+    )
+    _require_function_markers(
+        rocm_launcher,
         "precision_graph_shape_matches",
         "matrix->graph_profile != matrix->profile",
         "matrix->graph_chunk_shapes",
-        "matrix->graph_metric_signature != precision_metric_signature(matrix, protocol)",
+        "!matrix->graph_metrics.matches(*protocol, matrix->legacy_abi10)",
+        "matrix->graph_chunk_shapes[chunk_index] == current",
+        "precision_mi_bins_for_chunk(protocol, chunk)",
     )
     _require_function_markers(
         rocm_launcher,
@@ -3835,7 +3854,7 @@ def check_native_abi_and_reduce_scale_structure() -> None:
     assert "configured CUDA payload failed to load" in gpu_sys_with_tests
     assert "configured ROCm payload failed to load" in gpu_sys_with_tests
     assert (
-        "matrix->graph_metric_signature = metric_signature(protocol)"
+        "matrix->graph_metrics.capture(*base, matrix->legacy_abi10)"
         in (ROOT / "src" / "cuda" / "precision_launcher.cu").read_text()
     )
     assert (

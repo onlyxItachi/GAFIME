@@ -20,6 +20,7 @@
 #include "../common/feature_major.hpp"
 #include "../common/gpu_abi_impl.hpp"
 #include "../common/gpu_execution_gate.hpp"
+#include "../common/precision_graph.hpp"
 #include "../common/gafime_gpu_internal_abi.hpp"
 
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_APPLY
@@ -48,14 +49,6 @@ namespace {
 std::mutex payload_execution_mutex;
 
 constexpr uint64_t kPrecisionCudaMatrixMagic = 0x4741465052454332ull;  // "GAFPREC2"
-
-struct PrecisionGraphChunkShape {
-    uint32_t arity;
-    uint32_t family;
-    uint32_t scaled_covariance;
-    uint64_t descriptor_offset;
-    uint64_t combo_count;
-};
 
 struct PrecisionCudaMatrix;
 
@@ -159,14 +152,13 @@ struct PrecisionCudaMatrix {
     uint32_t graph_profile;
     uint32_t graph_chunk_count;
     uint64_t graph_combo_len;
-    uint64_t graph_metric_id_len;
     uint64_t graph_metric_value_count;
     uintptr_t graph_target_copy_ptr;
     uintptr_t graph_combo_ptr;
     uintptr_t graph_metric_ids_ptr;
     uintptr_t graph_metric_values_ptr;
-    uint64_t graph_metric_signature;
-    std::vector<PrecisionGraphChunkShape> graph_chunk_shapes;
+    gafime_gpu::CapturedMetrics graph_metrics;
+    std::vector<gafime_gpu::CapturedChunk> graph_chunk_shapes;
 };
 
 void begin_precision_target_mutation(PrecisionCudaMatrix* matrix) {
@@ -459,13 +451,12 @@ void destroy_precision_graph(PrecisionCudaMatrix* matrix) {
     matrix->graph_profile = 0;
     matrix->graph_chunk_count = 0;
     matrix->graph_combo_len = 0;
-    matrix->graph_metric_id_len = 0;
     matrix->graph_metric_value_count = 0;
     matrix->graph_target_copy_ptr = 0;
     matrix->graph_combo_ptr = 0;
     matrix->graph_metric_ids_ptr = 0;
     matrix->graph_metric_values_ptr = 0;
-    matrix->graph_metric_signature = 0;
+    matrix->graph_metrics.clear();
     matrix->graph_chunk_shapes.clear();
 }
 
@@ -974,24 +965,6 @@ int launch_precision_score_kernels(
     return GAFIME_STATUS_OK;
 }
 
-uint64_t metric_signature(const GafimePrecisionLaunchProtocol* protocol) {
-    const GafimeLaunchProtocol* base = protocol->base;
-    uint64_t hash = 1469598103934665603ull;
-    const auto mix = [&hash](uint64_t value) {
-        hash ^= value;
-        hash *= 1099511628211ull;
-    };
-    mix(protocol->profile);
-    for (uint64_t index = 0; index < base->metric_ids.len; ++index) mix(base->metric_ids.ptr[index]);
-    for (uint32_t index = 0; index < base->chunk_count; ++index) {
-        mix(base->chunks[index].metric_mask);
-        mix(base->chunks[index].family);
-        mix(base->chunks[index].arity);
-        mix(mi_bins_for_chunk(base, base->chunks[index]));
-    }
-    return hash;
-}
-
 bool graph_requested(const GafimeLaunchProtocol* protocol) {
     return (protocol->flags & GAFIME_LAUNCH_FLAG_GRAPH) != 0 && protocol->rank.top_k == 0;
 }
@@ -1009,20 +982,16 @@ bool graph_shape_matches(
         matrix->graph_chunk_shapes.size() != base->chunk_count ||
         matrix->covariance_modes.size() != base->chunk_count ||
         matrix->graph_combo_len != base->combo_indices.len ||
-        matrix->graph_metric_id_len != base->metric_ids.len ||
         matrix->graph_metric_value_count != metric_count ||
         matrix->graph_combo_ptr != reinterpret_cast<uintptr_t>(matrix->combo_indices) ||
         matrix->graph_metric_ids_ptr != reinterpret_cast<uintptr_t>(matrix->metric_ids) ||
         matrix->graph_metric_values_ptr != reinterpret_cast<uintptr_t>(matrix->metric_values) ||
-        matrix->graph_metric_signature != metric_signature(protocol)) return false;
+        !matrix->graph_metrics.matches(*base, matrix->legacy_abi10)) return false;
     for (uint32_t index = 0; index < base->chunk_count; ++index) {
-        const auto& expected = matrix->graph_chunk_shapes[index];
-        const auto& actual = base->chunks[index];
-        if (expected.arity != actual.arity || expected.family != actual.family ||
-            expected.scaled_covariance != matrix->covariance_modes[index] ||
-            expected.descriptor_offset != actual.descriptor_offset || expected.combo_count != actual.combo_count) {
-            return false;
-        }
+        const auto& chunk = base->chunks[index];
+        const gafime_gpu::CapturedChunk current(
+            chunk, matrix->covariance_modes[index], mi_bins_for_chunk(base, chunk));
+        if (!(matrix->graph_chunk_shapes[index] == current)) return false;
     }
     return true;
 }
@@ -1033,26 +1002,23 @@ int store_graph_shape(
 ) try {
     const GafimeLaunchProtocol* base = protocol->base;
     if (matrix->covariance_modes.size() != base->chunk_count) return GAFIME_STATUS_DEVICE_ERROR;
-    std::vector<PrecisionGraphChunkShape> shapes;
+    std::vector<gafime_gpu::CapturedChunk> shapes;
     shapes.reserve(base->chunk_count);
     for (uint32_t index = 0; index < base->chunk_count; ++index) {
         const auto& chunk = base->chunks[index];
-        shapes.push_back({
-            chunk.arity, chunk.family, matrix->covariance_modes[index], chunk.descriptor_offset,
-            chunk.combo_count,
-        });
+        shapes.emplace_back(
+            chunk, matrix->covariance_modes[index], mi_bins_for_chunk(base, chunk));
     }
+    if (!matrix->graph_metrics.capture(*base, matrix->legacy_abi10)) return GAFIME_STATUS_DEVICE_ERROR;
     matrix->graph_profile = protocol->profile;
     matrix->graph_has_target_copy = target_copy;
     matrix->graph_chunk_count = base->chunk_count;
     matrix->graph_combo_len = base->combo_indices.len;
-    matrix->graph_metric_id_len = base->metric_ids.len;
     matrix->graph_metric_value_count = metric_count;
     matrix->graph_target_copy_ptr = target_copy ? reinterpret_cast<uintptr_t>(matrix->permutation_target_host) : 0;
     matrix->graph_combo_ptr = reinterpret_cast<uintptr_t>(matrix->combo_indices);
     matrix->graph_metric_ids_ptr = reinterpret_cast<uintptr_t>(matrix->metric_ids);
     matrix->graph_metric_values_ptr = reinterpret_cast<uintptr_t>(matrix->metric_values);
-    matrix->graph_metric_signature = metric_signature(protocol);
     matrix->graph_chunk_shapes.swap(shapes);
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {

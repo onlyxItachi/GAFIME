@@ -16,6 +16,7 @@
 #include "../common/feature_major.hpp"
 #include "../common/gpu_abi_impl.hpp"
 #include "../common/gpu_execution_gate.hpp"
+#include "../common/precision_graph.hpp"
 
 #ifdef GAFIME_ROCM_LOCAL_RECIPE_APPLY
 #include "device_resident_recipe_private.hpp"
@@ -794,15 +795,6 @@ struct PrecisionCovarianceChunk {
     uint64_t combo_count;
 };
 
-struct PrecisionGraphChunkShape {
-    uint32_t arity;
-    uint32_t family;
-    uint32_t scaled_covariance;
-    uint64_t descriptor_offset;
-    uint64_t combo_count;
-    uint32_t mi_bins;
-};
-
 struct PrecisionResultSink {
     uint32_t abi_version;
     uint32_t max_arity;
@@ -902,13 +894,12 @@ struct PrecisionHipMatrix : HipMatrixHeader {
     bool graph_valid;
     uint32_t graph_chunk_count;
     uint64_t graph_combo_len;
-    uint64_t graph_metric_id_len;
     uint64_t graph_metric_value_count;
     uintptr_t graph_combo_ptr;
     uintptr_t graph_metric_ids_ptr;
     uintptr_t graph_metric_values_ptr;
-    uint64_t graph_metric_signature;
-    std::vector<PrecisionGraphChunkShape> graph_chunk_shapes;
+    gafime_gpu::CapturedMetrics graph_metrics;
+    std::vector<gafime_gpu::CapturedChunk> graph_chunk_shapes;
 
     // Host mirrors preserve the requested storage dtype.  fp64 upload and
     // target replacement never materialise a float staging vector.
@@ -1595,6 +1586,7 @@ void precision_destroy_graph_cache(PrecisionHipMatrix* matrix) {
         matrix->graph = nullptr;
     }
     matrix->graph_valid = false;
+    matrix->graph_metrics.clear();
     matrix->graph_chunk_shapes.clear();
     matrix->graph_profile = 0;
 }
@@ -2554,32 +2546,6 @@ int precision_launch_score_kernels(
     return GAFIME_STATUS_OK;
 }
 
-uint64_t precision_metric_signature(
-    const PrecisionHipMatrix* matrix,
-    const GafimeLaunchProtocol* protocol
-) {
-    uint64_t hash = 1469598103934665603ull;
-    const auto mix = [&hash](uint64_t value) {
-        hash ^= value;
-        hash *= 1099511628211ull;
-    };
-    mix(matrix->profile);
-    mix(matrix->legacy_abi10 ? 1u : 0u);
-    for (uint64_t metric_index = 0; metric_index < protocol->metric_ids.len; ++metric_index) {
-        mix(protocol->metric_ids.ptr[metric_index]);
-    }
-    for (uint32_t chunk_index = 0; chunk_index < protocol->chunk_count; ++chunk_index) {
-        const GafimeArityChunk& chunk = protocol->chunks[chunk_index];
-        mix(chunk.metric_mask);
-        mix(chunk.family);
-        mix(precision_mi_bins_for_chunk(protocol, chunk));
-        mix(chunk_index < matrix->covariance_layout.size()
-            ? matrix->covariance_layout[chunk_index].scaled
-            : std::numeric_limits<uint32_t>::max());
-    }
-    return hash;
-}
-
 int precision_prepare_descriptors(
     PrecisionHipMatrix* matrix,
     const GafimeLaunchProtocol* protocol
@@ -2665,24 +2631,18 @@ bool precision_graph_shape_matches(
         matrix->graph_chunk_shapes.size() != protocol->chunk_count ||
         matrix->covariance_layout.size() != protocol->chunk_count ||
         matrix->graph_combo_len != protocol->combo_indices.len ||
-        matrix->graph_metric_id_len != protocol->metric_ids.len ||
         matrix->graph_metric_value_count != metric_value_count ||
         matrix->graph_combo_ptr != reinterpret_cast<uintptr_t>(matrix->combo_indices) ||
         matrix->graph_metric_ids_ptr != reinterpret_cast<uintptr_t>(matrix->metric_ids) ||
         matrix->graph_metric_values_ptr != reinterpret_cast<uintptr_t>(matrix->metric_values) ||
-        matrix->graph_metric_signature != precision_metric_signature(matrix, protocol)) {
+        !matrix->graph_metrics.matches(*protocol, matrix->legacy_abi10)) {
         return false;
     }
     for (uint32_t chunk_index = 0; chunk_index < protocol->chunk_count; ++chunk_index) {
-        const GafimeArityChunk& chunk = protocol->chunks[chunk_index];
-        const PrecisionGraphChunkShape& shape = matrix->graph_chunk_shapes[chunk_index];
-        if (shape.arity != chunk.arity || shape.family != chunk.family ||
-            shape.scaled_covariance != matrix->covariance_layout[chunk_index].scaled ||
-            shape.descriptor_offset != chunk.descriptor_offset ||
-            shape.combo_count != chunk.combo_count ||
-            shape.mi_bins != precision_mi_bins_for_chunk(protocol, chunk)) {
-            return false;
-        }
+        const auto& chunk = protocol->chunks[chunk_index];
+        const gafime_gpu::CapturedChunk current(
+            chunk, matrix->covariance_layout[chunk_index].scaled, precision_mi_bins_for_chunk(protocol, chunk));
+        if (!(matrix->graph_chunk_shapes[chunk_index] == current)) return false;
     }
     return true;
 }
@@ -2692,28 +2652,22 @@ int precision_store_graph_shape(
     const GafimeLaunchProtocol* protocol,
     uint64_t metric_value_count
 ) try {
-    std::vector<PrecisionGraphChunkShape> shapes;
+    if (matrix->covariance_layout.size() != protocol->chunk_count) return GAFIME_STATUS_DEVICE_ERROR;
+    std::vector<gafime_gpu::CapturedChunk> shapes;
     shapes.reserve(protocol->chunk_count);
     for (uint32_t chunk_index = 0; chunk_index < protocol->chunk_count; ++chunk_index) {
-        const GafimeArityChunk& chunk = protocol->chunks[chunk_index];
-        shapes.push_back(PrecisionGraphChunkShape{
-            chunk.arity,
-            chunk.family,
-            matrix->covariance_layout[chunk_index].scaled,
-            chunk.descriptor_offset,
-            chunk.combo_count,
-            precision_mi_bins_for_chunk(protocol, chunk),
-        });
+        const auto& chunk = protocol->chunks[chunk_index];
+        shapes.emplace_back(
+            chunk, matrix->covariance_layout[chunk_index].scaled, precision_mi_bins_for_chunk(protocol, chunk));
     }
+    if (!matrix->graph_metrics.capture(*protocol, matrix->legacy_abi10)) return GAFIME_STATUS_DEVICE_ERROR;
     matrix->graph_profile = matrix->profile;
     matrix->graph_chunk_count = protocol->chunk_count;
     matrix->graph_combo_len = protocol->combo_indices.len;
-    matrix->graph_metric_id_len = protocol->metric_ids.len;
     matrix->graph_metric_value_count = metric_value_count;
     matrix->graph_combo_ptr = reinterpret_cast<uintptr_t>(matrix->combo_indices);
     matrix->graph_metric_ids_ptr = reinterpret_cast<uintptr_t>(matrix->metric_ids);
     matrix->graph_metric_values_ptr = reinterpret_cast<uintptr_t>(matrix->metric_values);
-    matrix->graph_metric_signature = precision_metric_signature(matrix, protocol);
     matrix->graph_chunk_shapes.swap(shapes);
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {

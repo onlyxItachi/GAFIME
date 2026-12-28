@@ -71,6 +71,26 @@ int main() {
     CHECK(store_graph_shape(&matrix, &protocol, 4, false) == GAFIME_STATUS_OK);
     CHECK(store_graph_shape(&matrix, &protocol, 4, true) == GAFIME_STATUS_OK);
     CHECK(matrix.graph_chunk_shapes.size() == 2);
+    // Opaque identity sentinel. Never pass it to the runtime.
+    matrix.graph_exec = reinterpret_cast<cudaGraphExec_t>(&matrix);
+    matrix.graph_valid = true;
+    CHECK(graph_shape_matches(&matrix, &protocol, 4, true));
+    CHECK(!graph_shape_matches(&matrix, &protocol, 4, false));
+    GafimeShapeHint hint{};
+    base.shape_hints = &hint;
+    base.shape_hint_count = 1;
+    hint.vendor_hint = 64;
+    CHECK(!graph_shape_matches(&matrix, &protocol, 4, true));
+    hint.vendor_hint = 96;
+    CHECK(graph_shape_matches(&matrix, &protocol, 4, true));
+    chunks[1].metric_mask = 1;
+    CHECK(!graph_shape_matches(&matrix, &protocol, 4, true));
+    chunks[1].metric_mask = 0;
+    ++base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT];
+    metric = GAFIME_METRIC_MUTUAL_INFO;
+    CHECK(!graph_shape_matches(&matrix, &protocol, 4, true));
+    matrix.graph_exec = nullptr;
+    matrix.graph_valid = false;
     invalidate_precision_descriptors(&matrix);
     CHECK(matrix.covariance_chunks.empty() && matrix.covariance_modes.empty());
     CHECK(!descriptors_resident(&matrix, &protocol));
