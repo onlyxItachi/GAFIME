@@ -112,12 +112,18 @@ int graph_recovery(
     // The default stream query cannot see the private nonblocking capture
     // stream. Establish device idle before mutation, without claiming that
     // this observes the private stream state at the instant of return.
+    // The standalone rocm_graph_control also observes hipErrorNotReady
+    // here after a discarded capture with no graph launch. Only the eager
+    // probe below actually dispatches to the stream being queried.
     const auto completion = hipStreamQuery(nullptr);
+    const auto query_status = hipGetLastError();
     const auto drained = hipDeviceSynchronize();
     std::printf("graph partial status=%d default=%s sync=%s rows=%llu flags=%u\n",
         status, hipGetErrorName(completion), hipGetErrorName(drained),
         static_cast<unsigned long long>(out.row_count), out.flags);
-    if (status != GAFIME_STATUS_DEVICE_ERROR || completion != hipSuccess ||
+    if (status != GAFIME_STATUS_DEVICE_ERROR ||
+        (completion != hipSuccess && completion != hipErrorNotReady) ||
+        (query_status != hipSuccess && query_status != completion) ||
         drained != hipSuccess || out.row_count != 0 || out.flags != 0) return 1;
     for (size_t i = 0; i < large; ++i) {
         if (indices[i] != UINT32_MAX || ranks[i] != UINT32_MAX - 1 ||
