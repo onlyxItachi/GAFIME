@@ -166,9 +166,17 @@ owns the order of its own shuffled target. The first complete candidate
 needing it can publish ranks for Spearman, labels for adaptive MI, or both.
 Only rows from the complete population in the original draw order qualify.
 Any missing pair, including a nonfinite interaction, uses the local paired
-calculation. Fixed-width MI keeps its estimator. Each draw discards the
-order before returning its maxima. The serial candidate loop shares no
-order with another draw, the resident matrix or a bootstrap repeat.
+calculation. Fixed-width MI keeps its estimator.
+
+For the exact resident target, a draw can copy the required vectors from
+an existing compatible order and replay the same swaps as the shuffled
+values. A permutation preserves tie groups, typed midranks, the adaptive
+partition and occupancy. Each value carries its original rank and label.
+This requires all requested ranks and, for adaptive MI, an identical
+template. A cold matrix, a distinct target slice or incompatible cached
+state takes the normal scoring path. No extra sort is performed just to
+populate a cache. Each draw discards its private order before returning
+its maxima. The observed order is never mutated or shared as scratch.
 
 One request may retain up to 16 MiB of shuffled target order vectors.
 Each row costs one byte for an adaptive MI label if needed, plus four bytes

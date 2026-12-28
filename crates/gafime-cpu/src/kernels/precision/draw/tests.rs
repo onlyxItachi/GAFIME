@@ -486,6 +486,59 @@ fn shuffling_a_resident_axis_preserves_ties_and_adaptive_labels() {
 }
 
 #[test]
+fn replay_keeps_narrow_input_ties_with_the_requested_rank_precision() {
+    let metrics = &[Spearman, MutualInfo];
+    for n in [127, 128, 129] {
+        let mut y: Vec<_> = (0..n).map(|i| (i % 11) as f32).collect();
+        y[0] = -0.0;
+        y[1] = f32::from_bits(1.0f32.to_bits() + 1);
+        y[5..90].fill(3.);
+        let x: Vec<_> = (0..n).map(|i| ((17 * i) % 29) as f32).collect();
+        let bins = if n < 128 { 2 } else { 4 };
+        let seed = 201;
+        let mut shuffled = y.clone();
+        crate::permutation::for_each_swap(n, seed, |i, j| shuffled.swap(i, j));
+        let expected: Vec<_> = shuffled.iter().copied().map(f64::from).collect();
+        let (ranks, labels, occupied) = reference(&expected, bins);
+        for profile in [PrecisionProfile::Fp32, PrecisionProfile::Mixed] {
+            let resident = if profile == PrecisionProfile::Fp32 {
+                AdaptiveTarget::F32(ordered_axis(&y, bins as u32, true))
+            } else {
+                AdaptiveTarget::F64(ordered_axis(&y, bins as u32, true))
+            };
+            let budget = DrawOrderBudget::new(profile, n, metrics, false, 1);
+            let draw = PermutationTarget::new(
+                profile,
+                CpuPrecisionSlice::F32(&shuffled),
+                metrics,
+                4,
+                false,
+                DrawOrder {
+                    budget: &budget,
+                    resident: Some(&resident),
+                    seed,
+                },
+            );
+            check_against_uncached(&draw, CpuPrecisionSlice::F32(&x));
+            assert_eq!(budget.replays(), 1);
+            let (actual, ids, used) = match draw.cached().unwrap() {
+                AdaptiveTarget::F32(a) => (CpuPrecisionSlice::F32(&a.ranks), &a.labels, a.occupied),
+                AdaptiveTarget::F64(a) => (CpuPrecisionSlice::F64(&a.ranks), &a.labels, a.occupied),
+            };
+            let expected_ranks = ranks.iter().map(|&v| v as f32).collect::<Vec<_>>();
+            let expected = if profile == PrecisionProfile::Fp32 {
+                CpuPrecisionSlice::F32(&expected_ranks)
+            } else {
+                CpuPrecisionSlice::F64(&ranks)
+            };
+            assert_eq!(bits(actual), bits(expected));
+            assert_eq!(*ids, labels);
+            assert_eq!(used, occupied);
+        }
+    }
+}
+
+#[test]
 fn rankless_order_falls_back_without_being_upgraded() {
     let y = [1., -1., 1., 2.];
     let x = [0., -2., 3., 4.];
