@@ -37,14 +37,25 @@ pub fn pearson_corr_f64(x: &[f64], y: &[f64]) -> f64 {
     pearson_moments_f64(x, y).finish()
 }
 
-// A tie block replaces consecutive zero-based positions by their average,
-// preserving the sum. All twice-ranks are nonnegative integers. Every
-// partial sum in every reduction tree therefore fits exactly if their
-// total n(n-1) fits in the consecutive-integer range of binary64.
+// A tie replaces consecutive positions by their average, preserving the
+// total and reducing the sum of squares about the mean. Twice the raw
+// midranks are nonnegative integers with sum n(n-1), so all first-pass
+// partial sums are exact throughout the guarded range.
+//
+// The stronger guard certifies every centered moment as well. For doubled
+// centered ranks the untied sum of squares is n(n²-1)/3. Cauchy-Schwarz
+// bounds even the sum of absolute cross products by that same quantity.
+// With the bound <= 2^53 every product and partial sum of integer units
+// is exact under all supported SIMD groupings. Actual units are quarters.
+// Preserve the existing two-pass route outside this proof.
+const EXACT_MIDRANK_ROWS: usize = 300_079;
+
 fn exact_midrank_mean(n: usize) -> Option<f64> {
-    let last = n.checked_sub(1)?;
-    let doubled_sum = (n as u64).checked_mul(last as u64)?;
-    (doubled_sum <= (1 << f64::MANTISSA_DIGITS)).then_some((last as f64) * 0.5)
+    if (1..=EXACT_MIDRANK_ROWS).contains(&n) {
+        Some((n - 1) as f64 * 0.5)
+    } else {
+        None
+    }
 }
 
 /// Both inputs must be complete zero-based midrank vectors on the same
@@ -824,18 +835,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_center_stops_before_a_possible_rounded_half_rank_sum() {
+    fn exact_center_is_bounded_by_binary64_centered_moments() {
+        let n = EXACT_MIDRANK_ROWS as u128;
+        let limit = 1u128 << f64::MANTISSA_DIGITS;
+        assert!(n * (n - 1) <= limit);
+        let squares = |rows: u128| rows * (rows * rows - 1) / 3;
+        assert!(squares(n) <= limit);
+        assert!(squares(n + 1) > limit);
         assert_eq!(exact_midrank_mean(0), None);
         assert_eq!(exact_midrank_mean(1), Some(0.0));
         assert_eq!(exact_midrank_mean(2), Some(0.5));
-        assert_eq!(exact_midrank_mean(94_906_266), Some(47_453_132.5));
-        assert_eq!(exact_midrank_mean(94_906_267), None);
+        assert_eq!(exact_midrank_mean(300_079), Some(150_039.0));
+        assert_eq!(exact_midrank_mean(300_080), None);
         assert_eq!(exact_midrank_mean(usize::MAX), None);
     }
 
     #[test]
+    fn long_ties_retain_the_existing_grouping_and_clamp() {
+        for n in [300_080, 350_115, 524_291] {
+            let x = (0..n).map(f64::from).collect::<Vec<_>>();
+            let mut y = x.clone();
+            for pair in y.chunks_exact_mut(2) {
+                pair.fill(pair[0] + 0.5);
+            }
+            assert_eq!(
+                midrank_corr_f64(&x, &y).to_bits(),
+                pearson_corr_f64(&x, &y).to_bits()
+            );
+        }
+    }
+
+    #[test]
     fn exact_center_matches_the_public_pearson_reduction_bit_for_bit() {
-        for n in (1..=65).chain([255, 256, 257, 4097, 65_537, 350_115]) {
+        for n in (1..=65).chain([255, 256, 257, 4097, 65_537, 300_079]) {
             let x = (0..n).map(|i| i as f64).collect::<Vec<_>>();
             let mut y = x.clone();
             for block in y.chunks_mut(7) {
@@ -857,15 +889,18 @@ mod tests {
                     pearson_corr_f64(a, b).to_bits(),
                     "n={n}"
                 );
-                // Compare each rung to its own two-pass implementation.
-                // Different groupings may legitimately round differently.
+                // Within the guarded domain every rung must match both
+                // its own two-pass predecessor and the scalar result.
                 let mean = exact_midrank_mean(n).unwrap();
-                assert_eq!(
-                    centered_moments_scalar_f64(a, b, n, mean, mean)
-                        .finish()
-                        .to_bits(),
-                    pearson_moments_scalar_f64(a, b).finish().to_bits()
-                );
+                let scalar = pearson_moments_scalar_f64(a, b);
+                let check = |m: PearsonMomentsF64| {
+                    assert_eq!(m.n, scalar.n);
+                    assert_eq!(m.variance_x.to_bits(), scalar.variance_x.to_bits());
+                    assert_eq!(m.variance_y.to_bits(), scalar.variance_y.to_bits());
+                    assert_eq!(m.covariance.to_bits(), scalar.covariance.to_bits());
+                    assert_eq!(m.finish().to_bits(), scalar.finish().to_bits());
+                };
+                check(centered_moments_scalar_f64(a, b, n, mean, mean));
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 {
                     macro_rules! check_rung {
@@ -874,10 +909,8 @@ mod tests {
                             // SAFETY: Checked ISA or AArch64 baseline, bounds
                             // proven for both vectors by EqualVectorParts.
                             unsafe {
-                                assert_eq!(
-                                    $centered(parts, mean, mean).finish().to_bits(),
-                                    $ordinary(a, b).finish().to_bits()
-                                );
+                                check($centered(parts, mean, mean));
+                                check($ordinary(a, b));
                             }
                         }};
                     }

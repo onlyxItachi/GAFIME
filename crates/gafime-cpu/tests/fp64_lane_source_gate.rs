@@ -150,8 +150,8 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
             .0
     };
     let guard = item("fn exact_midrank_mean(");
-    assert!(guard.contains("checked_mul(last as u64)"));
-    assert!(guard.contains("doubled_sum <= (1 << f64::MANTISSA_DIGITS)"));
+    assert!(guard.contains("(1..=EXACT_MIDRANK_ROWS).contains(&n)"));
+    assert!(guard.contains("Some((n - 1) as f64 * 0.5)"));
     let ranks = item("fn midrank_corr_f64(");
     assert!(ranks.contains("let Some(mean) = exact_midrank_mean(x.len()) else"));
     assert!(ranks.contains("return pearson_corr_f64(x, y);"));
