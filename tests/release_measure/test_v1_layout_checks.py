@@ -166,7 +166,9 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
     reject(1, hip, ": blockIdx.x;", ": threadIdx.x;")
     cuda_launch = "launch_continuous_erased"
     reject(0, cuda_launch, "blocks, threads,", "blocks, 1,")
-    reject(0, cuda_launch, "threads = 32;", "threads = 8;")
+    reject(0, cuda_launch, "combo_count <= 32", "combo_count < 32")
+    reject(0, cuda_launch, "1u : 32u", "1u : 8u")
+    reject(0, cuda_launch, "1u : 32u", "32u : 32u")
     reject(0, cuda_launch, "scaled != 0u", "scaled == 0u")
     launch = "launch_precision_continuous_static"
     policy = "use_packed_covariance"
@@ -178,18 +180,21 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
         "descriptor_offset, combo_count + 1,",
     )
     reject(0, cuda_launch, "n_samples <=", "n_samples <")
-    reject(2, launch, "(n_samples, combo_count)", "(combo_count, n_samples)")
+    reject(2, launch, "(n_samples, combo_count,", "(combo_count, n_samples,")
+    reject(2, launch, "is_same_v<AccumT,", "is_same_v<StorageT,")
     reject(
         3,
         None,
-        "use_packed_covariance(uint64_t n_samples, uint64_t combo_count)",
-        "use_packed_covariance(uint64_t combo_count, uint64_t n_samples)",
+        "use_packed_covariance(uint64_t n_samples, uint64_t combo_count,",
+        "use_packed_covariance(uint64_t combo_count, uint64_t n_samples,",
     )
     reject(3, policy, "n_samples <=", "n_samples <")
-    reject(3, policy, "&& combo_count > 6", "|| combo_count > 6")
-    reject(3, policy, "combo_count > 6", "combo_count >= 6")
-    reject(3, policy, "combo_count > 6", "combo_count > 7")
-    reject(3, policy, "combo_count > 6", "combo_count % 32 > 6")
+    reject(3, policy, "&& combo_count > limit", "|| combo_count > limit")
+    reject(3, policy, "combo_count > limit", "combo_count >= limit")
+    reject(3, policy, "combo_count > limit", "combo_count % 32 > limit")
+    reject(3, policy, "fp32 ?", "!fp32 ?")
+    reject(3, policy, "kShortCovarianceThreads : 6u", "6u : 6u")
+    reject(3, policy, ": 6u", ": 7u")
     for index, function in ((0, cuda_launch), (2, launch)):
         reject(
             index,
@@ -236,6 +241,9 @@ def test_short_covariance_checks_both_launch_and_lane_ownership():
     reject(3, None, "kThreadsPerBlock = 256;", "kThreadsPerBlock = 32;")
     direct = "launch_continuous_static"
     reject(4, direct, "GAFIME_ROCM_AMBIGUOUS_SHORT_GRID", "OTHER_GRID")
+    reject(4, direct, "is_same_v<AccumT,", "is_same_v<StorageT,")
+    reject(4, direct, "(rows, candidates,", "(candidates, rows,")
+    reject(4, direct, "GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY >= 2", "1")
     reject(4, direct, "(rows, candidates)", "(candidates, rows)")
     reject(4, direct, "candidates <= 6", "candidates < 6")
     reject(4, direct, "return hipErrorNotSupported;", "return hipSuccess;")

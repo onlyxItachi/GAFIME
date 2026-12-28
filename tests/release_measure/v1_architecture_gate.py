@@ -2955,9 +2955,10 @@ def _check_short_covariance_topology(
     assert "constexpr uint32_t kShortCovarianceThreads = 32;" in header
     policy = "GAFIME_ROCM_HAS_PACKED_COVARIANCE_POLICY"
     assert (
-        f"#define {policy} 1 "
-        "constexpr bool use_packed_covariance(uint64_t n_samples, uint64_t combo_count) { "
-        "return n_samples <= static_cast<uint64_t>(kThreadsPerBlock) && combo_count > 6;"
+        f"#define {policy} 2 "
+        "constexpr bool use_packed_covariance(uint64_t n_samples, uint64_t combo_count, bool fp32) { "
+        "const uint32_t limit = fp32 ? kShortCovarianceThreads : 6u; "
+        "return n_samples <= static_cast<uint64_t>(kThreadsPerBlock) && combo_count > limit;"
         " }"
     ) in header
     kernel = "score_continuous_chunk_kernel_static"
@@ -3037,7 +3038,10 @@ def _check_short_covariance_topology(
     ceiling = "combo_count / threads + (combo_count % threads != 0)"
     launch = code(cuda_kernels, "launch_continuous_erased")
     branch = "if (n_samples <= static_cast<uint64_t>(kThreads)) {"
-    bounds = f"constexpr uint32_t threads = 32; const uint64_t blocks = {ceiling};"
+    bounds = (
+        "const uint32_t threads = combo_count <= 32 ? 1u : 32u; "
+        f"const uint64_t blocks = {ceiling};"
+    )
     assert f"{branch} {bounds} {cuda_guard('blocks')} if (scaled != 0u)" in launch
     start = launch.index(branch) + len(branch) - 1
     end = _matching_c_like_delimiter(launch, start, "{", "}")
@@ -3071,9 +3075,12 @@ def _check_short_covariance_topology(
             "combo_count, metric_ids, metric_count, metric_values );"
         )
 
+    # Mixed stores float but accumulates in double. Classify by accumulation
+    # on both the product path and the independently built timing path.
+    fp32 = "std::is_same_v<AccumT, float>"
     launch = code(rocm_launcher, "launch_precision_continuous_static")
     assert launch == (
-        "if (use_packed_covariance(n_samples, combo_count)) { "
+        f"if (use_packed_covariance(n_samples, combo_count, {fp32})) {{ "
         "constexpr uint32_t threads = kShortCovarianceThreads; "
         f"const uint64_t blocks = {ceiling}; "
         f"{hip_guard('blocks', 'threads')} "
@@ -3093,7 +3100,9 @@ def _check_short_covariance_topology(
     )
     args = "features, target, means, combos, rows, 0, candidates, metric_ids, 1, metric_values);"
     assert direct == (
-        f"{api} #ifdef {policy} "
+        f"{api} #if defined({policy}) && {policy} >= 2 "
+        f"const bool packed = use_packed_covariance(rows, candidates, {fp32}); "
+        f"#elif defined({policy}) "
         "const bool packed = use_packed_covariance(rows, candidates); #else "
         "const bool packed = rows <= static_cast<uint64_t>(kThreadsPerBlock); "
         "if (packed && candidates <= 6) return hipErrorNotSupported; #endif "
