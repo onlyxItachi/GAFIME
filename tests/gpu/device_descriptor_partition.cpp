@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -23,7 +24,8 @@ static_assert(kBackend == GAFIME_BACKEND_METAL || kBackend == GAFIME_BACKEND_ROC
 constexpr bool kMetal = kBackend == GAFIME_BACKEND_METAL;
 constexpr const char* kName = kMetal ? "Metal" : (kBackend == GAFIME_BACKEND_CUDA ? "CUDA" : "ROCm");
 
-int allocate(bool legacy, uint32_t rows, uint32_t cols, GafimeGpuMatrix* matrix) {
+int allocate(bool legacy, uint32_t rows, uint32_t cols, GafimeGpuMatrix* matrix,
+             uint32_t profile = GAFIME_PRECISION_FP32) {
     if (legacy) {
         GafimeMatrixDesc desc{};
         desc.abi_version = GAFIME_ABI_VERSION;
@@ -36,7 +38,7 @@ int allocate(bool legacy, uint32_t rows, uint32_t cols, GafimeGpuMatrix* matrix)
     }
     GafimePrecisionMatrixDesc desc{};
     desc.abi_version = GAFIME_PRECISION_ABI_VERSION;
-    desc.profile = GAFIME_PRECISION_FP32;
+    desc.profile = profile;
     desc.dtype = GAFIME_DTYPE_F32;
     desc.layout = GAFIME_MATRIX_ROW_MAJOR;
     desc.rows = rows;
@@ -234,8 +236,15 @@ int exercise(bool legacy, bool graph, bool pairs, uint32_t first_width) {
 
 enum class ShortCase { ScaledUnary, MaskedUnary, MaskedPair };
 
+template <bool Mixed = false>
 int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
-    constexpr uint32_t columns = 13, paired = 64, rows = paired + 1;
+    // Both FP32 ABIs pack above 32 generic candidates. HIP mixed keeps
+    // its six-candidate limit and uses float storage with double results.
+    constexpr uint32_t split = Mixed ? 6 : 32;
+    constexpr uint32_t columns = 2 * split + 1, paired = 128, rows = paired + 1;
+    constexpr uint32_t profile = Mixed ? GAFIME_PRECISION_MIXED : GAFIME_PRECISION_FP32;
+    using Score = std::conditional_t<Mixed, double, float>;
+    using Table = std::conditional_t<Mixed, GafimeResultTableF64, GafimeResultTable>;
     const bool masked = mode != ShortCase::ScaledUnary;
     const bool pairs = mode == ShortCase::MaskedPair;
     const uint32_t arity = pairs ? 2u : 1u;
@@ -277,22 +286,24 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
         }
     } else {
         // Last target row forces generic unary covariance on both ABIs.
-        // Flipping j balanced pairs of signs gives r = 1 - 4*j/64 in
-        // column j. All thirteen scores and their squares are exact in fp32.
+        // Flip f balanced sign pairs for r = 1 - 4*f/128. Rotate the
+        // flip counts so the descriptor crossing the split has nonzero
+        // covariance. All 65 signed scores are distinct and exact in FP32.
         target[paired] = missing;
         for (uint32_t i = 0; i < paired; ++i) {
             target[i] = (i & 1u) ? 1.0f : -1.0f;
             for (uint32_t j = 0; j < columns; ++j) {
-                // Column six crosses the split. Its square overflows without
-                // scaling, so retaining per-chunk modes on a storage hit fails.
-                const float amplitude = j == 6 ? 0x1p66f : 1.0f;
-                features[i * stride + j] = amplitude * (i < 2 * j ? -target[i] : target[i]);
-                expected[j] = 1.0f - static_cast<float>(j) / 16.0f;
+                // The middle column changes chunks. Its square overflows
+                // without scaling, exposing stale per-chunk modes.
+                const uint32_t flips = (j + 1) % columns;
+                const float amplitude = j == split ? 0x1p66f : 1.0f;
+                features[i * stride + j] = amplitude * (i < 2 * flips ? -target[i] : target[i]);
+                expected[j] = 1.0f - static_cast<float>(flips) / 32.0f;
             }
         }
     }
     GafimeGpuMatrix matrix = nullptr;
-    int status = allocate(legacy, rows, stride, &matrix);
+    int status = allocate(legacy, rows, stride, &matrix, profile);
     if (status != GAFIME_STATUS_OK) {
         std::fprintf(stderr, "%s short partition allocation rc=%d\n", kName, status);
         return 1;
@@ -318,7 +329,7 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
     base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 119;
     GafimePrecisionLaunchProtocol typed{};
     typed.abi_version = GAFIME_PRECISION_ABI_VERSION;
-    typed.profile = GAFIME_PRECISION_FP32;
+    typed.profile = profile;
     typed.base = &base;
 
     uint64_t expected_peak = 0;
@@ -343,11 +354,11 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
         }
         uint32_t indices[2 * columns]{}, ranks[columns]{}, families[columns]{}, flags[columns]{};
         uint64_t ids[columns]{};
-        float values[2 * columns];
+        Score values[2 * columns];
         // An unwritten score must not pass the constant-target check.
         for (auto& value : values) value = missing;
-        GafimeResultTable out{};
-        out.abi_version = GAFIME_ABI_VERSION;
+        Table out{};
+        out.abi_version = Mixed ? GAFIME_PRECISION_ABI_VERSION : GAFIME_ABI_VERSION;
         out.max_arity = arity;
         out.metric_count = 2;
         out.capacity = columns;
@@ -357,8 +368,12 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
         out.families = families;
         out.candidate_ids = ids;
         out.row_flags = flags;
-        status = legacy ? gafime_gpu_execute(matrix, &base, &out)
-                        : execute_f32(matrix, &typed, &out);
+        if constexpr (Mixed) {
+            status = execute_f64(matrix, &typed, &out);
+        } else {
+            status = legacy ? gafime_gpu_execute(matrix, &base, &out)
+                            : execute_f32(matrix, &typed, &out);
+        }
         if (status != GAFIME_STATUS_OK || out.row_count != columns ||
             ((out.flags & GAFIME_RESULT_FLAG_GRAPH_REPLAYED) != 0) != graph) {
             std::fprintf(stderr, "split=%u rows=%llu flags=%u\n", width,
@@ -381,28 +396,40 @@ int short_covariance_partition(bool legacy, bool graph, ShortCase mode) {
         }
         return true;
     };
-    // Reuse the same generation and descriptor buffers through both
-    // 6+7 and 7+6. On HIP only the seven-candidate chunk uses packed lanes.
+    // Same generation, buffers and total descriptor count. Swap
+    // 32+33 <-> 33+32 (HIP mixed 6+7 <-> 7+6). On FP32 also move
+    // a full two-block chunk across the single-candidate chunk.
+    auto replay = [&](uint32_t width, float sign) {
+        return check(width, sign) && check(width, sign);
+    };
     bool ok = status == GAFIME_STATUS_OK &&
-        check(6) && check(6) && check(7) && check(7) && check(6);
+        replay(split, 1) && replay(split + 1, 1) && check(split);
+    if constexpr (!Mixed) {
+        ok = ok && replay(1, 1) && replay(64, 1) && check(split);
+    }
+    auto update = [&] {
+        status = legacy ? gafime_gpu_matrix_update_target(matrix, target, rows)
+                        : matrix_update_target_f32(matrix, target, rows);
+        return status == GAFIME_STATUS_OK;
+    };
     if (ok && masked) {
-        // Keep every descriptor fixed while switching from one ULP of
-        // target spread to none, then restore the difference at large scale.
-        auto update = [&] {
-            status = legacy ? gafime_gpu_matrix_update_target(matrix, target, rows)
-                            : matrix_update_target_f32(matrix, target, rows);
-            return status == GAFIME_STATUS_OK;
-        };
+        // Leave no variation among the paired target values.
         target[12] = 0.1f;
-        ok = update() && check(6, 0) && check(6, 0);
+        ok = update() && replay(split, 0);
         target[12] = std::nextafter(0.1f, 1.0f);
+    }
+    if (ok) {
+        // Replay the opposite partition with a large negative target, then
+        // restore the original target without replacing the descriptors.
         for (auto& value : target) value *= -0x1p70f;
-        ok = ok && update() && check(7, -1) && check(7, -1);
+        ok = update() && replay(split + 1, -1);
+        for (auto& value : target) value *= -0x1p-70f;
+        ok = ok && update() && replay(split, 1);
     }
     if (!release(legacy, matrix)) ok = false;
     if (!ok) {
-        std::fprintf(stderr, "%s ABI 1.%d graph=%d masked=%d arity=%u short partition rc=%d\n",
-            kName, !legacy, graph, masked, arity, status);
+        std::fprintf(stderr, "%s ABI 1.%d graph=%d masked=%d arity=%u split=%u short partition rc=%d\n",
+            kName, !legacy, graph, masked, arity, split, status);
     }
     return ok ? 0 : 1;
 }
@@ -527,6 +554,10 @@ int main() {
                 for (auto mode : {ShortCase::ScaledUnary, ShortCase::MaskedUnary,
                                   ShortCase::MaskedPair}) {
                     failed += short_covariance_partition(legacy, graph, mode);
+                    ++cases;
+                }
+                if (kBackend == GAFIME_BACKEND_ROCM && !legacy) {
+                    failed += short_covariance_partition<true>(false, graph, ShortCase::MaskedPair);
                     ++cases;
                 }
             }
