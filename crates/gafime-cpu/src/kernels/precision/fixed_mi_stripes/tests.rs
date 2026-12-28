@@ -28,6 +28,44 @@ fn assert_counts(actual: &FixedMiScratch, expected: &FixedMiScratch) {
 }
 
 #[test]
+fn fixed_mi_joint_only_uses_retained_density_without_changing_the_shape() {
+    assert!(!super::use_joint_only_f32(511, 2));
+    assert!(super::use_joint_only_f32(512, 8));
+    assert!(!super::use_joint_only_f32(8_193, 96));
+    let rows = 2 * STRIPE_ROWS + 9;
+    let mut x: Vec<_> = (0..rows).map(|i| (i % 7) as f32).collect();
+    let y: Vec<_> = (0..rows).map(|i| (i % 11) as f32).collect();
+    let mut scratch = FixedMiScratch::default();
+    // Nine exclusions leave exactly 8 * 64² contributing pairs. One
+    // more exclusion keeps the template and switches to direct updates.
+    for (excluded, joint_only) in [(9, true), (10, false)] {
+        x[STRIPE_ROWS - 3..STRIPE_ROWS - 3 + excluded].fill(f32::NAN);
+        let bounds = super::bounds_f32(&x, &y, None).unwrap();
+        assert_eq!(bounds.retained, rows - excluded);
+        assert_eq!(
+            super::count_f32(&x, &y, 64, &mut scratch, STRIPE_ROWS, &bounds),
+            joint_only,
+        );
+        let retained = (rows - excluded) as u32;
+        assert_eq!(scratch.joint.len(), 64 * 64);
+        assert_eq!(scratch.joint.iter().sum::<u32>(), retained);
+        let direct = if joint_only { 0 } else { retained };
+        assert_eq!(scratch.hist_x.iter().sum::<u32>(), direct);
+        assert_eq!(scratch.hist_y.iter().sum::<u32>(), direct);
+    }
+}
+
+#[test]
+fn fixed_mi_recovery_fits_the_last_narrow_population() {
+    let mut x = [u32::MAX; 2];
+    let mut y = [0; 2];
+    super::recover_fixed_marginals(&[u32::MAX - 7, 3, 4, 0], &mut x, &mut y);
+    assert_eq!(x, [u32::MAX - 4, 4]);
+    assert_eq!(y, [u32::MAX - 3, 3]);
+    assert_eq!(x.iter().sum::<u32>(), u32::MAX);
+}
+
+#[test]
 fn fixed_mi_stripes_use_global_bounds_and_ignore_unpaired_extrema() {
     let rows = 3 * STRIPE_ROWS + 19;
     let x = (0..rows).map(|row| (row % 73) as f32 * 0.25);

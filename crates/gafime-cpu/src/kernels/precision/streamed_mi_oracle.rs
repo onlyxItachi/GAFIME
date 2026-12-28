@@ -184,6 +184,54 @@ fn streamed_fixed_mi_composes_global_counts_across_profiles() {
 }
 
 #[test]
+fn fixed_mi_f32_joint_and_direct_counts_match_the_streamed_oracle() {
+    let mut scratch = FixedMiScratch::default();
+    let mut check = |x: &[f32], y: &[f32], bins: usize| {
+        let joint = reference_f32(x, y, bins, 4_093).unwrap();
+        let (rows, cols, total) = mi_marginals(&joint, bins, bins);
+        let fp32 = mutual_info_fixed_f32_with_scratch(x, y, bins as u32, &mut scratch, None);
+        assert_eq!(
+            fp32.to_bits(),
+            corrected_mi_f32(&joint, bins, bins, true).to_bits()
+        );
+        let mixed = mutual_info_fixed_mixed_with_scratch(x, y, bins as u32, &mut scratch, None);
+        assert_eq!(
+            mixed.to_bits(),
+            corrected_mi_f64(&joint, bins, bins, true).to_bits()
+        );
+        assert_eq!(scratch.joint, oracle_counts_in_production_width(joint));
+        assert_eq!(scratch.hist_x, oracle_counts_in_production_width(rows));
+        assert_eq!(scratch.hist_y, oracle_counts_in_production_width(cols));
+        assert_eq!(u64::from(scratch.hist_x.iter().sum::<u32>()), total);
+    };
+
+    let n = 73_747;
+    let mut x: Vec<_> = (0..n).map(|i| (i % 257) as f32).collect();
+    let mut y: Vec<_> = x.iter().map(|a| (a / 7.0).floor()).collect();
+    // Keep invalid SIMD lanes, a stripe boundary and the scalar tail out
+    // of both ranges. Reuse dirty scratch across different table sizes.
+    for i in [7, 16_383, 16_384, 16_385, n - 2] {
+        x[i] = f32::MAX;
+        y[i] = f32::NEG_INFINITY;
+        x[i + 1] = f32::NAN;
+        y[i + 1] = f32::MIN;
+    }
+    check(&x, &y, 96);
+    check(&x[..16_384], &y[..16_384], 32);
+    check(&x[..16_385], &y[..16_385], 32);
+    check(&x[..1_025], &y[..1_025], 96);
+    for i in 0..n {
+        x[i] = if i % 127 == 0 {
+            (i % 2) as f32
+        } else {
+            f32::NAN
+        };
+        y[i] = (i % 2) as f32;
+    }
+    check(&x, &y, 96);
+}
+
+#[test]
 fn streamed_fixed_mi_preserves_precision_specific_boundary_rounding() {
     let x = [
         f32::from_bits(0x44e8_3674),

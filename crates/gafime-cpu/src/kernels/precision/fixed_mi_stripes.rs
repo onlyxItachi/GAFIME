@@ -1,6 +1,9 @@
 //! Bounded scratch for the existing fixed-width MI estimator.
 
-use super::{clear_fixed_histograms, fixed_bin_f64, resize_fixed_histograms, FixedMiScratch};
+use super::{
+    clear_fixed_histograms, fixed_bin_f64, recover_fixed_marginals, resize_fixed_histograms,
+    use_joint_only_f32, FixedMiScratch,
+};
 
 #[cfg(test)]
 mod tests;
@@ -16,6 +19,7 @@ struct PairBounds<T> {
     x: (T, T),
     y: (T, T),
     all_finite: bool,
+    retained: usize,
 }
 
 fn finite_pair_bounds<T: Copy + PartialOrd>(
@@ -29,17 +33,20 @@ fn finite_pair_bounds<T: Copy + PartialOrd>(
     if x.len() != y.len() {
         return None;
     }
+    let retained = x.len();
     if let Some([x, y]) = known {
         return (x.0 < x.1 && y.0 < y.1).then_some(PairBounds {
             x,
             y,
             all_finite: true,
+            retained,
         });
     }
     let mut bounds = PairBounds {
         x: empty_range,
         y: empty_range,
         all_finite: true,
+        retained,
     };
     for (&a, &b) in x.iter().zip(y) {
         if finite(a) && finite(b) {
@@ -47,6 +54,7 @@ fn finite_pair_bounds<T: Copy + PartialOrd>(
             bounds.y = observe(bounds.y, b);
         } else {
             bounds.all_finite = false;
+            bounds.retained -= 1;
         }
     }
     (bounds.x.0 < bounds.x.1 && bounds.y.0 < bounds.y.1).then_some(bounds)
@@ -74,10 +82,15 @@ pub(super) fn fill_f32(
     let Some(bounds) = bounds_f32(x, y, known) else {
         return false;
     };
-    count_f32(x, y, bins, scratch, stripe_rows, &bounds);
+    let joint_only = count_f32(x, y, bins, scratch, stripe_rows, &bounds);
+    if joint_only {
+        recover_fixed_marginals(&scratch.joint, &mut scratch.hist_x, &mut scratch.hist_y);
+    }
     true
 }
 
+// Return whether the caller still needs marginals. Wide groups contribute
+// only their joint counts, so wide_f32 leaves recovery to the u64 finalizer.
 fn count_f32(
     x: &[f32],
     y: &[f32],
@@ -85,7 +98,7 @@ fn count_f32(
     scratch: &mut FixedMiScratch,
     stripe_rows: usize,
     bounds: &PairBounds<f32>,
-) {
+) -> bool {
     let (min_x, max_x) = bounds.x;
     let (min_y, max_y) = bounds.y;
     let inv_x = bins as f32 / (max_x - min_x);
@@ -98,21 +111,37 @@ fn count_f32(
     } = scratch;
     resize_fixed_histograms(hist_x, hist_y, joint, bins);
     clear_fixed_histograms(hist_x, hist_y, joint);
+    let joint_only = use_joint_only_f32(bounds.retained, bins);
     for (x, y) in x.chunks(stripe_rows).zip(y.chunks(stripe_rows)) {
-        crate::simd::accumulate_fixed_bin_histogram2d(
-            x,
-            y,
-            bounds.all_finite,
-            min_x,
-            inv_x,
-            min_y,
-            inv_y,
-            bins as u32,
-            hist_x,
-            hist_y,
-            joint,
-        );
+        if joint_only {
+            crate::simd::accumulate_fixed_joint(
+                x,
+                y,
+                bounds.all_finite,
+                min_x,
+                inv_x,
+                min_y,
+                inv_y,
+                bins as u32,
+                joint,
+            );
+        } else {
+            crate::simd::accumulate_fixed_bin_histogram2d(
+                x,
+                y,
+                bounds.all_finite,
+                min_x,
+                inv_x,
+                min_y,
+                inv_y,
+                bins as u32,
+                hist_x,
+                hist_y,
+                joint,
+            );
+        }
     }
+    joint_only
 }
 
 fn bounds_f64(x: &[f64], y: &[f64], known: Option<[(f64, f64); 2]>) -> Option<PairBounds<f64>> {

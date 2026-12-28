@@ -1008,7 +1008,35 @@ fn mutual_info_fixed_f32_with_scratch(
     ) {
         return 0.0;
     }
-    corrected_mi_f32_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
+    corrected_mi_f32_with_marginals_and_total(
+        &scratch.joint,
+        &scratch.hist_x,
+        &scratch.hist_y,
+        scratch.hist_x.iter().sum(),
+        true,
+    )
+}
+
+// The planner selects the shape from declared rows. Only change how we
+// count it when the retained pairs also meet its density rule. Keep tiny
+// inputs below the smallest measured dense case on the direct path.
+fn use_joint_only_f32(pairs: usize, bins: usize) -> bool {
+    pairs >= 512 && pairs >= MI_SAMPLES_PER_JOINT_BIN as usize * bins * bins
+}
+
+// Only for a complete narrow histogram. Each pair contributes to one
+// cell, so both marginals and the sum of either fit the admitted u32 total.
+// The caller cleared Y once before counting. X is overwritten in full.
+fn recover_fixed_marginals(joint: &[u32], x: &mut [u32], y: &mut [u32]) {
+    debug_assert_eq!(joint.len(), x.len() * y.len());
+    for (row, cells) in x.iter_mut().zip(joint.chunks_exact(y.len())) {
+        let mut sum = 0;
+        for (&cell, col) in cells.iter().zip(y.iter_mut()) {
+            sum += cell;
+            *col += cell;
+        }
+        *row = sum;
+    }
 }
 
 fn fill_fixed_histogram_f32(
@@ -1041,18 +1069,35 @@ fn fill_fixed_histogram_f32(
     let inv_x = bins as f32 / (max_x - min_x);
     let inv_y = bins as f32 / (max_y - min_y);
     resize_fixed_histograms(hist_x, hist_y, joint, bins);
-    crate::simd::fixed_bin_histogram2d(
-        finite_f32_x,
-        finite_f32_y,
-        min_x,
-        inv_x,
-        min_y,
-        inv_y,
-        bins as u32,
-        hist_x,
-        hist_y,
-        joint,
-    );
+    if use_joint_only_f32(finite_f32_x.len(), bins) {
+        joint.fill(0);
+        hist_y.fill(0);
+        crate::simd::accumulate_fixed_joint(
+            finite_f32_x,
+            finite_f32_y,
+            true,
+            min_x,
+            inv_x,
+            min_y,
+            inv_y,
+            bins as u32,
+            joint,
+        );
+        recover_fixed_marginals(joint, hist_x, hist_y);
+    } else {
+        crate::simd::fixed_bin_histogram2d(
+            finite_f32_x,
+            finite_f32_y,
+            min_x,
+            inv_x,
+            min_y,
+            inv_y,
+            bins as u32,
+            hist_x,
+            hist_y,
+            joint,
+        );
+    }
     true
 }
 
@@ -1084,7 +1129,13 @@ fn mutual_info_fixed_mixed_with_scratch(
     ) {
         return 0.0;
     }
-    corrected_mi_f64_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
+    corrected_mi_f64_with_marginals_and_total(
+        &scratch.joint,
+        &scratch.hist_x,
+        &scratch.hist_y,
+        scratch.hist_x.iter().sum(),
+        true,
+    )
 }
 
 pub fn mutual_info_fixed_f64(x: &[f64], y: &[f64], bins: u32) -> f64 {
@@ -1470,6 +1521,7 @@ fn corrected_mi_f32<C: MiCount>(
     corrected_mi_f32_with_marginals_and_total(joint, &rows, &cols, total, normalize)
 }
 
+#[cfg(test)]
 fn corrected_mi_f32_with_marginals(
     joint: &[u32],
     rows: &[u32],
