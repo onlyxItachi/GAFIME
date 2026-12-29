@@ -6631,6 +6631,44 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_screening_keeps_invalid_tails_and_precision_ties_on_replay() {
+        let search = AdaptiveSearchSpec {
+            unary_features: &[5, 1, 7, 2, 4],
+            candidate_feature_count: 9,
+            max_arity: 2,
+            max_combinations_per_arity: 5,
+            top_features_for_higher_arity: 4,
+            planning_seed_words: &[5, 0, 0, 0, 4],
+        };
+        let metrics = [MetricKernel::Spearman, MetricKernel::MutualInfo];
+        let rows = [
+            (5, [f64::NAN, f64::INFINITY]),
+            (1, [0.0, -0.0]),
+            (7, [-0.5 - f64::EPSILON, f64::NAN]),
+            (2, [f64::NEG_INFINITY, f64::NAN]),
+            (4, [f64::NAN, 0.5]),
+        ];
+        // Only one invalid row fits behind the finite zero. Core keeps 2
+        // and device order keeps 5. Features 4 and 7 tie only in FP32.
+        // CPython selects rank positions [2, 3, 0, 1] after unary sampling.
+        for replay in [false, true] {
+            let screening = AdaptiveScreening::new(search, replay);
+            for (backend, narrow, wide) in [
+                (GAFIME_BACKEND_CPU, [1, 2, 4, 7], [1, 2, 7, 4]),
+                (GAFIME_BACKEND_CUDA, [1, 5, 7, 4], [1, 5, 7, 4]),
+            ] {
+                let mut single = rows.map(|(id, scores)| {
+                    (id, screening_strength(&scores.map(|x| x as f32), &metrics))
+                });
+                let mut double = rows
+                    .map(|(id, scores)| (id, precision_screening_strength_f64(&scores, &metrics)));
+                assert_eq!(screening.higher_features(backend, &mut single), narrow);
+                assert_eq!(screening.higher_features(backend, &mut double), wide);
+            }
+        }
+    }
+
+    #[test]
     fn adaptive_screening_rescores_targets_before_applying_the_cached_shuffle() {
         // CPython Random((1 << 130) + 5) shuffles range(9) to a prefix of
         // [5, 1, 7, 2, 4], then range(4) to [2, 3, 0, 1]. Five pairs omit

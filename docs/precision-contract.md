@@ -223,8 +223,11 @@ can use one stripe directly over the paired slices instead of copying
 them. A changed target uses its own facts. See the [installed unary
 comparisons](evidence/v1.1-unary-facts/README.md).
 
-One request has a 16 MiB budget for retained permutation orders. A
-target order costs one byte per row for an adaptive MI label if needed,
+Core budgets 16 MiB per request for retained feature and target orders
+used in numerical scoring. A separate 64 KiB limit applies to retained
+[adaptive screening indices](eager-resident-compiled-execution.md).
+
+A target order costs one byte per row for an adaptive MI label if needed,
 plus four bytes in `fp32` or eight in `mixed` and `fp64` for a requested
 rank. Both original and shuffled target orders use these widths.
 A target with fewer than two rows needs no order. Windows hold

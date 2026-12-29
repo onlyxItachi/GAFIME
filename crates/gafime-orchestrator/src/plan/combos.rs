@@ -795,6 +795,56 @@ mod tests {
     }
 
     #[test]
+    fn screening_order_charges_only_rank_positions_for_a_supplied_pool() {
+        // CPython Random((1 << 130) + 5) shuffles 32,769 IDs, then the actual
+        // pool of even IDs. Both pools are shorter than the configured cap.
+        let seed = [5, 0, 0, 0, 4];
+        let mut after_unary = PythonRandom::from_seed_words(&seed);
+        after_unary.shuffle(&mut (0..32_769u32).collect::<Vec<_>>());
+        for (len, prefix) in [
+            (16_384, [11606, 31694, 13882, 26950, 6474]),
+            (16_385, [11606, 31698, 13882, 26950, 6474]),
+        ] {
+            let order = ScreeningOrder::new(32_769, 20_000, u32::MAX, &seed).for_replay(len);
+            assert!(order.unary.is_none());
+            assert_eq!(order.positions.len(), if len == 16_384 { len } else { 0 });
+
+            let mut expected = (0..len as u32).map(|i| 2 * i).collect::<Vec<_>>();
+            let mut tied = expected.iter().map(|&id| (id, 0)).collect::<Vec<_>>();
+            after_unary.clone().shuffle(&mut expected);
+            let selected = order.select(&mut tied);
+            assert_eq!(&selected[..5], &prefix);
+            assert_eq!(selected, expected);
+        }
+    }
+
+    #[test]
+    fn screening_order_charges_capped_unary_ids_and_rank_positions_together() {
+        // The same CPython stream gives 16,380 sampled IDs plus four or
+        // five positions. The wider original pool is temporary.
+        let seed = [5, 0, 0, 0, 4];
+        for top in [4, 5] {
+            let order = ScreeningOrder::new(32_769, 16_380, top, &seed).for_generated_replay();
+            assert_eq!(order.unary.is_some(), top == 4);
+            assert_eq!(order.positions.len(), if top == 4 { 4 } else { 0 });
+            let unary = order.unary_features();
+            assert_eq!(unary.len(), 16_380);
+            assert_eq!(unary[16_379], 19468);
+            let mut tied = unary.iter().map(|&id| (id, 0)).collect::<Vec<_>>();
+            let expected: &[u32] = if top == 4 {
+                &[6964, 25565, 16130, 13526]
+            } else {
+                &[25356, 6964, 25565, 16130, 13526]
+            };
+            assert_eq!(order.select(&mut tied), expected);
+            // A shorter shortlist restarts at the post-unary state. It must
+            // neither truncate the longer shuffle nor change the next draw.
+            assert_eq!(order.select(&mut tied[..3]), [16130, 13526, 6964]);
+            assert_eq!(order.select(&mut tied), expected);
+        }
+    }
+
+    #[test]
     fn f64_screening_order_preserves_scores_that_collapse_in_f32() {
         let lower = 1.0f64;
         let higher = f64::from_bits(lower.to_bits() + 1);
