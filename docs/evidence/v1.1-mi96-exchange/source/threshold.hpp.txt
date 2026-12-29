@@ -1,0 +1,82 @@
+// An extension of the fixed Session template. Deliberately arranged
+// permutations test inclusive decisions and are not a sampled null.
+void threshold() {
+    check(c.profile==mixed && k==1 && m==1 && c.w==1 && c.arity==1 &&
+          hip_order(c.kind) && c.bins==96 && c.n<=180,"mixed exchange shape");
+    const I n=c.n;
+    constexpr I draws=20;
+    V<U> baseline(3*n);
+    exchange(baseline,c.kind,n);
+    V<U> offsets(n*draws);
+    U chosen=0;
+    Box<R> out;
+    out.init(1);
+    GafimeNumericSignificanceTable sig{};
+    sig.abi_version=v11;
+    sig.struct_size=sizeof(sig);
+    sig.metric_count=1;
+    sig.row_count=1;
+    sig.candidate_ids=&chosen;
+    const auto rt=launch.route.result_dtype;
+    sig.observed_metric_values=smoke::const_view(rt,original.data(),1);
+    sig.p_values=smoke::mutable_view(rt,out.ptr(),1);
+    std::cout<<"[";
+    for(I mode=0; mode<2; ++mode) {
+        V<R> scores_here;
+        V<U> y_hash;
+        V<S> draw(n);
+        for(I d=0;d<draws;++d) {
+            // Mode 0 rotates labels inside each X group. Mode 1 exchanges
+            // the two equal-size blocks as well. Source offsets remain bijections.
+            auto start=offsets.begin()+d*n;
+            std::copy_n(baseline.begin()+mode*n,n,start);
+            auto first=start;
+            for(I g=0;g<4;++g) {
+                const I size=mass(c.kind,g);
+                std::rotate(first,first+(d+1)%size,first+size);
+                first+=size;
+            }
+            check(first==start+n,"rotation bounds");
+            V<U> ids(start,start+n);
+            std::sort(ids.begin(),ids.end());
+            for(I r=0;r<n;++r) {
+                check(ids[r]==r,"bijection");
+                draw[r]=y[start[r]];
+            }
+            y_hash.push_back(fingerprint(draw));
+            update(draw);
+            auto all=evaluate();
+            same(evaluate(true),all,"permuted graph observation");
+            scores_here.push_back(all.front());
+        }
+        update(y);
+        same(evaluate(),original,"original target restoration");
+        V<R> eager,graph_requested;
+        for(I count:{18u,19u,20u}) {
+            const I hits=std::count_if(scores_here.begin(),scores_here.begin()+count,
+                [&](R v){return v>=original[0];});
+            V<R> expected{R(hits+1)/R(count+1)};
+            for(bool graph:{false,true}) {
+                prepare(graph);
+                base.permutations.seed=seed;
+                base.permutations.permutation_count=count;
+                base.permutations.target_offsets={offsets.data(),U(n)*count};
+                out.poison();
+                abi(api.permutation_pvalues_v2(matrix,&launch,&sig),"threshold p");
+                const auto p=out.values();
+                same(p,expected,"inclusive maxT");
+                (graph?graph_requested:eager).push_back(p.front());
+                same(evaluate(),original,"significance restoration");
+                same(evaluate(true),original,"significance graph restoration");
+            }
+        }
+        if(mode)std::cout<<',';
+        std::cout<<"{\"offsets\":";dump(offsets);
+        std::cout<<",\"y_hash\":";dump(y_hash);
+        std::cout<<",\"draws\":";dump(scores_here);
+        std::cout<<",\"eager\":";dump(eager);
+        std::cout<<",\"graph_requested\":";dump(graph_requested);
+        std::cout<<'}';
+    }
+    std::cout<<"]"<<std::endl;
+}
