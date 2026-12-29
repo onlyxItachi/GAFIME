@@ -142,6 +142,64 @@ fn compare_product(
 }
 
 #[test]
+fn published_product_can_borrow_the_paired_rows_even_when_raw_values_are_needed() {
+    let profile = PrecisionProfile::Mixed;
+    let m = fixture(profile, 0);
+    let metrics = &[Pearson, Spearman, MutualInfo, R2, Spearman, MutualInfo];
+    let mut budget = DrawOrderBudget::new(profile, 257, metrics, false, 8);
+    let orders = budget.prepare_orders(&m, Vec::new(), true).unwrap();
+    let draw = PermutationTarget::new(
+        profile,
+        m.target(),
+        metrics,
+        16,
+        false,
+        DrawOrder {
+            unary: Some(&orders),
+            ..DrawOrder::local(&budget)
+        },
+    );
+    let owner = Some(TargetOwner::Draw(&draw, Some(SignalOrder::Pair(0, 1))));
+    let CpuPrecisionSlice::F32(y) = m.target() else {
+        unreachable!()
+    };
+    let mut x = Vec::new();
+    build_interaction_f32(&m, &[0, 1], &mut x).unwrap();
+    // The first real descriptor still needs raw values and finite filtering.
+    assert!(!complete_draw_pair(owner, y.len()));
+    assert!(compare_product(&draw, &m, &[0, 1]));
+    assert!(complete_draw_pair(owner, y.len()));
+    assert!(!complete_draw_pair(owner, y.len() - 1));
+    for key in [SignalOrder::Pair(1, 0), SignalOrder::Unary(0)] {
+        assert!(!complete_draw_pair(
+            Some(TargetOwner::Draw(&draw, Some(key))),
+            y.len()
+        ));
+    }
+    assert!(compare_product(&draw, &m, &[0, 1]));
+    let stats = adaptive_scores::<f32, f64>(
+        &x,
+        y,
+        16,
+        None,
+        |_, _| panic!("copied complete pairs"),
+        true,
+        owner,
+    );
+    let rank = standalone_spearman::<f32, f64>(
+        &x,
+        y,
+        |_| panic!("rescanned complete pairs"),
+        |_, _| panic!("filtered complete pairs"),
+        owner,
+        None,
+    );
+    assert_eq!(rank.to_bits(), spearman_mixed(&x, y).to_bits());
+    assert_eq!(rank.to_bits(), stats.spearman.unwrap().to_bits());
+    assert_eq!(stats.mi.to_bits(), mutual_info_mixed(&x, y, 16).to_bits());
+}
+
+#[test]
 fn only_complete_pair_order_metrics_can_skip_the_raw_product() {
     for profile in [
         PrecisionProfile::Fp32,
@@ -157,6 +215,11 @@ fn only_complete_pair_order_metrics_can_skip_the_raw_product() {
             (&[MutualInfo, Spearman, MutualInfo, Spearman], false, true),
             (&[Spearman, R2], false, false),
             (&[MutualInfo, Pearson], false, false),
+            (
+                &[Spearman, MutualInfo, Pearson, R2, MutualInfo],
+                false,
+                false,
+            ),
             (&[Spearman, MutualInfo], true, false),
         ] {
             let mut budget = DrawOrderBudget::new(profile, 257, metrics, fixed, 8);

@@ -339,6 +339,11 @@ Spearman, adaptive MI or both may omit rebuilding the raw product.
 It needs the matching labels or ranks and an admitted order for this
 draw's target. Both reductions still use the current target. Pearson,
 R² and fixed-width MI require the raw signal even in a mixed request.
+After a complete directed order is published, adaptive MI and Spearman
+can borrow the rebuilt signal and its paired target without repeating
+finite filtering. They keep their original constancy checks and reductions.
+Neither finite operands alone nor an uninitialized slot proves a finite
+centered product.
 Missing pairs, other arities, arbitrary supplied signals and unreserved
 keys keep their usual scoring rules. No result, statistic,
 screening decision or target value is cached under a pair key. These

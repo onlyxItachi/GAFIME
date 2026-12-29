@@ -696,7 +696,10 @@ impl<'a> PermutationTarget<'a> {
             }
             _ => None,
         };
-        if let Some(axis) = key.and_then(|key| self.complete_pair(key)) {
+        if let Some(axis) = key
+            .filter(|_| self.pair_order_only)
+            .and_then(|key| self.published_pair(key, self.values.len()))
+        {
             scratch.ensure_profile(self.profile)?;
             match (self.profile, self.values) {
                 (PrecisionProfile::Fp32, CpuPrecisionSlice::F32(y))
@@ -734,8 +737,8 @@ impl<'a> PermutationTarget<'a> {
     // was built and survived full finite-pair filtering. The bound target
     // is finite under every permutation. An empty (even initializing) slot
     // proves nothing. Never wait for publication just to avoid this work.
-    fn complete_pair(&self, key: SignalOrder) -> Option<&AdaptiveTarget> {
-        if !self.pair_order_only {
+    pub(super) fn published_pair(&self, key: SignalOrder, rows: usize) -> Option<&AdaptiveTarget> {
+        if !matches!(key, SignalOrder::Pair(..)) || rows != self.values.len() || !self.reuse {
             return None;
         }
         let (slot, _) = self.order.unary?.signal_slot(key, self.order.budget)?;
