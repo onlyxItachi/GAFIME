@@ -185,6 +185,50 @@ def test_overflow_diagnostics_match_resident_eager_and_compiled_execution(monkey
         v1_adapter._clear_analyze_cache_for_tests()
 
 
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_finite_inputs_with_overflowed_mean_do_not_trigger_product_warnings(precision):
+    config = EngineConfig(
+        backend="core",
+        precision=precision,
+        metric_names=("spearman",),
+        permutation_tests=0,
+        num_repeats=1,
+        budget=ComputeBudget(max_comb_size=2, top_features_for_higher_k=2),
+    )
+    largest = (
+        sys.float_info.max if precision == "fp64" else float.fromhex("0x1.fffffep127")
+    )
+    x = [[largest, -1.0], [largest, 1.0], [largest, -1.0], [largest, 1.0]]
+    y = [-1.0, 1.0, -1.0, 1.0]
+    engine = GafimeEngine(config)
+
+    # Mixed widens the sum before division. In both native-width lanes
+    # the second addition already overflows, despite finite input values.
+    def check(report, bad_target):
+        rows = {tuple(sorted(item.combo)): item for item in report.interactions}
+        assert set(rows) == {(0,), (1,), (0, 1)}
+        for combo, row in rows.items():
+            assert row.precision_diagnostics_available
+            assert row.source_nonfinite is (
+                bad_target or (0 in combo and precision != "mixed")
+            )
+            assert row.interaction_overflow_rows == 0
+            assert row.interaction_overflow_ratio == 0.0
+        assert report.warnings == []
+
+    names = ["scale", "signal"]
+    check(engine.analyze(x, y, feature_names=names), False)
+    compiled = engine.compile(x, y, feature_names=names)
+    try:
+        check(compiled.analyze(), False)
+        compiled.update_target([float("nan"), *y[1:]])
+        check(compiled.analyze(), True)
+        compiled.update_target(y)
+        check(compiled.analyze(), False)
+    finally:
+        compiled.close()
+
+
 def test_source_nonfinite_is_reported_separately_without_overflow_warning():
     config = EngineConfig(
         backend="core",
