@@ -3426,18 +3426,23 @@ fn validate_precision_null_family_plan(
     matrix: &CpuPrecisionMatrix,
     plan: &CompiledPlan,
     backend_kind: BackendKind,
-) -> OrchestratorResult<()> {
-    plan.validate()?;
+) -> OrchestratorResult<DescriptorBatchSource> {
+    // descriptor_batch_source validates the complete plan, including hidden
+    // descriptors, nonempty chunks and their continuous family. On a shape or
+    // backend mismatch preserve plan-error precedence without copying chunks.
     if plan.protocol().n_samples != matrix.rows() || plan.protocol().n_features != matrix.cols() {
+        plan.validate()?;
         return Err(OrchestratorError::InvalidPlan(
             "precision significance null family does not match the CPU matrix",
         ));
     }
     if plan.protocol().backend_kind != backend_kind {
+        plan.validate()?;
         return Err(OrchestratorError::InvalidPlan(
             "precision significance null family backend does not match the observed backend",
         ));
     }
+    let source = plan.descriptor_batch_source()?;
     if plan.planned_row_count() == 0 {
         return Err(OrchestratorError::InvalidPlan(
             "precision significance null family has no candidates",
@@ -3452,7 +3457,7 @@ fn validate_precision_null_family_plan(
             "precision significance null family must be continuous",
         ));
     }
-    Ok(())
+    Ok(source)
 }
 
 fn validate_precision_adaptive_search(
@@ -3534,7 +3539,7 @@ fn validate_precision_selected_oracles(
     selected_combos: &[Vec<u32>],
     selected_observed: &[CpuPrecisionValues],
     candidate_ids: &[u64],
-    null_family: &NullFamily<'_>,
+    source: &DescriptorBatchSource,
     metrics: &[MetricKernel],
     eligible: &mut Vec<u32>,
 ) -> OrchestratorResult<()> {
@@ -3584,16 +3589,31 @@ fn validate_precision_selected_oracles(
             ));
         }
     }
+    // Check the batch limit even when no descriptor batch needs to be built.
+    let batches = source.descriptor_batches(DEFAULT_DESCRIPTOR_BATCH_WORDS)?;
+    // A report typically carries logical row IDs. They are only hints here:
+    // prove membership by comparing the entire ordered descriptor. Arbitrary
+    // external IDs remain valid and retain their original bootstrap seeds.
+    if eligible.capacity() == 0
+        && candidate_ids
+            .iter()
+            .zip(selected_combos)
+            .all(|(&id, combo)| source.materialized_row(id) == Some(combo.as_slice()))
+    {
+        return Ok(());
+    }
+
+    // Generated storage, an unconfirmed hint, or a request for the full
+    // competing unary pool still requires the bounded family walk.
     let mut missing: HashSet<&[u32]> = selected_combos.iter().map(Vec::as_slice).collect();
-    null_family.try_for_each_combo_with_batch_words(DEFAULT_DESCRIPTOR_BATCH_WORDS, |combo| {
-        // Only the full fixed family can identify competing columns.
-        // This pass already visits every descriptor to validate membership.
-        if let [feature] = combo {
-            remember_unary(eligible, matrix, *feature);
+    for batch in batches {
+        for combo in batch.combo_indices().chunks_exact(batch.arity() as usize) {
+            if let [feature] = combo {
+                remember_unary(eligible, matrix, *feature);
+            }
+            missing.remove(combo);
         }
-        missing.remove(combo);
-        Ok(())
-    })?;
+    }
     if !missing.is_empty() {
         return Err(OrchestratorError::InvalidPlan(
             "precision significance selected combo is absent from the null family",
@@ -3619,7 +3639,7 @@ pub fn evaluate_precision_with_null_family(
     params: &SignificanceParams,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     let profile = matrix.profile();
-    validate_precision_null_family_plan(matrix, null_family, params.backend_kind)?;
+    let source = validate_precision_null_family_plan(matrix, null_family, params.backend_kind)?;
     let unary_count = null_family
         .chunks()
         .iter()
@@ -3630,17 +3650,17 @@ pub fn evaluate_precision_with_null_family(
         .chunks()
         .iter()
         .any(|chunk| chunk.arity == 2 && chunk.combo_count != 0);
-    let null_family = NullFamily::Plan(null_family.descriptor_batch_source()?);
     validate_precision_selected_oracles(
         matrix,
         profile,
         selected_combos,
         selected_observed,
         candidate_ids,
-        &null_family,
+        &source,
         metrics,
         &mut eligible,
     )?;
+    let null_family = NullFamily::Plan(source);
     let signals = SelectedCombos {
         matrix,
         combos: selected_combos,
@@ -3741,15 +3761,14 @@ pub fn evaluate_precision_with_adaptive_search(
     search: &AdaptiveSearchSpec<'_>,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     let profile = matrix.profile();
-    validate_precision_null_family_plan(matrix, observed_family, params.backend_kind)?;
-    let observed_family = NullFamily::Plan(observed_family.descriptor_batch_source()?);
+    let source = validate_precision_null_family_plan(matrix, observed_family, params.backend_kind)?;
     validate_precision_selected_oracles(
         matrix,
         profile,
         selected_combos,
         selected_observed,
         candidate_ids,
-        &observed_family,
+        &source,
         metrics,
         &mut Vec::new(),
     )?;
@@ -7112,6 +7131,95 @@ mod tests {
     }
 
     #[test]
+    fn selected_membership_checks_exact_rows_and_falls_back_for_external_ids() {
+        let matrix = precision_parity_matrix(PrecisionProfile::Fp64, 19, 5);
+        let plan = build_continuous_plan_for_feature_orders(
+            ContinuousPlanRequest {
+                precision: matrix.profile(),
+                backend_kind: GAFIME_BACKEND_CPU,
+                n_samples: matrix.rows(),
+                n_features: matrix.cols(),
+                max_arity: 3,
+                max_combinations_per_arity: 2,
+                metric_ids: vec![GAFIME_METRIC_PEARSON],
+                mi_bins: 4,
+                rank: GafimeRankSpec::default(),
+            },
+            &[4, 2, 0],
+            &[3, 1, 2, 0],
+            true,
+        )
+        .unwrap();
+        let source = plan.descriptor_batch_source().unwrap();
+        let rows: &[&[u32]] = &[&[4], &[2], &[3, 1], &[3, 2], &[3, 1, 2], &[3, 1, 0]];
+        for (id, &combo) in rows.iter().enumerate() {
+            assert_eq!(source.materialized_row(id as u64), Some(combo));
+        }
+        assert_eq!(source.materialized_row(6), None);
+        assert_eq!(source.materialized_row(u64::MAX), None);
+
+        let validate = |combos: &[Vec<u32>], ids: &[u64], eligible: &mut Vec<u32>| {
+            validate_precision_selected_oracles(
+                &matrix,
+                matrix.profile(),
+                combos,
+                &vec![CpuPrecisionValues::F64(vec![0.5]); combos.len()],
+                ids,
+                &source,
+                &[MetricKernel::Pearson],
+                eligible,
+            )
+        };
+        let selected = [vec![3, 1, 0], vec![2], vec![3, 1]];
+        validate(&selected, &[5, 1, 2], &mut Vec::new()).unwrap();
+        validate(&selected, &[3, u64::MAX, 3], &mut Vec::new()).unwrap();
+        // A fixed maxT index needs every competing unary, even hidden rows.
+        let mut eligible = Vec::with_capacity(2);
+        validate(&selected, &[5, 1, 2], &mut eligible).unwrap();
+        assert_eq!(eligible, [4, 2]);
+
+        // A valid first ID must not mask a reversed, truncated or capped row.
+        for absent in [vec![1, 3], vec![3], vec![3, 0], vec![3, 2, 0]] {
+            assert_eq!(
+                validate(&[vec![4], absent], &[0, 2], &mut Vec::new()),
+                Err(OrchestratorError::InvalidPlan(
+                    "precision significance selected combo is absent from the null family"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn selected_membership_rejects_an_invalid_unselected_suffix_first() {
+        let matrix = precision_parity_matrix(PrecisionProfile::Fp64, 19, 3);
+        // Even on a simultaneous shape mismatch the malformed plan wins.
+        for rows in [matrix.rows(), matrix.rows() + 1] {
+            let plan = CompiledPlan::single_chunk(
+                GAFIME_BACKEND_CPU,
+                rows,
+                matrix.cols(),
+                GAFIME_FAMILY_CONTINUOUS,
+                1,
+                vec![0, 3],
+                vec![GAFIME_METRIC_PEARSON],
+            );
+            let result = evaluate_precision_with_null_family(
+                &matrix,
+                &[vec![0]],
+                &[CpuPrecisionValues::F64(vec![0.5])],
+                &[0],
+                &plan,
+                &[MetricKernel::Pearson],
+                &precision_parity_params(),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                OrchestratorError::InvalidPlan("chunk references a feature outside the matrix")
+            );
+        }
+    }
+
+    #[test]
     fn permutation_only_rejects_invalid_combos_before_resampling() {
         let matrix = precision_parity_matrix(PrecisionProfile::Fp64, 19, 3);
         let plan = precision_plan(19, 3, 1);
@@ -8683,6 +8791,21 @@ mod tests {
         assert_eq!(plan.materialized_descriptor_words(), 0);
 
         let source = plan.descriptor_batch_source().unwrap();
+        assert_eq!(source.materialized_row(0), None);
+        let typed = precision_parity_matrix(PrecisionProfile::Fp32, target.len(), cols as usize);
+        // The last member is in the second generated batch. Its logical ID
+        // alone cannot certify membership, and lookup must not materialize.
+        validate_precision_selected_oracles(
+            &typed,
+            typed.profile(),
+            &[vec![cols - 2, cols - 1]],
+            &[CpuPrecisionValues::F32(vec![1.0])],
+            &[plan.planned_row_count() - 1],
+            &source,
+            &[MetricKernel::Pearson],
+            &mut Vec::new(),
+        )
+        .unwrap();
         let batches = source
             .descriptor_batches(DEFAULT_DESCRIPTOR_BATCH_WORDS)
             .unwrap()

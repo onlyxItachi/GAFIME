@@ -237,6 +237,14 @@ prefix that fits. The table has at most 4,096 slots in total. The planner
 charges its header, each slot header and the full planned payload of
 each slot, including incomplete or unused columns.
 
+For typed continuous significance, Core validates the entire observed
+plan before checking selected rows. In a materialized plan, a candidate
+ID can establish membership only if the corresponding logical plan row
+matches every feature in order. A miss, generated storage or a request
+to index competing unaries triggers the bounded family walk. Arbitrary
+IDs keep their original bootstrap seeds. This shortcut affects neither
+the fixed maxT family nor the candidates screened in each adaptive draw.
+
 If fewer unary candidates than physical columns compete and at most
 4,096 such descriptors need inspection, Core may index the complete
 columns in that family by sorted physical ID. Fixed searches use the
