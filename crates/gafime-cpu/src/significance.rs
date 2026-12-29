@@ -6150,18 +6150,20 @@ mod tests {
                 a.map(f64::from).to_vec(),
             )
             .unwrap();
-            let plan = build_continuous_plan(ContinuousPlanRequest {
-                precision,
-                backend_kind: GAFIME_BACKEND_CPU,
-                n_samples: 8,
-                n_features: 2,
-                max_arity: 2,
-                max_combinations_per_arity: 2,
-                metric_ids: vec![gafime_types::GAFIME_METRIC_SPEARMAN],
-                mi_bins: 4,
-                rank: GafimeRankSpec::default(),
-            })
-            .unwrap();
+            let make_plan = || {
+                build_continuous_plan(ContinuousPlanRequest {
+                    precision,
+                    backend_kind: GAFIME_BACKEND_CPU,
+                    n_samples: 8,
+                    n_features: 2,
+                    max_arity: 2,
+                    max_combinations_per_arity: 2,
+                    metric_ids: vec![gafime_types::GAFIME_METRIC_SPEARMAN],
+                    mi_bins: 4,
+                    rank: GafimeRankSpec::default(),
+                })
+                .unwrap()
+            };
             let observed =
                 [
                     precision::score_precision_continuous_combo(&matrix, &[0], &metrics, 4, true)
@@ -6184,6 +6186,7 @@ mod tests {
                 };
                 for pool in [&one, &four] {
                     let (fixed, adaptive) = pool.install(|| {
+                        let plan = make_plan();
                         (
                             evaluate_precision_with_null_family(
                                 &matrix,
