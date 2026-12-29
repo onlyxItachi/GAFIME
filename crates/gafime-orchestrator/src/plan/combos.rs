@@ -327,7 +327,9 @@ pub fn build_continuous_plan_for_feature_orders(
         ));
     }
     validate_feature_order(unary_features, request.n_features)?;
-    validate_feature_order(higher_features, request.n_features)?;
+    if !std::ptr::eq(unary_features, higher_features) {
+        validate_feature_order(higher_features, request.n_features)?;
+    }
 
     let requested_max_arity = request.max_arity.min(request.n_features);
     let mut chunks = Vec::new();
@@ -473,13 +475,35 @@ pub fn unranked_candidate_storage_bytes(
 }
 
 fn validate_feature_order(features: &[u32], n_features: u32) -> OrchestratorResult<()> {
+    // Keep out-of-range diagnostics ahead of duplicates even if the first
+    // duplicate is earlier in the stream.
     if features.iter().any(|&feature| feature >= n_features) {
         return Err(OrchestratorError::InvalidPlan(
             "continuous feature order references an unknown feature",
         ));
     }
-    let mut seen = std::collections::BTreeSet::new();
-    if features.iter().any(|feature| !seen.insert(*feature)) {
+    // The standard all-column order requires no duplicate scratch.
+    if features.windows(2).all(|p| p[0] < p[1]) {
+        return Ok(());
+    }
+    let words = (n_features as usize).div_ceil(u32::BITS as usize);
+    let mut bits = Vec::<u32>::new();
+    // Only allocate the dense bitmap if it fits in the supplied order's
+    // byte length. A tiny shortlist must not allocate for the matrix width.
+    let duplicate = if words <= features.len() && bits.try_reserve_exact(words).is_ok() {
+        bits.resize(words, 0);
+        features.iter().any(|&feature| {
+            let word = &mut bits[(feature / u32::BITS) as usize];
+            let mask = 1u32 << (feature % u32::BITS);
+            let seen = *word & mask != 0;
+            *word |= mask;
+            seen
+        })
+    } else {
+        let mut seen = std::collections::BTreeSet::new();
+        features.iter().any(|feature| !seen.insert(*feature))
+    };
+    if duplicate {
         return Err(OrchestratorError::InvalidPlan(
             "continuous feature order contains a duplicate feature",
         ));
@@ -598,6 +622,35 @@ mod tests {
         );
         assert_eq!(binomial_saturating_u128(n, 3), u128::MAX);
         assert_eq!(binomial_saturating_u128(n, n / 2), u128::MAX);
+    }
+
+    #[test]
+    fn feature_order_checks_preserve_ids_and_error_priority() {
+        for n in [1u32, 31, 32, 33, 63, 64, 65, 1025] {
+            let mut features = (0..n).collect::<Vec<_>>();
+            validate_feature_order(&features, n).unwrap();
+            features.reverse();
+            validate_feature_order(&features, n).unwrap();
+            features.push(n - 1);
+            assert!(matches!(
+                validate_feature_order(&features, n),
+                Err(OrchestratorError::InvalidPlan(
+                    "continuous feature order contains a duplicate feature"
+                ))
+            ));
+            features.push(n);
+            assert!(matches!(
+                validate_feature_order(&features, n),
+                Err(OrchestratorError::InvalidPlan(
+                    "continuous feature order references an unknown feature"
+                ))
+            ));
+        }
+        // A pair straddling a bitmap word and an extremely sparse order.
+        for width in [64, 65, u32::MAX] {
+            validate_feature_order(&[32, 31], width).unwrap();
+            assert!(validate_feature_order(&[32, 31, 32], width).is_err());
+        }
     }
 
     #[test]
