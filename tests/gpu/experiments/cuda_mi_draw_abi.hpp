@@ -226,7 +226,8 @@ struct Resident {
             base.chunk_count == 1 && base.chunks == &chunk && chunk.arity == 1 &&
             chunk.family == GAFIME_FAMILY_CONTINUOUS &&
             chunk.combo_count == g.width && chunk.descriptor_count == g.width &&
-            chunk.descriptor_offset == 0 && base.combo_indices.ptr == descriptors.data() &&
+            chunk.descriptor_offset == 0 && descriptors.size() == g.width &&
+            base.combo_indices.ptr == descriptors.data() &&
             base.combo_indices.len == g.width && base.metric_ids.ptr == &metric &&
             base.metric_ids.len == 1 && metric == GAFIME_METRIC_MUTUAL_INFO &&
             mi_bins_for_chunk(&base, chunk) == bins &&

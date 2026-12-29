@@ -35,6 +35,24 @@ struct Time {
     uint64_t wall, admission, shuffle;
 };
 
+// Residency compares the *current* matrix and launch. Packed X tags and
+// thresholds also need to match the observation that created this trial.
+// The fixture owns a single matrix and exactly one immutable unary family.
+struct ObservedInputs {
+    uint64_t features, target, descriptor;
+    Counts order;
+
+    explicit ObservedInputs(const Resident& r)
+        : features(r.matrix().feature_generation), target(r.matrix().target_generation),
+          descriptor(r.matrix().descriptor_generation), order(r.descriptors) {}
+
+    bool matches(const Resident& r) const {
+        const auto& m = r.matrix();
+        return m.feature_generation == features && m.target_generation == target &&
+            m.descriptor_generation == descriptor && r.descriptors == order;
+    }
+};
+
 struct Trial {
     Resident& r;
     const Reference& ref;
@@ -54,7 +72,8 @@ struct Trial {
     Buffer<unsigned> hits;
     Counts actual;
     Values p;
-    uint64_t generation, target_generation, preparation;
+    const ObservedInputs observed;
+    uint64_t preparation;
 
     Trial(Resident& resident, const Reference& reference)
         : r(resident), ref(reference), g(ref.g), selected(ref.p.size()),
@@ -64,8 +83,7 @@ struct Trial {
           counts(g.marginals()), saved_counts(g.marginals()), words(g.words() * g.draws),
           joint(g.table(Arm::Scalar)), scores(g.scores()), maxima(g.draws),
           observations(selected), hits(selected), actual(selected), p(selected),
-          generation(r.matrix().feature_generation), target_generation(r.matrix().target_generation),
-          preparation(0) {
+          observed(r), preparation(0) {
         // This separate pair of buffers is never reused as writable scratch.
         // No work is in flight on entry, and each subsequent call synchronizes.
         require(reusable(), "workspace preconditions");
@@ -207,15 +225,16 @@ struct Trial {
         }
     }
 
-    bool reusable() const {
+    bool reusable() const { return reusable_for(observed); }
+
+    bool reusable_for(const ObservedInputs& saved) const {
         GafimePrecisionLaunchProtocol p{};
         p.abi_version = GAFIME_PRECISION_ABI_VERSION;
         p.profile = GAFIME_PRECISION_MIXED;
         p.base = &r.base;
         const auto& m = r.matrix();
         return r.base.permutations.permutation_count == g.draws &&
-            r.admits() && m.feature_generation == generation &&
-            m.target_generation == target_generation && descriptors_resident(&m, &p);
+            r.admits() && descriptors_resident(&m, &p) && saved.matches(r);
     }
 
     Time run(Arm a, bool full) {

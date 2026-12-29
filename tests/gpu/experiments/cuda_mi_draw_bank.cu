@@ -72,6 +72,26 @@ void rejection_controls(Resident& r, const Reference& ref, const Trial& t) {
     require(!t.reusable(), "admitted graph");
     r.base.flags = GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
 
+    // Separate saved input checks from residency. Never submit with forged
+    // generations. Challenge only the read-only test for matching inputs.
+    require(t.reusable(), "expected current trial");
+    for (auto member : {&ObservedInputs::features, &ObservedInputs::target,
+                        &ObservedInputs::descriptor}) {
+        auto other = t.observed;
+        other.*member ^= 1;
+        require(!t.reusable_for(other), "ignored saved generation");
+    }
+    auto other = t.observed;
+    std::swap(other.order[0], other.order[1]);
+    require(!t.reusable_for(other), "ignored saved order");
+    const auto refresh = [&]() {
+        const auto scores = r.execute();
+        r.base.permutations.permutation_count = g.draws;
+        require(t.reusable_for(ObservedInputs(r)), "descriptor refresh failed");
+        require(!t.reusable(), "admitted stale observations after refresh");
+        return scores;
+    };
+
     // Verify fail-closed admission against an actual late target replacement.
     auto changed = r.input.y;
     changed.back() = std::nextafter(1.f, 0.f);
@@ -83,8 +103,9 @@ void rejection_controls(Resident& r, const Reference& ref, const Trial& t) {
     update(changed);
     require(!r.admits(), "admitted one-ulp target");
     update(r.input.y);
-    require(r.admits() && r.matrix().target_generation != t.target_generation && !t.reusable(),
+    require(r.admits() && r.matrix().target_generation != t.observed.target && !t.reusable(),
         "admitted stale observations");
+    equal_bits(r.observed, refresh(), "target restore");
     const auto upload = [&r, g](const std::vector<float>& x) {
         const auto xv = smoke::const_view(GAFIME_DTYPE_F32, x.data(), x.size());
         const auto yv = smoke::const_view(GAFIME_DTYPE_F32, r.input.y.data(), r.input.y.size());
@@ -96,8 +117,17 @@ void rejection_controls(Resident& r, const Reference& ref, const Trial& t) {
     upload(missing);
     require(!r.admits(), "admitted incomplete X");
     upload(r.input.x);
-    require(r.admits() && r.matrix().feature_generation != t.generation && !t.reusable(),
+    require(r.admits() && r.matrix().feature_generation != t.observed.features && !t.reusable(),
         "admitted stale X tags");
+    equal_bits(r.observed, refresh(), "feature restore");
+    // A different but fully resident descriptor order must still be rejected.
+    const auto before = ObservedInputs(r);
+    std::swap(r.descriptors[0], r.descriptors[1]);
+    ++r.base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT];
+    auto expected = r.observed;
+    std::swap(expected[0], expected[1]);
+    equal_bits(expected, refresh(), "new descriptor order");
+    require(!t.reusable_for(before), "admitted reordered resident descriptors");
     r.verify_target();
 }
 

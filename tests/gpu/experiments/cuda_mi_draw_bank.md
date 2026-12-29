@@ -82,7 +82,11 @@ In `tie`, only candidate zero is selected. Candidate one equals the first
 shuffled target, so it ties the observed threshold despite candidate zero
 falling short. The exact p-value is 1/2. An explicit all-zero offset schedule
 instead gives 1/4 through the ordinary ABI. Late one-ULP replacement, stale
-observations, stale X and incomplete X challenge the reuse guard.
+observations, stale X and incomplete X challenge the reuse guard. The
+single-owner fixture also reestablishes residency after each replacement,
+reorders an already observed family using a new descriptor generation, and
+independently challenges each saved generation and the saved column order.
+It retains one observation key and up to 48 host column indices per trial.
 
 Each timed process owns two shapes. Group 0 varies draws at small width,
 group 1 covers wider shapes and group 2 tests sparse Y and skewed X. The
