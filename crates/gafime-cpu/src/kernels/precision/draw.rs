@@ -219,24 +219,24 @@ impl DrawOrderBudget {
     }
 
     // Do not trade a column, a source, rank width or a draw lease for
-    // pair reuse. With all columns typed, one slot costs exactly the
-    // same as a source slot. Reserve every ordered *distinct* pair up
-    // front, even if screening only visits a few of them. No quadratic
-    // search or allocation for wide inputs. Slot contents stay lazy.
+    // pair reuse. With every column typed, a pair costs one full slot.
+    // A deterministic prefix of the directed keys can still fit after
+    // the complete table no longer does. Never size by the order in
+    // which the worker threads reach their first screened pair.
     fn pair_capacity(&self, plan: &SharingPlan, columns: usize) -> Option<usize> {
         if columns < 2 || plan.typed_prefix != columns || plan.leases != self.batch {
             return None;
         }
-        let pairs = columns.checked_mul(columns - 1)?;
-        let slots = plan.slots().checked_add(pairs)?;
-        if slots > MAX_ORDER_SLOTS {
-            return None;
-        }
         let width = size_of::<OnceLock<ColumnOrder>>() + self.max_order_bytes;
-        let charge = size_of::<UnaryOrders<'_>>() + size_of::<usize>();
-        let charge = charge.checked_add(slots.checked_mul(width)?)?;
-        let charge = charge.checked_add(plan.leases.checked_mul(self.max_order_bytes)?)?;
-        (charge <= MAX_TARGET_ORDER_BYTES).then_some(pairs)
+        let headers = size_of::<UnaryOrders<'_>>() + size_of::<usize>();
+        let left = MAX_TARGET_ORDER_BYTES
+            .checked_sub(headers)?
+            .checked_sub(plan.slots().checked_mul(width)?)?
+            .checked_sub(plan.leases.checked_mul(self.max_order_bytes)?)?;
+        let pairs = columns.checked_mul(columns - 1)?;
+        let slots = MAX_ORDER_SLOTS.checked_sub(plan.slots())?;
+        let admitted = pairs.min(slots).min(left / width);
+        (admitted > 0).then_some(admitted)
     }
 
     fn prepare_orders<'a>(

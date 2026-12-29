@@ -16,10 +16,15 @@ fn pairs_use_only_residual_budget_and_keep_directions_distinct() {
                 assert_eq!(plan.typed_prefix, columns);
                 assert_eq!(plan.source, cold);
                 assert_eq!(plan.leases, batch);
-                assert_eq!(
-                    budget.pair_capacity(&plan, columns),
-                    (n == last).then_some(pairs)
-                );
+                let admitted = budget.pair_capacity(&plan, columns).unwrap();
+                assert_eq!(admitted, if n == last { pairs } else { pairs - 1 });
+                let bytes = size_of::<OnceLock<ColumnOrder>>() + budget.max_order_bytes;
+                let charge = size_of::<UnaryOrders<'_>>()
+                    + size_of::<usize>()
+                    + (plan.slots() + admitted) * bytes
+                    + batch * budget.max_order_bytes;
+                assert!(charge <= MAX_TARGET_ORDER_BYTES);
+                assert!(admitted == pairs || charge + bytes > MAX_TARGET_ORDER_BYTES);
                 let mut short = plan;
                 short.leases -= 1;
                 assert_eq!(budget.pair_capacity(&short, columns), None);
@@ -30,15 +35,18 @@ fn pairs_use_only_residual_budget_and_keep_directions_distinct() {
         }
     }
     let budget = DrawOrderBudget::for_shape(2, 1, 2);
-    for (n, cold, ok) in [
-        (1, false, false),
-        (64, false, true),
-        (64, true, false),
-        (65, false, false),
-        (usize::MAX, false, false),
+    for (n, cold, count) in [
+        (1, false, None),
+        (64, false, Some(64 * 63)),
+        (64, true, Some(MAX_ORDER_SLOTS - 65)),
+        (65, false, Some(MAX_ORDER_SLOTS - 65)),
+        (MAX_ORDER_SLOTS - 1, false, Some(1)),
+        (MAX_ORDER_SLOTS - 1, true, None),
+        (MAX_ORDER_SLOTS, false, None),
+        (usize::MAX, false, None),
     ] {
         let plan = budget.sharing_plan(n, 1, cold).unwrap();
-        assert_eq!(budget.pair_capacity(&plan, n).is_some(), ok);
+        assert_eq!(budget.pair_capacity(&plan, n), count);
     }
 }
 
@@ -216,4 +224,44 @@ fn only_complete_generated_pairs_bind_and_never_consume_unary_or_source_slots() 
             }
         }
     }
+}
+
+#[test]
+fn a_partial_directed_table_cannot_alias_its_source_or_reverse_pair() {
+    let n = 137;
+    let y: Vec<f64> = (0..n).map(|i| (i % 9) as f64).collect();
+    let x = (0..n)
+        .flat_map(|i| (0..64).map(move |c| ((i * 59 + c * 3) % 113) as f64))
+        .collect();
+    let m = CpuPrecisionMatrix::from_row_major_f64(PrecisionProfile::Mixed, n, 64, x, y).unwrap();
+    let mut budget =
+        DrawOrderBudget::new(PrecisionProfile::Mixed, n as usize, &[Spearman], false, 2);
+    let orders = budget.prepare_orders(&m, Vec::new(), true).unwrap();
+    assert_eq!(budget.pair_slots, 4031);
+    assert_eq!(orders.slots.len(), MAX_ORDER_SLOTS);
+    assert!(orders
+        .signal_slot(SignalOrder::Pair(63, 62), &budget)
+        .is_none());
+    let mut y = m.target_f32().unwrap().to_vec();
+    crate::permutation::for_each_swap(y.len(), 31, |i, j| y.swap(i, j));
+    let draw = PermutationTarget::new(
+        m.profile(),
+        CpuPrecisionSlice::F32(&y),
+        &[Spearman],
+        16,
+        false,
+        DrawOrder {
+            unary: Some(&orders),
+            seed: 31,
+            ..DrawOrder::local(&budget)
+        },
+    );
+    for combo in [[63, 62], [62, 63], [63, 61], [0, 1], [63, 62]] {
+        compare(&draw, &m, &combo);
+    }
+    assert!(orders.slots[64].get().is_some());
+    assert!(orders.slots[65].get().is_some());
+    assert!(orders.slots[MAX_ORDER_SLOTS - 1].get().is_some());
+    assert_eq!(orders.initialized_prefix(&budget), 1);
+    assert_eq!(orders.initialized_pairs(&budget), 3);
 }
