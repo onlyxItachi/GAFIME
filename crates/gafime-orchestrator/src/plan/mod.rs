@@ -19,18 +19,30 @@ use crate::backend::{OrchestratorError, OrchestratorResult};
 /// limit for batches. Unranked eager admission has a separate host-memory budget.
 pub const DEFAULT_DESCRIPTOR_BATCH_WORDS: usize = 1 << 20;
 
+// Share the existing allocation. Converting a Vec directly to Arc<[u32]>
+// would copy every ID to make space for an inline reference count. No
+// mutation is allowed after an ABI view or detached source can see it.
+type DescriptorWords = Arc<Vec<u32>>;
+
+fn share_words(mut words: Vec<u32>) -> DescriptorWords {
+    // Internally generated buffers are exact-sized. An external Rust
+    // caller may supply capacity well beyond its logical descriptor span.
+    words.shrink_to_fit();
+    Arc::new(words)
+}
+
 #[derive(Clone, Debug)]
 enum DescriptorStorage {
-    Materialized(Arc<[u32]>),
+    Materialized(DescriptorWords),
     Generated {
         source: combos::CombinationDescriptorSource,
-        materialized: OnceLock<Arc<[u32]>>,
+        materialized: OnceLock<DescriptorWords>,
     },
 }
 
 #[derive(Clone, Debug)]
 enum DescriptorBatchSourceStorage {
-    Materialized(Arc<[u32]>),
+    Materialized(DescriptorWords),
     Generated(combos::CombinationDescriptorSource),
 }
 
@@ -212,7 +224,7 @@ impl CompiledPlan {
             n_samples,
             n_features,
             max_arity,
-            DescriptorStorage::Materialized(combo_indices.into()),
+            DescriptorStorage::Materialized(share_words(combo_indices)),
             metric_ids,
             chunks,
             shape_hints,
@@ -386,9 +398,7 @@ impl CompiledPlan {
             DescriptorStorage::Generated {
                 source,
                 materialized,
-            } => materialized
-                .get_or_init(|| Arc::from(source.materialize(&self.chunks)))
-                .as_ref(),
+            } => materialized.get_or_init(|| share_words(source.materialize(&self.chunks))),
         }
     }
 
@@ -846,6 +856,42 @@ mod tests {
         assert_eq!(plan.protocol().family_count, 1);
         assert_eq!(plan.combo_indices(), &[0, 1, 0, 2]);
         plan.validate().unwrap();
+    }
+
+    #[test]
+    fn projection_and_detached_rows_keep_the_original_descriptor_buffer_alive() {
+        let words = vec![0, 1, 0, 2];
+        let ptr = words.as_ptr();
+        let plan = CompiledPlan::single_chunk(
+            GAFIME_BACKEND_CUDA,
+            128,
+            5,
+            GAFIME_FAMILY_CONTINUOUS,
+            2,
+            words,
+            vec![GAFIME_METRIC_R2],
+        );
+        assert_eq!(plan.protocol().combo_indices.ptr, ptr);
+        let projected = plan.extremum_projection(GafimeRankSpec {
+            top_k: 1,
+            primary_metric: GAFIME_METRIC_R2,
+            descending: 1,
+            ..Default::default()
+        });
+        drop(plan);
+        projected.validate().unwrap();
+        assert_eq!(projected.protocol().combo_indices.ptr, ptr);
+        let detached = projected.descriptor_batch_source().unwrap();
+        drop(projected);
+        assert_eq!(detached.materialized_row(0).unwrap().as_ptr(), ptr);
+        let other = detached.clone();
+        drop(detached);
+        assert_eq!(other.materialized_row(1), Some([0, 2].as_slice()));
+        let mut batches = other.descriptor_batches(2).unwrap();
+        drop(other);
+        assert_eq!(batches.next().unwrap().combo_indices(), &[0, 1]);
+        assert_eq!(batches.next().unwrap().combo_indices(), &[0, 2]);
+        assert!(batches.next().is_none());
     }
 
     #[test]
