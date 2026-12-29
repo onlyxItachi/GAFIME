@@ -8792,7 +8792,11 @@ mod tests {
 
         let source = plan.descriptor_batch_source().unwrap();
         assert_eq!(source.materialized_row(0), None);
-        let typed = precision_parity_matrix(PrecisionProfile::Fp32, target.len(), cols as usize);
+        let typed = precision_parity_matrix(
+            PrecisionProfile::Fp32,
+            matrix.rows() as usize,
+            cols as usize,
+        );
         // The last member is in the second generated batch. Its logical ID
         // alone cannot certify membership, and lookup must not materialize.
         validate_precision_selected_oracles(
