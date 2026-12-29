@@ -374,16 +374,23 @@ class NativeContinuousInteractions(SequenceABC):
         self.kind = "interaction"
         self._native_report = native_report
         self._feature_names = _ReportFeatureNames(feature_names)
-        if generated_family not in (None, "time_series", "decision_path"):
+        # Lazy row reads and significance must use one immutable boundary,
+        # even when adapters supply subclasses with mutable comparison state.
+        if isinstance(generated_family, str):
+            generated_family = str.__str__(generated_family)
+        if generated_family is not None and (
+            type(generated_family) is not str
+            or generated_family not in ("time_series", "decision_path")
+        ):
             raise ValueError("generated_family must be time_series or decision_path.")
         if (generated_feature_start is None) != (generated_family is None):
             raise ValueError(
                 "generated_feature_start and generated_family must be provided together."
             )
-        if generated_feature_start is not None and not (
-            0 <= generated_feature_start <= len(self._feature_names)
-        ):
-            raise ValueError("generated_feature_start is outside feature_names.")
+        if generated_feature_start is not None:
+            generated_feature_start = _sequence_index(generated_feature_start)
+            if not 0 <= generated_feature_start <= len(self._feature_names):
+                raise ValueError("generated_feature_start is outside feature_names.")
         self._generated_feature_start = generated_feature_start
         self._generated_family = generated_family
         self._metric_names = tuple(str(name) for name in metric_names)

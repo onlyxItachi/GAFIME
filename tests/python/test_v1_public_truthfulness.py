@@ -780,6 +780,34 @@ def test_lazy_views_and_significance_share_one_isolated_name_snapshot():
     assert view[0].expression == "base*base"
 
 
+def test_generated_start_is_resolved_once_for_rows_and_significance():
+    class Boundary:
+        reads = 0
+
+        def __index__(self):
+            self.reads += 1
+            if self.reads > 1:
+                raise AssertionError("re-read caller boundary")
+            return 2
+
+    start = Boundary()
+    native = _NativeReport(significance=True)
+    native.combo = lambda index: [0, 2]
+    config = EngineConfig(
+        metric_names=("pearson",),
+        permutation_tests=3,
+        num_repeats=2,
+        enable_time_series_functions=True,
+    )
+    report = v1_adapter._diagnostic_from_native_report(
+        config, native, ["a", "b", "lag"], [], generated_feature_start=start
+    )
+    view = report.interactions
+    for row in (view[0], view.top_k(1)[0], report.stability[0], report.permutations[0]):
+        assert row.candidate_id == "time_series:7"
+    assert start.reads == 1
+
+
 def test_snapshot_resolves_generated_aliases_in_every_report_reader():
     class MutableName:
         text = "path"

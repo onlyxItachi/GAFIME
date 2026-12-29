@@ -1015,7 +1015,7 @@ def _diagnostic_from_native_report(
         native_report,
         snapshot,
         config,
-        generated_feature_start=generated_feature_start,
+        generated_feature_start=interactions._generated_feature_start,
     )
     report_warnings = list(warnings)
     if bool(getattr(native_report, "interaction_diagnostics_available", False)):

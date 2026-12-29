@@ -171,6 +171,55 @@ def test_native_family_uses_generated_column_boundary_not_feature_spelling() -> 
     assert view.top_k(3)[0].family == "interaction"
 
 
+@pytest.mark.parametrize("family", ["time_series", "decision_path"])
+def test_lazy_generated_suffix_freezes_the_boundary_and_family(family):
+    class Boundary(int):
+        active = 1
+
+        def __le__(self, other):
+            return self.active <= other
+
+        def __ge__(self, other):
+            return self.active >= other
+
+    class Label(str):
+        def __format__(self, spec):
+            return self.current
+
+    class Batch(_FakeNativeReport):
+        def interaction_components_batch(self, start, count):
+            return [
+                self.interaction_components(i)
+                for i in range(start, min(len(self), start + count))
+            ]
+
+        def ranked_indices(self, **_kwargs):
+            return [0, 2, 1]
+
+    start = Boundary(1)
+    label = Label(family)
+    label.current = family
+    view = NativeContinuousInteractions(
+        Batch(),
+        ("raw", "first", "second"),
+        ("pearson",),
+        generated_feature_start=start,
+        generated_family=label,
+    )
+    ordered = view.top_k(3)
+    start.active = 2
+    label.current = "interaction"
+    assert view[1].family == family
+    assert [row.candidate_id for row in view] == [
+        "interaction:0",
+        f"{family}:1",
+        f"{family}:2",
+    ]
+    for ranked in (ordered, view.top_k(3)):
+        assert ranked[2].candidate_id == f"{family}:1"
+        assert type(ranked[2].family) is str
+
+
 class _EqualScoreNativeReport(_FakeNativeReport):
     _metrics = ((0.5,), (0.5,))
     _candidate_ids = (10, 2)
