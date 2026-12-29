@@ -41,9 +41,18 @@ impl PythonRandom {
     }
 
     pub(super) fn shuffle<T>(&mut self, values: &mut [T]) {
-        for index in (1..values.len()).rev() {
-            let swap_index = self.rand_below(index + 1);
-            values.swap(index, swap_index);
+        self.shuffle_indices(values.len(), |i, j| values.swap(i, j));
+    }
+
+    /// Consume the exact stream of a discarded shuffle. Even powers of
+    /// two can reject draws in CPython's randbelow.
+    pub(super) fn advance_shuffle(&mut self, len: u32) {
+        self.shuffle_indices(len as usize, |_, _| {});
+    }
+
+    fn shuffle_indices(&mut self, len: usize, mut swap: impl FnMut(usize, usize)) {
+        for index in (1..len).rev() {
+            swap(index, self.rand_below(index + 1));
         }
     }
 
@@ -140,6 +149,26 @@ impl PythonRandom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advancing_a_discarded_shuffle_preserves_the_complete_stream() {
+        for seed in [&[][..], &[7], &[u32::MAX, u32::MAX], &[5, 0, 0, 0, 4]] {
+            for len in [
+                0, 1, 2, 3, 7, 8, 9, 31, 32, 33, 623, 624, 625, 1023, 1024, 1025,
+            ] {
+                let mut replay = PythonRandom::from_seed_words(seed);
+                let mut original = replay.clone();
+                let mut discarded = (0..len).collect::<Vec<_>>();
+                for i in (1..discarded.len()).rev() {
+                    let j = original.rand_below(i + 1);
+                    discarded.swap(i, j);
+                }
+                replay.advance_shuffle(len);
+                assert_eq!(replay.index, original.index, "seed={seed:?} len={len}");
+                assert_eq!(replay.state, original.state, "seed={seed:?} len={len}");
+            }
+        }
+    }
 
     #[test]
     fn shuffle_matches_cpython_random_for_u64_seeds() {

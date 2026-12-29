@@ -183,6 +183,9 @@ pub fn score_precision_continuous_combo_into<'a>(
     }
     scratch.ensure_profile(matrix.profile())?;
 
+    if no_finite_product(matrix, combo) {
+        return score_empty_pairs(matrix.profile(), metrics, mi_bins, mi_approximate, scratch);
+    }
     let mi = MiInput {
         bins: mi_bins,
         approximate: mi_approximate,
@@ -370,6 +373,43 @@ fn score_signal_metrics_into<'a>(
             "CPU precision signal dtype does not match the requested profile",
         )),
     }
+}
+
+// A nonfinite *stored* mean (including finite input sum overflow) makes
+// every value-minus-mean nonfinite. No IEEE multiplication can turn that
+// into a finite product, even with a zero factor. Validate every index so
+// a bad suffix still takes the ordinary error path. Unaries are uncentered.
+fn no_finite_product(matrix: &CpuPrecisionMatrix, combo: &[u32]) -> bool {
+    if combo.len() < 2 {
+        return false;
+    }
+    let invalid = match matrix.profile() {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            combo.iter().try_fold(false, |bad, &col| {
+                Some(bad | !matrix.column_mean_f32(col as usize)?.is_finite())
+            })
+        }
+        PrecisionProfile::Fp64 => combo.iter().try_fold(false, |bad, &col| {
+            Some(bad | !matrix.column_mean_f64(col as usize)?.is_finite())
+        }),
+    };
+    invalid.unwrap_or(false)
+}
+
+// Keep the ordinary typed metric logic, including its empty-population
+// conventions. Never expose this shortcut as a materialized signal.
+fn score_empty_pairs<'s>(
+    profile: PrecisionProfile,
+    metrics: &[MetricKernel],
+    bins: u32,
+    approximate: bool,
+    scratch: &'s mut PrecisionScoreScratch,
+) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
+    let empty = match profile {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => CpuPrecisionSlice::F32(&[]),
+        PrecisionProfile::Fp64 => CpuPrecisionSlice::F64(&[]),
+    };
+    score_precision_signal_metrics_into(profile, empty, empty, metrics, bins, approximate, scratch)
 }
 
 fn build_interaction_f32(

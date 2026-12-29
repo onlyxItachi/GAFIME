@@ -43,6 +43,28 @@ pub struct DescriptorBatchSource {
 }
 
 impl DescriptorBatchSource {
+    /// Borrow a descriptor by its logical plan row before ranking.
+    /// Out-of-range rows and generated sources return `None`. This lookup
+    /// never builds a batch or materializes a generated descriptor family.
+    pub fn materialized_row(&self, logical_row: u64) -> Option<&[u32]> {
+        let DescriptorBatchSourceStorage::Materialized(words) = &self.descriptors else {
+            return None;
+        };
+        // Validated chunks have contiguous row and word ranges. The two
+        // offsets differ as soon as a non-unary chunk precedes this one.
+        let end = self
+            .chunks
+            .partition_point(|chunk| chunk.combo_row_offset <= logical_row);
+        let chunk = self.chunks[..end].last()?;
+        let local = logical_row - chunk.combo_row_offset;
+        if local >= chunk.combo_count {
+            return None;
+        }
+        let word = local.checked_mul(u64::from(chunk.arity))?;
+        let start = usize::try_from(chunk.descriptor_offset.checked_add(word)?).ok()?;
+        words.get(start..start.checked_add(chunk.arity as usize)?)
+    }
+
     pub fn descriptor_batches(
         &self,
         max_descriptor_words: usize,

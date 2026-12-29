@@ -22,10 +22,7 @@ use rayon::prelude::*;
 
 use gafime_orchestrator::{
     plan::{
-        combos::{
-            legacy_higher_feature_order, legacy_higher_feature_order_f64,
-            legacy_unary_feature_order, select_adaptive_mi_bins_for_backend,
-        },
+        combos::{legacy_unary_feature_order, select_adaptive_mi_bins_for_backend, ScreeningOrder},
         DescriptorBatchSource, DEFAULT_DESCRIPTOR_BATCH_WORDS,
     },
     CompiledPlan, OrchestratorError, OrchestratorResult,
@@ -1568,6 +1565,7 @@ fn expanded_decision_path_maxima_f32(
             top_features_for_higher_arity: search.top_features_for_higher_arity,
             planning_seed_words: search.planning_seed_words,
         };
+        let adaptive = AdaptiveScreening::new(adaptive, false);
         return adaptive_precision_maxima_f32(matrix, target, metrics, params, &adaptive, budget);
     }
     let mut maxima = vec![f32::NEG_INFINITY; metrics.len()];
@@ -1613,6 +1611,7 @@ fn expanded_decision_path_maxima_mixed(
             top_features_for_higher_arity: search.top_features_for_higher_arity,
             planning_seed_words: search.planning_seed_words,
         };
+        let adaptive = AdaptiveScreening::new(adaptive, false);
         return adaptive_precision_maxima_mixed(matrix, target, metrics, params, &adaptive, budget);
     }
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
@@ -1658,6 +1657,7 @@ fn expanded_decision_path_maxima_f64(
             top_features_for_higher_arity: search.top_features_for_higher_arity,
             planning_seed_words: search.planning_seed_words,
         };
+        let adaptive = AdaptiveScreening::new(adaptive, false);
         return adaptive_precision_maxima_f64(matrix, target, metrics, params, &adaptive, budget);
     }
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
@@ -3231,10 +3231,44 @@ impl NullFamily<'_> {
     }
 }
 
-#[derive(Clone)]
 enum PermutationFamily<'a> {
     Fixed(NullFamily<'a>),
-    Adaptive(AdaptiveSearchSpec<'a>),
+    Adaptive(AdaptiveScreening<'a>),
+}
+
+// A search owns its structural shuffle for this request only. A generated
+// decision-path family may have a different width on every draw and must
+// construct its own order instead of borrowing one from another target.
+struct AdaptiveScreening<'a> {
+    search: AdaptiveSearchSpec<'a>,
+    order: ScreeningOrder<'a>,
+}
+
+impl<'a> AdaptiveScreening<'a> {
+    fn new(search: AdaptiveSearchSpec<'a>, replay: bool) -> Self {
+        let mut order = ScreeningOrder::new(
+            search.candidate_feature_count,
+            search.max_combinations_per_arity,
+            search.top_features_for_higher_arity,
+            search.planning_seed_words,
+        );
+        if replay {
+            order = order.for_replay(search.unary_features.len());
+        }
+        Self { search, order }
+    }
+
+    fn higher_features<T: PartialOrd>(
+        &self,
+        backend_kind: BackendKind,
+        strengths: &mut [(u32, T)],
+    ) -> Vec<u32> {
+        if backend_kind == GAFIME_BACKEND_CPU {
+            // Observed Core ties use ascending ID, GPU ties use unary-plan order.
+            strengths.sort_by_key(|(feature, _)| *feature);
+        }
+        self.order.select(strengths)
+    }
 }
 
 fn validate_adaptive_search(
@@ -3426,18 +3460,23 @@ fn validate_precision_null_family_plan(
     matrix: &CpuPrecisionMatrix,
     plan: &CompiledPlan,
     backend_kind: BackendKind,
-) -> OrchestratorResult<()> {
-    plan.validate()?;
+) -> OrchestratorResult<DescriptorBatchSource> {
+    // descriptor_batch_source validates the complete plan, including hidden
+    // descriptors, nonempty chunks and their continuous family. On a shape or
+    // backend mismatch preserve plan-error precedence without copying chunks.
     if plan.protocol().n_samples != matrix.rows() || plan.protocol().n_features != matrix.cols() {
+        plan.validate()?;
         return Err(OrchestratorError::InvalidPlan(
             "precision significance null family does not match the CPU matrix",
         ));
     }
     if plan.protocol().backend_kind != backend_kind {
+        plan.validate()?;
         return Err(OrchestratorError::InvalidPlan(
             "precision significance null family backend does not match the observed backend",
         ));
     }
+    let source = plan.descriptor_batch_source()?;
     if plan.planned_row_count() == 0 {
         return Err(OrchestratorError::InvalidPlan(
             "precision significance null family has no candidates",
@@ -3452,7 +3491,7 @@ fn validate_precision_null_family_plan(
             "precision significance null family must be continuous",
         ));
     }
-    Ok(())
+    Ok(source)
 }
 
 fn validate_precision_adaptive_search(
@@ -3534,7 +3573,7 @@ fn validate_precision_selected_oracles(
     selected_combos: &[Vec<u32>],
     selected_observed: &[CpuPrecisionValues],
     candidate_ids: &[u64],
-    null_family: &NullFamily<'_>,
+    source: &DescriptorBatchSource,
     metrics: &[MetricKernel],
     eligible: &mut Vec<u32>,
 ) -> OrchestratorResult<()> {
@@ -3584,16 +3623,31 @@ fn validate_precision_selected_oracles(
             ));
         }
     }
+    // Check the batch limit even when no descriptor batch needs to be built.
+    let batches = source.descriptor_batches(DEFAULT_DESCRIPTOR_BATCH_WORDS)?;
+    // A report typically carries logical row IDs. They are only hints here:
+    // prove membership by comparing the entire ordered descriptor. Arbitrary
+    // external IDs remain valid and retain their original bootstrap seeds.
+    if eligible.capacity() == 0
+        && candidate_ids
+            .iter()
+            .zip(selected_combos)
+            .all(|(&id, combo)| source.materialized_row(id) == Some(combo.as_slice()))
+    {
+        return Ok(());
+    }
+
+    // Generated storage, an unconfirmed hint, or a request for the full
+    // competing unary pool still requires the bounded family walk.
     let mut missing: HashSet<&[u32]> = selected_combos.iter().map(Vec::as_slice).collect();
-    null_family.try_for_each_combo_with_batch_words(DEFAULT_DESCRIPTOR_BATCH_WORDS, |combo| {
-        // Only the full fixed family can identify competing columns.
-        // This pass already visits every descriptor to validate membership.
-        if let [feature] = combo {
-            remember_unary(eligible, matrix, *feature);
+    for batch in batches {
+        for combo in batch.combo_indices().chunks_exact(batch.arity() as usize) {
+            if let [feature] = combo {
+                remember_unary(eligible, matrix, *feature);
+            }
+            missing.remove(combo);
         }
-        missing.remove(combo);
-        Ok(())
-    })?;
+    }
     if !missing.is_empty() {
         return Err(OrchestratorError::InvalidPlan(
             "precision significance selected combo is absent from the null family",
@@ -3619,7 +3673,7 @@ pub fn evaluate_precision_with_null_family(
     params: &SignificanceParams,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     let profile = matrix.profile();
-    validate_precision_null_family_plan(matrix, null_family, params.backend_kind)?;
+    let source = validate_precision_null_family_plan(matrix, null_family, params.backend_kind)?;
     let unary_count = null_family
         .chunks()
         .iter()
@@ -3630,17 +3684,17 @@ pub fn evaluate_precision_with_null_family(
         .chunks()
         .iter()
         .any(|chunk| chunk.arity == 2 && chunk.combo_count != 0);
-    let null_family = NullFamily::Plan(null_family.descriptor_batch_source()?);
     validate_precision_selected_oracles(
         matrix,
         profile,
         selected_combos,
         selected_observed,
         candidate_ids,
-        &null_family,
+        &source,
         metrics,
         &mut eligible,
     )?;
+    let null_family = NullFamily::Plan(source);
     let signals = SelectedCombos {
         matrix,
         combos: selected_combos,
@@ -3741,15 +3795,14 @@ pub fn evaluate_precision_with_adaptive_search(
     search: &AdaptiveSearchSpec<'_>,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     let profile = matrix.profile();
-    validate_precision_null_family_plan(matrix, observed_family, params.backend_kind)?;
-    let observed_family = NullFamily::Plan(observed_family.descriptor_batch_source()?);
+    let source = validate_precision_null_family_plan(matrix, observed_family, params.backend_kind)?;
     validate_precision_selected_oracles(
         matrix,
         profile,
         selected_combos,
         selected_observed,
         candidate_ids,
-        &observed_family,
+        &source,
         metrics,
         &mut Vec::new(),
     )?;
@@ -3763,6 +3816,10 @@ pub fn evaluate_precision_with_adaptive_search(
             remember_unary(&mut eligible, matrix, feature);
         }
     }
+    let screening = AdaptiveScreening::new(
+        *search,
+        !selected_combos.is_empty() && params.permutation_tests > 1,
+    );
     let signals = SelectedCombos {
         matrix,
         combos: selected_combos,
@@ -3782,7 +3839,9 @@ pub fn evaluate_precision_with_adaptive_search(
                 params,
                 OrderFamily { eligible, pairs },
                 |permuted, budget| {
-                    adaptive_precision_maxima_f32(matrix, permuted, metrics, params, search, budget)
+                    adaptive_precision_maxima_f32(
+                        matrix, permuted, metrics, params, &screening, budget,
+                    )
                 },
             )
         }
@@ -3801,7 +3860,7 @@ pub fn evaluate_precision_with_adaptive_search(
                 OrderFamily { eligible, pairs },
                 |permuted, budget| {
                     adaptive_precision_maxima_mixed(
-                        matrix, permuted, metrics, params, search, budget,
+                        matrix, permuted, metrics, params, &screening, budget,
                     )
                 },
             )
@@ -3820,7 +3879,9 @@ pub fn evaluate_precision_with_adaptive_search(
                 params,
                 OrderFamily { eligible, pairs },
                 |permuted, budget| {
-                    adaptive_precision_maxima_f64(matrix, permuted, metrics, params, search, budget)
+                    adaptive_precision_maxima_f64(
+                        matrix, permuted, metrics, params, &screening, budget,
+                    )
                 },
             )
         }
@@ -4536,9 +4597,10 @@ fn adaptive_precision_maxima_f32(
     shuffled: &[f32],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    search: &AdaptiveSearchSpec<'_>,
+    screening: &AdaptiveScreening<'_>,
     budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f32>> {
+    let search = &screening.search;
     let mut maxima = vec![f32::NEG_INFINITY; metrics.len()];
     let mut unary_strengths = Vec::with_capacity(search.unary_features.len());
     let mut scratch = PrecisionSignificanceScratch::new(
@@ -4553,18 +4615,7 @@ fn adaptive_precision_maxima_f32(
         update_precision_max_f32(&mut maxima, scores, metrics);
         unary_strengths.push((feature, screening_strength(scores, metrics)));
     }
-    if params.backend_kind == GAFIME_BACKEND_CPU {
-        // Preserve established stable score ties on Core before the structural
-        // scheduling shuffle selects the higher-order input order.
-        unary_strengths.sort_by_key(|(feature, _)| *feature);
-    }
-    let higher_features = legacy_higher_feature_order(
-        search.candidate_feature_count,
-        search.max_combinations_per_arity,
-        search.top_features_for_higher_arity,
-        search.planning_seed_words,
-        &unary_strengths,
-    );
+    let higher_features = screening.higher_features(params.backend_kind, &mut unary_strengths);
     let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
     for arity in 2..=max_arity {
         let mut failure = None;
@@ -4594,9 +4645,10 @@ fn adaptive_precision_maxima_mixed(
     shuffled: &[f32],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    search: &AdaptiveSearchSpec<'_>,
+    screening: &AdaptiveScreening<'_>,
     budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f64>> {
+    let search = &screening.search;
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut unary_strengths = Vec::with_capacity(search.unary_features.len());
     let mut scratch = PrecisionSignificanceScratch::new(
@@ -4611,16 +4663,7 @@ fn adaptive_precision_maxima_mixed(
         update_precision_max_f64(&mut maxima, scores, metrics);
         unary_strengths.push((feature, precision_screening_strength_f64(scores, metrics)));
     }
-    if params.backend_kind == GAFIME_BACKEND_CPU {
-        unary_strengths.sort_by_key(|(feature, _)| *feature);
-    }
-    let higher_features = legacy_higher_feature_order_f64(
-        search.candidate_feature_count,
-        search.max_combinations_per_arity,
-        search.top_features_for_higher_arity,
-        search.planning_seed_words,
-        &unary_strengths,
-    );
+    let higher_features = screening.higher_features(params.backend_kind, &mut unary_strengths);
     let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
     for arity in 2..=max_arity {
         let mut failure = None;
@@ -4650,9 +4693,10 @@ fn adaptive_precision_maxima_f64(
     shuffled: &[f64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    search: &AdaptiveSearchSpec<'_>,
+    screening: &AdaptiveScreening<'_>,
     budget: DrawOrder<'_>,
 ) -> OrchestratorResult<Vec<f64>> {
+    let search = &screening.search;
     let mut maxima = vec![f64::NEG_INFINITY; metrics.len()];
     let mut unary_strengths = Vec::with_capacity(search.unary_features.len());
     let mut scratch = PrecisionSignificanceScratch::new(
@@ -4667,16 +4711,7 @@ fn adaptive_precision_maxima_f64(
         update_precision_max_f64(&mut maxima, scores, metrics);
         unary_strengths.push((feature, precision_screening_strength_f64(scores, metrics)));
     }
-    if params.backend_kind == GAFIME_BACKEND_CPU {
-        unary_strengths.sort_by_key(|(feature, _)| *feature);
-    }
-    let higher_features = legacy_higher_feature_order_f64(
-        search.candidate_feature_count,
-        search.max_combinations_per_arity,
-        search.top_features_for_higher_arity,
-        search.planning_seed_words,
-        &unary_strengths,
-    );
+    let higher_features = screening.higher_features(params.backend_kind, &mut unary_strengths);
     let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
     for arity in 2..=max_arity {
         let mut failure = None;
@@ -4784,7 +4819,10 @@ pub fn evaluate_with_adaptive_search(
         matrix,
         selected_combos,
         selected_observed,
-        PermutationFamily::Adaptive(*search),
+        PermutationFamily::Adaptive(AdaptiveScreening::new(
+            *search,
+            !selected_combos.is_empty() && params.permutation_tests > 1,
+        )),
         metrics,
         params,
     ))
@@ -4844,8 +4882,9 @@ fn adaptive_permutation_maxima(
     mi_bins: u32,
     mi_approximate: bool,
     backend_kind: BackendKind,
-    search: AdaptiveSearchSpec<'_>,
+    screening: &AdaptiveScreening<'_>,
 ) -> Vec<f32> {
+    let search = &screening.search;
     let metric_count = metrics.len();
     let mut maxima = vec![f32::NEG_INFINITY; metric_count];
     let mut unary_strengths = Vec::with_capacity(search.unary_features.len());
@@ -4863,18 +4902,7 @@ fn adaptive_permutation_maxima(
         update_permutation_max(&mut maxima, &score_scratch, metrics);
         unary_strengths.push((feature, screening_strength(&score_scratch, metrics)));
     }
-    if backend_kind == GAFIME_BACKEND_CPU {
-        // Match observed Core insertion order before the stable score sort.
-        unary_strengths.sort_by_key(|(feature, _)| *feature);
-    }
-    let higher_features = legacy_higher_feature_order(
-        search.candidate_feature_count,
-        search.max_combinations_per_arity,
-        search.top_features_for_higher_arity,
-        search.planning_seed_words,
-        &unary_strengths,
-    );
-
+    let higher_features = screening.higher_features(backend_kind, &mut unary_strengths);
     let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
     let mut interaction_scratch = Vec::with_capacity(matrix.rows() as usize);
     for arity in 2..=max_arity {
@@ -4952,7 +4980,7 @@ fn evaluate_impl(
                         mi_bins,
                         mi_approximate,
                         params.backend_kind,
-                        *search,
+                        search,
                     ),
                 };
                 let mut local = vec![0u32; candidate_count * metric_count];
@@ -5876,6 +5904,7 @@ mod tests {
         for &feature in search.unary_features {
             remember_unary(&mut ids, &matrix, feature);
         }
+        let search = AdaptiveScreening::new(search, params.permutation_tests > 1);
         let checked = finish_precision_mixed(
             &SelectedCombos {
                 matrix: &matrix,
@@ -5936,6 +5965,7 @@ mod tests {
             top_features_for_higher_arity: 2,
             planning_seed_words: &[201],
         };
+        let search = AdaptiveScreening::new(search, params.permutation_tests > 1);
         let y = matrix.target_f32().unwrap();
         let observed =
             precision::score_precision_continuous_combo(&matrix, &[1], &metrics, 4, false).unwrap();
@@ -6037,6 +6067,7 @@ mod tests {
             top_features_for_higher_arity: 2,
             planning_seed_words: &[7],
         };
+        let search = AdaptiveScreening::new(search, params.permutation_tests > 1);
         for (adaptive, pairs) in [(false, false), (true, false), (false, true), (true, true)] {
             let check = |matrix: &CpuPrecisionMatrix| {
                 let observed =
@@ -6245,6 +6276,7 @@ mod tests {
             top_features_for_higher_arity: 2,
             planning_seed_words: &[7],
         };
+        let search = AdaptiveScreening::new(search, params.permutation_tests > 1);
         for profile in precision_profiles() {
             let matrix = CpuPrecisionMatrix::from_row_major_f64(
                 profile,
@@ -6360,6 +6392,7 @@ mod tests {
             top_features_for_higher_arity: 2,
             planning_seed_words: &[201],
         };
+        let search = AdaptiveScreening::new(search, params.permutation_tests > 1);
         for profile in precision_profiles() {
             let matrix = CpuPrecisionMatrix::from_row_major_f64(
                 profile,
@@ -6567,6 +6600,140 @@ mod tests {
             assert!(matrix.adaptive_target().get().is_none());
             let restored = resident(&matrix, &original, &four);
             assert_precision_results_bit_equal(&expected, &restored, "restored");
+        }
+    }
+
+    #[test]
+    fn adaptive_screening_applies_the_same_positions_to_distinct_tie_orders() {
+        let search = AdaptiveSearchSpec {
+            unary_features: &[5, 1, 7],
+            candidate_feature_count: 9,
+            max_arity: 2,
+            max_combinations_per_arity: 5,
+            top_features_for_higher_arity: u32::MAX,
+            planning_seed_words: &[5, 0, 0, 0, 4],
+        };
+        // CPython permutes these three ranks as [1, 2, 0].
+        for replay in [false, true] {
+            let screen = AdaptiveScreening::new(search, replay);
+            let ties = [(5, 0.0f32), (1, -0.0), (7, 0.0)];
+            let mut core = ties;
+            let mut device = ties;
+            assert_eq!(
+                screen.higher_features(GAFIME_BACKEND_CPU, &mut core),
+                [5, 7, 1]
+            );
+            assert_eq!(
+                screen.higher_features(GAFIME_BACKEND_CUDA, &mut device),
+                [1, 7, 5]
+            );
+        }
+    }
+
+    #[test]
+    fn adaptive_screening_rescores_targets_before_applying_the_cached_shuffle() {
+        // CPython Random((1 << 130) + 5) shuffles range(9) to a prefix of
+        // [5, 1, 7, 2, 4], then range(4) to [2, 3, 0, 1]. Five pairs omit
+        // exactly the pair of leading ranks. Tied Core scores follow feature ID.
+        let search = AdaptiveSearchSpec {
+            unary_features: &[5, 1, 7, 2, 4],
+            candidate_feature_count: 9,
+            max_arity: 2,
+            max_combinations_per_arity: 5,
+            top_features_for_higher_arity: 4,
+            planning_seed_words: &[5, 0, 0, 0, 4],
+        };
+        let mut features = vec![0.0f32; 32 * 9];
+        for (i, row) in features.as_chunks_mut::<9>().0.iter_mut().enumerate() {
+            for (bit, &id) in search.unary_features.iter().enumerate() {
+                row[id as usize] = if i & (1 << bit) == 0 { -1.0 } else { 1.0 };
+            }
+        }
+        // Balanced independent signs. Each y = a + 4ab has the same multiset.
+        // The best unary score is 1/sqrt(17). A selected ab scores 4/sqrt(17).
+        let target = |a: usize, b: usize| {
+            features
+                .as_chunks::<9>()
+                .0
+                .iter()
+                .map(|x| x[a] + 4.0 * x[a] * x[b])
+                .collect::<Vec<_>>()
+        };
+        let wide = |v: &[f32]| v.iter().copied().map(f64::from).collect::<Vec<_>>();
+        let y = target(1, 2);
+        let legacy = CpuMatrix::from_row_major(32, 9, features.clone(), y.clone()).unwrap();
+        let narrow = |profile| {
+            CpuPrecisionMatrix::from_row_major_f32(profile, 32, 9, features.clone(), y.clone())
+                .unwrap()
+        };
+        let fp32 = narrow(PrecisionProfile::Fp32);
+        let mixed = narrow(PrecisionProfile::Mixed);
+        let fp64 = CpuPrecisionMatrix::from_row_major_f64(
+            PrecisionProfile::Fp64,
+            32,
+            9,
+            wide(&features),
+            wide(&y),
+        )
+        .unwrap();
+        let params = precision_parity_params();
+        let metrics = [MetricKernel::Pearson];
+        let screening = AdaptiveScreening::new(search, true);
+        let budget = |profile| draw_order_budget(profile, 32, &metrics, &params);
+        let fp32_budget = budget(PrecisionProfile::Fp32);
+        let mixed_budget = budget(PrecisionProfile::Mixed);
+        let fp64_budget = budget(PrecisionProfile::Fp64);
+        for (a, b, included) in [(1, 2, false), (7, 4, true), (7, 1, false), (1, 5, true)] {
+            let shuffled = target(a, b);
+            let maxima = [
+                f64::from(
+                    adaptive_permutation_maxima(
+                        &legacy,
+                        &shuffled,
+                        &metrics,
+                        4,
+                        true,
+                        GAFIME_BACKEND_CPU,
+                        &screening,
+                    )[0],
+                ),
+                f64::from(
+                    adaptive_precision_maxima_f32(
+                        &fp32,
+                        &shuffled,
+                        &metrics,
+                        &params,
+                        &screening,
+                        DrawOrder::local(&fp32_budget),
+                    )
+                    .unwrap()[0],
+                ),
+                adaptive_precision_maxima_mixed(
+                    &mixed,
+                    &shuffled,
+                    &metrics,
+                    &params,
+                    &screening,
+                    DrawOrder::local(&mixed_budget),
+                )
+                .unwrap()[0],
+                adaptive_precision_maxima_f64(
+                    &fp64,
+                    &wide(&shuffled),
+                    &metrics,
+                    &params,
+                    &screening,
+                    DrawOrder::local(&fp64_budget),
+                )
+                .unwrap()[0],
+            ];
+            let expected = (if included { 4.0 } else { 1.0 }) / 17.0f64.sqrt();
+            for (maximum, tolerance) in maxima.into_iter().zip([1e-6, 1e-6, 1e-13, 1e-13]) {
+                assert!(
+                    (maximum - expected).abs() < tolerance,
+                    "a={a} b={b} maximum={maximum}"
+                );
+            }
         }
     }
 
@@ -7108,6 +7275,95 @@ mod tests {
                 assert_eq!(fp32[j].stds, CpuPrecisionValues::F32(vec![0.0]));
                 assert_eq!(fp64[j].stds, CpuPrecisionValues::F64(vec![0.0]));
             }
+        }
+    }
+
+    #[test]
+    fn selected_membership_checks_exact_rows_and_falls_back_for_external_ids() {
+        let matrix = precision_parity_matrix(PrecisionProfile::Fp64, 19, 5);
+        let plan = build_continuous_plan_for_feature_orders(
+            ContinuousPlanRequest {
+                precision: matrix.profile(),
+                backend_kind: GAFIME_BACKEND_CPU,
+                n_samples: matrix.rows(),
+                n_features: matrix.cols(),
+                max_arity: 3,
+                max_combinations_per_arity: 2,
+                metric_ids: vec![GAFIME_METRIC_PEARSON],
+                mi_bins: 4,
+                rank: GafimeRankSpec::default(),
+            },
+            &[4, 2, 0],
+            &[3, 1, 2, 0],
+            true,
+        )
+        .unwrap();
+        let source = plan.descriptor_batch_source().unwrap();
+        let rows: &[&[u32]] = &[&[4], &[2], &[3, 1], &[3, 2], &[3, 1, 2], &[3, 1, 0]];
+        for (id, &combo) in rows.iter().enumerate() {
+            assert_eq!(source.materialized_row(id as u64), Some(combo));
+        }
+        assert_eq!(source.materialized_row(6), None);
+        assert_eq!(source.materialized_row(u64::MAX), None);
+
+        let validate = |combos: &[Vec<u32>], ids: &[u64], eligible: &mut Vec<u32>| {
+            validate_precision_selected_oracles(
+                &matrix,
+                matrix.profile(),
+                combos,
+                &vec![CpuPrecisionValues::F64(vec![0.5]); combos.len()],
+                ids,
+                &source,
+                &[MetricKernel::Pearson],
+                eligible,
+            )
+        };
+        let selected = [vec![3, 1, 0], vec![2], vec![3, 1]];
+        validate(&selected, &[5, 1, 2], &mut Vec::new()).unwrap();
+        validate(&selected, &[3, u64::MAX, 3], &mut Vec::new()).unwrap();
+        // A fixed maxT index needs every competing unary, even hidden rows.
+        let mut eligible = Vec::with_capacity(2);
+        validate(&selected, &[5, 1, 2], &mut eligible).unwrap();
+        assert_eq!(eligible, [4, 2]);
+
+        // A valid first ID must not mask a reversed, truncated or capped row.
+        for absent in [vec![1, 3], vec![3], vec![3, 0], vec![3, 2, 0]] {
+            assert_eq!(
+                validate(&[vec![4], absent], &[0, 2], &mut Vec::new()),
+                Err(OrchestratorError::InvalidPlan(
+                    "precision significance selected combo is absent from the null family"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn selected_membership_rejects_an_invalid_unselected_suffix_first() {
+        let matrix = precision_parity_matrix(PrecisionProfile::Fp64, 19, 3);
+        // Even on a simultaneous shape mismatch the malformed plan wins.
+        for rows in [matrix.rows(), matrix.rows() + 1] {
+            let plan = CompiledPlan::single_chunk(
+                GAFIME_BACKEND_CPU,
+                rows,
+                matrix.cols(),
+                GAFIME_FAMILY_CONTINUOUS,
+                1,
+                vec![0, 3],
+                vec![GAFIME_METRIC_PEARSON],
+            );
+            let result = evaluate_precision_with_null_family(
+                &matrix,
+                &[vec![0]],
+                &[CpuPrecisionValues::F64(vec![0.5])],
+                &[0],
+                &plan,
+                &[MetricKernel::Pearson],
+                &precision_parity_params(),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                OrchestratorError::InvalidPlan("chunk references a feature outside the matrix")
+            );
         }
     }
 
@@ -8683,6 +8939,25 @@ mod tests {
         assert_eq!(plan.materialized_descriptor_words(), 0);
 
         let source = plan.descriptor_batch_source().unwrap();
+        assert_eq!(source.materialized_row(0), None);
+        let typed = precision_parity_matrix(
+            PrecisionProfile::Fp32,
+            matrix.rows() as usize,
+            cols as usize,
+        );
+        // The last member is in the second generated batch. Its logical ID
+        // alone cannot certify membership, and lookup must not materialize.
+        validate_precision_selected_oracles(
+            &typed,
+            typed.profile(),
+            &[vec![cols - 2, cols - 1]],
+            &[CpuPrecisionValues::F32(vec![1.0])],
+            &[plan.planned_row_count() - 1],
+            &source,
+            &[MetricKernel::Pearson],
+            &mut Vec::new(),
+        )
+        .unwrap();
         let batches = source
             .descriptor_batches(DEFAULT_DESCRIPTOR_BATCH_WORDS)
             .unwrap()
