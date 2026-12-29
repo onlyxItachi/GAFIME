@@ -63,6 +63,34 @@ inline bool fits_host_bytes(uint64_t element_count, size_t element_size) {
         element_count <= static_cast<uint64_t>(std::numeric_limits<size_t>::max() / element_size);
 }
 
+// Implicit Fisher-Yates draws only. Callers own disjoint buffers and supply
+// their ABI's seeded index stream. At each step scratch[i] contains exactly
+// source[order[i]] for the corresponding index permutation. Move the words
+// themselves so no row-sized index vector or final gather is needed.
+template <typename Storage, typename Select>
+inline bool shuffle_target_copy(
+    const Storage* source, Storage* scratch, uint64_t rows, Select select_index
+) {
+    static_assert(std::is_same_v<Storage, float> || std::is_same_v<Storage, double>);
+    if (rows == 0) return true;
+    if (!source || !scratch || scratch == source || !fits_host_bytes(rows, sizeof(Storage))) {
+        return false;
+    }
+    std::memcpy(scratch, source, static_cast<size_t>(rows) * sizeof(Storage));
+    for (uint64_t n = rows; n > 1; --n) {
+        const uint64_t j = select_index(n);
+        if (j >= n) return false;
+        // Include self-swaps. Temporary byte copies preserve signed zero,
+        // signaling NaN payloads and subnormals without floating operations.
+        unsigned char tail[sizeof(Storage)], chosen[sizeof(Storage)];
+        std::memcpy(tail, scratch + (n - 1), sizeof(Storage));
+        std::memcpy(chosen, scratch + j, sizeof(Storage));
+        std::memcpy(scratch + j, tail, sizeof(Storage));
+        std::memcpy(scratch + (n - 1), chosen, sizeof(Storage));
+    }
+    return true;
+}
+
 // Match Core on positive schedules. Each corrected count can reach 2^32.
 // Round the operands separately before dividing in the result precision.
 template <typename Result>

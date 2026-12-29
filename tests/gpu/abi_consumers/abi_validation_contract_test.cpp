@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #if defined(__unix__)
 #include <sys/mman.h>
@@ -53,6 +54,55 @@ int expect(int actual, int expected, const char* label) {
     if (actual == expected) return 0;
     std::fprintf(stderr, "%s: expected %d, got %d\n", label, expected, actual);
     return 1;
+}
+
+template <typename Storage, typename Word>
+int expect_shuffle_copy(const std::array<Word, 7>& bits) {
+    static_assert(sizeof(Storage) == sizeof(Word));
+    using gafime_gpu_abi::shuffle_target_copy;
+    std::array<Storage, 7> source{};
+    std::memcpy(source.data(), bits.data(), sizeof(Word) * bits.size());
+    const auto unchanged = [&] {
+        return std::memcmp(source.data(), bits.data(), sizeof(Word) * bits.size()) == 0;
+    };
+    // Enumerate every legal sequence, including self-swaps, through seven
+    // rows. The oracle moves indices and gathers the original encodings.
+    uint64_t schedules = 1;
+    for (size_t rows = 0; rows <= bits.size(); ++rows) {
+        if (rows > 1) schedules *= rows;
+        for (uint64_t schedule = 0; schedule < schedules; ++schedule) {
+            std::array<size_t, 7> order{0, 1, 2, 3, 4, 5, 6};
+            auto key = schedule;
+            for (size_t n = rows; n > 1; --n) {
+                std::swap(order[n - 1], order[key % n]);
+                key /= n;
+            }
+            std::array<Storage, 9> out{};
+            out.fill(Storage{42});
+            key = schedule;
+            size_t remaining = rows;
+            const bool ok = shuffle_target_copy(
+                source.data(), out.data() + 1, rows, [&](uint64_t n) -> uint64_t {
+                    if (n != remaining || n <= 1) return n;
+                    --remaining;
+                    const auto choice = key % n;
+                    key /= n;
+                    return choice;
+                });
+            if (!ok || remaining > 1 || key != 0 || !unchanged()) return 1;
+            if (out.front() != Storage{42} || out[rows + 1] != Storage{42}) return 1;
+            for (size_t i = 0; i < rows; ++i) {
+                if (std::bit_cast<Word>(out[i + 1]) != bits[order[i]]) return 1;
+            }
+        }
+    }
+    const auto invalid = [](uint64_t n) { return n; };
+    std::array<Storage, 7> scratch{};
+    if (shuffle_target_copy(source.data(), scratch.data(), bits.size(), invalid) ||
+        shuffle_target_copy(source.data(), source.data(), 1, invalid) ||
+        shuffle_target_copy(source.data(), scratch.data(), UINT64_MAX, invalid) ||
+        !unchanged()) return 1;
+    return 0;
 }
 
 int expect_permutation_pvalues() {
@@ -184,6 +234,13 @@ int main() {
     float value = 1.0f;
     int failed = 0;
     failed |= expect_permutation_pvalues();
+    failed |= expect(expect_shuffle_copy<float, uint32_t>({
+        0, 0x80000000U, 0x7fc00071U, 0x7f800001U, 1, 0xff800000U, 0x3f800000U,
+    }), 0, "binary32 implicit target shuffle");
+    failed |= expect(expect_shuffle_copy<double, uint64_t>({
+        0, 0x8000000000000000ULL, 0x7ff8000000000071ULL, 0x7ff0000000000001ULL,
+        1, 0xfff0000000000000ULL, 0x3ff0000000000000ULL,
+    }), 0, "binary64 implicit target shuffle");
     failed |= expect_host_write_span_contract();
     failed |= expect_short_buffer_headers_fail_before_payload_reads();
 

@@ -2649,7 +2649,6 @@ static int metal_permutation_pvalues_internal(
         original_target.data(), matrix->target.contents,
         static_cast<size_t>(matrix->rows) * sizeof(float));
     std::vector<float> permuted_target(static_cast<size_t>(matrix->rows));
-    std::vector<uint64_t> order(static_cast<size_t>(matrix->rows));
     std::vector<uint32_t> exceedances(static_cast<size_t>(selected_values), 0);
     std::vector<uint32_t> combo_indices(static_cast<size_t>(combo_values));
     std::vector<float> metric_values(static_cast<size_t>(all_values));
@@ -2695,16 +2694,14 @@ static int metal_permutation_pvalues_internal(
             }
             if (status != GAFIME_STATUS_OK) break;
         } else {
-            for (uint64_t row = 0; row < matrix->rows; ++row) order[row] = row;
             uint64_t state = protocol->base->permutations.seed ^
                 static_cast<uint64_t>(permutation) * 0xD1B54A32D192ED03ull ^
                 0xA5A5A5A59E3779B9ull;
-            for (uint64_t row = matrix->rows; row > 1; --row) {
-                const uint64_t selected = metal_precision_splitmix64_next(&state) % row;
-                std::swap(order[row - 1], order[selected]);
-            }
-            for (uint64_t row = 0; row < matrix->rows; ++row) {
-                permuted_target[row] = original_target[order[row]];
+            if (!gafime_gpu_abi::shuffle_target_copy(
+                    original_target.data(), permuted_target.data(), matrix->rows,
+                    [&state](uint64_t n) { return metal_precision_splitmix64_next(&state) % n; })) {
+                status = GAFIME_STATUS_INVALID_ARGUMENT;
+                break;
             }
         }
         status = metal_matrix_update_target_f32_internal(

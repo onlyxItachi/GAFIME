@@ -1646,7 +1646,7 @@ template <typename Storage>
 int fill_permutation_target(
     PrecisionCudaMatrix* matrix, const GafimeLaunchProtocol* protocol, uint32_t permutation_index,
     OffsetScratch& scratch
-) try {
+) {
     const auto& target = precision_target_host<Storage>(matrix);
     if (target.size() != matrix->rows || matrix->permutation_target_host == nullptr) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
@@ -1670,19 +1670,13 @@ int fill_permutation_target(
         }
         return GAFIME_STATUS_OK;
     }
-    std::vector<uint64_t> order(static_cast<size_t>(rows));
-    for (uint64_t row = 0; row < rows; ++row) order[row] = row;
     uint64_t state = mix_permutation_seed(
         protocol->permutations.seed,
         static_cast<uint64_t>(permutation_index),
         matrix->legacy_abi10);
-    for (uint64_t row = rows; row > 1; --row) {
-        std::swap(order[row - 1], order[bounded_random(&state, row)]);
-    }
-    for (uint64_t row = 0; row < rows; ++row) out[row] = target[order[row]];
-    return GAFIME_STATUS_OK;
-} catch (const std::bad_alloc&) {
-    return GAFIME_STATUS_OUT_OF_MEMORY;
+    return gafime_gpu_abi::shuffle_target_copy(
+        target.data(), out, rows, [&state](uint64_t n) { return bounded_random(&state, n); })
+        ? GAFIME_STATUS_OK : GAFIME_STATUS_INVALID_ARGUMENT;
 }
 
 // Install the gathered target before scoring. A draw can omit the only

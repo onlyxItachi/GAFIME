@@ -3486,7 +3486,6 @@ int precision_permutation_pvalues_host(
     if (resident_target.size() != matrix->rows) return GAFIME_STATUS_INVALID_ARGUMENT;
     const std::vector<StorageT> original_target = resident_target;
     std::vector<StorageT> permuted_target(static_cast<size_t>(matrix->rows));
-    std::vector<uint64_t> order(static_cast<size_t>(matrix->rows));
     std::vector<uint32_t> exceedances(static_cast<size_t>(selected_values), 0);
     std::vector<uint32_t> combo_indices(static_cast<size_t>(combo_values));
     std::vector<ResultT> metric_values(static_cast<size_t>(all_values));
@@ -3539,15 +3538,14 @@ int precision_permutation_pvalues_host(
             }
             if (status != GAFIME_STATUS_OK) break;
         } else {
-            for (uint64_t row = 0; row < matrix->rows; ++row) order[row] = row;
             uint64_t state = protocol->permutations.seed ^
                 static_cast<uint64_t>(permutation) * 0xD1B54A32D192ED03ull ^
                 0xA5A5A5A59E3779B9ull;
-            for (uint64_t row = matrix->rows; row > 1; --row) {
-                std::swap(order[row - 1], order[precision_bounded_random(&state, row)]);
-            }
-            for (uint64_t row = 0; row < matrix->rows; ++row) {
-                permuted_target[row] = original_target[order[row]];
+            if (!gafime_gpu_abi::shuffle_target_copy(
+                    original_target.data(), permuted_target.data(), matrix->rows,
+                    [&state](uint64_t n) { return precision_bounded_random(&state, n); })) {
+                status = GAFIME_STATUS_INVALID_ARGUMENT;
+                break;
             }
         }
         status = matrix->dispatch->update_target(matrix, permuted_target.data(), matrix->rows);
