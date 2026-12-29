@@ -13,8 +13,13 @@
 #ifndef GAFIME_ROCM_LOCAL_MI96_FOLD
 #define GAFIME_ROCM_LOCAL_MI96_FOLD 0
 #endif
-#if GAFIME_ROCM_LOCAL_MI96_SKIP && GAFIME_ROCM_LOCAL_MI96_FOLD
+#ifndef GAFIME_ROCM_LOCAL_MI96_MASK
+#define GAFIME_ROCM_LOCAL_MI96_MASK 0
+#endif
+#if GAFIME_ROCM_LOCAL_MI96_SKIP + GAFIME_ROCM_LOCAL_MI96_FOLD + GAFIME_ROCM_LOCAL_MI96_MASK > 1
 #error "Select one local MI walk"
+#elif GAFIME_ROCM_LOCAL_MI96_MASK
+#include "mi96_mask_walk.hpp"
 #elif GAFIME_ROCM_LOCAL_MI96_SKIP || GAFIME_ROCM_LOCAL_MI96_FOLD
 #include "mi96_sparse_walk.hpp"
 #endif
@@ -1600,10 +1605,21 @@ __global__ void score_mutual_info_chunk_kernel_static(
     uint32_t local_active_y = 0;
     uint32_t first = threadIdx.x;
     uint32_t cell_stride = blockDim.x;
-#if GAFIME_ROCM_LOCAL_MI96_SKIP || GAFIME_ROCM_LOCAL_MI96_FOLD
+#if GAFIME_ROCM_LOCAL_MI96_SKIP || GAFIME_ROCM_LOCAL_MI96_FOLD || GAFIME_ROCM_LOCAL_MI96_MASK
     static_assert(kMiThreadsPerBlock == 256);
     if constexpr (Bins == 96u && std::is_same_v<StorageT, float> &&
                   std::is_same_v<AccumT, double> && std::is_same_v<ResultT, double>) {
+#if GAFIME_ROCM_LOCAL_MI96_MASK
+        // On wave64 both halves vote on the same 32 residues. Keep the
+        // lower 32 bits. The floating-point tree is still the full LDS tree.
+        const uint32_t r = threadIdx.x & 31u;
+        const gafime_mi96::Support support{
+            static_cast<uint32_t>(__ballot(hist_y[r] != 0)),
+            static_cast<uint32_t>(__ballot(hist_y[r + 32u] != 0)),
+            static_cast<uint32_t>(__ballot(hist_y[r + 64u] != 0))};
+        const auto plan = gafime_mi96::masked_walk<gafime_mi96::Layout::HipFold>(
+            threadIdx.x, blockDim.x, n_samples, support);
+#else
 #if GAFIME_ROCM_LOCAL_MI96_SKIP
         constexpr auto layout = gafime_mi96::Layout::HipSkip;
 #else
@@ -1611,6 +1627,7 @@ __global__ void score_mutual_info_chunk_kernel_static(
 #endif
         const auto plan = gafime_mi96::walk<layout>(
             threadIdx.x, blockDim.x, n_samples, valid_count, hist_y[0], hist_y[48], hist_y[95]);
+#endif
         first = plan.first;
         cell_stride = plan.stride;
     }

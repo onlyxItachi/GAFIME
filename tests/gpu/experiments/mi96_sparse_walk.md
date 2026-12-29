@@ -1,4 +1,4 @@
-# Mixed CUDA and HIP MI with two or three occupied target bins
+# Ordered mixed CUDA and HIP MI over sparse target bins
 
 This experiment changes the walk over a completed joint histogram. On an
 endpoint-only target, the ordinary 96-bin walk inspects 9,216 cells and
@@ -12,6 +12,7 @@ Enable only in a local development build. Each flag is off by default,
 requires the experimental header in this checkout and changes the behavior
 of that **whole test payload**, including graph and permutation calls.
 Keep the two build directories and the two loaded libraries separate.
+The [mask variant](#target-occupancy-masks) below has wider eligibility.
 
 ```sh
 cmake -S src/cuda -B /tmp/gafime-mi96-on -G Ninja \
@@ -77,3 +78,50 @@ permutation exceedances including ties, hidden-winner reductions, ordinary
 fallbacks and graph execution against the matching default build. Include
 off-center three-bin inputs, dense targets and invalid pairs. Report time
 for the complete public call separately from native device event time.
+
+## Target occupancy masks
+
+Use a fresh build tree with the same commands above, substituting
+`-DGAFIME_CUDA_LOCAL_MI_MASK96=ON` for the CUDA fold option or
+`-DGAFIME_ROCM_LOCAL_MI96=mask` for the HIP fold option. The two CUDA
+experiments are mutually exclusive. The same host targets then also check
+mask admission, collision order and incompatible shapes. The default build
+has neither experiment enabled. No library name or public capability bit
+distinguishes the experimental binaries. Keep hashes and options with each
+result and leave these binaries out of distributions.
+
+For a fixed 96-bin mixed launch of 256 threads, use three ballots over the
+completed finite-pair target counts. Bit `r` of word `q` means that column
+`32*q + r` is occupied. Each CUDA warp computes all three words. The lower
+32 lanes of every HIP wave do the same, with duplicated votes in the upper
+half on wave64. The decision is local to this candidate and this draw.
+No host observation or fact survives a target replacement.
+
+Require both actual endpoint columns (0 and 95), at most 2³² − 1 rows,
+and at most one extra even and one extra odd residue modulo 32.
+All other cases take the original walk. This admits every three-column
+histogram with both endpoints, plus some larger supports. For example,
+`{0, 1, 2, 32, 95}` qualifies while `{0, 2, 4, 95}` does not.
+
+Original thread `32*g + r` sees only columns of residue `r`. With a single
+occupied column in this residue, the first X bin solves
+`3*x + q = g (mod 8)`. Its multiplicative inverse is 3, so start at
+`x = 3*(g − q) mod 8` and advance by eight rows of the joint table.
+If multiple columns share a residue, keep the original starting index and
+stride 256. Splitting that stream by column could reorder additions.
+This examines 12 cells per live stream without a collision and 36 with
+one. Even the fully occupied four-residue case inspects at most 1,152
+cells. Histogram construction and the active marginal counts are unchanged.
+
+Each original halving tree groups even and odd lanes separately until the
+last addition. Lane zero precedes any other even lane and lane 31 follows
+any other odd lane. Map slots 0, 1, 2, 3 to zero, extra odd, extra even, 31
+respectively. Missing slots contribute positive zero. CUDA thread
+`8*slot + g` combines the two parities before reducing the eight group
+roots. HIP thread `4*g + slot` combines the groups first in the full LDS
+tree. All 256 threads continue to participate in barriers and reductions.
+
+This is a traversal and tree argument. Device qualification must separately
+check bin placement, arithmetic contraction, raw score words and inclusive
+decisions against a matched ordinary build. Time the added ballots on dense
+and short controls as well as sparse inputs before considering dispatch.
