@@ -246,6 +246,55 @@ fn assert_extrema(backend: &mut GpuBackend, precision: PrecisionProfile) {
     }
 }
 
+// ABI 1.0 uses a different feature layout and result descriptor. A one-row
+// return must be bit-identical to the same row of the multi-row gather.
+fn assert_legacy_extremum(backend: &mut GpuBackend) {
+    let matrix = backend.alloc_matrix(4, 2).unwrap();
+    matrix
+        .upload(
+            &[1.0, 2.0, 2.0, 1.0, 3.0, 0.0, 4.0, -1.0],
+            &[1.0, 2.0, 3.0, 4.0],
+        )
+        .unwrap();
+    for winner in [1, 0] {
+        if winner == 0 {
+            // Exactly orthogonal to both columns. Break the tie by row.
+            matrix.update_target(&[-1.0, 1.0, 1.0, -1.0]).unwrap();
+        }
+        let mut expected = None;
+        for top_k in [2, 1] {
+            let plan = CompiledPlan::single_chunk(
+                backend.backend_kind(),
+                4,
+                2,
+                GAFIME_FAMILY_CONTINUOUS,
+                1,
+                vec![0, 1],
+                vec![GAFIME_METRIC_R2, GAFIME_METRIC_PEARSON],
+            )
+            .with_rank(GafimeRankSpec {
+                top_k,
+                primary_metric: GAFIME_METRIC_PEARSON,
+                descending: 0,
+                ..Default::default()
+            });
+            let mut result = TestResultTable::new(u64::from(top_k), 1, 2);
+            let stats = execute_plan!(backend, matrix.handle(), &plan, result.raw_mut()).unwrap();
+            assert_eq!(stats.rows_written, u64::from(top_k));
+            assert_eq!(result.candidate_ids()[0], u64::from(winner));
+            assert_eq!(result.combo_indices()[0], winner);
+            let scores = result.metric_values();
+            if winner == 0 {
+                assert_eq!(scores[1], 0.0);
+            } else {
+                assert!(scores[1] < -0.999);
+            }
+            let bits = [scores[0].to_bits(), scores[1].to_bits()];
+            assert_eq!(*expected.get_or_insert(bits), bits);
+        }
+    }
+}
+
 fn check_payload(backend: Option<GpuBackend>, variable: &str) {
     let Some(mut backend) = backend else {
         eprintln!("SKIP device extrema because {variable} is unset");
@@ -253,6 +302,7 @@ fn check_payload(backend: Option<GpuBackend>, variable: &str) {
     };
     assert_extrema(&mut backend, PrecisionProfile::Fp32);
     if backend.backend_kind() != GAFIME_BACKEND_METAL {
+        assert_legacy_extremum(&mut backend);
         assert_extrema(&mut backend, PrecisionProfile::Mixed);
         assert_extrema(&mut backend, PrecisionProfile::Fp64);
     }
