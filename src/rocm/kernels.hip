@@ -5,6 +5,10 @@
 #include <cmath>
 #include <type_traits>
 
+#ifdef GAFIME_LOCAL_MI96_LAYOUT
+#include "mi96_joint_layout.hpp"
+#endif
+
 #include "../common/gafime_gpu_abi.hpp"
 
 #ifndef GAFIME_ROCM_LOCAL_MI96_SKIP
@@ -1548,7 +1552,14 @@ __global__ void score_mutual_info_chunk_kernel_static(
                 y, min_y, inv_y, Bins);
             atomicAdd(&hist_x[bin_x], 1u);
             atomicAdd(&hist_y[bin_y], 1u);
+#ifdef GAFIME_LOCAL_MI96_LAYOUT
+            const uint32_t offset = gafime_mi96::typed_joint_offset<
+                gafime_mi96::local_layout, Bins, StorageT, AccumT, ResultT>(
+                    bin_x * Bins + bin_y, bin_x);
+            atomicAdd(&joint[offset], 1u);
+#else
             atomicAdd(&joint[bin_x * Bins + bin_y], 1u);
+#endif
         }
     }
     __syncthreads();
@@ -1635,7 +1646,13 @@ __global__ void score_mutual_info_chunk_kernel_static(
     for (uint32_t idx = first; idx < Bins * Bins; idx += cell_stride) {
         const uint32_t bin_x = idx / Bins;
         const uint32_t bin_y = idx - bin_x * Bins;
+#ifdef GAFIME_LOCAL_MI96_LAYOUT
+        const uint32_t offset = gafime_mi96::typed_joint_offset<
+            gafime_mi96::local_layout, Bins, StorageT, AccumT, ResultT>(idx, bin_x);
+        const uint32_t count = joint[offset];
+#else
         const uint32_t count = joint[idx];
+#endif
         const uint32_t count_x = hist_x[bin_x];
         const uint32_t count_y = hist_y[bin_y];
         if (count == 0 || count_x == 0 || count_y == 0) {

@@ -5,6 +5,10 @@
 #include <cstdint>
 #include <type_traits>
 
+#ifdef GAFIME_LOCAL_MI96_LAYOUT
+#include "mi96_joint_layout.hpp"
+#endif
+
 #if defined(GAFIME_CUDA_LOCAL_MI_MASK96) && GAFIME_CUDA_LOCAL_MI_MASK96
 #if defined(GAFIME_CUDA_LOCAL_MI_FOLD96) && GAFIME_CUDA_LOCAL_MI_FOLD96
 #error "Select one local MI walk"
@@ -993,7 +997,14 @@ __global__ void mutual_info_kernel(
         const uint32_t y_bin = fixed_mi_bin(raw_y, minimum_y, inverse_y, effective_bins);
         atomicAdd(&hist_x[x_bin], 1u);
         atomicAdd(&hist_y[y_bin], 1u);
+#ifdef GAFIME_LOCAL_MI96_LAYOUT
+        const uint32_t offset = gafime_mi96::typed_joint_offset<
+            gafime_mi96::local_layout, StaticBins, Storage, Accumulation, Result>(
+                x_bin * effective_bins + y_bin, x_bin);
+        atomicAdd(&joint[offset], 1u);
+#else
         atomicAdd(&joint[x_bin * effective_bins + y_bin], 1u);
+#endif
     }
     __syncthreads();
     const Accumulation total = static_cast<Accumulation>(valid_count);
@@ -1069,7 +1080,13 @@ __global__ void mutual_info_kernel(
         for (uint32_t index = first; index < effective_bins * effective_bins; index += stride) {
             const uint32_t x_bin = index / effective_bins;
             const uint32_t y_bin = index - x_bin * effective_bins;
+#ifdef GAFIME_LOCAL_MI96_LAYOUT
+            const uint32_t offset = gafime_mi96::typed_joint_offset<
+                gafime_mi96::local_layout, StaticBins, Storage, Accumulation, Result>(index, x_bin);
+            const unsigned int count = joint[offset];
+#else
             const unsigned int count = joint[index];
+#endif
             if (count == 0 || hist_x[x_bin] == 0 || hist_y[y_bin] == 0) {
                 continue;
             }
