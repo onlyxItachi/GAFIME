@@ -341,10 +341,17 @@ original table.
 
 Keys follow physical column order, with the first feature varying
 slowest and the diagonal omitted. Only the longest prefix that fits
-is eligible. Reversing a pair changes the key. Each draw still builds
-the typed product in descriptor order. Only a complete finite
-population from the same immutable matrix can share ranks or adaptive
-MI labels. Missing pairs, other arities, arbitrary supplied signals and
+is eligible. Reversing a pair changes the key. Core forms the typed
+product in descriptor order. If any stored center is nonfinite, no row
+can produce a finite product, even when another factor is zero.
+After validating all feature indices, a score-only call for arity two
+or higher may then score the empty paired population in its requested
+precision. Unaries, signal materialization and diagnostics keep their
+own evaluation rules.
+
+Only a complete finite population from the same immutable matrix can
+share ranks or adaptive MI labels. Missing pairs, other arities,
+arbitrary supplied signals and
 unreserved keys keep their usual scoring rules. No result, statistic,
 screening decision or target value is cached under a pair key. These
 orders expire at the end of the permutation phase.
