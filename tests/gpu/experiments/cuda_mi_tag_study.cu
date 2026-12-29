@@ -206,6 +206,13 @@ void gate(const Case& input) {
     t.observe(0, false, 255);
     const Scores expected = t.result;
     const auto hits = decisions(t.g, expected);
+    if (input.name == "ties") {
+        check(expected.size() == 8 && expected.front() > 0. &&
+              std::all_of(expected.begin(), expected.end(), [&](double v) {
+                  return bits(v) == bits(expected.front());
+              }), "binary partition ties");
+        check(hits == std::vector<unsigned>{3, 3}, "inclusive ties");
+    }
     if (input.name == "stale_decision") {
         check(hits == std::vector<unsigned>{20} && expected[0] > 0., "inclusive repeated gather");
         check(std::all_of(expected.begin()+1, expected.end(),
@@ -321,7 +328,10 @@ void device() {
     cu(cudaGetDeviceProperties(&prop, id));
     cu(cudaDriverGetVersion(&driver));
     cu(cudaRuntimeGetVersion(&runtime));
-    check(prop.warpSize == 32 && prop.maxThreadsPerBlock >= int(threads) &&
+    const auto policy = gafime_cuda_v1::cuda_kernel_launch_policy_for_device(
+        prop.major, prop.maxThreadsPerBlock);
+    check(policy.threads_per_block == threads && prop.warpSize == 32 &&
+          prop.maxThreadsPerBlock >= int(threads) &&
           prop.sharedMemPerBlock >= 40960 &&
           prop.maxGridSize[1] >= int(max_draws) && prop.maxGridSize[0] >= int(max_count+max_draws),
           "unsupported CUDA device");
