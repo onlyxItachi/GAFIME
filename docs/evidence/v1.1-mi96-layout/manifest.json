@@ -1,0 +1,140 @@
+{
+  "client": "247f4f4451f26c62a00b876e70d5c90ac56fb4f2",
+  "client_tree": "9c1c269196808324b1de843a40821f5fbd2c73b8",
+  "code": {
+    "src/common/gafime_gpu_abi.hpp": {
+      "blob": "b279579b7f8986d64cdaa5781e50e6d75b813630",
+      "sha256": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10"
+    },
+    "src/common/gafime_gpu_internal_abi.hpp": {
+      "blob": "2b83bf8f56051c58f6b6ebb16b157512a47b1f39",
+      "sha256": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d"
+    },
+    "src/common/precision_abi_smoke_adapter.hpp": {
+      "blob": "53242194de56126f4efa785fcfc4b9cfe668acbc",
+      "sha256": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4"
+    },
+    "src/cuda/CMakeLists.txt": {
+      "blob": "03c7a031fa974032ed8bd740ba38a2991556d32b",
+      "sha256": "14e3df03cf1303503f4cb50de260807e982d39f202476b17f58fca7829a09240"
+    },
+    "src/cuda/precision_kernels.cu": {
+      "blob": "141adfea2ce5b5323630706451e39812aff467cc",
+      "sha256": "5b6d61337899c9fa451dffc2576ed3d25bdb32ecd71397ec7a8a32dd425b9ce9"
+    },
+    "src/cuda/precision_launcher.cu": {
+      "blob": "c2c3c1aa3c6d6d27e736e13a0257d9d1f5120dd7",
+      "sha256": "eeac94140d8da5a2143a576a880fd9013cb158afe138c1f61bd13dbcd2d3435f"
+    },
+    "src/rocm/CMakeLists.txt": {
+      "blob": "9952a8f3487992d865a67f2df05d62483fa5810e",
+      "sha256": "f26c4778e5d3124667edab1f13b1e59a06d20ce02285592b785d6a40cd04801f"
+    },
+    "src/rocm/kernels.hip": {
+      "blob": "f96df7bedc2afdc95ffda96ce23475423140addc",
+      "sha256": "9c87f075454be46528d8fd5d6eb4752263886b2b51c61e643ad1c51576eeab9a"
+    },
+    "src/rocm/kernels.hpp": {
+      "blob": "59dae64c911195fc6ff4270a2a89ffb9eb10b5b6",
+      "sha256": "e7eb0685d279e7857526c991b34f31cd313242dadfb43e900ba3309cf169a031"
+    },
+    "src/rocm/launcher.hip": {
+      "blob": "5f64bc02c66f111dbea610a9fa75289cd447676a",
+      "sha256": "03552f88861869536842a91beb4e2400d14d33a61d77af2a4ff8ac74eaf0b2e1"
+    },
+    "tests/gpu/experiments/mi96_joint/CMakeLists.txt": {
+      "blob": "ecac7490b358fe6c4cbdfe643646109290b9f6e2",
+      "sha256": "85e06c87928c8873e3e9a42aa32e3dddac636c6b2d945af33b26509785d7ab6e"
+    },
+    "tests/gpu/experiments/mi96_joint_layout.hpp": {
+      "blob": "5d0beaa22a6a1f08efc45343c506c677bca75057",
+      "sha256": "006589d4d26fb5e543bbae292e1a3389e13830f478409007843e4046dd3f6581"
+    },
+    "tests/gpu/experiments/mi96_joint_layout.md": {
+      "blob": "fcd2f28a4f51d91691fd71c07b5f7f5ca9bcf744",
+      "sha256": "0ac27d4bc3424cae7fd71f94ac5b533291add6be076e53537cfb055f11880801"
+    },
+    "tests/gpu/experiments/mi96_joint_layout_test.cpp": {
+      "blob": "c8a0f12f90d5f0e199597772e3b77971e0d1adce",
+      "sha256": "2e74e5d2463f7eecb16986e7cd4064e9ec7e9ce128718402d48b1487e82a6ded"
+    }
+  },
+  "files": {
+    "builds.json": "4e49da87fbfacb446457947cfb9b922eebd04673a99e0f92557e3fcad4977768",
+    "cuda.jsonl.gz": "7147f09057e4ab39574b72ce3512756aa4485c9df1cada455ab5612133554c21",
+    "isa.json.gz": "adfadfac118d132051e9d4a8925d130b2d9e1e603e360f6601ae0a1258bfb6a3",
+    "logs/j30isa.txt": "e064d0778704dee0a1c060fff7a602b7ed34f88f5c4595a7b8240ca341b9f575",
+    "logs/jl30a.txt": "62ab03f8b9d0df69c96a2edace1e36269db64957a0a7f3a5aefdcf3b81aef158",
+    "logs/live-sums.txt": "635850cc4b247e0e3d33c2345dafce1cb2d21464c1c16107285a5947f7e9c08b",
+    "logs/offline.txt": "5248234f84c10a6046c156f4373f9ef1891766350b39c03ce81dcb1c4f6c437d",
+    "rocm.jsonl.gz": "7369c6c9720d627c5cdcca4e77401f75fe238faae38ef8ade12f28084282fe8b",
+    "source/j30-cuda.py.txt": "6e249d5da46f80b0d2a34fa8dbfc0b5676e55f34843864e2cb825f93029c051e",
+    "source/j30-rocm.py.txt": "8919589aa89d076c07889fce85e10eedaa0816ca902d7d0209ce9ef9cd2f209b",
+    "source/j30isa.py.txt": "10c1326f4aee2c9cb31ae22c14f8406f22e34b90e597a77002a2de824174c9f0",
+    "source/jlcheck1.sh.txt": "0e7d68419a57ba42e39e35919bd6ab2b2e30657eedb4e4b6843c0e4dabef1ef3"
+  },
+  "inputs": "2c8bd5ede26ade21231f641ff4779bb467771c89063896a6b7df4145b47b0a71",
+  "isa": "d43dfecaf878cab3bd95d45f7d4935babd9329f638896892064163d61d0d9d21",
+  "neighbor": {
+    "isa/isa.json.gz": {
+      "blob": "cd4025cfe82bd3d9aae6c3b2e06eadfbe3bdd3bd",
+      "sha256": "8e38b320c2dc191be39c7ec8c8a64d27b35ee8d2e3ed875209f576d9ceb35aae"
+    },
+    "isa/verify.py": {
+      "blob": "59697641b84c625f8d8d7dc83c7675e937969302",
+      "sha256": "f2c13426fe91db54a8c48d6cf6fa76410ba45ae2fab5fe6c01fd9303acfbd744"
+    },
+    "manifest.json": {
+      "blob": "b9fc5a9e2059264c9416fb268364a158a02a72e7",
+      "sha256": "aa1e9f2421c1a42415271b7249c225500366d95e55eacfd102d963af31e91fe2"
+    },
+    "mask96g1.json.gz": {
+      "blob": "92bd9990707f14db30f7d5827076d20b945e1752",
+      "sha256": "b5770ad30d44570311b4f30f8190189eada056f6ae45e005a3bb65d7b0599eef"
+    },
+    "replay.py": {
+      "blob": "5bbd0fbe6c0c547617183b161651846642dbb9d0",
+      "sha256": "1ed2b09c3a0f761821da48059879327fd93f767a7eabfff6efe840e66addc2ab"
+    },
+    "source/client.cpp.txt": {
+      "blob": "7eb3c25459872398a00c2471b3b7ba848dff02d1",
+      "sha256": "d5c598002686c2749f6aca73f0f150f5787188efcc7e366f6a7e6cae5871ccd3"
+    },
+    "source/hip_order.hpp.txt": {
+      "blob": "9664601063dd59dcb80759a0116d02d669b8280a",
+      "sha256": "3b03037b5b4e37517db625afcf759938a9d2f6ea1a95d8a28a580d67437303dc"
+    },
+    "source/residue.hpp.txt": {
+      "blob": "5281a876fb1943a9cc67f1a1982bde7b5d504be6",
+      "sha256": "f746142476faca1bc468b904daf545f8405b570d23e09b1c4ec2525e05b0f119"
+    },
+    "source/swapi.hpp.txt": {
+      "blob": "5eb45d72e34986c4786b8cc1b691d3fd6ba0301c",
+      "sha256": "b76964a6cd6120205460ef46ff1f1a6496ea744f2d2d07b8f0cda029d0304b82"
+    },
+    "source/threshold.hpp.txt": {
+      "blob": "ede6fe70bcfe4a4019fcce9ab850a770ce78cf32",
+      "sha256": "59ded68f72e6d8850c0e1d71ec38bea34c58d110fd10e4795c0fbde56a712504"
+    },
+    "source/witness.hpp.txt": {
+      "blob": "a5b876161e28c2f5d32507f3e9a701085c4721fc",
+      "sha256": "857d3b67b8b8694f1e0d02b3f215f11ee4369d0678ebcbf3cb509e9045dd926e"
+    }
+  },
+  "original_guard": "63db9f84c5da50a710092490efbd971bcd1d6f3f3792d69928c0747e37f594be",
+  "schema": 1,
+  "source": "df27d2f96643a12623245e03d4f31725e0f011ac",
+  "transcripts": {
+    "cuda": {
+      "bytes": 642074,
+      "lines": 387,
+      "sha256": "c488d0552efb69af2b81d8662c9bf6d80116d71667c66fba31e44616a8aa9cc5"
+    },
+    "rocm": {
+      "bytes": 642071,
+      "lines": 387,
+      "sha256": "4709a7b4007870890448f58ec038533a72116cc1305b27bd0e9adb3c19a3267f"
+    }
+  },
+  "tree": "ca78d1f80f185c361dfa0b9058c3d1e5f781bc85"
+}

@@ -1,0 +1,44 @@
+{'ts': '2026-12-29T23:03:18+00:00', 'free': 141.766, 'soft': 140.518, 'hard': 93.679, 'ram': 9.467, 'swap': 0.0, 'load': 0.962890625, 'psi': 'avg10=0.00', 'amd_busy': '0', 'cuda': '53, 558, 5.13, 44.58', 'compute': [], 'name': 'jl30a', 'event': 'start', 'peak': 0.002, 'mem': 3.9}
+df27d2f96643a12623245e03d4f31725e0f011ac
+ca78d1f80f185c361dfa0b9058c3d1e5f781bc85
+247f4f4451f26c62a00b876e70d5c90ac56fb4f2
+9c1c269196808324b1de843a40821f5fbd2c73b8
+g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+36a60ea090cf6d0986995cc7ab38e75a35049d7a82861f9a05f18ebd13ee7a06  host/client
+d5c598002686c2749f6aca73f0f150f5787188efcc7e366f6a7e6cae5871ccd3  host/client.cpp
+b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10  host/gafime_gpu_abi.hpp
+20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d  host/gafime_gpu_internal_abi.hpp
+3b03037b5b4e37517db625afcf759938a9d2f6ea1a95d8a28a580d67437303dc  host/hip_order.hpp
+80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4  host/precision_abi_smoke_adapter.hpp
+f746142476faca1bc468b904daf545f8405b570d23e09b1c4ec2525e05b0f119  host/residue.hpp
+b76964a6cd6120205460ef46ff1f1a6496ea744f2d2d07b8f0cda029d0304b82  host/swapi.hpp
+59ded68f72e6d8850c0e1d71ec38bea34c58d110fd10e4795c0fbde56a712504  host/threshold.hpp
+857d3b67b8b8694f1e0d02b3f215f11ee4369d0678ebcbf3cb509e9045dd926e  host/witness.hpp
+2c8bd5ede26ade21231f641ff4779bb467771c89063896a6b7df4145b47b0a71  inputs
+1ed2b09c3a0f761821da48059879327fd93f767a7eabfff6efe840e66addc2ab  replay.py
+8e74c738fc5d0f5ed638d6011766f9cbfc5dcebb77bdccbebd50a03f1d7eee92  <run>/joint-cuda-df27d2f966-off-linear/libgafime_cuda_v1.so
+5c4ff8d3edaffcae7ffa7ea2c9c82cf24b6546568fcb1ebed954da62d7e685d7  <run>/joint-cuda-df27d2f966-off-linear/build.json
+c488d0552efb69af2b81d8662c9bf6d80116d71667c66fba31e44616a8aa9cc5  cuda-linear.out
+All supplied device fields and response words matched.
+972351c9390d47b4efe9179b8bebbe6bf346c4ebb9f239de25b1279e3f8a9815  <run>/joint-cuda-df27d2f966-off-xor/libgafime_cuda_v1.so
+c9c6b2ff5a3c7f22ba346c618eef21106d0be072cc2405fe1f008ebe29a872f0  <run>/joint-cuda-df27d2f966-off-xor/build.json
+c488d0552efb69af2b81d8662c9bf6d80116d71667c66fba31e44616a8aa9cc5  cuda-xor.out
+All supplied device fields and response words matched.
+bb29a529a259a400d5826c6f4241798b576083ffc22dd3492916e45607ffd9c3  <run>/joint-cuda-df27d2f966-off-mix/libgafime_cuda_v1.so
+99e346329e7429ccde3603d3360d0be964c7fbcb28436b26c9e59a88032bce82  <run>/joint-cuda-df27d2f966-off-mix/build.json
+c488d0552efb69af2b81d8662c9bf6d80116d71667c66fba31e44616a8aa9cc5  cuda-mix.out
+All supplied device fields and response words matched.
+c4e5698c769ba25aa021fa297371525a8cc2cf1ac038f026a63d13c21a5587e7  <run>/joint-rocm-df27d2f966-off-linear/libgafime_rocm_v1.so
+595ddc7ae74259229a19d813be6bdd2178c9bc05569599a29399feb36e57c8b3  <run>/joint-rocm-df27d2f966-off-linear/build.json
+4709a7b4007870890448f58ec038533a72116cc1305b27bd0e9adb3c19a3267f  rocm-linear.out
+All supplied device fields and response words matched.
+0fd9fda9f0c3145069d350fec3bc5e2dab2e1242faa7fdd3dcad04edcb95c5bd  <run>/joint-rocm-df27d2f966-off-xor/libgafime_rocm_v1.so
+a54f2458409da0850be3a906809020c26f794ef7580135470619de78d86fecc0  <run>/joint-rocm-df27d2f966-off-xor/build.json
+4709a7b4007870890448f58ec038533a72116cc1305b27bd0e9adb3c19a3267f  rocm-xor.out
+All supplied device fields and response words matched.
+0ea85be407e3cd691d173e35dd3c6217269b871ca3d72cc14f05b5bafaefd142  <run>/joint-rocm-df27d2f966-off-mix/libgafime_rocm_v1.so
+6cd25497b19894c93a913b17693dfeae78ce0ba35d335d37763ea1ea80be306c  <run>/joint-rocm-df27d2f966-off-mix/build.json
+4709a7b4007870890448f58ec038533a72116cc1305b27bd0e9adb3c19a3267f  rocm-mix.out
+All supplied device fields and response words matched.
+635850cc4b247e0e3d33c2345dafce1cb2d21464c1c16107285a5947f7e9c08b  live-sums.txt
+{'ts': '2026-12-29T23:03:39+00:00', 'free': 141.765, 'soft': 140.518, 'hard': 93.679, 'ram': 9.342, 'swap': 0.0, 'load': 1.10986328125, 'psi': 'avg10=0.00', 'amd_busy': '19', 'cuda': '5, 558, 4.99, 48.16', 'compute': [], 'name': 'jl30a', 'event': 'finish', 'elapsed': 20.854, 'minram': 9.2, 'mindisk': 141.765, 'reason': None, 'rc': 0}

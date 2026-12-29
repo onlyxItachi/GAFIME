@@ -1,0 +1,147 @@
+{
+  "current_host_words_match": true,
+  "observed": {
+    "cuda": {
+      "cases": 94,
+      "draw_words": 2846,
+      "exchanges": [
+        {
+          "p20": [
+            0.047619047619047616,
+            1.0
+          ],
+          "population": "x-original",
+          "ulp": 2,
+          "words": [
+            4593561206708674300,
+            4593561206708674298
+          ]
+        },
+        {
+          "p20": [
+            0.047619047619047616,
+            1.0
+          ],
+          "population": "y-original",
+          "ulp": 2,
+          "words": [
+            4593561206708674301,
+            4593561206708674299
+          ]
+        },
+        {
+          "p20": [
+            1.0,
+            1.0
+          ],
+          "population": "axes-original",
+          "ulp": 0,
+          "words": [
+            4593561206708674300,
+            4593561206708674300
+          ]
+        }
+      ],
+      "long_draw_words": 560,
+      "long_p_words": 168,
+      "max_abs": 3.3306690738754696e-16,
+      "observed_words": 3539,
+      "prefixes": 396,
+      "reject_commands": 52,
+      "sampled_mixed": 802,
+      "schedules": 132,
+      "sensitive": 4593568587157738857,
+      "snapshots": 174,
+      "three_draw_maxima": 366,
+      "three_draw_p_words": 2268,
+      "three_draw_words": 2286
+    },
+    "rocm": {
+      "cases": 94,
+      "draw_words": 2846,
+      "exchanges": [
+        {
+          "p20": [
+            1.0,
+            1.0
+          ],
+          "population": "x-original",
+          "ulp": 0,
+          "words": [
+            4593561206708674304,
+            4593561206708674304
+          ]
+        },
+        {
+          "p20": [
+            0.047619047619047616,
+            1.0
+          ],
+          "population": "y-original",
+          "ulp": 1,
+          "words": [
+            4593561206708674306,
+            4593561206708674305
+          ]
+        },
+        {
+          "p20": [
+            1.0,
+            1.0
+          ],
+          "population": "axes-original",
+          "ulp": 0,
+          "words": [
+            4593561206708674305,
+            4593561206708674305
+          ]
+        }
+      ],
+      "long_draw_words": 560,
+      "long_p_words": 168,
+      "max_abs": 1.1102230246251565e-16,
+      "observed_words": 3539,
+      "prefixes": 396,
+      "reject_commands": 52,
+      "sampled_mixed": 802,
+      "schedules": 132,
+      "sensitive": 4593568587157738855,
+      "snapshots": 174,
+      "three_draw_maxima": 366,
+      "three_draw_p_words": 2268,
+      "three_draw_words": 2286
+    }
+  },
+  "recorded_host_diagnostics": {
+    "axes-exchanged": {
+      "cuda": 4593561206708674300,
+      "rocm": 4593561206708674305
+    },
+    "axes-original": {
+      "cuda": 4593561206708674300,
+      "rocm": 4593561206708674305
+    },
+    "sensitive": {
+      "cuda": 4593568587157738858,
+      "rocm": 4593568587157738855
+    },
+    "x-exchanged": {
+      "cuda": 4593561206708674300,
+      "rocm": 4593561206708674306
+    },
+    "x-original": {
+      "cuda": 4593561206708674301,
+      "rocm": 4593561206708674306
+    },
+    "y-exchanged": {
+      "cuda": 4593561206708674299,
+      "rocm": 4593561206708674305
+    },
+    "y-original": {
+      "cuda": 4593561206708674301,
+      "rocm": 4593561206708674306
+    }
+  }
+}
+Verified both historical commits, trees and selected files.
+Offline verification only. No GPU execution or timing.

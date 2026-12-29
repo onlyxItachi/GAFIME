@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail -C
+umask 077
+source ops/env.sh
+t=$(cat ops/swctx29.path)
+head=df27d2f96643a12623245e03d4f31725e0f011ac
+origin=247f4f4451f26c62a00b876e70d5c90ac56fb4f2
+p="$t/$1"
+[[ "$1" =~ ^jl[0-9a-z]+$ ]]
+mkdir "$p"
+mkdir "$p/host"
+export TMPDIR="$p"
+git -C hip-joint-live rev-parse "$head" "$head^{tree}" "$origin" "$origin^{tree}"
+git -C hip-joint-live archive "$origin:docs/evidence/v1.1-mi96-mask" | tar -xf - -C "$p"
+cd "$p"
+python3 -IB replay.py --git "$W/hip-joint-live" > offline.txt
+python3 -IB replay.py --commands > inputs
+for name in client.cpp hip_order.hpp residue.hpp swapi.hpp threshold.hpp witness.hpp; do cp "source/$name.txt" "host/$name"; done
+for name in gafime_gpu_abi gafime_gpu_internal_abi precision_abi_smoke_adapter; do
+ git -C "$W/hip-joint-live" diff --exit-code cd075088090adb7d467c542f627e9ce7759ac608 "$head" -- "src/common/$name.hpp"
+ git -C "$W/hip-joint-live" show "$head:src/common/$name.hpp" >"host/$name.hpp"
+done
+g++ --version | head -1
+(cd host && g++ -pipe -std=c++20 -O2 -fno-fast-math -ffp-contract=off -DNDEBUG -frandom-seed=dm29 -Wall -Wextra -Werror -I. client.cpp -ldl -o client)
+sha256sum host/* inputs replay.py
+export CUDA_CACHE_DISABLE=1 CUDA_MODULE_LOADING=EAGER HSA_OVERRIDE_CPU_AFFINITY_DEBUG=0
+for be in cuda rocm; do
+ for l in linear xor mix; do
+  d="$t/run/joint-$be-${head:0:10}-off-$l"
+  lib="$d/libgafime_${be}_v1.so"
+  python3 -IB - "$d" "$head" "$l" "$be" <<'PY'
+import sys,json,hashlib,pathlib
+src=pathlib.Path(sys.argv[1])
+d=json.loads((src/'build.json').read_bytes())
+assert d['source']==sys.argv[2] and d['layout']==sys.argv[3] and d['arm']=='off' and d['tree']=='ca78d1f80f185c361dfa0b9058c3d1e5f781bc85'
+assert f'libgafime_{sys.argv[4]}_v1.so' in d['files']
+for f,sha in d['files'].items():
+ a=src/f
+ assert a.is_file() and not a.is_symlink() and hashlib.sha256(a.read_bytes()).hexdigest()==sha,f
+PY
+  sha256sum "$lib" "$d/build.json"
+  ./host/client "$lib" <inputs >"$be-$l.out"
+  sha256sum "$be-$l.out"
+  python3 -IB replay.py --compare "$be" "$be-$l.out"
+ done
+done
+sha256sum *.out inputs host/* offline.txt > live-sums.txt
+sha256sum live-sums.txt

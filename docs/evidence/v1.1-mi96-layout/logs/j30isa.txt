@@ -1,0 +1,13 @@
+{'ts': '2026-12-29T22:55:45+00:00', 'free': 141.779, 'soft': 140.518, 'hard': 93.679, 'ram': 9.946, 'swap': 0.0, 'load': 2.0068359375, 'psi': 'avg10=0.00', 'amd_busy': '0', 'cuda': '20, 558, 5.21, 46.21', 'compute': [], 'name': 'j30isa', 'event': 'start', 'peak': 0.001, 'mem': 1.7}
+joint-cuda-df27d2f966-off-linear 9 6916e8017a40 1552 {'REG': 47, 'STACK': 0, 'SHARED': 37940, 'LOCAL': 0, 'TEXTURE': 0, 'SURFACE': 0, 'SAMPLER': 0}
+joint-cuda-df27d2f966-off-xor 9 059cd2c6fe8d 1560 {'REG': 47, 'STACK': 0, 'SHARED': 37940, 'LOCAL': 0, 'TEXTURE': 0, 'SURFACE': 0, 'SAMPLER': 0}
+differs fdd-0-96
+joint-cuda-df27d2f966-off-mix 9 018090ab6e2b 1528 {'REG': 47, 'STACK': 0, 'SHARED': 37940, 'LOCAL': 0, 'TEXTURE': 0, 'SURFACE': 0, 'SAMPLER': 0}
+differs fdd-0-96
+joint-rocm-df27d2f966-off-linear 30 a67736d2f6d2 1418 {'group_segment_fixed_size': 47896, 'vgpr_count': 52, 'vgpr_spill_count': 0, 'sgpr_count': 31, 'sgpr_spill_count': 0, 'private_segment_fixed_size': 0, 'wavefront_size': 32}
+joint-rocm-df27d2f966-off-xor 30 bc9ee2e13968 1417 {'group_segment_fixed_size': 47896, 'vgpr_count': 52, 'vgpr_spill_count': 0, 'sgpr_count': 31, 'sgpr_spill_count': 0, 'private_segment_fixed_size': 0, 'wavefront_size': 32}
+differs fdd-1-96,fdd-2-96,fdd-3-96,fdd-4-96,fdd-5-96
+joint-rocm-df27d2f966-off-mix 30 26519dd2c935 1429 {'group_segment_fixed_size': 47896, 'vgpr_count': 52, 'vgpr_spill_count': 0, 'sgpr_count': 31, 'sgpr_spill_count': 0, 'private_segment_fixed_size': 0, 'wavefront_size': 32}
+differs fdd-1-96,fdd-2-96,fdd-3-96,fdd-4-96,fdd-5-96
+digest d43dfecaf878cab3bd95d45f7d4935babd9329f638896892064163d61d0d9d21 306480
+{'ts': '2026-12-29T22:55:51+00:00', 'free': 141.779, 'soft': 140.518, 'hard': 93.679, 'ram': 10.032, 'swap': 0.0, 'load': 2.005859375, 'psi': 'avg10=0.00', 'amd_busy': '0', 'cuda': '45, 558, 5.13, 45.87', 'compute': [], 'name': 'j30isa', 'event': 'finish', 'elapsed': 5.662, 'minram': 9.894, 'mindisk': 141.779, 'reason': None, 'rc': 0}

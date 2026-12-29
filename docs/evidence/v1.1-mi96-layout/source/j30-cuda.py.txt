@@ -1,0 +1,171 @@
+"""Guarded local isolated paired builds from one exact Git tree."""
+
+import hashlib, json, os, re, shutil, subprocess as sp, sys, tempfile
+from pathlib import Path
+
+
+def check(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def sha(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def capture(*args, **kw):
+    return sp.check_output(args, text=True, **kw).strip()
+
+
+def run(*args, **kw):
+    sp.run(args, check=True, **kw)
+
+
+root = Path.cwd()
+ops = root / "ops"
+tmp = Path((ops / "swctx29.path").read_text().strip())
+check(
+    tmp.resolve() == tmp
+    and tmp.parent == Path("/tmp")
+    and tmp.stat().st_mode & 0o777 == 0o700
+    and tmp.stat().st_uid == os.getuid()
+    and os.getuid() != 0,
+    "workspace",
+)
+check(
+    capture("findmnt", "-no", "FSTYPE", "-T", tmp) == "tmpfs"
+    and shutil.disk_usage(tmp).free > 3 * 2**30,
+    "RAM",
+)
+os.umask(0o077)
+rev, arm, layout = sys.argv[1:]
+check(layout in ("linear", "xor", "mix") and arm in ("off", "mask"), "layout")
+check(arm in ("on", "off", "mask") and re.fullmatch("[0-9a-f]{40}", rev), "arguments")
+git = ["git", "--no-replace-objects", "-C", root / "core"]
+check(capture(*git, "rev-parse", rev + "^{commit}") == rev, "commit")
+tree = capture(*git, "rev-parse", rev + "^{tree}")
+os.environ["PATH"] = os.environ["A"] + "/native-tools/venv/bin:" + os.environ["PATH"]
+c = Path(os.environ["c"])
+nv = c / "bin/nvcc"
+ptx = c / "bin/ptxas"
+check(
+    not any(
+        os.environ.get(k)
+        for k in [
+            "NVCC_PREPEND_FLAGS",
+            "NVCC_APPEND_FLAGS",
+            "CUDAFLAGS",
+            "CXXFLAGS",
+            "LDFLAGS",
+            "CMAKE_TOOLCHAIN_FILE",
+            "LD_PRELOAD",
+            "CUDACXX",
+            "CUDAHOSTCXX",
+            "CMAKE_CUDA_COMPILER_LAUNCHER",
+        ]
+    ),
+    "env",
+)
+expected = {
+    "nvcc": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+    "ptxas": "b3e295413e9628ee261a63ea3f70ec5af20988c9809214c064661662206574a3",
+}
+
+
+def tools():
+    for k, v in expected.items():
+        x = c / "bin" / k
+        check(Path(shutil.which(k)).resolve() == x.resolve() and sha(x) == v, k)
+
+
+tools()
+recipe = [
+    "cmake",
+    "-G",
+    "Ninja",
+    "-DDEVICE=cuda",
+    "-DLAYOUT=" + layout,
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CUDA_COMPILER=" + str(nv),
+    "-DGAFIME_CUDA_ARCHITECTURES=89-real",
+    "-DGAFIME_CUDA_RT_BUILD_MODE=off",
+    "-DGAFIME_CUDA_BUILD_TESTS=OFF",
+    "-DGAFIME_CUDA_LOCAL_MI_FOLD96=" + ("ON" if arm == "on" else "OFF"),
+    "-DGAFIME_CUDA_LOCAL_MI_MASK96=" + ("ON" if arm == "mask" else "OFF"),
+    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+]
+out = tmp / "run" / f"joint-cuda-{rev[:10]}-{arm}-{layout}"
+out.mkdir()
+check(out.resolve() == out, "fresh output")
+with tempfile.TemporaryDirectory(dir=tmp, prefix="native96-") as wd:
+    wd = Path(wd)
+    arc = wd / "src.tar"
+    run(*git, "archive", rev, "-o", arc)
+    run("tar", "xf", arc, "-C", wd)
+    build = wd / "native"
+    run(*recipe, "-S", wd / "tests/gpu/experiments/mi96_joint", "-B", build)
+    target = ["gafime_cuda_v1", "gafime_mi96_layout_test"]
+    run("cmake", "--build", build, "-j", "1", "--target", *target)
+    run(
+        "ctest",
+        "--test-dir",
+        build,
+        "-R",
+        "^gafime_mi96_layout$",
+        "--no-tests=error",
+        "--output-on-failure",
+    )
+    files = [
+        "libgafime_cuda_v1.so",
+        "compile_commands.json",
+        "CMakeCache.txt",
+        "build.ninja",
+    ]
+    for file in files:
+        shutil.copy2(
+            (build / "payload" if file.endswith(".so") else build) / file, out / file
+        )
+    lib = out / files[0]
+    rows = [
+        x["command"]
+        for x in json.loads((out / "compile_commands.json").read_bytes())
+        if x["file"].endswith("/precision_kernels.cu")
+        and "CMakeFiles/gafime_cuda_v1.dir" in x["command"]
+    ]
+    check(
+        len(rows) == 1
+        and "sm_89" in rows[0]
+        and ("GAFIME_CUDA_LOCAL_MI_FOLD96=1" in rows[0]) == (arm == "on")
+        and ("GAFIME_CUDA_LOCAL_MI_MASK96=1" in rows[0]) == (arm == "mask"),
+        "build command",
+    )
+    macros = re.findall(r"-DGAFIME_LOCAL_MI96_LAYOUT=(\S+)", rows[0])
+    check(macros == {"linear": [], "xor": ["1"], "mix": ["2"]}[layout], "layout macro")
+    (out / "resources").write_text(
+        capture("cuobjdump", "--dump-resource-usage", lib) + "\n"
+    )
+    (out / "exports").write_text(capture("nm", "-D", "--defined-only", lib) + "\n")
+    tools()
+    meta = dict(
+        source=rev,
+        tree=tree,
+        arm=arm,
+        layout=layout,
+        compiler_row_sha=hashlib.sha256(rows[0].encode()).hexdigest(),
+        files={p.name: sha(p) for p in sorted(out.iterdir())},
+        ptxas_sha256=expected["ptxas"],
+        nvcc_sha256=expected["nvcc"],
+        ptxas=capture(ptx, "--version"),
+        nvcc=capture(nv, "--version"),
+        ninja=capture("ninja", "--version"),
+        cmake=capture("cmake", "--version"),
+        gcc=capture("g++", "--version"),
+        recipe=recipe,
+        archive=sha(arc),
+        kernel=capture(*git, "rev-parse", rev + ":src/cuda/precision_kernels.cu"),
+        helper=sha(__file__),
+    )
+    receipt = out / "build.json"
+    receipt.write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n")
+    print("success", rev, tree, sha(arc), out.name, sha(lib), sha(receipt))

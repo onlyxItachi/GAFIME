@@ -1,0 +1,366 @@
+{
+  "cuda": {
+    "linear": {
+      "build": {
+        "archive": "8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548",
+        "arm": "off",
+        "cmake": "cmake version 4.5.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+        "compiler_row_sha": "ed249e512ad5c8e6ecbd7c2bd1e1911a8be591fa09d1c9d65c602e3767dc3cb6",
+        "files": {
+          "CMakeCache.txt": "f903354fcc6f82c6ddc529dced7aa07ea4dab36e440eddb416038adb25e4e9e9",
+          "build.ninja": "697994fb5c5e64492b28462c37486eb53d725597911ee2b315871c3b537890d0",
+          "compile_commands.json": "c1570710141c2ea3019daca19696cde591bad377dc87e9d49601948c3aade82c",
+          "exports": "8b7855324b30f3c641d5e9b361a3de1590d837020d907af645c8a08fe147dd38",
+          "libgafime_cuda_v1.so": "8e74c738fc5d0f5ed638d6011766f9cbfc5dcebb77bdccbebd50a03f1d7eee92",
+          "resources": "f6cdd339f66eedbe4bda937c99f77e37629e4e661ad71ace566191a36b5d34cd"
+        },
+        "gcc": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+        "helper": "6e249d5da46f80b0d2a34fa8dbfc0b5676e55f34843864e2cb825f93029c051e",
+        "kernel": "141adfea2ce5b5323630706451e39812aff467cc",
+        "layout": "linear",
+        "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+        "nvcc": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2026 NVIDIA Corporation\nBuilt on Mon_Oct_12_19:25:48_PDT_2026\nCuda compilation tools, release 13.5, V13.5.37\nBuild cuda_13.5.r13.5/compiler.39125733_0",
+        "nvcc_sha256": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+        "ptxas": "ptxas: NVIDIA (R) Ptx optimizing assembler\nCopyright (c) 2005-2026 NVIDIA Corporation\nBuilt on Mon_Oct_12_19:25:48_PDT_2026\nCuda compilation tools, release 13.5, V13.5.37\nBuild cuda_13.5.r13.5/compiler.39125733_0",
+        "ptxas_sha256": "b3e295413e9628ee261a63ea3f70ec5af20988c9809214c064661662206574a3",
+        "recipe": [
+          "cmake",
+          "-G",
+          "Ninja",
+          "-DDEVICE=cuda",
+          "-DLAYOUT=linear",
+          "-DCMAKE_BUILD_TYPE=Release",
+          "-DCMAKE_CUDA_COMPILER=<toolkit>/bin/nvcc",
+          "-DGAFIME_CUDA_ARCHITECTURES=89-real",
+          "-DGAFIME_CUDA_RT_BUILD_MODE=off",
+          "-DGAFIME_CUDA_BUILD_TESTS=OFF",
+          "-DGAFIME_CUDA_LOCAL_MI_FOLD96=OFF",
+          "-DGAFIME_CUDA_LOCAL_MI_MASK96=OFF",
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        ],
+        "source": "df27d2f96643a12623245e03d4f31725e0f011ac",
+        "tree": "ca78d1f80f185c361dfa0b9058c3d1e5f781bc85"
+      },
+      "commands": {
+        "mi96_joint_layout_test.cpp": "/usr/bin/c++ -O3 -DNDEBUG -std=gnu++20 -o CMakeFiles/gafime_mi96_layout_test.dir<source>/tests/gpu/experiments/mi96_joint_layout_test.cpp.o -c <source>/tests/gpu/experiments/mi96_joint_layout_test.cpp",
+        "precision_kernels.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda -I<source>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_kernels.cu -o payload/CMakeFiles/gafime_cuda_v1.dir/precision_kernels.cu.o",
+        "precision_launcher.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda -I<source>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_launcher.cu -o payload/CMakeFiles/gafime_cuda_v1.dir/precision_launcher.cu.o"
+      },
+      "log": {
+        "ctest": "1/1 Test #1: gafime_mi96_layout ...............   Passed    0.00 sec",
+        "name": "j30c2-off-linear",
+        "rc": 0,
+        "sha256": "690218336c534b4b9b937ea018759a1cd25b558c0b81d6bfadf550dfb442e029",
+        "success": "success df27d2f96643a12623245e03d4f31725e0f011ac ca78d1f80f185c361dfa0b9058c3d1e5f781bc85 8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548 joint-cuda-df27d2f966-off-linear 8e74c738fc5d0f5ed638d6011766f9cbfc5dcebb77bdccbebd50a03f1d7eee92 5c4ff8d3edaffcae7ffa7ea2c9c82cf24b6546568fcb1ebed954da62d7e685d7",
+        "utc": [
+          "2026-12-29T22:52:48+00:00",
+          "2026-12-29T22:53:00+00:00"
+        ]
+      },
+      "receipt": "5c4ff8d3edaffcae7ffa7ea2c9c82cf24b6546568fcb1ebed954da62d7e685d7"
+    },
+    "mix": {
+      "build": {
+        "archive": "8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548",
+        "arm": "off",
+        "cmake": "cmake version 4.5.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+        "compiler_row_sha": "9924ed07600fcaebeed88d920e8557185c4927536361713c8aef2dbfd3c03741",
+        "files": {
+          "CMakeCache.txt": "4f98b09c71855e1bb7e7f9199d146805eb2e5f60f7603c4483f8804827f03a5b",
+          "build.ninja": "af1d71f35b24e2878870b78e56253588d5680337ef0e8fd6ab59914949cf41f5",
+          "compile_commands.json": "c85817cf7ca92102097120c398eade8053b698c4c7ccda89e9c8fdc89e82d511",
+          "exports": "8b7855324b30f3c641d5e9b361a3de1590d837020d907af645c8a08fe147dd38",
+          "libgafime_cuda_v1.so": "bb29a529a259a400d5826c6f4241798b576083ffc22dd3492916e45607ffd9c3",
+          "resources": "f6cdd339f66eedbe4bda937c99f77e37629e4e661ad71ace566191a36b5d34cd"
+        },
+        "gcc": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+        "helper": "6e249d5da46f80b0d2a34fa8dbfc0b5676e55f34843864e2cb825f93029c051e",
+        "kernel": "141adfea2ce5b5323630706451e39812aff467cc",
+        "layout": "mix",
+        "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+        "nvcc": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2026 NVIDIA Corporation\nBuilt on Mon_Oct_12_19:25:48_PDT_2026\nCuda compilation tools, release 13.5, V13.5.37\nBuild cuda_13.5.r13.5/compiler.39125733_0",
+        "nvcc_sha256": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+        "ptxas": "ptxas: NVIDIA (R) Ptx optimizing assembler\nCopyright (c) 2005-2026 NVIDIA Corporation\nBuilt on Mon_Oct_12_19:25:48_PDT_2026\nCuda compilation tools, release 13.5, V13.5.37\nBuild cuda_13.5.r13.5/compiler.39125733_0",
+        "ptxas_sha256": "b3e295413e9628ee261a63ea3f70ec5af20988c9809214c064661662206574a3",
+        "recipe": [
+          "cmake",
+          "-G",
+          "Ninja",
+          "-DDEVICE=cuda",
+          "-DLAYOUT=mix",
+          "-DCMAKE_BUILD_TYPE=Release",
+          "-DCMAKE_CUDA_COMPILER=<toolkit>/bin/nvcc",
+          "-DGAFIME_CUDA_ARCHITECTURES=89-real",
+          "-DGAFIME_CUDA_RT_BUILD_MODE=off",
+          "-DGAFIME_CUDA_BUILD_TESTS=OFF",
+          "-DGAFIME_CUDA_LOCAL_MI_FOLD96=OFF",
+          "-DGAFIME_CUDA_LOCAL_MI_MASK96=OFF",
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        ],
+        "source": "df27d2f96643a12623245e03d4f31725e0f011ac",
+        "tree": "ca78d1f80f185c361dfa0b9058c3d1e5f781bc85"
+      },
+      "commands": {
+        "mi96_joint_layout_test.cpp": "/usr/bin/c++ -O3 -DNDEBUG -std=gnu++20 -o CMakeFiles/gafime_mi96_layout_test.dir<source>/tests/gpu/experiments/mi96_joint_layout_test.cpp.o -c <source>/tests/gpu/experiments/mi96_joint_layout_test.cpp",
+        "precision_kernels.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -DGAFIME_LOCAL_MI96_LAYOUT=2 -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda -I<source>/src/cuda/../common -I<source>/tests/gpu/experiments/mi96_joint/.. -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_kernels.cu -o payload/CMakeFiles/gafime_cuda_v1.dir/precision_kernels.cu.o",
+        "precision_launcher.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -DGAFIME_LOCAL_MI96_LAYOUT=2 -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda -I<source>/src/cuda/../common -I<source>/tests/gpu/experiments/mi96_joint/.. -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_launcher.cu -o payload/CMakeFiles/gafime_cuda_v1.dir/precision_launcher.cu.o"
+      },
+      "log": {
+        "ctest": "1/1 Test #1: gafime_mi96_layout ...............   Passed    0.00 sec",
+        "name": "j30c1-off-mix",
+        "rc": 0,
+        "sha256": "8a551a4fceb09b9827cf56feb9ee33e94d452281b60c72483fa58e6f3c472f53",
+        "success": "success df27d2f96643a12623245e03d4f31725e0f011ac ca78d1f80f185c361dfa0b9058c3d1e5f781bc85 8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548 joint-cuda-df27d2f966-off-mix bb29a529a259a400d5826c6f4241798b576083ffc22dd3492916e45607ffd9c3 99e346329e7429ccde3603d3360d0be964c7fbcb28436b26c9e59a88032bce82",
+        "utc": [
+          "2026-12-29T22:50:16+00:00",
+          "2026-12-29T22:50:28+00:00"
+        ]
+      },
+      "receipt": "99e346329e7429ccde3603d3360d0be964c7fbcb28436b26c9e59a88032bce82"
+    },
+    "xor": {
+      "build": {
+        "archive": "8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548",
+        "arm": "off",
+        "cmake": "cmake version 4.5.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+        "compiler_row_sha": "83e1461a0607090c4037956d5e04b60bb81ec76cc0a8ddae35c3565edb691112",
+        "files": {
+          "CMakeCache.txt": "cc4fdedffc4edbab4f93f74495138e6543d03ed1b09e7a1ec1124a81df73ccff",
+          "build.ninja": "13ea6b921273f38201fcba5e3ad28e8692d88e21e121b6072beb061997dfa784",
+          "compile_commands.json": "66fb41cc0ece74d6d1d38e44551d93f81e414bb5b67889ebfca43af40d320c67",
+          "exports": "8b7855324b30f3c641d5e9b361a3de1590d837020d907af645c8a08fe147dd38",
+          "libgafime_cuda_v1.so": "972351c9390d47b4efe9179b8bebbe6bf346c4ebb9f239de25b1279e3f8a9815",
+          "resources": "f6cdd339f66eedbe4bda937c99f77e37629e4e661ad71ace566191a36b5d34cd"
+        },
+        "gcc": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+        "helper": "6e249d5da46f80b0d2a34fa8dbfc0b5676e55f34843864e2cb825f93029c051e",
+        "kernel": "141adfea2ce5b5323630706451e39812aff467cc",
+        "layout": "xor",
+        "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+        "nvcc": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2026 NVIDIA Corporation\nBuilt on Mon_Oct_12_19:25:48_PDT_2026\nCuda compilation tools, release 13.5, V13.5.37\nBuild cuda_13.5.r13.5/compiler.39125733_0",
+        "nvcc_sha256": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+        "ptxas": "ptxas: NVIDIA (R) Ptx optimizing assembler\nCopyright (c) 2005-2026 NVIDIA Corporation\nBuilt on Mon_Oct_12_19:25:48_PDT_2026\nCuda compilation tools, release 13.5, V13.5.37\nBuild cuda_13.5.r13.5/compiler.39125733_0",
+        "ptxas_sha256": "b3e295413e9628ee261a63ea3f70ec5af20988c9809214c064661662206574a3",
+        "recipe": [
+          "cmake",
+          "-G",
+          "Ninja",
+          "-DDEVICE=cuda",
+          "-DLAYOUT=xor",
+          "-DCMAKE_BUILD_TYPE=Release",
+          "-DCMAKE_CUDA_COMPILER=<toolkit>/bin/nvcc",
+          "-DGAFIME_CUDA_ARCHITECTURES=89-real",
+          "-DGAFIME_CUDA_RT_BUILD_MODE=off",
+          "-DGAFIME_CUDA_BUILD_TESTS=OFF",
+          "-DGAFIME_CUDA_LOCAL_MI_FOLD96=OFF",
+          "-DGAFIME_CUDA_LOCAL_MI_MASK96=OFF",
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        ],
+        "source": "df27d2f96643a12623245e03d4f31725e0f011ac",
+        "tree": "ca78d1f80f185c361dfa0b9058c3d1e5f781bc85"
+      },
+      "commands": {
+        "mi96_joint_layout_test.cpp": "/usr/bin/c++ -O3 -DNDEBUG -std=gnu++20 -o CMakeFiles/gafime_mi96_layout_test.dir<source>/tests/gpu/experiments/mi96_joint_layout_test.cpp.o -c <source>/tests/gpu/experiments/mi96_joint_layout_test.cpp",
+        "precision_kernels.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -DGAFIME_LOCAL_MI96_LAYOUT=1 -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda -I<source>/src/cuda/../common -I<source>/tests/gpu/experiments/mi96_joint/.. -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_kernels.cu -o payload/CMakeFiles/gafime_cuda_v1.dir/precision_kernels.cu.o",
+        "precision_launcher.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -DGAFIME_LOCAL_MI96_LAYOUT=1 -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda -I<source>/src/cuda/../common -I<source>/tests/gpu/experiments/mi96_joint/.. -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_launcher.cu -o payload/CMakeFiles/gafime_cuda_v1.dir/precision_launcher.cu.o"
+      },
+      "log": {
+        "ctest": "1/1 Test #1: gafime_mi96_layout ...............   Passed    0.00 sec",
+        "name": "j30c2-off-xor",
+        "rc": 0,
+        "sha256": "afb6b69b8d1c3f73e68431ccade2af6913ff127f3f18a710e51d19dc1c6e50d0",
+        "success": "success df27d2f96643a12623245e03d4f31725e0f011ac ca78d1f80f185c361dfa0b9058c3d1e5f781bc85 8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548 joint-cuda-df27d2f966-off-xor 972351c9390d47b4efe9179b8bebbe6bf346c4ebb9f239de25b1279e3f8a9815 c9c6b2ff5a3c7f22ba346c618eef21106d0be072cc2405fe1f008ebe29a872f0",
+        "utc": [
+          "2026-12-29T22:53:00+00:00",
+          "2026-12-29T22:53:13+00:00"
+        ]
+      },
+      "receipt": "c9c6b2ff5a3c7f22ba346c618eef21106d0be072cc2405fe1f008ebe29a872f0"
+    }
+  },
+  "rocm": {
+    "linear": {
+      "build": {
+        "archive": "8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548",
+        "arm": "off",
+        "cmake": "cmake version 4.5.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+        "compiler_row_sha": "c157c3cf95904d37d5840cd66a8ee98eca69a335ae84e8beb2f37717b66db752",
+        "compiler_sha256": "72967e6bb7977da4df0963b395dcbb875d772252f3b72a7a8bb58e754221b280",
+        "files": {
+          "CMakeCache.txt": "0f9e37ef7b5cd0e096b556f41b00ea1b2892106223ba41987e770ac02eb9b3fd",
+          "build.ninja": "724bc4b541ed789f6b51a4344993ba5c65ec026be56b32f1aa6dc68826c235a5",
+          "compile_commands.json": "bc0e1be63060b3ff6bdcc523a493c760db93a604313199ec705854ab32190f69",
+          "exports": "5ae2ef165ed12eb83ce044c22231d3f8de56a0f54039272b0adefff35f1b217f",
+          "libgafime_rocm_v1.so": "c4e5698c769ba25aa021fa297371525a8cc2cf1ac038f026a63d13c21a5587e7",
+          "libgafime_rocm_v1.so.0.hip-amdgcn-amd-amdhsa--gfx1150": "ccb2a96a6be5f80443390b6dd10ebe005f56c14a2d63d86cb7748ccf2e427d69",
+          "libgafime_rocm_v1.so.0.host-x86_64-unknown-linux-gnu-": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "resources": "446bd4cc899944f80ce2ff77fe102bc3c523f4270d51b519ac89a111c3cf321f"
+        },
+        "gcc": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+        "helper": "8919589aa89d076c07889fce85e10eedaa0816ca902d7d0209ce9ef9cd2f209b",
+        "hip_driver": "HIP version: 7.17.26434-0000000\nAMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: <hip>/lib/llvm/bin\nConfiguration file: <hip>/lib/llvm/bin/clang++.cfg",
+        "hipcc": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: <hip>/lib/llvm/bin\nConfiguration file: <hip>/lib/llvm/bin/clang++.cfg",
+        "kernel": "f96df7bedc2afdc95ffda96ce23475423140addc",
+        "layout": "linear",
+        "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+        "recipe": [
+          "cmake",
+          "-G",
+          "Ninja",
+          "-DDEVICE=rocm",
+          "-DLAYOUT=linear",
+          "-DCMAKE_BUILD_TYPE=Release",
+          "-DCMAKE_HIP_COMPILER=<hip>/lib/llvm/bin/clang++",
+          "-DCMAKE_HIP_COMPILER_ROCM_ROOT=<hip>",
+          "-DCMAKE_HIP_COMPILER_ROCM_LIB=<hip>/lib",
+          "-DCMAKE_HIP_FLAGS=--rocm-path=<hip> --hip-path=<hip>",
+          "-DCMAKE_HIP_ARCHITECTURES=gfx1150",
+          "-DGAFIME_ROCM_BUILD_TESTS=OFF",
+          "-DGAFIME_ROCM_LOCAL_MI96=off",
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        ],
+        "source": "df27d2f96643a12623245e03d4f31725e0f011ac",
+        "tree": "ca78d1f80f185c361dfa0b9058c3d1e5f781bc85"
+      },
+      "commands": {
+        "kernels.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -DGAFIME_HIP_TARGET_ARCH_TAG=\\\"gfx1150\\\" -DGAFIME_HIP_WAVE_MI_MASK=1 -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o payload/CMakeFiles/gafime_rocm_v1.dir/kernels.hip.o -x hip -c <source>/src/rocm/kernels.hip",
+        "launcher.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o payload/CMakeFiles/gafime_rocm_v1.dir/launcher.hip.o -x hip -c <source>/src/rocm/launcher.hip",
+        "mi96_joint_layout_test.cpp": "/usr/bin/c++ -O3 -DNDEBUG -std=gnu++20 -o CMakeFiles/gafime_mi96_layout_test.dir<source>/tests/gpu/experiments/mi96_joint_layout_test.cpp.o -c <source>/tests/gpu/experiments/mi96_joint_layout_test.cpp"
+      },
+      "log": {
+        "ctest": "1/1 Test #1: gafime_mi96_layout ...............   Passed    0.00 sec",
+        "name": "j30h1-off-linear",
+        "rc": 0,
+        "sha256": "801f2856532d7f519ceb4e6ff28fd70a66bd17b58f0bb813e4e31b803ea95176",
+        "success": "success df27d2f96643a12623245e03d4f31725e0f011ac ca78d1f80f185c361dfa0b9058c3d1e5f781bc85 8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548 joint-rocm-df27d2f966-off-linear c4e5698c769ba25aa021fa297371525a8cc2cf1ac038f026a63d13c21a5587e7 595ddc7ae74259229a19d813be6bdd2178c9bc05569599a29399feb36e57c8b3",
+        "utc": [
+          "2026-12-29T22:51:39+00:00",
+          "2026-12-29T22:51:59+00:00"
+        ]
+      },
+      "receipt": "595ddc7ae74259229a19d813be6bdd2178c9bc05569599a29399feb36e57c8b3"
+    },
+    "mix": {
+      "build": {
+        "archive": "8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548",
+        "arm": "off",
+        "cmake": "cmake version 4.5.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+        "compiler_row_sha": "498fff44f6b4145473b9742d0ffad1af9b651a8b8d48ebd96a9d99e002ee75ea",
+        "compiler_sha256": "72967e6bb7977da4df0963b395dcbb875d772252f3b72a7a8bb58e754221b280",
+        "files": {
+          "CMakeCache.txt": "23024a1075ce1ef7e65a776772d637c60fcf61faeaa7c2fe94a9cf80194d5c8d",
+          "build.ninja": "aca6cb18a4d178ae3be471a494bc7a2e65a9096f5da1eeac3fb3914ffe97c3a3",
+          "compile_commands.json": "3e305adc39f7f5a4f8ea6b4c1e86701d4ba853460bfa231b43559081f8abf707",
+          "exports": "cae9946d0c907eb271725cbeeee5e08368c8060898e8644a0c5375c54d5fc1ca",
+          "libgafime_rocm_v1.so": "0ea85be407e3cd691d173e35dd3c6217269b871ca3d72cc14f05b5bafaefd142",
+          "libgafime_rocm_v1.so.0.hip-amdgcn-amd-amdhsa--gfx1150": "3ac45a68953c84034798f41ab9015fe4ec0127d06723d9c58effd2acecca456d",
+          "libgafime_rocm_v1.so.0.host-x86_64-unknown-linux-gnu-": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "resources": "cf44dfaa3e60b92fcc3bfd379db30818a1308da6b7b09113fc3585b0ad2af99b"
+        },
+        "gcc": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+        "helper": "8919589aa89d076c07889fce85e10eedaa0816ca902d7d0209ce9ef9cd2f209b",
+        "hip_driver": "HIP version: 7.17.26434-0000000\nAMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: <hip>/lib/llvm/bin\nConfiguration file: <hip>/lib/llvm/bin/clang++.cfg",
+        "hipcc": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: <hip>/lib/llvm/bin\nConfiguration file: <hip>/lib/llvm/bin/clang++.cfg",
+        "kernel": "f96df7bedc2afdc95ffda96ce23475423140addc",
+        "layout": "mix",
+        "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+        "recipe": [
+          "cmake",
+          "-G",
+          "Ninja",
+          "-DDEVICE=rocm",
+          "-DLAYOUT=mix",
+          "-DCMAKE_BUILD_TYPE=Release",
+          "-DCMAKE_HIP_COMPILER=<hip>/lib/llvm/bin/clang++",
+          "-DCMAKE_HIP_COMPILER_ROCM_ROOT=<hip>",
+          "-DCMAKE_HIP_COMPILER_ROCM_LIB=<hip>/lib",
+          "-DCMAKE_HIP_FLAGS=--rocm-path=<hip> --hip-path=<hip>",
+          "-DCMAKE_HIP_ARCHITECTURES=gfx1150",
+          "-DGAFIME_ROCM_BUILD_TESTS=OFF",
+          "-DGAFIME_ROCM_LOCAL_MI96=off",
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        ],
+        "source": "df27d2f96643a12623245e03d4f31725e0f011ac",
+        "tree": "ca78d1f80f185c361dfa0b9058c3d1e5f781bc85"
+      },
+      "commands": {
+        "kernels.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_LOCAL_MI96_LAYOUT=2 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -DGAFIME_HIP_TARGET_ARCH_TAG=\\\"gfx1150\\\" -DGAFIME_HIP_WAVE_MI_MASK=1 -I<source>/src/rocm -I<source>/src/rocm/../common -I<source>/tests/gpu/experiments/mi96_joint/.. --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o payload/CMakeFiles/gafime_rocm_v1.dir/kernels.hip.o -x hip -c <source>/src/rocm/kernels.hip",
+        "launcher.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_LOCAL_MI96_LAYOUT=2 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -I<source>/src/rocm -I<source>/src/rocm/../common -I<source>/tests/gpu/experiments/mi96_joint/.. --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o payload/CMakeFiles/gafime_rocm_v1.dir/launcher.hip.o -x hip -c <source>/src/rocm/launcher.hip",
+        "mi96_joint_layout_test.cpp": "/usr/bin/c++ -O3 -DNDEBUG -std=gnu++20 -o CMakeFiles/gafime_mi96_layout_test.dir<source>/tests/gpu/experiments/mi96_joint_layout_test.cpp.o -c <source>/tests/gpu/experiments/mi96_joint_layout_test.cpp"
+      },
+      "log": {
+        "ctest": "1/1 Test #1: gafime_mi96_layout ...............   Passed    0.00 sec",
+        "name": "j30h1-off-mix",
+        "rc": 0,
+        "sha256": "2db72ef1226c39e543c3fe597f3b39a2b658defa85c5c76bf3804eda3d2c32f4",
+        "success": "success df27d2f96643a12623245e03d4f31725e0f011ac ca78d1f80f185c361dfa0b9058c3d1e5f781bc85 8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548 joint-rocm-df27d2f966-off-mix 0ea85be407e3cd691d173e35dd3c6217269b871ca3d72cc14f05b5bafaefd142 6cd25497b19894c93a913b17693dfeae78ce0ba35d335d37763ea1ea80be306c",
+        "utc": [
+          "2026-12-29T22:51:20+00:00",
+          "2026-12-29T22:51:39+00:00"
+        ]
+      },
+      "receipt": "6cd25497b19894c93a913b17693dfeae78ce0ba35d335d37763ea1ea80be306c"
+    },
+    "xor": {
+      "build": {
+        "archive": "8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548",
+        "arm": "off",
+        "cmake": "cmake version 4.5.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+        "compiler_row_sha": "b0154c5198332903355f681c857ad9c451e8b0bfa4aa63add688c387c3e4dbdb",
+        "compiler_sha256": "72967e6bb7977da4df0963b395dcbb875d772252f3b72a7a8bb58e754221b280",
+        "files": {
+          "CMakeCache.txt": "6453453c5c8cfd51bfb3fb2251cadf5ef22f0da320137f296c613b7a99dfc47c",
+          "build.ninja": "af2a21c138670b44d498a1a561c71bc18b13c178bcb8d46f6caf4b1e4bfc3190",
+          "compile_commands.json": "46b887ff987c4f23aedb0b6571804183341b79963fdeb22aafd2abaf2cb0f85f",
+          "exports": "5ae2ef165ed12eb83ce044c22231d3f8de56a0f54039272b0adefff35f1b217f",
+          "libgafime_rocm_v1.so": "0fd9fda9f0c3145069d350fec3bc5e2dab2e1242faa7fdd3dcad04edcb95c5bd",
+          "libgafime_rocm_v1.so.0.hip-amdgcn-amd-amdhsa--gfx1150": "bbc70aded3159a30d1875a2c5da16753354f3d7b33eb2141bf3626ec6320e6d6",
+          "libgafime_rocm_v1.so.0.host-x86_64-unknown-linux-gnu-": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "resources": "b6311b286e9c061a980c66ea4a09e0254ed3083c471e4f8cb57a32ba3433a1c5"
+        },
+        "gcc": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+        "helper": "8919589aa89d076c07889fce85e10eedaa0816ca902d7d0209ce9ef9cd2f209b",
+        "hip_driver": "HIP version: 7.17.26434-0000000\nAMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: <hip>/lib/llvm/bin\nConfiguration file: <hip>/lib/llvm/bin/clang++.cfg",
+        "hipcc": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: <hip>/lib/llvm/bin\nConfiguration file: <hip>/lib/llvm/bin/clang++.cfg",
+        "kernel": "f96df7bedc2afdc95ffda96ce23475423140addc",
+        "layout": "xor",
+        "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+        "recipe": [
+          "cmake",
+          "-G",
+          "Ninja",
+          "-DDEVICE=rocm",
+          "-DLAYOUT=xor",
+          "-DCMAKE_BUILD_TYPE=Release",
+          "-DCMAKE_HIP_COMPILER=<hip>/lib/llvm/bin/clang++",
+          "-DCMAKE_HIP_COMPILER_ROCM_ROOT=<hip>",
+          "-DCMAKE_HIP_COMPILER_ROCM_LIB=<hip>/lib",
+          "-DCMAKE_HIP_FLAGS=--rocm-path=<hip> --hip-path=<hip>",
+          "-DCMAKE_HIP_ARCHITECTURES=gfx1150",
+          "-DGAFIME_ROCM_BUILD_TESTS=OFF",
+          "-DGAFIME_ROCM_LOCAL_MI96=off",
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        ],
+        "source": "df27d2f96643a12623245e03d4f31725e0f011ac",
+        "tree": "ca78d1f80f185c361dfa0b9058c3d1e5f781bc85"
+      },
+      "commands": {
+        "kernels.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_LOCAL_MI96_LAYOUT=1 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -DGAFIME_HIP_TARGET_ARCH_TAG=\\\"gfx1150\\\" -DGAFIME_HIP_WAVE_MI_MASK=1 -I<source>/src/rocm -I<source>/src/rocm/../common -I<source>/tests/gpu/experiments/mi96_joint/.. --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o payload/CMakeFiles/gafime_rocm_v1.dir/kernels.hip.o -x hip -c <source>/src/rocm/kernels.hip",
+        "launcher.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_LOCAL_MI96_LAYOUT=1 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -I<source>/src/rocm -I<source>/src/rocm/../common -I<source>/tests/gpu/experiments/mi96_joint/.. --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o payload/CMakeFiles/gafime_rocm_v1.dir/launcher.hip.o -x hip -c <source>/src/rocm/launcher.hip",
+        "mi96_joint_layout_test.cpp": "/usr/bin/c++ -O3 -DNDEBUG -std=gnu++20 -o CMakeFiles/gafime_mi96_layout_test.dir<source>/tests/gpu/experiments/mi96_joint_layout_test.cpp.o -c <source>/tests/gpu/experiments/mi96_joint_layout_test.cpp"
+      },
+      "log": {
+        "ctest": "1/1 Test #1: gafime_mi96_layout ...............   Passed    0.00 sec",
+        "name": "j30h1-off-xor",
+        "rc": 0,
+        "sha256": "a414db7b7bfa910edeb105dcc8115c57c1c51de7f60248e2e07e4125f2563d41",
+        "success": "success df27d2f96643a12623245e03d4f31725e0f011ac ca78d1f80f185c361dfa0b9058c3d1e5f781bc85 8d8d69f8d71b2bd787e097f96c8bd88c7ebad7a798918bc7a35f67eb9fbba548 joint-rocm-df27d2f966-off-xor 0fd9fda9f0c3145069d350fec3bc5e2dab2e1242faa7fdd3dcad04edcb95c5bd a54f2458409da0850be3a906809020c26f794ef7580135470619de78d86fecc0",
+        "utc": [
+          "2026-12-29T22:53:17+00:00",
+          "2026-12-29T22:53:37+00:00"
+        ]
+      },
+      "receipt": "a54f2458409da0850be3a906809020c26f794ef7580135470619de78d86fecc0"
+    }
+  }
+}

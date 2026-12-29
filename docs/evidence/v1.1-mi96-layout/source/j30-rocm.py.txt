@@ -1,0 +1,168 @@
+"""Guarded local isolated paired builds from one exact Git tree."""
+
+import hashlib, json, os, re, shutil, subprocess as sp, sys, tempfile
+from pathlib import Path
+
+
+def check(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def sha(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def capture(*args, **kw):
+    return sp.check_output(args, text=True, **kw).strip()
+
+
+def run(*args, **kw):
+    sp.run(args, check=True, **kw)
+
+
+root = Path.cwd()
+ops = root / "ops"
+tmp = Path((ops / "swctx29.path").read_text().strip())
+check(
+    tmp.resolve() == tmp
+    and tmp.parent == Path("/tmp")
+    and tmp.stat().st_mode & 0o777 == 0o700
+    and tmp.stat().st_uid == os.getuid()
+    and os.getuid() != 0,
+    "workspace",
+)
+check(
+    capture("findmnt", "-no", "FSTYPE", "-T", tmp) == "tmpfs"
+    and shutil.disk_usage(tmp).free > 3 * 2**30,
+    "RAM",
+)
+os.umask(0o077)
+rev, arm, layout = sys.argv[1:]
+check(layout in ("linear", "xor", "mix") and arm in ("off", "mask"), "layout")
+check(
+    arm in ("off", "skip", "fold", "mask") and re.fullmatch("[0-9a-f]{40}", rev),
+    "arguments",
+)
+git = ["git", "--no-replace-objects", "-C", root / "core"]
+check(capture(*git, "rev-parse", rev + "^{commit}") == rev, "commit")
+tree = capture(*git, "rev-parse", rev + "^{tree}")
+os.environ["PATH"] = os.environ["A"] + "/native-tools/venv/bin:" + os.environ["PATH"]
+h = Path(os.environ["h"])
+hip = h / "lib/llvm/bin/clang++"
+llvm = h / "lib/llvm/bin/llvm-objdump"
+compiler_pin = "72967e6bb7977da4df0963b395dcbb875d772252f3b72a7a8bb58e754221b280"
+
+
+def tools():
+    check(
+        not any(
+            os.environ.get(k)
+            for k in (
+                "HIPFLAGS",
+                "HIPCC_COMPILE_FLAGS_APPEND",
+                "HIPCC_LINK_FLAGS_APPEND",
+                "CXXFLAGS",
+                "LDFLAGS",
+                "CMAKE_TOOLCHAIN_FILE",
+                "LD_PRELOAD",
+                "HIPCXX",
+                "CMAKE_HIP_COMPILER_LAUNCHER",
+            )
+        ),
+        "env",
+    )
+    check(sha(hip) == compiler_pin, "clang++")
+
+
+tools()
+recipe = [
+    "cmake",
+    "-G",
+    "Ninja",
+    "-DDEVICE=rocm",
+    "-DLAYOUT=" + layout,
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_HIP_COMPILER=" + str(hip),
+    "-DCMAKE_HIP_COMPILER_ROCM_ROOT=" + str(h),
+    "-DCMAKE_HIP_COMPILER_ROCM_LIB=" + str(h / "lib"),
+    f"-DCMAKE_HIP_FLAGS=--rocm-path={h} --hip-path={h}",
+    "-DCMAKE_HIP_ARCHITECTURES=gfx1150",
+    "-DGAFIME_ROCM_BUILD_TESTS=OFF",
+    "-DGAFIME_ROCM_LOCAL_MI96=" + arm,
+    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+]
+out = tmp / "run" / f"joint-rocm-{rev[:10]}-{arm}-{layout}"
+out.mkdir()
+check(out.resolve() == out, "fresh output")
+with tempfile.TemporaryDirectory(dir=tmp, prefix="native96-") as wd:
+    wd = Path(wd)
+    arc = wd / "src.tar"
+    run(*git, "archive", rev, "-o", arc)
+    run("tar", "xf", arc, "-C", wd)
+    build = wd / "native"
+    run(*recipe, "-S", wd / "tests/gpu/experiments/mi96_joint", "-B", build)
+    target = ["gafime_rocm_v1", "gafime_mi96_layout_test"]
+    run("cmake", "--build", build, "-j", "1", "--target", *target)
+    run(
+        "ctest",
+        "--test-dir",
+        build,
+        "-R",
+        "^gafime_mi96_layout$",
+        "--no-tests=error",
+        "--output-on-failure",
+    )
+    files = [
+        "libgafime_rocm_v1.so",
+        "compile_commands.json",
+        "CMakeCache.txt",
+        "build.ninja",
+    ]
+    for file in files:
+        shutil.copy2(
+            (build / "payload" if file.endswith(".so") else build) / file, out / file
+        )
+    lib = out / files[0]
+    rows = [
+        x["command"]
+        for x in json.loads((out / "compile_commands.json").read_bytes())
+        if x["file"].endswith("/kernels.hip")
+        and "CMakeFiles/gafime_rocm_v1.dir" in x["command"]
+    ]
+    check(
+        len(rows) == 1
+        and "gfx1150" in rows[0]
+        and all(
+            ("GAFIME_ROCM_LOCAL_MI96_" + x.upper() + "=1" in rows[0]) == (arm == x)
+            for x in ("skip", "fold", "mask")
+        ),
+        "build command",
+    )
+    macros = re.findall(r"-DGAFIME_LOCAL_MI96_LAYOUT=(\S+)", rows[0])
+    check(macros == {"linear": [], "xor": ["1"], "mix": ["2"]}[layout], "layout macro")
+    (out / "resources").write_text(capture(llvm, "--offloading", lib) + "\n")
+    (out / "exports").write_text(capture("nm", "-D", "--defined-only", lib) + "\n")
+    tools()
+    meta = dict(
+        source=rev,
+        tree=tree,
+        arm=arm,
+        layout=layout,
+        compiler_row_sha=hashlib.sha256(rows[0].encode()).hexdigest(),
+        files={p.name: sha(p) for p in sorted(out.iterdir())},
+        compiler_sha256=compiler_pin,
+        hipcc=capture(hip, "--version"),
+        hip_driver=capture(h / "bin/hipcc", "--version"),
+        ninja=capture("ninja", "--version"),
+        cmake=capture("cmake", "--version"),
+        gcc=capture("g++", "--version"),
+        recipe=recipe,
+        archive=sha(arc),
+        kernel=capture(*git, "rev-parse", rev + ":src/rocm/kernels.hip"),
+        helper=sha(__file__),
+    )
+    receipt = out / "build.json"
+    receipt.write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n")
+    print("success", rev, tree, sha(arc), out.name, sha(lib), sha(receipt))
