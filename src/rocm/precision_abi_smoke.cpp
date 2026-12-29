@@ -589,7 +589,8 @@ int run_constant_mi(uint32_t profile) {
     const auto route = route_for_profile(profile);
     const auto desc = matrix_desc(profile, route.storage_dtype);
     const auto nan = std::numeric_limits<StorageT>::quiet_NaN();
-    const StorageT x[kRows * kCols] = {0, nan, 0, nan, 0, nan, 1, nan};
+    // Hide the minority from first, midpoint and last target probes.
+    const StorageT x[kRows * kCols] = {0, nan, 1, nan, 0, nan, 0, nan};
     StorageT y[kRows] = {-3, -3, -3, -3};
     ProtocolFixture fixture;
     fixture.metrics[0] = fixture.metrics[3] = GAFIME_METRIC_MUTUAL_INFO;
@@ -634,13 +635,13 @@ int run_constant_mi(uint32_t profile) {
     };
     check(true);
     for (auto& v : y) v = 1;
-    y[kRows - 1] = std::nextafter(StorageT{1}, StorageT{2});
+    y[1] = std::nextafter(StorageT{1}, StorageT{2});
     update();
     check(false);
     for (uint64_t i = 0; i < kRows; ++i) y[i] = i % 2 == 0 ? StorageT{0} : -StorageT{0};
     update();
     check(true);
-    y[kRows - 1] = 1;
+    y[1] = 1;
     if (!failed) failed = require_status(
         matrix_update_target(matrix, route.storage_dtype, y, kRows - 1),
         "constant_mi_reject", GAFIME_STATUS_INVALID_ARGUMENT);
