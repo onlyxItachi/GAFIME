@@ -17,6 +17,8 @@ option(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
 option(GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT "Enable local CUDA recipe device signal export" OFF)
 option(GAFIME_CUDA_LOCAL_MI_FOLD96
     "Experiment with a sparse mixed-precision MI traversal for 96 bins" OFF)
+option(GAFIME_CUDA_LOCAL_MI_MASK96
+    "Experiment with ordered target support masks for mixed MI96" OFF)
 set(GAFIME_CUDA_RT_BUILD_MODE "" CACHE STRING "CUDA RT-core build mode: off, on, or both")
 set_property(CACHE GAFIME_CUDA_RT_BUILD_MODE PROPERTY STRINGS off on both)
 set(GAFIME_CUDA_OPTIX_PTX_ARCH "compute_75" CACHE STRING "Virtual architecture used for OptiX PTX")
@@ -48,9 +50,13 @@ endif()
 if(GAFIME_CUDA_LOCAL_RECIPE_UNARY AND NOT GAFIME_CUDA_LOCAL_RECIPE_APPLY)
     message(FATAL_ERROR "Unary specialization requires the local recipe apply experiment")
 endif()
-if(GAFIME_CUDA_LOCAL_MI_FOLD96)
+if(GAFIME_CUDA_LOCAL_MI_FOLD96 AND GAFIME_CUDA_LOCAL_MI_MASK96)
+    message(FATAL_ERROR "Select only one mixed MI96 traversal")
+endif()
+if(GAFIME_CUDA_LOCAL_MI_FOLD96 OR GAFIME_CUDA_LOCAL_MI_MASK96)
     set(gafime_fold96_src "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/experiments")
-    if(NOT EXISTS "${gafime_fold96_src}/mi96_sparse_walk.hpp")
+    if(NOT EXISTS "${gafime_fold96_src}/mi96_sparse_walk.hpp" OR
+       (GAFIME_CUDA_LOCAL_MI_MASK96 AND NOT EXISTS "${gafime_fold96_src}/mi96_mask_walk.hpp"))
         message(FATAL_ERROR "The local MI experiment requires the complete development checkout")
     endif()
 endif()
@@ -114,10 +120,15 @@ function(gafime_cuda_add_v1_target target_name output_name enable_optix_rt)
     target_compile_definitions(${target_name} PRIVATE
         GAFIME_GPU_BUILDING_DLL
     )
-    if(GAFIME_CUDA_LOCAL_MI_FOLD96)
+    if(GAFIME_CUDA_LOCAL_MI_FOLD96 OR GAFIME_CUDA_LOCAL_MI_MASK96)
         target_include_directories(${target_name} PRIVATE "${gafime_fold96_src}")
-        target_compile_definitions(${target_name} PRIVATE
-            $<$<COMPILE_LANGUAGE:CUDA>:GAFIME_CUDA_LOCAL_MI_FOLD96=1>)
+        if(GAFIME_CUDA_LOCAL_MI_MASK96)
+            target_compile_definitions(${target_name} PRIVATE
+                $<$<COMPILE_LANGUAGE:CUDA>:GAFIME_CUDA_LOCAL_MI_MASK96=1>)
+        else()
+            target_compile_definitions(${target_name} PRIVATE
+                $<$<COMPILE_LANGUAGE:CUDA>:GAFIME_CUDA_LOCAL_MI_FOLD96=1>)
+        endif()
     endif()
     target_include_directories(${target_name} PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
@@ -233,8 +244,11 @@ endif()
 if(GAFIME_CUDA_BUILD_TESTS)
     include(CTest)
     find_package(Threads REQUIRED)
-    if(GAFIME_CUDA_LOCAL_MI_FOLD96)
+    if(GAFIME_CUDA_LOCAL_MI_FOLD96 OR GAFIME_CUDA_LOCAL_MI_MASK96)
         add_executable(gafime_cuda_mi_fold96_test "${gafime_fold96_src}/mi96_sparse_walk_test.cpp")
+        if(GAFIME_CUDA_LOCAL_MI_MASK96)
+            target_compile_definitions(gafime_cuda_mi_fold96_test PRIVATE GAFIME_TEST_MI96_MASK=1)
+        endif()
         target_compile_features(gafime_cuda_mi_fold96_test PRIVATE cxx_std_20)
         add_test(NAME gafime_cuda_mi_fold96 COMMAND gafime_cuda_mi_fold96_test)
     endif()
