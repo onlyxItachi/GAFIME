@@ -7,7 +7,7 @@ namespace {
 namespace trial {
 
 constexpr unsigned arms = methods.size();
-static_assert(arms == 12 && arms == names.size() && std::size(workloads) == 6);
+static_assert(arms == 16 && arms == names.size() && std::size(workloads) == 6);
 
 void device() {
     checked(cudaSetDevice(0), "select device");
@@ -164,6 +164,7 @@ void study(Case spec, int launch) {
     for (unsigned a = 0; a < arms; ++a) {
         std::fprintf(stderr, "audit=%s\n", names[a]);
         t.run(methods[a], true);
+        if (interleaved(methods[a])) t.across_draws<true>(methods[a]);
     }
     if (launch >= 0) {
         for (auto method : methods) t.run(method, false);
@@ -181,9 +182,10 @@ void study(Case spec, int launch) {
     std::printf("{\"case\":\"%s\",\"rows\":%u,\"width\":%u,\"draws\":%u,"
         "\"ones\":%u,\"seed\":%" PRIu64 ",\"launch\":%d,\"max_error\":%.17g,"
         "\"abi_forecast\":%" PRIu64 ",\"all_device\":%zu,\"all_pinned\":%zu,"
-        "\"prepack_ns\":%" PRIu64 ",\"device\":[", spec.name, g.rows, g.width, g.draws,
+        "\"prefix_pool\":%zu,\"prepack_ns\":%" PRIu64 ",\"device\":[", spec.name, g.rows, g.width, g.draws,
         g.ones, spec.seed, launch, ref.worst, peak, t.allocated(),
-        t.host.size + t.bits.size + t.masks.size + t.ids.size, t.preparation);
+        t.host.size + t.bits.size + t.masks.size + t.ids.size,
+        t.initial.size() + t.scratch.size(), t.preparation);
     for (unsigned a = 0; a < arms; ++a) std::printf("%s%zu", a ? "," : "", t.live(methods[a]));
     std::printf("],\"input_fnv64\":[");
     bool first = true;

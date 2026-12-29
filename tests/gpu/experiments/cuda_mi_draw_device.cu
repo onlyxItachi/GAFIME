@@ -279,10 +279,14 @@ cudaError_t score(Arm arm, Geometry g, Buffers b) {
         case Arm::Scalar: count<Arm::Scalar><<<grid, block>>>(g, b); break;
         case Arm::Stripe: count<Arm::Stripe><<<grid, block>>>(g, b); break;
         case Arm::Labels: count<Arm::Labels><<<grid, block>>>(g, b); break;
+        case Arm::Inv4:
+        case Arm::Inv8:
         case Arm::Skip:
         case Arm::Fold:
         case Arm::Mask:
         case Arm::Margin: count<Arm::Margin><<<grid, block>>>(g, b); break;
+        case Arm::Emit:
+        case Arm::EmitFold:
         case Arm::Gather:
         case Arm::Resident: count<Arm::Gather><<<grid, block>>>(g, b); break;
         default: return cudaErrorInvalidValue;
@@ -290,7 +294,7 @@ cudaError_t score(Arm arm, Geometry g, Buffers b) {
     status = cudaGetLastError();
     if (status != cudaSuccess) return status;
     if (arm == Arm::Skip) finish_binary<false><<<g.scores(), threads>>>(g, b);
-    else if (arm == Arm::Fold) finish_binary<true><<<g.scores(), 32>>>(g, b);
+    else if (folded(arm)) finish_binary<true><<<g.scores(), 32>>>(g, b);
     else if (margin(arm)) finish<true><<<g.scores(), threads>>>(g, b);
     else finish<false><<<g.scores(), threads>>>(g, b);
     return cudaGetLastError();

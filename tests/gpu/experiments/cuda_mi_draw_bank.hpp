@@ -14,10 +14,16 @@ constexpr unsigned max_features = 48;
 constexpr unsigned max_draws = 15;
 
 enum class Arm {
-    Abi, Graph, Native, Scalar, Stripe, Labels, Margin, Mask, Gather, Resident, Skip, Fold
+    Abi, Graph, Native, Scalar, Stripe, Labels, Margin, Mask, Gather, Resident, Skip, Fold,
+    Inv4, Inv8, Emit, EmitFold
 };
-constexpr bool gather(Arm a) { return a == Arm::Gather || a == Arm::Resident; }
-constexpr bool host_mask(Arm a) { return a == Arm::Mask || a == Arm::Skip || a == Arm::Fold; }
+constexpr bool emit(Arm a) { return a == Arm::Emit || a == Arm::EmitFold; }
+constexpr bool interleaved(Arm a) { return a == Arm::Inv4 || a == Arm::Inv8; }
+constexpr bool gather(Arm a) { return a == Arm::Gather || a == Arm::Resident || emit(a); }
+constexpr bool folded(Arm a) { return a == Arm::Fold || interleaved(a) || a == Arm::EmitFold; }
+constexpr bool host_mask(Arm a) {
+    return a == Arm::Mask || a == Arm::Skip || a == Arm::Fold || interleaved(a);
+}
 constexpr bool margin(Arm a) { return a == Arm::Margin || host_mask(a) || gather(a); }
 constexpr bool labels(Arm a) { return a == Arm::Labels || margin(a); }
 constexpr bool compact(Arm a) { return a >= Arm::Scalar; }

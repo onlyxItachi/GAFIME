@@ -39,6 +39,27 @@ counts, the binary64 correction and the same logarithm and normalization.
 | resident | Gather with separately prepared immutable X tags and counts |
 | skip | Mask, visiting just the possible contributions in the original lanes |
 | fold | Mask, packing the same sixteen contribution streams into one warp |
+| inv4, inv8 | Fold with interleaved host mask packing in groups of up to four or eight draws |
+| emit | Gather with unconditional stores until the last minority address |
+| emit_fold | Emit with the one-warp reduction |
+
+Each interleaved group uses independent seeded streams, descending through
+the same prefix lengths. For each length a single 64-bit inverse and the
+high half of each 128-bit product give a quotient at most one too small.
+One conditional subtraction yields the exact remainder. The Linux host
+compiler must support unsigned 128-bit arithmetic. The audit compares each
+sampled index against ordinary modulo even if equal labels could hide a bad
+index. Groups of 8 (where selected), 4, 2 and 1 cover the actual draws.
+Three draws exercise the same 2+1 path in both arms. The pageable byte pool
+`prefix_pool` holds the original labels and up to eight mutable prefixes,
+nine bytes per row across all arms, separate from pinned staging.
+
+Emit stores the current position in the next available slot before testing
+the label. It increments the output cursor only on minority hits, stopping
+when all minority positions are final. No later step can displace them.
+Each draw has its own seed and no stream state escapes the call. Compare
+gather against emit to assess the host change, then emit against emit_fold
+for the reduction. Neither reuses the resident prepack.
 
 ### Preserving the reduction tree
 
@@ -111,7 +132,7 @@ It retains one observation key and up to 48 host column indices per trial.
 Each timed process owns two shapes. Group 0 varies draws at small width,
 group 1 covers wider shapes and group 2 tests sparse Y and skewed X. The
 [verifier](cuda_mi_draw_bank.py) fixes their full dimensions and seeds.
-A warmup precedes twelve rounds of a balanced Williams design. Every arm occurs
+A warmup precedes sixteen rounds of a balanced Williams design. Every arm occurs
 once per position and every ordered pair once as within-round neighbors.
 Odd launches reverse both order and shape order. Each `ns` sample contains
 round, arm index, total nanoseconds, admission and bank construction. The

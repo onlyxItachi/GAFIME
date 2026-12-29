@@ -10,7 +10,10 @@ import struct
 from pathlib import Path
 
 BINS = 96
-ARMS = "abi graph native scalar stripe labels margin mask gather resident skip fold".split()
+ARMS = (
+    "abi graph native scalar stripe labels margin mask gather resident skip fold "
+    "inv4 inv8 emit emit_fold"
+).split()
 CASES = {
     "tie": (8192, 3, 3, 4096),
     "edge": (8193, 8, 3, 4097),
@@ -99,7 +102,12 @@ def check_memory(row):
         single + ids,
         single + ranges + words,
         single + ranges + words,
+        single + ranges + words,
+        single + ranges + words,
+        single + ranges + ids,
+        single + ranges + ids,
     ]
+    require(row["prefix_pool"] == 9 * n, "host prefix capacity")
     require(row["all_device"] == all_device and row["all_pinned"] == all_pinned, "pool")
     require(row["abi_forecast"] >= 4 * n * (w + 1), "ABI forecast")
     require(device == row["device"], "route workspace")

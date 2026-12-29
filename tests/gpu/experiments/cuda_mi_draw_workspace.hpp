@@ -1,18 +1,39 @@
 #pragma once
 
 #include "cuda_mi_draw_reference.hpp"
+#include <array>
+#include <utility>
 
 namespace {
 namespace trial {
 
 constexpr std::array methods{
     Arm::Abi, Arm::Graph, Arm::Native, Arm::Scalar, Arm::Stripe,
-    Arm::Labels, Arm::Margin, Arm::Mask, Arm::Gather, Arm::Resident, Arm::Skip, Arm::Fold
+    Arm::Labels, Arm::Margin, Arm::Mask, Arm::Gather, Arm::Resident, Arm::Skip, Arm::Fold,
+    Arm::Inv4, Arm::Inv8, Arm::Emit, Arm::EmitFold
 };
 constexpr std::array names{
     "abi", "graph", "native", "scalar", "stripe",
-    "labels", "margin", "mask", "gather", "resident", "skip", "fold"
+    "labels", "margin", "mask", "gather", "resident", "skip", "fold",
+    "inv4", "inv8", "emit", "emit_fold"
 };
+
+// m = floor((B-1)/n), B=2^64, so 1 <= B-m*n <= n. For x<B,
+// x*m/B is at most x/n and less than one below it. The quotient
+// needs at most one correction. Keep the full remainder until then.
+inline uint64_t reduce_draw(uint64_t x, uint64_t n, uint64_t m) {
+    const auto q = uint64_t((__uint128_t(x) * m) >> 64);
+    const uint64_t r = x - q * n;
+    return r >= n ? r - n : r;
+}
+
+template<unsigned L, class F>
+inline void each_draw(F&& f) {
+    static_assert(L == 1 || L == 2 || L == 4 || L == 8);
+    [&]<size_t... I>(std::index_sequence<I...>) {
+        (f(std::integral_constant<unsigned, I>{}), ...);
+    }(std::make_index_sequence<L>{});
+}
 
 template<class T, bool Pinned = false>
 struct Buffer {
@@ -78,7 +99,7 @@ struct Trial {
     Trial(Resident& resident, const Reference& reference)
         : r(resident), ref(reference), g(ref.g), selected(ref.p.size()),
           host(g.ysize()), bits(g.ysize()), masks(g.words() * g.draws), ids(g.minority() * g.draws),
-          initial(g.rows), scratch(g.rows), targets(g.ysize()), classes(g.ysize()),
+          initial(g.rows), scratch(8 * size_t(g.rows)), targets(g.ysize()), classes(g.ysize()),
           indices(g.minority() * g.draws), ranges(g.width), tags(g.xsize()), saved_tags(g.xsize()),
           counts(g.marginals()), saved_counts(g.marginals()), words(g.words() * g.draws),
           joint(g.table(Arm::Scalar)), scores(g.scores()), maxima(g.draws),
@@ -125,11 +146,58 @@ struct Trial {
             + observations.size + hits.size;
     }
 
+    // One terminal position per stream, one shared inverse per n.
+    // No extra RNG draws and no persistent table.
+    template<unsigned L, bool Audit>
+    void masks_at(unsigned first) {
+        std::array<uint64_t, L> states;
+        std::array<uint8_t*, L> slots;
+        std::array<unsigned*, L> out;
+        each_draw<L>([&](auto i) {
+            const unsigned d = first + i;
+            states[i] = mix_permutation_seed(r.base.permutations.seed, d, false);
+            slots[i] = scratch.data() + size_t(i) * g.rows;
+            std::copy(initial.begin(), initial.end(), slots[i]);
+            out[i] = masks.data + size_t(d) * g.words();
+        });
+        for (unsigned n = g.rows; n;) {
+            const unsigned w = (n - 1) / 32;
+            std::array<unsigned, L> packed{};
+            do {
+                const unsigned pos = n - 1;
+                const uint64_t m = n > 1 ? UINT64_MAX / n : 0;
+                each_draw<L>([&](auto i) {
+                    const uint64_t x = n > 1 ? splitmix64_next(&states[i]) : 0;
+                    const auto j = reduce_draw(x, n, m);
+                    if constexpr (Audit) require(j == x % n, "bounded draw index");
+                    packed[i] |= unsigned(slots[i][j]) << (pos % 32);
+                    slots[i][j] = slots[i][pos];
+                });
+            } while (--n % 32);
+            each_draw<L>([&](auto i) { out[i][w] = packed[i]; });
+        }
+    }
+
+    template<bool Audit>
+    void across_draws(Arm a) {
+        unsigned d = 0;
+        if (a == Arm::Inv8) {
+            for (; d + 8 <= g.draws; d += 8) masks_at<8, Audit>(d);
+        }
+        for (; d + 4 <= g.draws; d += 4) masks_at<4, Audit>(d);
+        if (d + 2 <= g.draws) {
+            masks_at<2, Audit>(d);
+            d += 2;
+        }
+        if (d < g.draws) masks_at<1, Audit>(d);
+    }
+
     void make_bank(Arm a) {
         const auto& source = r.matrix().target_host_f32;
         if (compact(a)) {
             for (unsigned i = 0; i < g.rows; ++i) initial[i] = source[i] == 1.f;
         }
+        if (interleaved(a)) return across_draws<false>(a);
         for (unsigned d = 0; d < g.draws; ++d) {
             uint64_t state = mix_permutation_seed(r.base.permutations.seed, d, false);
             const auto off = size_t(d) * g.rows;
@@ -161,6 +229,19 @@ struct Trial {
                 for (unsigned n = g.rows; n > 1; --n) {
                     std::swap(out[n-1], out[bounded_random(&state, n)]);
                 }
+            } else if (emit(a)) {
+                // The caller proved minority > 0. Write the next available
+                // slot unconditionally. Only advance it for minority items.
+                std::copy(initial.begin(), initial.end(), scratch.begin());
+                auto* out = ids.data + size_t(d) * g.minority();
+                unsigned emitted = 0;
+                for (unsigned n = g.rows; n > 0 && emitted < g.minority(); --n) {
+                    const auto j = bounded_random(&state, n);
+                    out[emitted] = n - 1;
+                    emitted += scratch[j] == g.side();
+                    scratch[j] = scratch[n - 1];
+                }
+                require(emitted == g.minority(), "early minority mass");
             } else {
                 // After a Fisher-Yates step the selected item is final at
                 // n-1. Emit that position, then only preserve the prefix.
