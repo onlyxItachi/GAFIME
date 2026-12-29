@@ -10,13 +10,11 @@ use gafime_cpu::{
 use gafime_gpu_sys::{GpuBackend, OwnedGpuMatrix};
 use gafime_orchestrator::config::EngineConfig;
 use gafime_orchestrator::{
-    continuous::continuous_matrix_device_footprint_bytes,
-    continuous_staged_device_footprint_bytes,
+    continuous::{preflight_screened_continuous_execution, screened_candidate_storage_bytes},
     plan::combos::{
         legacy_unary_feature_order, ScreeningOrder, DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES,
     },
-    prepare_continuous_execution_for_feature_orders, OrchestratorError,
-    PreparedContinuousExecution,
+    prepare_continuous_execution_for_feature_orders, PreparedContinuousExecution,
 };
 use gafime_types::{
     GafimePrecisionLaunchProtocol, GafimeRankSpec, PrecisionProfile, GAFIME_BACKEND_CPU,
@@ -656,190 +654,12 @@ fn finish_combined_rows(
         .map_err(|message| PyBoundaryError::InvalidInput(message.to_string()))
 }
 
-fn result_table_storage_bytes(
-    precision: PrecisionProfile,
-    capacity: u64,
-    max_arity: u32,
-    metric_count: u32,
-) -> u64 {
-    const U32_BYTES: u64 = 4;
-    const U64_BYTES: u64 = 8;
-    let metric_bytes = if precision == PrecisionProfile::Fp32 {
-        U32_BYTES
-    } else {
-        U64_BYTES
-    };
-    let row_bytes = u64::from(max_arity)
-        .saturating_mul(U32_BYTES)
-        .saturating_add(u64::from(metric_count).saturating_mul(metric_bytes))
-        .saturating_add(U32_BYTES) // rank
-        .saturating_add(U32_BYTES) // family
-        .saturating_add(U64_BYTES) // candidate id
-        .saturating_add(U32_BYTES); // row flags
-    capacity.saturating_mul(row_bytes)
-}
-
-fn screened_candidate_storage_bytes(
-    precision: PrecisionProfile,
-    unary_rows: u64,
-    higher_descriptor_words: u64,
-    combined_rows: u64,
-    combined_max_arity: u32,
-    metric_count: u32,
-    retained_complete_descriptor_words: u64,
-) -> u64 {
-    higher_descriptor_words
-        .saturating_mul(core::mem::size_of::<u32>() as u64)
-        .saturating_add(result_table_storage_bytes(
-            precision,
-            unary_rows,
-            1,
-            metric_count,
-        ))
-        .saturating_add(result_table_storage_bytes(
-            precision,
-            combined_rows,
-            combined_max_arity,
-            metric_count,
-        ))
-        .saturating_add(
-            retained_complete_descriptor_words.saturating_mul(core::mem::size_of::<u32>() as u64),
-        )
-}
-
 fn requires_gpu_budget_preflight(config: &EngineConfig) -> bool {
     config.budget.vram_budget_mb > 0
         && matches!(
             config.backend_kind,
             GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM | GAFIME_BACKEND_METAL
         )
-}
-
-/// Validate every structural plan shape that adaptive screening can select
-/// before loading a payload or allocating its resident matrix. Feature
-/// identities do not affect byte counts, so the eventual score-selected
-/// higher-order features can be represented by any equally sized unique set.
-fn preflight_screened_continuous_execution(
-    config: &EngineConfig,
-    rows: u64,
-    cols: u32,
-) -> Result<(), PyBoundaryError> {
-    let planning_seed_words = config.effective_planning_seed_words();
-    let candidate_cols = config.effective_feature_candidate_count(cols);
-    let budget_bytes = config.budget.vram_budget_mb.saturating_mul(1024 * 1024);
-    let check_footprint = |bytes| -> Result<(), PyBoundaryError> {
-        if bytes > budget_bytes {
-            return Err(OrchestratorError::Unsupported(
-                "continuous plan device footprint exceeds budget.vram_budget_mb",
-            )
-            .into());
-        }
-        Ok(())
-    };
-    if candidate_cols == 0 {
-        // An empty family needs no launches, but build_continuous_state
-        // still allocates the full resident matrix for the compiled handle.
-        return check_footprint(continuous_matrix_device_footprint_bytes(
-            config.backend_kind,
-            config.precision,
-            rows,
-            cols,
-        ));
-    }
-    let unary_features = legacy_unary_feature_order(
-        candidate_cols,
-        config.budget.max_combinations_per_k,
-        &planning_seed_words,
-    );
-    let needs_screening = config.budget.max_comb_size >= 2
-        && config.budget.top_features_for_higher_k >= 2
-        && unary_features.len() >= 2;
-    if !needs_screening {
-        let _prepared = prepare_continuous_execution_for_feature_orders(
-            config,
-            rows,
-            cols,
-            &unary_features,
-            &[],
-            true,
-            true,
-        )?;
-        return Ok(());
-    }
-
-    let unary = prepare_continuous_execution_for_feature_orders(
-        config,
-        rows,
-        cols,
-        &unary_features,
-        &[],
-        true,
-        false,
-    )?;
-    let higher_feature_count = unary_features
-        .len()
-        .min(config.budget.top_features_for_higher_k as usize);
-    let higher_features = &unary_features[..higher_feature_count];
-    if config.graph_requested {
-        let _combined = prepare_continuous_execution_for_feature_orders(
-            config,
-            rows,
-            cols,
-            &unary_features,
-            higher_features,
-            true,
-            true,
-        )?;
-        return Ok(());
-    }
-
-    let higher = prepare_continuous_execution_for_feature_orders(
-        config,
-        rows,
-        cols,
-        &[],
-        higher_features,
-        false,
-        false,
-    )?;
-    let staged_footprint = continuous_staged_device_footprint_bytes(&[&unary, &higher]);
-    check_footprint(staged_footprint)?;
-    let result_capacity = unary
-        .result_capacity()
-        .saturating_add(higher.result_capacity());
-    let result_max_arity = unary.result_max_arity().max(higher.result_max_arity());
-    let result_metric_count = higher.result_metric_count();
-    let needs_complete_family = config.permutation_tests > 0 || config.num_repeats > 1;
-    let complete_descriptor_words = higher
-        .plan()
-        .logical_descriptor_words()
-        .saturating_add(unary.result_capacity());
-    let retained_complete_descriptor_words = if needs_complete_family {
-        complete_descriptor_words
-    } else {
-        0
-    };
-    let screened_storage = screened_candidate_storage_bytes(
-        config.precision,
-        unary.result_capacity(),
-        higher.plan().materialized_descriptor_words() as u64,
-        result_capacity,
-        result_max_arity,
-        result_metric_count,
-        retained_complete_descriptor_words,
-    );
-    if needs_complete_family || screened_storage > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES {
-        let _combined = prepare_continuous_execution_for_feature_orders(
-            config,
-            rows,
-            cols,
-            &unary_features,
-            higher_features,
-            true,
-            true,
-        )?;
-    }
-    Ok(())
 }
 
 fn screening_order<'a>(config: &EngineConfig, cols: u32, seed: &'a [u32]) -> ScreeningOrder<'a> {

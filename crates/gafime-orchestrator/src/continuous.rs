@@ -21,6 +21,9 @@ use crate::{
     OrchestratorError, OrchestratorResult,
 };
 
+mod preflight;
+pub use preflight::{preflight_screened_continuous_execution, screened_candidate_storage_bytes};
+
 #[derive(Debug)]
 pub struct PreparedContinuousExecution {
     plan: CompiledPlan,
@@ -1580,14 +1583,12 @@ fn continuous_plan_request(
     }
 }
 
-fn prepare_continuous_plan(
+fn configure_plan(
     config: &EngineConfig,
-    rows: u64,
-    cols: u32,
     backend_kind: BackendKind,
     mut plan: CompiledPlan,
     include_permutations: bool,
-) -> OrchestratorResult<PreparedContinuousExecution> {
+) -> OrchestratorResult<CompiledPlan> {
     if include_permutations && backend_kind == GAFIME_BACKEND_CUDA && config.permutation_tests > 0 {
         plan = plan.with_permutations(GafimePermutationSchedule {
             permutation_count: config.permutation_tests,
@@ -1608,6 +1609,39 @@ fn prepare_continuous_plan(
         plan = plan.with_flags(flags);
     }
     plan.validate()?;
+    Ok(plan)
+}
+
+fn device_budget(config: &EngineConfig, backend_kind: BackendKind) -> Option<u64> {
+    if matches!(
+        backend_kind,
+        GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM | GAFIME_BACKEND_METAL
+    ) && config.budget.vram_budget_mb > 0
+    {
+        Some(config.budget.vram_budget_mb.saturating_mul(1024 * 1024))
+    } else {
+        None
+    }
+}
+
+fn check_footprint(bytes: u64, budget: u64) -> OrchestratorResult<()> {
+    if bytes > budget {
+        return Err(OrchestratorError::Unsupported(
+            "continuous plan device footprint exceeds budget.vram_budget_mb",
+        ));
+    }
+    Ok(())
+}
+
+fn prepare_continuous_plan(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    backend_kind: BackendKind,
+    plan: CompiledPlan,
+    include_permutations: bool,
+) -> OrchestratorResult<PreparedContinuousExecution> {
+    let plan = configure_plan(config, backend_kind, plan, include_permutations)?;
     if plan.uses_generated_descriptors() {
         if plan.rank().top_k == 0 {
             return Err(OrchestratorError::Unsupported(
@@ -1617,26 +1651,13 @@ fn prepare_continuous_plan(
         validate_generated_ranked_execution(&plan, plan.rank())?;
     }
 
-    // VRAM budget enforcement: fail fast with a clear error instead
-    // of OOMing the device when the resident plan would exceed the configured
-    // budget. Applies to the GPU backends only (the CPU engine holds no VRAM).
-    let device_budget_bytes = if matches!(
-        backend_kind,
-        GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM | GAFIME_BACKEND_METAL
-    ) && config.budget.vram_budget_mb > 0
-    {
-        let footprint = continuous_plan_device_footprint_bytes(rows, cols, &plan, config.precision);
-        let budget_bytes = config.budget.vram_budget_mb.saturating_mul(1024 * 1024);
-        if footprint > budget_bytes {
-            return Err(OrchestratorError::Unsupported(
-                "continuous plan device footprint exceeds budget.vram_budget_mb",
-            ));
-        }
-        Some(budget_bytes)
-    } else {
-        None
-    };
-
+    let device_budget_bytes = device_budget(config, backend_kind);
+    if let Some(budget) = device_budget_bytes {
+        check_footprint(
+            continuous_plan_device_footprint_bytes(rows, cols, &plan, config.precision),
+            budget,
+        )?;
+    }
     let schedule = ContinuousSchedule::for_plan(&plan)?;
     Ok(PreparedContinuousExecution {
         plan,

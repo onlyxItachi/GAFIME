@@ -28,6 +28,9 @@ const WORD_OVERFLOW: OrchestratorError =
 #[derive(Clone, Debug)]
 pub(crate) enum CombinationDescriptorSource<T = Arc<[u32]>> {
     Identity(u32),
+    // Canonical unique orders 0..unary and 0..higher. Used only to
+    // validate and budget a potential plan before feature selection.
+    ScreeningPrefixes { unary: u32, higher: u32 },
     Explicit { unary: T, higher: T },
 }
 
@@ -45,7 +48,7 @@ impl CombinationDescriptorSource {
 
     pub(super) fn retained_word_count(&self) -> usize {
         match self {
-            Self::Identity(_) => 0,
+            Self::Identity(_) | Self::ScreeningPrefixes { .. } => 0,
             Self::Explicit { unary, higher } if Arc::ptr_eq(unary, higher) => unary.len(),
             Self::Explicit { unary, higher } => unary.len().saturating_add(higher.len()),
         }
@@ -56,6 +59,9 @@ impl CombinationDescriptorSource<&[u32]> {
     fn into_owned(self) -> CombinationDescriptorSource {
         match self {
             Self::Identity(n) => CombinationDescriptorSource::Identity(n),
+            Self::ScreeningPrefixes { unary, higher } => {
+                CombinationDescriptorSource::ScreeningPrefixes { unary, higher }
+            }
             Self::Explicit { unary, higher } => CombinationDescriptorSource::new(unary, higher),
         }
     }
@@ -64,7 +70,7 @@ impl CombinationDescriptorSource<&[u32]> {
 impl<T: AsRef<[u32]>> CombinationDescriptorSource<T> {
     fn order(&self, arity: u32) -> Option<&[u32]> {
         match self {
-            Self::Identity(_) => None,
+            Self::Identity(_) | Self::ScreeningPrefixes { .. } => None,
             Self::Explicit { unary, higher } => Some(if arity == 1 {
                 unary.as_ref()
             } else {
@@ -76,6 +82,9 @@ impl<T: AsRef<[u32]>> CombinationDescriptorSource<T> {
     pub(super) fn feature_count(&self, arity: u32) -> usize {
         match self {
             Self::Identity(n) => *n as usize,
+            Self::ScreeningPrefixes { unary, higher } => {
+                (if arity == 1 { *unary } else { *higher }) as usize
+            }
             Self::Explicit { unary, higher } => {
                 if arity == 1 {
                     unary.as_ref().len()
@@ -94,6 +103,13 @@ impl<T: AsRef<[u32]>> CombinationDescriptorSource<T> {
                 ))
             }
             Self::Identity(_) => {}
+            Self::ScreeningPrefixes { unary, higher } => {
+                if (*unary).max(*higher) > n_features {
+                    return Err(OrchestratorError::InvalidPlan(
+                        "screening prefix exceeds matrix width",
+                    ));
+                }
+            }
             Self::Explicit { unary, higher } => {
                 let (unary, higher) = (unary.as_ref(), higher.as_ref());
                 validate_feature_order(unary, n_features)?;
@@ -458,6 +474,22 @@ pub fn build_continuous_plan_for_feature_orders(
     build_ordered_plan(request, orders, include_unary)
 }
 
+/// For admission only. A rank-zero generated plan has no executable
+/// protocol and cannot be used as a prepared execution.
+pub(crate) fn screening_prefix_plan(
+    request: ContinuousPlanRequest,
+    unary: u32,
+    higher: u32,
+) -> OrchestratorResult<CompiledPlan> {
+    if request.rank.top_k != 0 {
+        return Err(OrchestratorError::InvalidPlan(
+            "screening preflight requires an unranked request",
+        ));
+    }
+    let orders = CombinationDescriptorSource::ScreeningPrefixes { unary, higher };
+    build_ordered_plan(request, orders, unary > 0)
+}
+
 fn triangle(n: u64) -> u128 {
     u128::from(n) * (u128::from(n) + 1) / 2
 }
@@ -627,7 +659,11 @@ fn build_ordered_plan(
     {
         return Err(UNRANKED_STORAGE_ERROR);
     }
-    if !bounded_rank || total_descriptor_words <= DEFAULT_DESCRIPTOR_BATCH_WORDS as u64 {
+    if !matches!(
+        orders,
+        CombinationDescriptorSource::ScreeningPrefixes { .. }
+    ) && (!bounded_rank || total_descriptor_words <= DEFAULT_DESCRIPTOR_BATCH_WORDS as u64)
+    {
         // Eager descriptors own the selected IDs. Borrow the input orders
         // while assembling them, even for a much larger original pool.
         let combo_indices = orders.materialize(&chunks);
