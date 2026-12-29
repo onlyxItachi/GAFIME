@@ -123,13 +123,15 @@ fn diagnose_precision_combo_f32(
     padded_combo: &[u32],
 ) -> OrchestratorResult<InteractionDiagnostic> {
     let combo = precision_combo_arity(matrix, padded_combo)?;
-    let source_nonfinite = matrix.target_has_nonfinite()
-        || combo
-            .iter()
-            .any(|&feature| matrix.column_has_nonfinite(feature as usize));
-    if arity_is_trivially_safe_or_nonfinite(matrix, combo)
-        || prefix_product_is_precision_f32_bounded(matrix, combo)?
-    {
+    // The raw column can be entirely finite while its sum overflows. Use
+    // the mean stored by this profile, including mixed's wider sum.
+    let bad_feature = combo.iter().any(|&feature| {
+        let col = feature as usize;
+        matrix.column_has_nonfinite(col)
+            || matrix.column_mean_f32(col).is_some_and(|m| !m.is_finite())
+    });
+    let source_nonfinite = matrix.target_has_nonfinite() || bad_feature;
+    if combo.len() == 1 || bad_feature || prefix_product_is_precision_f32_bounded(matrix, combo)? {
         return Ok(InteractionDiagnostic {
             overflow_row_count: 0,
             source_nonfinite,
@@ -168,13 +170,13 @@ fn diagnose_precision_combo_f64(
     padded_combo: &[u32],
 ) -> OrchestratorResult<InteractionDiagnostic> {
     let combo = precision_combo_arity(matrix, padded_combo)?;
-    let source_nonfinite = matrix.target_has_nonfinite()
-        || combo
-            .iter()
-            .any(|&feature| matrix.column_has_nonfinite(feature as usize));
-    if arity_is_trivially_safe_or_nonfinite(matrix, combo)
-        || prefix_product_is_precision_f64_bounded(matrix, combo)?
-    {
+    let bad_feature = combo.iter().any(|&feature| {
+        let col = feature as usize;
+        matrix.column_has_nonfinite(col)
+            || matrix.column_mean_f64(col).is_some_and(|m| !m.is_finite())
+    });
+    let source_nonfinite = matrix.target_has_nonfinite() || bad_feature;
+    if combo.len() == 1 || bad_feature || prefix_product_is_precision_f64_bounded(matrix, combo)? {
         return Ok(InteractionDiagnostic {
             overflow_row_count: 0,
             source_nonfinite,
@@ -206,13 +208,6 @@ fn diagnose_precision_combo_f64(
         overflow_row_count,
         source_nonfinite,
     })
-}
-
-fn arity_is_trivially_safe_or_nonfinite(matrix: &CpuPrecisionMatrix, combo: &[u32]) -> bool {
-    combo.len() == 1
-        || combo
-            .iter()
-            .any(|&feature| matrix.column_has_nonfinite(feature as usize))
 }
 
 fn prefix_product_is_precision_f32_bounded(
@@ -278,16 +273,12 @@ fn diagnose_combo(
         ));
     }
 
-    let source_nonfinite = matrix.target_has_nonfinite()
-        || combo
-            .iter()
-            .any(|&feature| matrix.column_has_nonfinite(feature as usize));
-    if arity == 1
-        || combo
-            .iter()
-            .any(|&feature| matrix.column_has_nonfinite(feature as usize))
-        || prefix_product_is_f32_bounded(matrix, combo)
-    {
+    let bad_feature = combo.iter().any(|&feature| {
+        let col = feature as usize;
+        matrix.column_has_nonfinite(col) || !matrix.column_mean(col).is_finite()
+    });
+    let source_nonfinite = matrix.target_has_nonfinite() || bad_feature;
+    if arity == 1 || bad_feature || prefix_product_is_f32_bounded(matrix, combo) {
         return Ok(InteractionDiagnostic {
             overflow_row_count: 0,
             source_nonfinite,
@@ -459,6 +450,83 @@ mod tests {
             interaction_diagnostics_precision(&fp64, &combo, 2, 1).unwrap()[0].overflow_row_count,
             0
         );
+    }
+
+    #[test]
+    fn overflowed_mean_is_a_source_even_for_finite_unaries() {
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let max = if profile == PrecisionProfile::Fp64 {
+                f64::MAX
+            } else {
+                f64::from(f32::MAX)
+            };
+            let mut matrix = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                2,
+                2,
+                vec![max, 1.0, max, -1.0],
+                vec![1., 2.],
+            )
+            .unwrap();
+            let combos = [0, u32::MAX, 1, u32::MAX, 0, 1, 1, 0];
+            let affected = InteractionDiagnostic {
+                overflow_row_count: 0,
+                source_nonfinite: profile != PrecisionProfile::Mixed,
+            };
+            assert!(!matrix.column_has_nonfinite(0));
+            assert!(!matrix.column_facts(0).unwrap().has_nonfinite);
+            assert_eq!(
+                interaction_diagnostics_precision(&matrix, &combos, 2, 4).unwrap(),
+                [
+                    affected,
+                    InteractionDiagnostic::default(),
+                    affected,
+                    affected
+                ]
+            );
+            matrix.replace_target_f64(vec![f64::NAN, 0.]).unwrap();
+            assert_eq!(
+                interaction_diagnostics_precision(&matrix, &combos, 2, 4).unwrap(),
+                [InteractionDiagnostic {
+                    source_nonfinite: true,
+                    overflow_row_count: 0
+                }; 4],
+            );
+        }
+    }
+
+    #[test]
+    fn target_flag_keeps_real_finite_mean_overflow_counts() {
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let max = if profile == PrecisionProfile::Fp64 {
+                f64::MAX
+            } else {
+                f64::from(f32::MAX)
+            };
+            let m = CpuPrecisionMatrix::from_row_major_f64(
+                profile,
+                3,
+                2,
+                vec![max, 1., -max, -1., -max, 0.],
+                vec![f64::NAN, 1., 2.],
+            )
+            .unwrap();
+            assert_eq!(
+                interaction_diagnostics_precision(&m, &[0, 1], 2, 1).unwrap(),
+                [InteractionDiagnostic {
+                    source_nonfinite: true,
+                    overflow_row_count: 1
+                }]
+            );
+        }
     }
 
     #[test]

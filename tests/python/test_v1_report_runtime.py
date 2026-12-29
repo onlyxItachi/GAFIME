@@ -185,6 +185,36 @@ def test_overflow_diagnostics_match_resident_eager_and_compiled_execution(monkey
         v1_adapter._clear_analyze_cache_for_tests()
 
 
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_finite_inputs_with_overflowed_mean_do_not_trigger_product_warnings(precision):
+    config = EngineConfig(
+        backend="core",
+        precision=precision,
+        metric_names=("spearman",),
+        permutation_tests=0,
+        num_repeats=1,
+        budget=ComputeBudget(max_comb_size=2, top_features_for_higher_k=2),
+    )
+    largest = (
+        sys.float_info.max if precision == "fp64" else float.fromhex("0x1.fffffep127")
+    )
+    report = GafimeEngine(config).analyze(
+        [[largest, -1.0], [largest, 1.0], [largest, -1.0], [largest, 1.0]],
+        [-1.0, 1.0, -1.0, 1.0],
+        feature_names=["scale", "signal"],
+    )
+    # Mixed widens the sum before division. In both native-width lanes
+    # the second addition already overflows, despite finite input values.
+    rows = {tuple(sorted(item.combo)): item for item in report.interactions}
+    assert set(rows) == {(0,), (1,), (0, 1)}
+    for combo, row in rows.items():
+        assert row.precision_diagnostics_available
+        assert row.source_nonfinite is (0 in combo and precision != "mixed")
+        assert row.interaction_overflow_rows == 0
+        assert row.interaction_overflow_ratio == 0.0
+    assert report.warnings == []
+
+
 def test_source_nonfinite_is_reported_separately_without_overflow_warning():
     config = EngineConfig(
         backend="core",
