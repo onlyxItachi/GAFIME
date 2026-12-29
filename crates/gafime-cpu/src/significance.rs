@@ -3269,6 +3269,15 @@ impl<'a> AdaptiveScreening<'a> {
         }
         self.order.select(strengths)
     }
+
+    fn higher_arities(&self, features: &[u32]) -> std::ops::RangeInclusive<usize> {
+        // A draw can supply fewer features than the configured width.
+        let limit = self
+            .search
+            .max_arity
+            .min(self.search.candidate_feature_count) as usize;
+        2..=limit.min(features.len())
+    }
 }
 
 fn validate_adaptive_search(
@@ -4616,8 +4625,7 @@ fn adaptive_precision_maxima_f32(
         unary_strengths.push((feature, screening_strength(scores, metrics)));
     }
     let higher_features = screening.higher_features(params.backend_kind, &mut unary_strengths);
-    let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
-    for arity in 2..=max_arity {
+    for arity in screening.higher_arities(&higher_features) {
         let mut failure = None;
         for_each_combination_limited(
             &higher_features,
@@ -4664,8 +4672,7 @@ fn adaptive_precision_maxima_mixed(
         unary_strengths.push((feature, precision_screening_strength_f64(scores, metrics)));
     }
     let higher_features = screening.higher_features(params.backend_kind, &mut unary_strengths);
-    let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
-    for arity in 2..=max_arity {
+    for arity in screening.higher_arities(&higher_features) {
         let mut failure = None;
         for_each_combination_limited(
             &higher_features,
@@ -4712,8 +4719,7 @@ fn adaptive_precision_maxima_f64(
         unary_strengths.push((feature, precision_screening_strength_f64(scores, metrics)));
     }
     let higher_features = screening.higher_features(params.backend_kind, &mut unary_strengths);
-    let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
-    for arity in 2..=max_arity {
+    for arity in screening.higher_arities(&higher_features) {
         let mut failure = None;
         for_each_combination_limited(
             &higher_features,
@@ -4903,9 +4909,8 @@ fn adaptive_permutation_maxima(
         unary_strengths.push((feature, screening_strength(&score_scratch, metrics)));
     }
     let higher_features = screening.higher_features(backend_kind, &mut unary_strengths);
-    let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
     let mut interaction_scratch = Vec::with_capacity(matrix.rows() as usize);
-    for arity in 2..=max_arity {
+    for arity in screening.higher_arities(&higher_features) {
         for_each_combination_limited(
             &higher_features,
             arity,
@@ -5100,6 +5105,30 @@ mod tests {
 
     fn pearson_r2() -> Vec<MetricKernel> {
         vec![MetricKernel::Pearson, MetricKernel::R2]
+    }
+
+    #[test]
+    fn adaptive_arities_follow_the_actual_draw_pool() {
+        let search = AdaptiveSearchSpec {
+            unary_features: &[9, 5, 8, 11],
+            candidate_feature_count: u32::MAX,
+            max_arity: u32::MAX,
+            top_features_for_higher_arity: 4,
+            max_combinations_per_arity: u64::MAX,
+            planning_seed_words: &[73],
+        };
+        let screening = AdaptiveScreening::new(search, false);
+        assert!(screening.higher_arities(&[9]).is_empty());
+        assert_eq!(screening.higher_arities(&[9, 8]), 2..=2);
+        assert_eq!(screening.higher_arities(search.unary_features), 2..=4);
+        let capped = AdaptiveScreening::new(
+            AdaptiveSearchSpec {
+                max_arity: 3,
+                ..search
+            },
+            false,
+        );
+        assert_eq!(capped.higher_arities(search.unary_features), 2..=3);
     }
 
     fn precision_profiles() -> [PrecisionProfile; 3] {

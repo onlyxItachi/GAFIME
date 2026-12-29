@@ -336,6 +336,13 @@ pub fn build_continuous_plan_for_feature_orders(
     let mut shape_hints = Vec::new();
 
     for arity in 1..=requested_max_arity {
+        // Unary and higher orders may differ. No larger arity can draw
+        // without replacement once the screened pool is exhausted.
+        if request.max_combinations_per_arity == 0
+            || (arity > 1 && arity as usize > higher_features.len())
+        {
+            break;
+        }
         if arity == 1 && !include_unary {
             continue;
         }
@@ -480,6 +487,7 @@ fn validate_feature_order(features: &[u32], n_features: u32) -> OrchestratorResu
     Ok(())
 }
 
+/// Return min(C(n, k), u128::MAX), or zero when k > n.
 pub fn binomial_saturating_u128(n: u64, k: u64) -> u128 {
     if k > n {
         return 0;
@@ -487,8 +495,23 @@ pub fn binomial_saturating_u128(n: u64, k: u64) -> u128 {
     let k = k.min(n - k);
     let mut result = 1u128;
     for i in 1..=k {
-        let numerator = (n - k + i) as u128;
-        result = result.saturating_mul(numerator) / i as u128;
+        let numerator = u128::from(n - k + i);
+        let divisor = u128::from(i);
+        result = if let Some(product) = result.checked_mul(numerator) {
+            product / divisor
+        } else {
+            // The quotient can still fit when the intermediate product
+            // overflows. Both remainder and numerator fit in u64.
+            let tail = (result % divisor) * numerator / divisor;
+            (result / divisor)
+                .saturating_mul(numerator)
+                .saturating_add(tail)
+        };
+        // After symmetry n-k >= k >= i, so each exact step at least
+        // doubles the previous count. At most 128 iterations are needed.
+        if result == u128::MAX {
+            break;
+        }
     }
     result
 }
@@ -545,6 +568,86 @@ mod tests {
         assert_eq!(binomial_saturating_u128(5, 2), 10);
         assert_eq!(binomial_saturating_u128(1_000_000, 0), 1);
         assert_eq!(saturating_u64_offset(u128::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn count_saturates_only_after_division_and_matches_pascal_addition() {
+        // C(126,63) fits even though the last numerator product does not.
+        assert_eq!(
+            binomial_saturating_u128(126, 63),
+            6_034_934_435_761_406_706_427_864_636_568_328_000
+        );
+        let mut row = [0u128; 173];
+        row[0] = 1;
+        for n in 0..=171 {
+            for (k, expected) in row.iter().enumerate().take(n + 2) {
+                assert_eq!(
+                    binomial_saturating_u128(n as u64, k as u64),
+                    *expected,
+                    "{n} choose {k}"
+                );
+            }
+            for k in (1..=n + 1).rev() {
+                row[k] = row[k].saturating_add(row[k - 1]);
+            }
+        }
+        let n = u64::MAX;
+        assert_eq!(
+            binomial_saturating_u128(n, n - 2),
+            u128::from(n) * u128::from(n / 2)
+        );
+        assert_eq!(binomial_saturating_u128(n, 3), u128::MAX);
+        assert_eq!(binomial_saturating_u128(n, n / 2), u128::MAX);
+    }
+
+    #[test]
+    fn wide_matrix_does_not_extend_the_screened_descriptor_family() {
+        let build = |include_unary, higher: &[u32], cap| {
+            build_continuous_plan_for_feature_orders(
+                ContinuousPlanRequest {
+                    precision: PrecisionProfile::Fp32,
+                    backend_kind: GAFIME_BACKEND_CPU,
+                    n_samples: 32,
+                    n_features: u32::MAX,
+                    max_arity: u32::MAX,
+                    max_combinations_per_arity: cap,
+                    metric_ids: vec![GAFIME_METRIC_PEARSON],
+                    mi_bins: 96,
+                    rank: GafimeRankSpec::default(),
+                },
+                &[9, 1],
+                higher,
+                include_unary,
+            )
+        };
+        let features = [7, 0, u32::MAX - 1];
+        let plan = build(false, &features, 2).unwrap();
+        assert_eq!(plan.max_arity(), 3);
+        assert_eq!(plan.planned_row_count(), 3);
+        assert_eq!(
+            plan.combo_indices(),
+            &[7, 0, 7, u32::MAX - 1, 7, 0, u32::MAX - 1]
+        );
+        let unary = build(true, &[], 3).unwrap();
+        assert_eq!(unary.combo_indices(), &[9, 1]);
+        assert!(matches!(
+            build(false, &[7], 3),
+            Err(OrchestratorError::InvalidPlan(
+                "continuous plan generated no chunks"
+            ))
+        ));
+        assert!(matches!(
+            build(true, &features, 0),
+            Err(OrchestratorError::InvalidPlan(
+                "continuous plan generated no chunks"
+            ))
+        ));
+        assert!(matches!(
+            build(true, &[9, 9], 0),
+            Err(OrchestratorError::InvalidPlan(
+                "continuous feature order contains a duplicate feature"
+            ))
+        ));
     }
 
     #[test]
