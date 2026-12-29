@@ -20,7 +20,10 @@ SHIFTS = (0, 4, 8, 9)
 WEIGHTS = (65, 1, 1, 3, 58)
 MAIN = ("core", "cuda", "rocm")
 LOCAL = ("E", "J2", "J3")
-DEVICES = {"cuda": "NVIDIA GeForce RTX 4060 Laptop GPU", "rocm": "AMD Radeon 890M Graphics"}
+DEVICES = {
+    "cuda": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "rocm": "AMD Radeon 890M Graphics",
+}
 FIXTURE = dict(
     n=N,
     seed=SEED,
@@ -57,10 +60,21 @@ def load(blob=None):
 
 def provenance(p):
     check(sha(canonical(p)) == PROVENANCE, "provenance digest")
-    check(sha(DRIVER.read_bytes().replace(b"\r\n", b"\n")) == p["runner"], "runner bytes")
+    check(
+        sha(DRIVER.read_bytes().replace(b"\r\n", b"\n")) == p["runner"], "runner bytes"
+    )
     m = p["main"]
     # Preserve the original selection writer's key order.
-    fields = ("source", "run", "artifact_id", "archive", "archive_sha256", "filename", "size", "sha256")
+    fields = (
+        "source",
+        "run",
+        "artifact_id",
+        "archive",
+        "archive_sha256",
+        "filename",
+        "size",
+        "sha256",
+    )
     selection = [{k: item[k] for k in fields} for item in m["selected"]]
     listing = "".join(f"{r['sha256']}  {r['filename']}\n" for r in selection)
     check(
@@ -77,7 +91,10 @@ def provenance(p):
             and item["sha256"] == binary["wheel_sha256"],
             "selected wheel",
         )
-    check(all(g["exit"] == 0 and g["start"] <= g["finish"] for g in p["guards"].values()), "guard")
+    check(
+        all(g["exit"] == 0 and g["start"] <= g["finish"] for g in p["guards"].values()),
+        "guard",
+    )
 
 
 def step(state):
@@ -214,7 +231,9 @@ def audit_log(arg, result, single):
     if x < 1:
         lo, hi = -hi, -lo
     ulp = Fraction(2) ** (int(result.split("p")[1]) - (23 if single else 52))
-    check(Fraction(y) - ulp <= lo <= hi <= Fraction(y) + ulp, "logarithm outside one ULP")
+    check(
+        Fraction(y) - ulp <= lo <= hi <= Fraction(y) + ulp, "logarithm outside one ULP"
+    )
     return y
 
 
@@ -249,7 +268,9 @@ def host(bank, shift, single, fixed, words):
 
 
 def delta(rows, single):
-    return word(float.fromhex(rows[1][1]), single) - word(float.fromhex(rows[0][0]), single)
+    return word(float.fromhex(rows[1][1]), single) - word(
+        float.fromhex(rows[0][0]), single
+    )
 
 
 def check_case(case, profile, backend, fixed, shift, words):
@@ -257,9 +278,14 @@ def check_case(case, profile, backend, fixed, shift, words):
     cast = f32 if single else float
     bank = "cuda" if backend == "cuda" else "rust"
     flattened, _, exact = proof(bank, shift)
-    check(case["x_sha256"] == sha(packed(flattened, "d" if profile == "fp64" else "f")), "X identity")
+    check(
+        case["x_sha256"] == sha(packed(flattened, "d" if profile == "fp64" else "f")),
+        "X identity",
+    )
     rows = [case["ordinary"]] + case["replay"]
-    check(len(rows) == 1 + DRAWS and all(len(pair) == 2 for pair in rows), "draw coverage")
+    check(
+        len(rows) == 1 + DRAWS and all(len(pair) == 2 for pair in rows), "draw coverage"
+    )
     check(case["restored"] == rows[0], "restoration")
     decoded = [[float.fromhex(x) for x in row] for row in rows]
     check(
@@ -272,7 +298,9 @@ def check_case(case, profile, backend, fixed, shift, words):
     )
     cutoff, hidden = decoded[0]
     check(cutoff > hidden, "reported winner")
-    draws = [[d for d, pair in enumerate(decoded[1:]) if pair[i] >= cutoff] for i in (0, 1)]
+    draws = [
+        [d for d, pair in enumerate(decoded[1:]) if pair[i] >= cutoff] for i in (0, 1)
+    ]
     hits = [d for d, pair in enumerate(decoded[1:]) if max(pair) >= cutoff]
     check(not draws[0] and hits in ([], [0]), "unexpected competing hit")
     check(set(case["public"]) == {"1", "20"}, "public prefixes")
@@ -280,7 +308,9 @@ def check_case(case, profile, backend, fixed, shift, words):
         n = int(prefix)
         count = sum(d < n for d in hits)
         p = cast((count + 1) / (n + 1))
-        expected = dict(hits=count, observed=rows[0], p=p.hex(), selected=0, signal=p <= cast(0.05))
+        expected = dict(
+            hits=count, observed=rows[0], p=p.hex(), selected=0, signal=p <= cast(0.05)
+        )
         check(canonical(report) == canonical(expected), "public maxT mismatch")
 
     reference, used = host(bank, shift, single, fixed, words)
@@ -290,7 +320,11 @@ def check_case(case, profile, backend, fixed, shift, words):
         for v, h in zip(pair, expected)
     ]
     check(
-        (rows == reference if backend == "core" else max(errors) < (5e-5 if single else 1e-12)),
+        (
+            rows == reference
+            if backend == "core"
+            else max(errors) < (5e-5 if single else 1e-12)
+        ),
         "host score control",
     )
     exact_hits = [d for d, _, _ in exact]
@@ -348,9 +382,14 @@ def verify(packet):
     p, workers = packet["provenance"], packet["workers"]
     provenance(p)
     check(set(workers) == set(MAIN + LOCAL), "worker matrix")
-    log_words = {size: tuple(sorted(items.items())) for size, items in packet["host_log_words"].items()}
+    log_words = {
+        size: tuple(sorted(items.items()))
+        for size, items in packet["host_log_words"].items()
+    }
     check(
-        set(log_words) == {"32", "64"} and all(len(v) == 54 for v in log_words.values()), "log coverage"
+        set(log_words) == {"32", "64"}
+        and all(len(v) == 54 for v in log_words.values()),
+        "log coverage",
     )
     used = {"32": set(), "64": set()}
     results, devices = {}, {}
@@ -364,26 +403,35 @@ def verify(packet):
             for q in ("fp32", "mixed", "fp64")
             for fixed in ((False, True) if backend == "core" else (True,))
         ]
-        check([(r["profile"], r["fixed"]) for r in data["profiles"]] == expected, "route coverage")
+        check(
+            [(r["profile"], r["fixed"]) for r in data["profiles"]] == expected,
+            "route coverage",
+        )
         records = {}
         for route in data["profiles"]:
             profile, fixed = route["profile"], route["fixed"]
-            estimator = "fixed_equal_width_adaptive_template" if fixed else "adaptive_quantile"
+            estimator = (
+                "fixed_equal_width_adaptive_template" if fixed else "adaptive_quantile"
+            )
             check(
                 route["estimator"] == estimator
                 and set(route["cases"]) == set(map(str, SHIFTS))
-                and route["y_sha256"] == sha(packed(Y, "d" if profile == "fp64" else "f")),
+                and route["y_sha256"]
+                == sha(packed(Y, "d" if profile == "fp64" else "f")),
                 "estimator, shifts or Y",
             )
             device, perm = route["device"], route["permutation"]
             if backend == "core":
                 check(
-                    device is None and perm == dict(placement="gafime_cpu", mode="family_wise_maxT"),
+                    device is None
+                    and perm == dict(placement="gafime_cpu", mode="family_wise_maxT"),
                     "Core capability",
                 )
             else:
                 static = (
-                    "native_fixed_plan_abi_or_ranked_replay" if backend == "cuda" else "ranked_replay"
+                    "native_fixed_plan_abi_or_ranked_replay"
+                    if backend == "cuda"
+                    else "ranked_replay"
                 )
                 check(
                     device["name"] == DEVICES[backend]
@@ -401,20 +449,29 @@ def verify(packet):
             deltas = []
             for shift in SHIFTS:
                 case = route["cases"][str(shift)]
-                gap, terms = check_case(case, profile, backend, fixed, shift, log_words[size])
+                gap, terms = check_case(
+                    case, profile, backend, fixed, shift, log_words[size]
+                )
                 used[size].update(terms)
                 deltas.append(gap)
             check(deltas[0] == 0, "identical-table control")
             records[profile + ("-fixed" if fixed else "-adaptive")] = deltas
         if label in LOCAL:
-            check(data["profiles"] == workers["core"]["stdout"]["profiles"], "Core variation")
+            check(
+                data["profiles"] == workers["core"]["stdout"]["profiles"],
+                "Core variation",
+            )
         guard = p["guards"]["local" if label in LOCAL else label]
         check(guard["worker_hashes"][label] == worker["sha256"], "guard binding")
         results[label] = records
-    check(all(used[w] == set(packet["host_log_words"][w]) for w in used), "unused log entries")
+    check(
+        all(used[w] == set(packet["host_log_words"][w]) for w in used),
+        "unused log entries",
+    )
     cases = len(SHIFTS) * sum(map(len, results.values()))
     misses = {
-        label: sum(n < 0 for row in records.values() for n in row) for label, records in results.items()
+        label: sum(n < 0 for row in records.values() for n in row)
+        for label, records in results.items()
     }
     return dict(
         cases=cases,
@@ -429,8 +486,16 @@ def verify(packet):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workers", action="store_true", help="emit complete verified worker records")
+    parser.add_argument(
+        "--workers", action="store_true", help="emit complete verified worker records"
+    )
     args = parser.parse_args()
     data = load()
     summary = verify(data)
-    print(json.dumps(data["workers"] if args.workers else summary, sort_keys=True, allow_nan=False))
+    print(
+        json.dumps(
+            data["workers"] if args.workers else summary,
+            sort_keys=True,
+            allow_nan=False,
+        )
+    )

@@ -34,11 +34,15 @@ class MiTie(unittest.TestCase):
         self.assertEqual(result["explicit_draw_reports"], 2400)
         self.assertEqual(result["compiled_observations"], 120)
         self.assertEqual(result["restorations"], 120)
-        self.assertEqual(result["missed_ties"], dict(core=8, E=8, J2=8, J3=8, cuda=0, rocm=0))
+        self.assertEqual(
+            result["missed_ties"], dict(core=8, E=8, J2=8, J3=8, cuda=0, rocm=0)
+        )
         for label, routes in result["delta_ulp"].items():
             for route, gaps in routes.items():
                 expected = [0, 0, -1, -1] if route.startswith("fp32") else [0, -1, 0, 1]
-                self.assertEqual(gaps, [0] * 4 if label in ("cuda", "rocm") else expected)
+                self.assertEqual(
+                    gaps, [0] * 4 if label in ("cuda", "rocm") else expected
+                )
 
     def test_analytic_tie_and_collisions(self):
         for bank in ("cuda", "rust"):

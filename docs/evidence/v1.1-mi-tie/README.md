@@ -104,7 +104,11 @@ before decompression. It rebuilds both wheel selection receipts,
 all six original worker stdout digests, the two order hashes and
 all typed feature and target hashes. The archive contains the
 complete JSON workers, including every score word and public result.
-`--workers` emits those verified records. In total there are 120 cases,
+`--workers` emits those verified records. The measured probe is preserved
+byte for byte with LF checkouts. Its SHA-256 is
+`25cc9f29457a43ee3853469d90bd9126a42f0d17b7e3a3d87cac8e25959bbbb3`.
+Keep a separate source identity for any future revisions of the probe.
+In total there are 120 cases,
 240 public requests, 2,400 explicit draw analyses, 120 compiled
 observations and 120 restorations. Across the four Core wheels the
 same eight differences recur four times.
