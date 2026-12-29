@@ -324,10 +324,22 @@ class _ReportFeatureNames(tuple):
         if type(names) is cls:
             return names
         # A custom __str__ can return a subclass carrying mutable state.
-        return super().__new__(cls, map(str.__str__, map(str, names)))
+        return super().__new__(
+            cls,
+            [name if type(name) is str else str.__str__(str(name)) for name in names],
+        )
 
     def combo(self, values) -> Tuple[int, ...]:
         """Resolve external sequence indices once for every native reader."""
+        # Native components carry lists of nonnegative built-in integers.
+        # Freeze first so validation and lookup see the same sequence.
+        if type(values) is list or type(values) is tuple:
+            values = tuple(values)
+            for index in values:
+                if type(index) is not int or index < 0:
+                    break
+            else:
+                return values
         combo = tuple(map(_sequence_index, values))
         for index in combo:
             if index < 0:
@@ -476,7 +488,7 @@ class NativeContinuousInteractions(SequenceABC):
     ):
         combo = self._feature_names.combo(combo_values)
         metrics = dict(zip(self._metric_names, metric_values))
-        feature_names = tuple(self._feature_names[idx] for idx in combo)
+        feature_names = tuple(map(self._feature_names.__getitem__, combo))
         family = "interaction"
         # A native report has at most one generated suffix.
         if self._generated_feature_start is not None:

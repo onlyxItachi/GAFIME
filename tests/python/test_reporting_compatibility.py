@@ -89,6 +89,41 @@ def test_generated_suffix_uses_resolved_sequence_indices(family, start, generate
     assert view.top_k(1)[0].family == (family if generated else "interaction")
 
 
+def test_native_rows_freeze_aliased_indices_and_names() -> None:
+    class MutableName(str):
+        text = "first"
+
+        def __str__(self):
+            return self.text
+
+    class Report(_FakeNativeReport):
+        def interaction_components(self, index):
+            return indices, [0.25], index
+
+        def interaction_components_batch(self, start, count):
+            return [self.interaction_components(i) for i in range(len(self))]
+
+    name = MutableName("raw")
+    names = ["base", name]
+    indices = [0, 1]
+    view = NativeContinuousInteractions(Report(), names, ("pearson",))
+    direct = view[0]
+    batch = next(iter(view))
+    indices[:] = [True, -2]
+    name.text = "later"
+    names.clear()
+    for row in (direct, batch):
+        assert row.combo == (0, 1)
+        assert row.expression == "base*first"
+    for row in (view[0], next(iter(view))):
+        assert row.combo == (1, 0)
+        assert all(type(index) is int for index in row.combo)
+        assert row.expression == "first*base"
+    indices[:] = [0, 2]
+    with pytest.raises(IndexError):
+        next(iter(view))
+
+
 def test_generated_batch_honors_the_sequence_index_protocol() -> None:
     class Last:
         def __index__(self):
