@@ -1445,20 +1445,32 @@ int execute_precision(
     if (!checked_mul(selected_count, base->metric_ids.len, &selected_metric_count)) {
         return GAFIME_STATUS_OUT_OF_MEMORY;
     }
-    status = ensure_device_buffer(
-        &matrix->selected_metric_values, &matrix->selected_metric_value_capacity,
-        selected_metric_count, matrix->kernels->result_bytes);
-    if (status != GAFIME_STATUS_OK) return status;
-    status = cuda_status(matrix->kernels->copy_selected_rows(
-        matrix->metric_values, matrix->selected_indices, selected_count,
-        static_cast<uint32_t>(base->metric_ids.len), matrix->selected_metric_values,
-        matrix->launch_policy, nullptr));
-    if (status != GAFIME_STATUS_OK) return status;
-    status = cuda_status(cudaDeviceSynchronize());
-    if (status != GAFIME_STATUS_OK) return status;
+    const void* selected_source = nullptr;
+    if (selected_count == 1) {
+        // Selection has completed and the index is already on the host. The
+        // winning row is contiguous, even when it contains multiple metrics.
+        // total_rows * metric_count was checked before scoring.
+        const uint64_t winner = selected_indices.front();
+        if (winner >= total_rows) return GAFIME_STATUS_DEVICE_ERROR;
+        selected_source = static_cast<const Result*>(matrix->metric_values)
+            + winner * base->metric_ids.len;
+    } else {
+        status = ensure_device_buffer(
+            &matrix->selected_metric_values, &matrix->selected_metric_value_capacity,
+            selected_metric_count, matrix->kernels->result_bytes);
+        if (status != GAFIME_STATUS_OK) return status;
+        status = cuda_status(matrix->kernels->copy_selected_rows(
+            matrix->metric_values, matrix->selected_indices, selected_count,
+            static_cast<uint32_t>(base->metric_ids.len), matrix->selected_metric_values,
+            matrix->launch_policy, nullptr));
+        if (status != GAFIME_STATUS_OK) return status;
+        status = cuda_status(cudaDeviceSynchronize());
+        if (status != GAFIME_STATUS_OK) return status;
+        selected_source = matrix->selected_metric_values;
+    }
     std::vector<Result> selected_scores(static_cast<size_t>(selected_metric_count), static_cast<Result>(0));
     status = cuda_status(cudaMemcpy(
-        selected_scores.data(), matrix->selected_metric_values,
+        selected_scores.data(), selected_source,
         static_cast<size_t>(selected_metric_count) * sizeof(Result), cudaMemcpyDeviceToHost));
     if (status != GAFIME_STATUS_OK) return status;
     update_graph_result_flag(&result_snapshot, graph_replayed);
