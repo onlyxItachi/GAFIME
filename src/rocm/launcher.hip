@@ -3032,7 +3032,15 @@ int precision_execute_typed(
         !checked_allocation_bytes(selected_metric_count, sizeof(ResultT), &selected_metric_bytes)) {
         return GAFIME_STATUS_OUT_OF_MEMORY;
     }
-    const void* selected_source = nullptr;
+    // Preserve the ranked allocation history used in later peak forecasts.
+    // Growing after a skipped reservation can change the overlap of buffers.
+    status = ensure_precision_device_capacity(
+        &matrix->selected_metric_values, &matrix->selected_metric_value_capacity,
+        selected_metric_count, sizeof(ResultT), matrix->unified_memory);
+    if (status != GAFIME_STATUS_OK) {
+        return status;
+    }
+    const void* selected_source = matrix->selected_metric_values;
     if (selected_count == 1) {
         // Reading the selected indices completed the selector on both the
         // managed and explicit-copy paths. Use the checked score table's
@@ -3041,14 +3049,6 @@ int precision_execute_typed(
         if (winner >= total_rows) return GAFIME_STATUS_DEVICE_ERROR;
         selected_source = static_cast<const ResultT*>(matrix->metric_values)
             + winner * protocol->metric_ids.len;
-    } else {
-        status = ensure_precision_device_capacity(
-            &matrix->selected_metric_values, &matrix->selected_metric_value_capacity,
-            selected_metric_count, sizeof(ResultT), matrix->unified_memory);
-        if (status != GAFIME_STATUS_OK) {
-            return status;
-        }
-        selected_source = matrix->selected_metric_values;
     }
     std::vector<ResultT> selected_values(static_cast<size_t>(selected_metric_count));
     if (selected_count > 1) {
