@@ -6159,7 +6159,10 @@ mod tests {
                         &[0],
                         &metrics,
                         &params,
-                        Vec::new(),
+                        OrderFamily {
+                            eligible: Vec::new(),
+                            pairs: true,
+                        },
                         |y, order| {
                             assert_eq!(order.seed, 0x6dcd_50c7_f3ed_c106);
                             assert_eq!(y, matrix.column(0).$input().unwrap());
