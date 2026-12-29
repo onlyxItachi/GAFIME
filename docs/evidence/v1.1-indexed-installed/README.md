@@ -113,8 +113,10 @@ three on 25 draws. That gives 76 feature rank constructions versus four for
 I. I can also rank the original target once and replay permutation swaps
 on copied ranks. E can instead rank each shuffled target. The earlier
 256,000-row E table already covers every active feature, so this particular
-feature-saving mechanism is absent. Compact rank correlation also expands
-to FP64 above 300,079 rows on these builds, adding work at both gap sizes.
+feature-saving mechanism is absent. Both arms can read compact ranks
+directly above 300,079 rows on matching SIMD paths. Only the fallback
+without that grouping expands the codes to FP64 at these sizes. These
+workers did not trace the selected instruction set or record expansions.
 
 These are source-based predictions. The public counters do not identify
 rank builds, lease failures, index use or allocation sizes. Unscored slots
