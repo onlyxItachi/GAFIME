@@ -1,0 +1,258 @@
+"""Exact native response checks for legacy probes and new residue fixtures."""
+
+from collections import Counter
+from copy import deepcopy
+from functools import cache
+
+import legacy as f
+import oracle as o
+
+need = f.need
+PREFIXES = (18, 19, 20)
+
+
+def case_plan(hf):
+    cases = deepcopy(hf["plan"])
+    for key, cfg in f.exchange_plan().items():
+        cases.append([key, [cfg, ["exchange"]], []])
+    for kind, name in enumerate(o.NAMES, 41):
+        n, w = (559, 4) if kind < 61 else (300, 1)
+        commands = (
+            ["null 0", "reject"] if kind < 61 else ["null 0", "exchange", "reject"]
+        )
+        cases.append([name, [[2, n, w, kind, 0, 1, 1, 96, 1], commands], []])
+    for p in (1, 2, 3):
+        cases.append(
+            [f"single-{p}", [[p, 559, 1, 41, 0, 1, 1, 96, 1], ["null 0", "reject"]], []]
+        )
+    # Target replacements use one persistent matrix and cross eligibility
+    # boundaries in both directions. Include a many-bin fallback and return.
+    commands = [f"step {k} 96" for k in (58, 54, 43, 59, 56, 57, 60, 48, 41)]
+    cases.append(
+        ["revisit", [[2, 559, 4, 41, 0, 1, 1, 96, 1], commands + ["reject"]], []]
+    )
+    need(len({a[0] for a in cases}) == len(cases) == 94, "case uniqueness")
+    return cases
+
+
+def strip_draws(data):
+    # f96p4 retained only maxima, p words and index fingerprints.
+    rows = deepcopy(data)
+    for outputs in rows.values():
+        for answer in outputs:
+            if isinstance(answer, dict):
+                for trial in answer.get("trials", []):
+                    del trial["draws"]
+    return rows
+
+
+def legacy_cases(dev, proof, prior):
+    f96, hf, ex = prior
+    original = hf if dev == "rocm" else f96
+    subset = {key: proof[key] for key in original["proof"]}
+    if dev == "cuda":
+        subset = strip_draws(subset)
+    need(f.encoded(subset) == f.encoded(original["proof"]), "historical broad words")
+    for name, spec, _ in hf["plan"]:
+        f.check_case(name, spec, proof[name])
+    raw = {key: proof[key] for key in f.exchange_plan()}
+    need(
+        f.encoded(raw) == f.encoded(ex["results"][dev]["proof"]),
+        "historical exchange words",
+    )
+    for i in range(4):
+        for j in range(2):
+            need(raw[f"c{i}-{j}"][0] == proof[f"hip-{i}-{j}"][0], "shared label")
+            a, b = [raw[f"c{i}-{k}"][0]["score"][0] for k in (j, 1 - j)]
+            trial = proof[f"hip-{i}-{j}"][1]["trials"][1]
+            need(trial["draws"] == trial["max"] == [a, b, a], "legacy ABA")
+    f.verify_exchange(dev, raw, proof)
+
+
+@cache
+def schedules(kind):
+    n = 300 if kind >= 61 else 559
+    identity = tuple(range(n))
+    mid = tuple(o.permutation(kind))
+    need(tuple(sorted(mid)) == identity and mid != identity, "nontrivial permutation")
+    return tuple(tuple(f.permute(n, i)) for i in range(3)), (identity, mid, identity)
+
+
+@cache
+def independent(kind, w, mode=-1, draw=0):
+    xs, y = o.population(kind, w)
+    if mode != -1:
+        y = tuple(y[k] for k in schedules(kind)[mode][draw])
+    data = []
+    for x in xs:
+        joint = o.table(x, y)
+        columns = Counter()
+        for (_, col), mass in joint.items():
+            columns[col] += mass
+        bins = (
+            sum(joint.values()),
+            len({r for r, _ in joint}),
+            len(columns),
+            columns[0],
+            columns[48],
+            columns[95],
+        )
+        data.append((bins, o.reference(joint), o.columns(joint)))
+    return data
+
+
+def coordinates(kind, w, p):
+    xs, y = o.population(kind, w)
+    code = "d" if p == 3 else "f"
+    return f.fnv([a for row in zip(*xs, strict=True) for a in row], code), f.fnv(
+        y, code
+    )
+
+
+def observation(case, state):
+    p, _, w, kind = case[:4]
+    f.verify_score(case, state)
+    need((state["x"], state["y"]) == coordinates(kind, w, p), "residue coordinates")
+    rows = independent(kind, w)
+    if p == 2:
+        for i, (hist, ref, _) in enumerate(rows):
+            need(state["hist"][i][:-1] == [i, *hist], "paired histogram")
+            measured, serial = f.values([state["score"][i], state["hist"][i][-1]], p)
+            need(
+                max(abs(v - ref) for v in (measured, serial)) <= 2e-13, "independent MI"
+            )
+
+
+def null(case, observed, result):
+    p, _, w, kind = case[:4]
+    f.verify_null(case, observed, result, 0)
+    for mode, (ids, trial) in enumerate(
+        zip(schedules(kind), result["trials"], strict=True)
+    ):
+        need(trial["indices"] == f.fnv(sum(ids, ()), "Q"), "residue indices")
+        if mode == 0:
+            need(trial["indices"] == result["order"], "implicit indices")
+        else:
+            need(
+                trial["draws"][:w] == trial["draws"][-w:] == observed["score"],
+                "identity draws",
+            )
+        if p == 2:
+            for draw in range(3):
+                raw = trial["draws"][draw * w : (draw + 1) * w]
+                for val, (_, ref, _) in zip(
+                    f.values(raw, p), independent(kind, w, mode, draw), strict=True
+                ):
+                    need(abs(val - ref) <= 2e-13, "draw MI")
+    if kind in (56, 57):
+        a, b = independent(kind, w), independent(kind, w, 1, 1)
+        need(
+            [o.eligibility(row[2]) for row in a] == [False, True, False, False]
+            and [o.eligibility(row[2]) for row in b] == [False, False, True, False],
+            "paired fallback",
+        )
+
+
+def exchange(kind, rows, other):
+    state, perms, tests, _ = rows
+    word = state["score"][0]
+    alt = other[0]["score"][0]
+    need(perms["trials"][1]["draws"] == [word, alt, word], "300 ABA words")
+    need(len(tests) == 2, "repeat pair")
+    (x,), y = o.population(kind)
+    target = o.matrix(kind + 1 if kind % 2 else kind - 1)
+    final = None
+    for mode, test in enumerate(tests):
+        order = schedules(kind)[1][mode]
+        draw = [y[r] for r in order]
+        need(
+            o.table(x, draw) == (target if mode else o.matrix(kind)),
+            "exact joint table",
+        )
+        need(test["offsets"] == list(order) * 20, "literal repetitions")
+        need(test["y_hash"] == [f.fnv(draw, "f")] * 20, "target order")
+        need(test["draws"] == [alt if mode else word] * 20, "exchanged words")
+        hits = [sum(x >= word for x in test["draws"][:k]) for k in PREFIXES]
+        want = [f.bits((1 + h) / (1 + k)) for h, k in zip(hits, PREFIXES, strict=True)]
+        need(
+            test["eager"] == test["graph_requested"] == want,
+            "inclusive repeated prefixes",
+        )
+        final = f.values(want, 2)[-1]
+    return final
+
+
+def check_new(name, spec, rows):
+    case, commands = deepcopy(spec)
+    state = rows[0]
+    observation(case, state)
+    for action, result in zip(commands, rows[1:], strict=True):
+        if action == "null 0":
+            null(case, state, result)
+        elif action == "reject":
+            need(result is True, "invalid input")
+        elif action == "exchange":
+            need(61 <= case[3] <= 66 and len(result) == 2, "exchange family")
+        else:
+            step, kind, bins = action.split()
+            need(step == "step" and bins == "96", "transition command")
+            case[3] = int(kind)
+            state = result
+            observation(case, state)
+            need(state["x"] == rows[0]["x"], "features moved")
+    if name == "revisit":
+        need(state == rows[0], "residue restoration")
+
+
+def check_proof(dev, proof, prior):
+    plan = case_plan(prior[1])
+    need(set(proof) == {name for name, _, _ in plan}, "whole plan")
+    legacy_cases(dev, proof, prior)
+    for name, spec, _ in plan[64:]:
+        check_new(name, spec, proof[name])
+    for name in ("single-2", "revisit"):
+        need(
+            proof[name][0]["score"][0] == proof["sensitive"][0]["score"][0], "shared MI"
+        )
+    for action, result in zip(plan[-1][1][1][:-1], proof["revisit"][1:-1], strict=True):
+        name = o.NAMES[int(action.split()[1]) - 41]
+        need(result == proof[name][0], "cross-session target")
+    pairs = []
+    for kind in (61, 63, 65):
+        names = o.NAMES[kind - 41 : kind - 39]
+        rows = [proof[n] for n in names]
+        scores = [s[0]["score"][0] for s in rows]
+        final = [exchange(kind + j, rows[j], rows[1 - j]) for j in (0, 1)]
+        pairs.append(
+            dict(
+                population=names[0],
+                words=scores,
+                ulp=abs(scores[0] - scores[1]),
+                p20=final,
+            )
+        )
+    state_count = terms = tests = draws = prefixes = 0
+    for rows in proof.values():
+        for value in rows:
+            if isinstance(value, list):
+                need(len(value) == 2, "two schedules")
+                tests += 2
+                draws += sum(len(t["draws"]) for t in value)
+                prefixes += 6
+            elif isinstance(value, dict) and "trials" in value:
+                tests += 2
+                draws += sum(len(t["draws"]) for t in value["trials"])
+                prefixes += 6
+            elif isinstance(value, dict):
+                state_count += 1
+                terms += len(value["hist"])
+    return dict(
+        cases=len(plan),
+        snapshots=state_count,
+        sampled_mixed=terms,
+        schedules=tests,
+        prefixes=prefixes,
+        draw_words=draws,
+        sensitive=proof["single-2"][0]["score"][0],
+        exchanges=pairs,
+    )

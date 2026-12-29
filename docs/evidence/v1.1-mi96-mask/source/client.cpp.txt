@@ -1,0 +1,540 @@
+// This header is the SHA-bound swap-live client prefix (loader, ABI aliases,
+// clocks, index-only Fisher-Yates oracle and IEEE helpers), without its main.
+#include "swapi.hpp"
+namespace {
+enum Kind : I {
+    balanced,sparse,unequal,many,interior,hot,aligned,boundary,invalid,empty,
+    overflow,span,collapse,rare,tiny,single,offmiddle,endpoint_extra,subpair
+};
+#include "witness.hpp"
+#include "hip_order.hpp"
+#include "residue.hpp"
+I backend_here=0;
+struct Shape {
+    I profile,n,w,kind,style,arity,slots,bins,graph;
+    void read() {
+        check(bool(std::cin >> profile >> n >> w >> kind >> style >> arity >> slots >> bins >> graph),"spec");
+        check(profile>=1 && profile<=3 && n>0 && n<=1048583 && w>0 && w<=96 &&
+            U(n)*w<=10485830 && kind<=residue_last && style<=2 && (arity==1||arity==5) &&
+            (arity!=5||w>=8) && (slots==1||slots==4) &&
+            (bins==2||bins==64||bins==96) && graph<=1,"bounds");
+    }
+};
+// Padding and poison sentinels are host-side ABI checks. No claim about device-side bounds.
+template<class T> struct Box {
+    V<T> storage;
+    size_t count=0;
+    static constexpr size_t pad=8;
+    static constexpr T sentinel=static_cast<T>(9173);
+    T* ptr() { return storage.data()+pad; }
+    void init(size_t n) { count=n; storage.assign(n+2*pad,sentinel); }
+    void poison(){std::fill_n(ptr(),count,static_cast<T>(51397));}
+    void check_edges() const {
+        for(size_t i=0;i<pad;++i) check(storage[i]==sentinel && storage[pad+count+i]==sentinel,"host canary");
+    }
+    V<T> values(){check_edges();return V<T>(ptr(),ptr()+count);}
+};
+
+template<class S,class R> struct Session {
+    const Api& api;
+    Shape c;
+    GafimeGpuMatrix matrix{};
+    GafimeNumericLaunchProtocol launch{};
+    GafimeLaunchProtocol base{};
+    GafimeArityChunk chunks[3]{};
+    GafimeShapeHint hint{};
+    GafimeNumericResultTable result{};
+    V<S> x,y,means;
+    V<I> descriptors,metrics,padded;
+    V<V<I>> features;
+    Box<I> combo,ranks,flags,families;
+    Box<U> ids;
+    Box<R> scores;
+    V<R> original;
+    U features_hash=0;
+    size_t k=0,m=0;
+    static constexpr U seed=201;
+    static constexpr S inf=std::numeric_limits<S>::infinity();
+    static constexpr S hi=std::numeric_limits<S>::max();
+    static constexpr S nan=std::numeric_limits<S>::quiet_NaN();
+    static constexpr S denorm=std::numeric_limits<S>::denorm_min();
+
+    V<S> target(I kind) const {
+        V<S> out(c.n);
+        U rng=seed;
+        for(I i=0;i<c.n;++i){
+            U z=next(rng);
+            S v=S(z>>63);
+            switch(kind) {
+                case sparse:v=S(i%251==0);break;
+                case unequal:v=S(i%16!=0);break;
+                case many:v=S(z%65536)/65536;break;
+                case interior:v=S(i%3)/2;break;
+                case offmiddle:v=(i%3==2)?S(1):S(i%3)/4;break;
+                case aligned:v=S(i&1);break;
+                case invalid:if(i%11==0)v=inf;break;
+                case empty:v=nan;break;
+                case span:v=i%2?hi:-hi;break;
+                case collapse:v=S(!i);break;
+                case tiny:v=i%3?S(0):denorm;break;
+                case subpair:v=i%2?-denorm:denorm;break;
+                case rare:if(i==1)v=S(.5);break;
+                case single:v=S(1);break;
+                case endpoint_extra:if(i%17==0)v=S(1)/S(512);break;
+                default:break;
+            }
+            if(residue(kind))v=residue_label<S>(kind,i,0,true);
+            else if(hip_order(kind))v=S(coordinate_of(kind,i,true));
+            else if(kind==shifted)v=S(int(i%3)*5-4)/S(2);
+            else if(kind==shifted_binary)v=i%2?S(3):S(-2);
+            else if(kind>=order48)v=extra_target<S>(kind,i);
+            if(v==0 && (i&1))v=-S(0);
+            out[i]=v;
+        }
+        return out;
+    }
+
+    void data() {
+        // Match the draw order of dense29's column-major generator. Supply the
+        // equivalent row-major coordinates through the public upload only.
+        U rng=seed;
+        y=target(c.kind);
+        for(I i=0;i<c.n;++i) (void)next(rng);
+        x.resize(U(c.n)*c.w);
+        means.resize(c.w);
+        V<U> index;
+        if(c.style==1)index=schedule(c.n,1,seed);
+        for(I j=0;j<c.w;++j){
+            R total=0;
+            for(I i=0;i<c.n;++i){
+                S z=S(int(next(rng)%65536)-32768)/32768;
+                if(c.kind==hot && i%256)z=S(0);
+                if(c.kind==aligned)z=y[i];
+                if(c.kind==invalid && i%(4+j%3)==0)z=-inf;
+                if(c.kind==boundary){
+                    const I step=(i+j)%97;
+                    z=S(step);
+                    if(step && step<96 && i%3)z=std::nextafter(z,i%3==1?inf:-inf);
+                }
+                if(c.kind==overflow && i%17==0)z=(i%34==0?hi:-hi);
+                if(c.kind==collapse && j%2 && !i)z=nan;
+                if(c.kind==rare && i==1 && j%2)z=inf;
+                if(c.style==1){
+                    if(j==0)z=y[i];
+                    if(j==1)z=0;
+                    if(j==2)z=y[index[i]];
+                    if(j==3)z=S(i%3)/2;
+                    if(j==4)z=S(i%4);
+                    if(j==5)z=S(i%97);
+                }
+                if(c.style==2){
+                    if(j==0)z=S(i&1);
+                    if(j==1)z=i==0?S(1):nan;
+                    if(j==2)z=nan;
+                    if(j==3)z=i%3==1?inf:S(i%3)/2;
+                    if(j==4)z=i%2?hi:-hi;
+                    if(j==5)z=i%2?S(0):denorm;
+                    if(j==6||j==7)z=i%4==0 ? hi : (i%4==1 ? -hi : S(i%7));
+                }
+                if(residue(c.kind))z=residue_label<S>(c.kind,i,j,false);
+                else if(hip_order(c.kind))z=S(coordinate_of(c.kind,i,false));
+                else z=extra_x(c.kind,i,j,z);
+                x[U(i)*c.w+j]=z;
+                total+=R(z);
+            }
+            means[j]=S(total/R(c.n));
+        }
+        features_hash=fingerprint(x);
+    }
+
+    void add(I arity,const V<V<I>>& columns) {
+        const I index=base.chunk_count++;
+        auto& chunk=chunks[index];
+        chunk.arity=arity;
+        chunk.local_chunk_id=index;
+        chunk.combo_row_offset=features.size();
+        chunk.descriptor_offset=descriptors.size();
+        chunk.combo_count=chunk.descriptor_count=columns.size();
+        chunk.family=GAFIME_FAMILY_CONTINUOUS;
+        for(const auto& item:columns){
+            check(item.size()==arity,"arity");
+            features.push_back(item);
+            descriptors.insert(descriptors.end(),item.begin(),item.end());
+            padded.insert(padded.end(),item.begin(),item.end());
+            padded.insert(padded.end(),c.arity-arity,UINT32_MAX);
+        }
+    }
+
+    Session(const Api& api_,Shape shape):api(api_),c(shape){
+        if(witness(c.kind))check(c.n==witness_n && c.w==8,"witness shape");
+        if(swaps(c.kind))check(c.n==transitions_n && c.w==3,"ABA shape");
+        if(residue(c.kind))check(c.style==0 && c.arity==1 && c.slots==1 &&
+            (block300(c.kind)?(c.n==300 && c.w==1):(c.n==559 && (c.w==1||c.w==4))),"residue shape");
+        data();
+        V<V<I>> unary;
+        for(I i=0;i<c.w;++i)unary.push_back({i});
+        add(1,unary);
+        if(c.arity==5){
+            add(2,{{0,3},{6,7},{0,3},{2,1},{4,5}});
+            add(5,{{0,2,3,4,5},{7,6,5,4,3}});
+        }
+        metrics=c.slots==4?V<I>{pearson,mi,r2,mi}:V<I>{mi};
+        k=features.size();m=metrics.size();
+        base.abi_version=GAFIME_ABI_VERSION;
+        base.backend_kind=backend_here;
+        base.max_arity=c.arity;
+        base.n_samples=c.n;
+        base.n_features=c.w;
+        base.family_count=1;
+        base.combo_indices={descriptors.data(),descriptors.size()};
+        base.metric_ids={metrics.data(),m};
+        base.chunks=chunks;
+        hint.vendor_hint=c.bins;
+        base.shape_hints=&hint;
+        base.shape_hint_count=1;
+        base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT]=1;
+        launch.abi_version=v11;
+        launch.struct_size=sizeof(launch);
+        launch.route=smoke::route_for_profile(c.profile);
+        launch.base=&base;
+        const auto st=launch.route.storage_dtype, rt=launch.route.result_dtype;
+        check((st==GAFIME_DTYPE_F32)==(sizeof(S)==4)&&(rt==GAFIME_DTYPE_F32)==(sizeof(R)==4),"numeric types");
+        combo.init(k*c.arity);ranks.init(k);families.init(k);ids.init(k);flags.init(k);scores.init(k*m);
+        result.abi_version=v11;
+        result.struct_size=sizeof(result);
+        result.capacity=k;
+        result.max_arity=c.arity;
+        result.metric_count=I(m);
+        result.combo_indices=combo.ptr();
+        result.ranks=ranks.ptr();
+        result.families=families.ptr();
+        result.candidate_ids=ids.ptr();
+        result.row_flags=flags.ptr();
+        result.metric_values=smoke::mutable_view(rt,scores.ptr(),scores.count);
+
+        GafimeNumericMatrixDesc desc{};
+        desc.abi_version=v11;
+        desc.struct_size=sizeof(desc);
+        desc.route=launch.route;
+        desc.layout=GAFIME_MATRIX_ROW_MAJOR;
+        desc.rows=c.n;
+        desc.cols=desc.row_stride=c.w;
+        desc.bytes=x.size()*sizeof(S);
+        abi(api.matrix_alloc_v2(0,&desc,&matrix),"allocate");
+        const auto X=smoke::const_view(st,x.data(),x.size());
+        const auto Y=smoke::const_view(st,y.data(),y.size());
+        abi(api.matrix_upload_v2(matrix,&launch.route,&X,&Y,c.n,c.w),"upload");
+    }
+
+    void update(const V<S>& data) {
+        auto view=smoke::const_view(launch.route.storage_dtype,data.data(),data.size());
+        abi(api.matrix_update_target_v2(matrix,&launch.route,&view,c.n),"update");
+    }
+    void prepare(bool graph) {
+        base.flags=immutable|(graph?GAFIME_LAUNCH_FLAG_GRAPH:0u);
+        base.permutations={};
+        result.flags=0;result.row_count=0;
+        combo.poison();ranks.poison();families.poison();ids.poison();flags.poison();scores.poison();
+    }
+    void edges()const{
+        combo.check_edges();ranks.check_edges();families.check_edges();ids.check_edges();flags.check_edges();scores.check_edges();
+    }
+    void verify() {
+        edges();
+        check(result.row_count==k && std::equal(padded.begin(),padded.end(),combo.ptr()),"shape/descriptor scatter");
+        for(size_t i=0;i<k;++i){
+            check(ranks.ptr()[i]==i && ids.ptr()[i]==i && families.ptr()[i]==GAFIME_FAMILY_CONTINUOUS &&
+                  !flags.ptr()[i],"candidate identity");
+            if(m==4)check(bits(scores.ptr()[i*m+1])==bits(scores.ptr()[i*m+3]),"duplicate MI slot");
+            for(size_t j=0;j<m;++j){
+                R z=scores.ptr()[i*m+j];
+                check(std::isfinite(z)&&z>=-1&&z<=R(1.00001),"score bounds");
+                if(metrics[j]==mi)check(z>=0 && (z!=0 || bits(z)==0),"MI sign");
+            }
+        }
+        if(c.arity==5)for(size_t i=0;i<m;++i)
+            check(bits(scores.ptr()[c.w*m+i])==bits(scores.ptr()[(c.w+2)*m+i]),"repeated descriptor");
+    }
+    V<R> evaluate(bool graph=false){
+        prepare(graph);
+        abi(api.execute_v2(matrix,&launch,&result),"observation");
+        verify();
+        check(result.flags==(graph?GAFIME_RESULT_FLAG_GRAPH_REPLAYED:0u),"observation graph flag");
+        return scores.values();
+    }
+
+    S coordinate(size_t j,I i) const {
+        const auto& cols=features[j];
+        const auto* row=x.data()+U(i)*c.w;
+        if(cols.size()==1)return row[cols[0]];
+        S value=1;
+        for(auto col:cols)value*=row[col]-means[col];
+        return value;
+    }
+    struct Counts {
+        I valid,active_x,active_y,lo,mid,hi_n;
+        double score;
+    };
+    Counts oracle(size_t j) const{
+        const I b=c.bins;
+        S lo[2]={inf,inf},top[2]={-inf,-inf};
+        I n=0;
+        for(I i=0;i<c.n;++i){
+            S a=coordinate(j,i),z=y[i];
+            if(!std::isfinite(a)||!std::isfinite(z))continue;
+            ++n;
+            lo[0]=std::min(lo[0],a);lo[1]=std::min(lo[1],z);
+            top[0]=std::max(top[0],a);top[1]=std::max(top[1],z);
+        }
+        if(n<2 || lo[0]>=top[0] || lo[1]>=top[1])return {n,0,0,0,0,0,0};
+        S inv[2]={S(b)/(top[0]-lo[0]),S(b)/(top[1]-lo[1])};
+        auto bin=[&](S v,I axis){
+            S t=(v-lo[axis])*inv[axis];
+            if(!(t>0))return I(0);
+            return t>=S(b-1)?b-1:I(t);
+        };
+        V<I> xy(b*b),hx(b),hy(b);
+        for(I i=0;i<c.n;++i){
+            S a=coordinate(j,i),z=y[i];
+            if(!std::isfinite(a)||!std::isfinite(z))continue;
+            const auto r=bin(a,0),s=bin(z,1);
+            ++xy[r*b+s];++hx[r];++hy[s];
+        }
+        auto mass=[](const V<I>& t) {return std::accumulate(t.begin(),t.end(),U(0));};
+        check(mass(xy)==n&&mass(hx)==n&&mass(hy)==n,"histogram mass");
+        const I ax=b-I(std::count(hx.begin(),hx.end(),0u));
+        const I ay=b-I(std::count(hy.begin(),hy.end(),0u));
+        long double answer=0;
+        for(I r=0;r<b;++r)for(I s=0;s<b;++s){
+            long double count=xy[r*b+s];
+            if(count>0)answer+=count/n*std::log((count*n)/(U(hx[r])*hy[s]));
+        }
+        answer=std::max(0.L,answer-(ax-1)*(ay-1)/(2.L*n));
+        const I low=std::min(ax,ay);
+        return {n,ax,ay,hy[0],hy[b/2],hy[b-1],low<=1?0.:double(answer/std::log((long double)low))};
+    }
+
+    void proof(){
+        original=evaluate();
+        same(evaluate(true),original,"graph observation");
+        I first=result.flags&GAFIME_RESULT_FLAG_GRAPH_REPLAYED;
+        same(evaluate(true),original,"graph replay");
+        check(result.flags&GAFIME_RESULT_FLAG_GRAPH_REPLAYED,"missing replay flag");
+        if(c.kind==single || c.kind==empty || c.kind==span)
+            for(size_t j=0;j<k;++j)
+                check(bits(original[j*m+(m==1?0:1)])==0,"expected positive zero");
+        std::cout<<"{\"x\":"<<features_hash<<",\"y\":"<<fingerprint(y)
+            <<",\"rows\":"<<k<<",\"first\":"<<first<<",\"replay\":1,\"score\":";
+        dump(original);
+        std::cout<<",\"hist\":[";
+        bool first_col=true;
+        if(c.profile==mixed) for(size_t j=0;j<k;++j){
+            if(!witness(c.kind) && c.n>4096 && j>1 && j+1<k) continue;
+            const auto ref=oracle(j);
+            const double delta=std::abs(double(original[j*m+(m==1?0:1)])-ref.score);
+            if(!(delta<=2e-13)){
+                std::cerr<<"oracle j="<<j<<" expected="<<ref.score<<" delta="<<delta<<'\n';
+                throw std::runtime_error("mixed host oracle");
+            }
+            if(!first_col)std::cout<<',';
+            first_col=false;
+            std::cout<<'['<<j<<','<<ref.valid<<','<<ref.active_x<<','<<ref.active_y<<','
+                <<ref.lo<<','<<ref.mid<<','<<ref.hi_n<<','<<bits(ref.score)<<']';
+        }
+        std::cout<<"]}"<<std::endl;
+    }
+    void change(I kind,I bins) {
+        check(kind<=residue_last && (bins==2||bins==64||bins==96),"step bounds");
+        if(residue(kind)||residue(c.kind))check(residue(kind)&&residue(c.kind)&&
+            !block300(kind)&&!block300(c.kind),"residue transition");
+        c.kind=kind;
+        y=target(kind);
+        update(y);
+        if(c.bins!=bins){
+            c.bins=bins;
+            hint.vendor_hint=bins;
+            ++base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT];
+        }
+        proof();
+    }
+    void reject() {
+        auto target_short=smoke::const_view(launch.route.storage_dtype,y.data(),y.size()-1);
+        check(api.matrix_update_target_v2(matrix,&launch.route,&target_short,c.n)==GAFIME_STATUS_INVALID_ARGUMENT,"short target");
+        same(evaluate(),original,"short target restoration");
+        auto bad=base;
+        auto pass=launch;
+        pass.base=&bad;
+        V<I> invalid_ids=descriptors;
+        invalid_ids.back()=c.w;
+        bad.combo_indices.ptr=invalid_ids.data();
+        bad.flags=0;
+        bad.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT]=0;
+        prepare(false);
+        check(api.execute_v2(matrix,&pass,&result)==GAFIME_STATUS_INVALID_ARGUMENT,"invalid feature coordinate");
+        edges();
+        same(evaluate(true),original,"descriptor rejection restoration");
+        std::cout<<"true"<<std::endl;
+    }
+#include "threshold.hpp"
+    void nulls(I selected){
+        constexpr I draws=3;
+        check(c.n<=8193 && selected>0 && selected<=k,"significance shape");
+        V<U> chosen(selected);
+        std::iota(chosen.begin(),chosen.end(),U{0});
+        const size_t total=selected*m;
+        Box<R> out;out.init(total);
+        GafimeNumericSignificanceTable sig{};
+        sig.abi_version=v11;
+        sig.struct_size=sizeof(sig);
+        sig.metric_count=I(m);
+        sig.row_count=selected;
+        sig.candidate_ids=chosen.data();
+        const auto rt=launch.route.result_dtype;
+        sig.observed_metric_values=smoke::const_view(rt,original.data(),total);
+        sig.p_values=smoke::mutable_view(rt,out.ptr(),total);
+        const V<U> order=schedule(c.n,draws,seed);
+        V<U> repeated(order.size(),0);
+        if(residue(c.kind))residue_aba(repeated,c.kind,c.n);
+        else if(hip_order(c.kind))exchange(repeated,c.kind,c.n);
+        else if(swaps(c.kind))true_aba(repeated);
+        else if(selected==k)std::copy_n(order.data()+c.n,c.n,repeated.data()+c.n);
+        auto call=[&](I draws_here,bool graph,const U* offsets){
+            base.flags=immutable|(graph?GAFIME_LAUNCH_FLAG_GRAPH:0u);
+            base.permutations={};
+            base.permutations.seed=seed;
+            base.permutations.permutation_count=draws_here;
+            if(offsets)base.permutations.target_offsets={offsets,U(c.n)*draws_here};
+            out.poison();
+            int value=api.permutation_pvalues_v2(matrix,&launch,&sig);
+            out.check_edges();
+            return value;
+        };
+        auto extreme=[&](R score,size_t j){return metrics[j%m]==pearson?std::abs(score):score;};
+        std::cout<<"{\"selection\":"<<selected<<",\"order\":"<<fingerprint(order)<<",\"trials\":[";
+        for(I mode=0;mode<2;++mode){
+            const auto& indices=mode?repeated:order;
+            V<S> draw(c.n);
+            V<R> maxima(m*draws,-std::numeric_limits<R>::infinity());
+            V<R> thresholds(draws*total),gathered;
+            V<I> counts(total,0);
+            for(I d=0;d<draws;++d){
+                for(I i=0;i<c.n;++i)draw[i]=y[indices[U(d)*c.n+i]];
+                update(draw);
+                auto all=evaluate();
+                if(residue(c.kind))same(evaluate(true),all,"residue graph draw");
+                gathered.insert(gathered.end(),all.begin(),all.end());
+                R* max=maxima.data()+d*m;
+                for(size_t j=0;j<all.size();++j)max[j%m]=std::max(max[j%m],extreme(all[j],j));
+                for(size_t j=0;j<total;++j){
+                    counts[j]+=max[j%m]>=extreme(original[j],j);
+                    thresholds[d*total+j]=R(counts[j]+1)/R(d+2);
+                }
+            }
+            update(y);
+            same(evaluate(),original,"null target restoration");
+            for(I d=0;d<draws;++d){
+                V<R> want(thresholds.begin()+d*total,thresholds.begin()+(d+1)*total);
+                for(bool graph:{false,true})for(bool gather:{false,true}){
+                    if(mode && !gather)continue;
+                    abi(call(d+1,graph,gather?indices.data():nullptr),"permutation prefix");
+                    same(out.values(),want,gather?"gather p":"implicit p");
+                    same(evaluate(),original,"permutation restoration");
+                    if(residue(c.kind))same(evaluate(true),original,"restored graph");
+                }
+            }
+            if(selected!=k){
+                check(selected==2&&m==1 && original[0]>0&&original[1]==0,"tie selection");
+                check(thresholds[2*total]==(mode?R(.25):R(.5)) && thresholds[2*total+1]==R(1),
+                    "tie witness");
+                if(!mode)check(maxima[0]==original[0] && maxima[1]<original[0] && maxima[2]<original[0],"hidden maximum");
+            }
+            if(mode)std::cout<<',';
+            if(mode && swaps(c.kind)){
+                check(m==1 && total==3 && maxima[0]==original[0] &&
+                      maxima[0]>maxima[1] && maxima[2]==maxima[0],"ABA exact maxima");
+                check(thresholds[0]==R(1) && thresholds[total]==R(2)/R(3) &&
+                      thresholds[2*total]==R(.75),"ABA exact p");
+            }
+            std::cout<<"{\"indices\":"<<fingerprint(indices)<<",\"draws\":";dump(gathered);std::cout<<",\"max\":";dump(maxima);std::cout<<",\"p\":";dump(thresholds);std::cout<<'}';
+        }
+        repeated.back()=c.n;
+        check(call(draws,true,repeated.data())==GAFIME_STATUS_INVALID_ARGUMENT,"gather bound");
+        same(evaluate(true),original,"invalid gather restoration");
+        check(call(0,false,nullptr)==GAFIME_STATUS_INVALID_ARGUMENT,"zero schedule");
+        same(evaluate(),original,"zero restoration");
+        std::cout<<"]}"<<std::endl;
+    }
+
+    void score(bool emit){
+        prepare(c.graph!=0);
+        const U cpu=stamp(CLOCK_THREAD_CPUTIME_ID),start=stamp(CLOCK_MONOTONIC_RAW);
+        int status=api.execute_v2(matrix,&launch,&result);
+        const U end=stamp(CLOCK_MONOTONIC_RAW),cpu_end=stamp(CLOCK_THREAD_CPUTIME_ID);
+        abi(status,"resident score");
+        verify();
+        check(bool(result.flags&GAFIME_RESULT_FLAG_GRAPH_REPLAYED)==bool(c.graph),"replay/eager mismatch");
+        same(scores.values(),original,"timed bit mismatch");
+        if(emit)std::cout<<'['<<end-start<<','<<cpu_end-cpu<<']';
+    }
+    void run(bool warm){
+        proof();
+        if(warm)for(int i=0;i<3;++i)score(false);
+        std::string cmd;
+        while(std::cin>>cmd){
+            if(cmd=="end"){
+                same(evaluate(),original,"final target");
+                abi(api.matrix_free_v2(matrix),"teardown");
+                std::cout<<"true"<<std::endl;
+                return;
+            }
+            if(cmd=="time"){
+                check(warm,"untimed case");
+                std::cout<<'[';
+                for(int i=0;i<9;++i){
+                    if(i)std::cout<<',';
+                    score(true);
+                }
+                std::cout<<']'<<std::endl;
+                continue;
+            }
+            check(!warm,"mutation during timing");
+            if(cmd=="exchange")threshold();
+            else if(cmd=="reject")reject();
+            else if(cmd=="null"){
+                I which;
+                check(bool(std::cin>>which),"null shape");
+                nulls(which?which:I(k));
+            }else if(cmd=="step"){
+                I kind,bins;
+                check(bool(std::cin>>kind>>bins),"step");
+                change(kind,bins);
+            }else throw std::runtime_error("unknown case request");
+        }
+        throw std::runtime_error("missing end");
+    }
+};
+} // namespace
+
+int main(int argc,char** argv){
+    Shape c{};
+    try {
+        check(argc==2 && argv[1][0]=='/',"absolute public DSO");
+        void* lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);
+        if(!lib)throw std::runtime_error(dlerror());
+        const Api api{lib,argv[1]};
+        backend_here=api.setup();check(backend_here==cuda||backend_here==rocm,"public device");
+        std::string cmd;
+        while(std::cin>>cmd){
+            if(cmd=="quit")return 0;
+            check(cmd=="gate"||cmd=="warm","run mode");
+            c.read();
+            if(c.profile==fp32)Session<float,float>(api,c).run(cmd=="warm");
+            if(c.profile==mixed)Session<float,double>(api,c).run(cmd=="warm");
+            if(c.profile==fp64)Session<double,double>(api,c).run(cmd=="warm");
+        }
+        throw std::runtime_error("missing quit");
+    }catch(const std::exception& e){
+        std::cerr<<"ABI probe "<<c.profile<<'/'<<c.n<<'/'<<c.w<<'/'<<c.kind<<": "<<e.what()<<'\n';
+        return 1;
+    }
+}
