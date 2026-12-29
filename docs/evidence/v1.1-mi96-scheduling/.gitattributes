@@ -1,4 +1,5 @@
 *.cpp text eol=lf
 *.py text eol=lf
+*.py.txt text eol=lf
 *.md text eol=lf
 *.xz binary

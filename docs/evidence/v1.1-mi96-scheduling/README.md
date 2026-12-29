@@ -102,6 +102,13 @@ on line 29. The actual arm order in every recorded process was
 `native skip fold skip3 fold3 spread` for `d29f1`. Replay reconstructs
 both clients, checks them against their own seals and checks arm order
 in all 34 process headers.
+
+The two original generators are byte-pinned inputs stored as
+[`dense29/generate.py.txt`](dense29/generate.py.txt) and
+[`fold29/generate.py.txt`](fold29/generate.py.txt). Replay checks each
+digest and runs the verified Python sources at their original relative
+paths in a temporary directory. Formatting either input would break the
+record of which generator produced the measured source.
 The timing libraries for `native` and `skip` are shared across trials.
 The measurements of those controls are separate.
 

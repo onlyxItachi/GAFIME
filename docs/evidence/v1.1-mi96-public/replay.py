@@ -12,6 +12,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
 EARLY = "d29p1"
@@ -452,11 +453,16 @@ def sibling(folder, m, a):
     records = json.loads(lzma.decompress(capsule, memlimit=64 << 20))
     baseline = records[KERNEL].encode()
     fold(baseline, m)
-    for name in ("dense29", "fold29"):
-        key = name + "/generate.py"
-        need(sha(bounded(folder / key)) == a["private_inputs"][key], "generator")
-    # Only the two recorded source generators execute, after matching digests.
-    gen = runpy.run_path(str(folder / "fold29" / "generate.py"))
+    # Restore the two sealed programs at their original relative paths.
+    with TemporaryDirectory() as tmp:
+        for name in ("dense29", "fold29"):
+            key = name + "/generate.py"
+            src = bounded(folder / (key + ".txt"))
+            need(sha(src) == a["private_inputs"][key], "generator")
+            path = Path(tmp) / key
+            path.parent.mkdir()
+            path.write_bytes(src)
+        gen = runpy.run_path(str(Path(tmp) / "fold29" / "generate.py"))
     need(
         gen["REV"] == a["source"] and set(gen["ARMS"]) == set(f.SCREEN),
         "generator eligibility",

@@ -14,6 +14,7 @@ import runpy
 from statistics import median
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 
 ROOT = Path(__file__).resolve().parent
@@ -116,15 +117,30 @@ def client(trial):
     return base.replace(prev, labels(trial))
 
 
+def generators():
+    # The second recorded program reads the first at a fixed relative path.
+    # Run exactly the verified bytes, even if the checkout subsequently changes.
+    with TemporaryDirectory() as tmp:
+        for folder, digest in GEN.items():
+            src = file(folder + "/generate.py.txt")
+            check(sha(src) == digest, "generator digest")
+            path = Path(tmp) / folder / "generate.py"
+            path.parent.mkdir()
+            path.write_bytes(src)
+        return {
+            folder: runpy.run_path(str(Path(tmp) / folder / "generate.py"))
+            for folder in GEN
+        }
+
+
 def regenerate(records, repo=None):
     baseline = records[SOURCE].encode()
     if repo is not None:
         check(git(repo) == baseline, "Git source")
-    for folder, digest in GEN.items():
-        check(sha(file(folder + "/generate.py")) == digest, "generator digest")
+    sealed = generators()
     variants = {}
     for trial, folder in zip(TRIALS, GEN, strict=True):
-        gen = runpy.run_path(str(ROOT / folder / "generate.py"))
+        gen = sealed[folder]
         check(gen["REV"] == REV and gen["ARMS"] == TRIALS[trial], "generator scope")
         if folder == "dense29":
             gen["check"](baseline)
