@@ -3164,14 +3164,16 @@ mod tests {
         cfg.budget.max_comb_size = 2;
         cfg.budget.max_combinations_per_k = 5;
         cfg.budget.top_features_for_higher_k = 4;
-        let (rows, cols) = (8, 10);
+        let (rows, cols) = (8, 1025);
         cfg.budget.max_feature_candidate = 9;
         let mut state = build_continuous_state(
             &cfg,
             rows,
             cols,
             OwnedNumericInput::F32 {
-                features: (0..80).map(|x| (x % 13) as f32).collect(),
+                features: (0..rows * u64::from(cols))
+                    .map(|x| (x % 13) as f32)
+                    .collect(),
                 target: (0..8).map(|x| x as f32).collect(),
             },
         )
@@ -3207,7 +3209,7 @@ mod tests {
             ..Default::default()
         };
         cfg.budget.max_feature_candidate = -2;
-        cfg.budget.max_combinations_per_k = 10;
+        cfg.budget.max_combinations_per_k = 600_000;
         cfg.permutation_tests = 0;
         state.primary = Some(
             gafime_orchestrator::continuous::prepare_ranked_continuous_execution(
