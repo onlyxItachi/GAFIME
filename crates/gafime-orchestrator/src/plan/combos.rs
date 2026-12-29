@@ -487,21 +487,30 @@ fn validate_feature_order(features: &[u32], n_features: u32) -> OrchestratorResu
         return Ok(());
     }
     let words = (n_features as usize).div_ceil(u32::BITS as usize);
-    let mut bits = Vec::<u32>::new();
-    // Only allocate the dense bitmap if it fits in the supplied order's
-    // byte length. A tiny shortlist must not allocate for the matrix width.
-    let duplicate = if words <= features.len() && bits.try_reserve_exact(words).is_ok() {
-        bits.resize(words, 0);
+    // Bound temporary storage by the order's byte length, including for
+    // a sparse shortlist over a very wide matrix. Never reorder the caller's
+    // sequence: its positions are part of candidate identity.
+    let mut scratch = Vec::<u32>::new();
+    scratch
+        .try_reserve_exact(words.min(features.len()))
+        .map_err(|_| {
+            OrchestratorError::Unsupported(
+                "insufficient memory to validate continuous feature order",
+            )
+        })?;
+    let duplicate = if words <= features.len() {
+        scratch.resize(words, 0);
         features.iter().any(|&feature| {
-            let word = &mut bits[(feature / u32::BITS) as usize];
+            let word = &mut scratch[(feature / u32::BITS) as usize];
             let mask = 1u32 << (feature % u32::BITS);
             let seen = *word & mask != 0;
             *word |= mask;
             seen
         })
     } else {
-        let mut seen = std::collections::BTreeSet::new();
-        features.iter().any(|feature| !seen.insert(*feature))
+        scratch.extend_from_slice(features);
+        scratch.sort_unstable();
+        scratch.windows(2).any(|pair| pair[0] == pair[1])
     };
     if duplicate {
         return Err(OrchestratorError::InvalidPlan(
@@ -650,6 +659,11 @@ mod tests {
         for width in [64, 65, u32::MAX] {
             validate_feature_order(&[32, 31], width).unwrap();
             assert!(validate_feature_order(&[32, 31, 32], width).is_err());
+        }
+        for width in [127, 128, 129, u32::MAX] {
+            let order = [width - 1, 0, 32, 31];
+            validate_feature_order(&order, width).unwrap();
+            assert!(validate_feature_order(&[width - 1, 0, 32, width - 1], width).is_err());
         }
     }
 
