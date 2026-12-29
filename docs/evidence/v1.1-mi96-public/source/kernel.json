@@ -1,0 +1,4 @@
+{
+  "loop": "        uint32_t first = threadIdx.x;\n        uint32_t stride = blockDim.x;\n#if defined(GAFIME_CUDA_LOCAL_MI_FOLD96)\n        static_assert(kCudaWarpSize == 32 && kMiWarpsPerBlock == 8 && kMaxMiBins == 96);\n        if constexpr (StaticBins == 96u && std::is_same_v<Storage, float> &&\n                      std::is_same_v<Accumulation, double> && std::is_same_v<Result, double>) {\n            const auto plan = fold96::walk(threadIdx.x, blockDim.x, n_samples, valid_count,\n                                           hist_y[0], hist_y[48], hist_y[95]);\n            first = plan.first;\n            stride = plan.stride;\n        }\n#endif\n        for (uint32_t index = first; index < effective_bins * effective_bins; index += stride) {\n",
+  "preamble": "#if defined(GAFIME_CUDA_LOCAL_MI_FOLD96)\n#include \"cuda_mi_fold96.hpp\"\n#endif\n\n"
+}

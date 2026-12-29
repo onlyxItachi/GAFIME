@@ -1,0 +1,68 @@
+// Synthetic MI96 populations. Raw 96 maps to bin 95 at unit scale.
+// Kinds 41..60 share the exact X coordinates, including optional masks.
+constexpr I residue_first=41, y_swap=61, residue_last=66;
+constexpr I counts559[5][5]={
+    {18,48,2,27,23},{28,22,48,5,9},{1,19,1,38,27},
+    {8,8,21,22,23},{30,4,47,48,32}
+};
+constexpr I counts300[5][5]={
+    {3,7,24,16,10},{3,1,12,41,3},{17,16,9,10,8},
+    {5,20,6,4,25},{14,3,21,13,9}
+};
+constexpr I raw_x[5]={0,2,5,8,96}, raw_y[5]={0,1,2,32,96};
+constexpr I mid_raw[][3]={
+    {1,2,32},{38,38,38},{47,47,47},{1,1,1},{94,94,94},
+    {1,94,1},{38,47,38},{32,64,32},{31,63,31},
+    {1,33,65},{2,34,66},{94,62,47},{33,65,2},
+    {2,4,1},{1,3,2},{1,2,32},{1,2,32},{1,2,32},{1,2,32},{1,2,32}
+};
+static_assert(sizeof(mid_raw)/sizeof(mid_raw[0])==y_swap-residue_first);
+constexpr bool residue(I kind){return kind>=residue_first && kind<=residue_last;}
+constexpr bool block300(I kind){return kind>=y_swap && kind<=residue_last;}
+
+template<class S> S residue_label(I kind, I row, I col, bool target){
+    check(residue(kind) && col<4,"residue coordinate");
+    const bool small=block300(kind);
+    const I original=row;
+    for(I a=0;a<5;++a) for(I b=0;b<5;++b){
+        const I n=small?counts300[a][b]:counts559[a][b];
+        if(row>=n){row-=n;continue;}
+        if(small){
+            // 61/62 use X-major counts, 63/64 use Y-major counts,
+            // 65/66 exchange the actual axes (unsupported Y support).
+            const I g=(kind%2==0 && (a==1||a==2))?3-a:a;
+            if(kind<=62)return S(target?raw_y[b]:raw_x[g]);
+            if(kind<=64)return S(target?raw_y[g]:raw_x[b]);
+            return S(target?raw_x[g]:raw_y[b]);
+        }
+        if(!target){
+            if(col==1 && original==1)return std::numeric_limits<S>::infinity();
+            if(col==2 && original==2)return -std::numeric_limits<S>::infinity();
+            const I g=(col==3 && (a==1||a==2))?3-a:a;
+            return S(raw_x[g]);
+        }
+        if(original==1){
+            if(kind==56)return S(4);
+            if(kind==57)return S(3);
+            if(kind==60)return std::numeric_limits<S>::infinity();
+        }
+        if(kind==58){
+            constexpr I labels[][3]={{0,32,64},{1,33,65},{2,34,66},{0,32,64},{31,63,96}};
+            return S(labels[b][row%3]);
+        }
+        if(kind==59)return original<4?S(0):(original>=555?S(96):S(1+original%94));
+        if(b==0||b==4)return S(raw_y[b]);
+        return S(mid_raw[kind-residue_first][b-1]);
+    }
+    throw std::runtime_error("residue row overflow");
+}
+
+void residue_aba(V<U>& ids,I kind,I n){
+    check(residue(kind)&&n==(block300(kind)?300u:559u)&&ids.size()==3*n,"residue ABA");
+    for(I d=0;d<3;++d)std::iota(ids.begin()+n*d,ids.begin()+n*(d+1),U(0));
+    if(block300(kind)){
+        for(I i=60;i<120;++i)std::swap(ids[n+i],ids[n+i+60]);
+    }else{
+        std::swap(ids[n+1],ids[n+((kind==56||kind==57)?2:n-1)]);
+    }
+}

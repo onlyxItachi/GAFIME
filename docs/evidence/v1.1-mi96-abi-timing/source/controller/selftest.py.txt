@@ -1,0 +1,270 @@
+"""No compiler, GPU, workload or physical receipt generation. In-memory tests only."""
+
+import copy
+import datetime as dt
+import hashlib
+import importlib
+import itertools
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+r = importlib.import_module("report")
+t, s, need = r.t, r.s, r.need
+TAG = "t96synthetic"
+START = dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc)
+
+
+def snapshot():
+    return {
+        "host": [2100000, 2110000, 100, 0],
+        "amd_bytes": [4096, 8192],
+        "cuda": 0,
+        "kfd": 0,
+    }
+
+
+def target(n):
+    u = 201
+    y = []
+    mask = (1 << 64) - 1
+    for i in range(n):
+        u = (u + 0x9E3779B97F4A7C15) & mask
+        z = ((u ^ (u >> 30)) * 0xBF58476D1CE4E5B9) & mask
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & mask
+        bit = (z ^ (z >> 31)) >> 63
+        y.append(float(bit) if bit or i % 2 == 0 else -0.0)
+    return t.audit.fnv(y, "f"), y.count(0.0)
+
+
+def fixture(be, g, phase):
+    plan = t.layout(be, phase)
+    pins = g["pins" if be == "cuda" else "builds"]
+    base = g["host" if be == "rocm" else "build"]
+    sources = dict(base["sources" if be == "rocm" else "files"])
+    sources["client.cpp"] = hashlib.sha256(t.source(be)).hexdigest()
+    sources["probe"] = "1" * 64
+    build = dict(
+        boot="2" * 64,
+        flags=t.hip.OPTIONS,
+        compiler=base["compiler"],
+        files=sources,
+        scripts=t.scripts(),
+        affinity=[2, 3],
+        kernel="synthetic",
+        cpu="synthetic",
+    )
+    start = START + dt.timedelta(seconds=10 * t.PHASES.index(phase))
+    doc = dict(
+        version=1,
+        tag=TAG,
+        backend=be,
+        phase=phase,
+        source=t.HEAD,
+        tree=t.TREE,
+        pins=t.DONORS[be],
+        device=g["device"],
+        gate=t.GATES[be][1],
+        plan=plan,
+        utc=start.isoformat(timespec="microseconds"),
+        runs={},
+        elapsed_ns=3 * 10**9,
+        build=build,
+        context=[snapshot(), snapshot()],
+        mapped=[[pins[arm]["lib"], s.hashobj(g["device"])] for arm in plan["arms"]],
+    )
+    for name, spec, order in plan["cells"]:
+        row = {"before": snapshot(), "after": snapshot(), "blocks": [], "layout": []}
+        doc["runs"][name] = row
+        if name in t.EXTRA:
+            n, w = spec[0][1:3]
+            y, low = t.EXTRA[name]
+            verify = range(w) if n < 4096 else [0, 1, w - 1]
+            row["proof"] = [
+                dict(
+                    first=1,
+                    replay=1,
+                    rows=w,
+                    x=1,
+                    y=y,
+                    score=[0] * w,
+                    hist=[[j, n, 95, 2, low, 0, n - low, 0] for j in verify],
+                )
+            ]
+        else:
+            row["proof"] = s.hashobj(g["proof"][name])
+        for arm in plan["arms"]:
+            row["layout"].append(
+                [1024, 128 + 64 * list(t.DONORS[be]).index(arm), 1, 2, 3, 4, 5, 6]
+            )
+        for order_i in order:
+            block = [order_i.copy(), 10**7]
+            for arm in plan["arms"]:
+                dur = {"off": 180000, "on": 90000, "skip": 120000, "fold": 90000}[arm]
+                block.append(
+                    [
+                        [[dur, dur // 2] for _ in range(9)],
+                        [2, 2, 0, 0, 0, 0, 10, 20, 9000],
+                    ]
+                )
+            row["blocks"].append(block)
+    return doc
+
+
+def envelope(doc):
+    phase = doc["phase"]
+    name = t.label(TAG, doc["backend"], phase)
+    stamp = dt.datetime.fromisoformat(doc["utc"])
+    left = dict(
+        ts=stamp.isoformat(),
+        name=name,
+        event="start",
+        peak=0.01,
+        mem=3.8,
+        free=143,
+        soft=140.518,
+        ram=9,
+        psi="avg10=0.00",
+        cuda="0, 200, 9.12, 40",
+        compute=[],
+        amd_busy="0",
+        swap=0,
+    )
+    right = left | dict(
+        ts=(stamp + dt.timedelta(seconds=4)).isoformat(),
+        event="finish",
+        rc=0,
+        reason=None,
+        minram=7,
+        mindisk=142,
+        elapsed=4,
+    )
+    return [
+        repr(left),
+        *[phase + " " + n for n, _, _ in doc["plan"]["cells"]],
+        "SYNTHETIC",
+        repr(right),
+    ]
+
+
+def test(be):
+    g = t.gate(be)
+    t.static_donors(be, g)
+    data = {p: fixture(be, g, p) for p in t.PHASES}
+    logs = {p: r.guard_lines(envelope(d), d, "SYNTHETIC") for p, d in data.items()}
+    result = r.combined(TAG, be, g, data, logs)
+    n = len(t.DONORS[be])
+    need(result["calls"] == 4860 * n, "calls")
+    primary = "off/on" if be == "cuda" else "off/fold"
+    metrics = result["comparisons"][primary]
+    need(
+        all(
+            z["screen"] == "gain"
+            and z["ratio"] == 2
+            and len(z["full_orders"]) == (2 if n == 2 else 6)
+            for z in metrics.values()
+        ),
+        "positive control",
+    )
+    if n == 3:
+        perms = set(itertools.permutations(range(3)))
+        need(
+            set(tuple(d["plan"]["startup"]) for d in data.values()) == perms,
+            "startup balance",
+        )
+        for doc in data.values():
+            for name, spec, order in doc["plan"]["cells"]:
+                need(set(map(tuple, order)) == perms, "all six orders")
+    other = copy.deepcopy(data)
+    for p, doc in other.items():
+        if p.startswith("aa"):
+            continue
+        for row in doc["runs"]["balanced"]["blocks"]:
+            row[-1][0] = [[360000, 180000] for _ in range(9)]
+    loss = r.pairing(other, "balanced", 0, n - 1)
+    need(
+        loss["screen"] == "loss" and loss["adverse"] and loss["ratio"] == 0.5,
+        "loss and adverse tail",
+    )
+    for row in other["aa1"]["runs"]["balanced"]["blocks"]:
+        row[-1][0] = [[450000, 180000] for _ in range(9)]
+    need(
+        r.pairing(other, "balanced", 0, n - 1)["screen"] == "inconclusive", "noisy A/A"
+    )
+    rejected = []
+
+    def must_reject(key, fn):
+        try:
+            fn()
+        except (ValueError, KeyError, TypeError):
+            rejected.append(key)
+            return
+        raise ValueError("accepted invalid synthetic evidence " + key)
+
+    for key, mutate in {
+        "gate": lambda d: d.update(gate="0" * 64),
+        "tree": lambda d: d.update(tree="0" * 40),
+        "device": lambda d: d["device"].update(arch=123),
+        "guard": lambda d: d["build"]["scripts"].update(guard="1" * 64),
+        "header": lambda d: d["build"]["files"].update({"swapi.hpp": "0" * 64}),
+        "wrong-library": lambda d: d["mapped"][0].__setitem__(0, "0" * 64),
+        "order": lambda d: d["runs"]["short"]["blocks"][0][0].reverse(),
+        "startup": lambda d: d["plan"]["startup"].reverse(),
+        "phase": lambda d: d.update(phase="aa1"),
+        "kfd": lambda d: d["runs"]["short"]["before"].update(kfd=1),
+        "compute": lambda d: d["context"][-1].update(cuda=1),
+        "samples": lambda d: d["runs"]["many"]["blocks"][1][2][0].pop(),
+        "clock": lambda d: d["runs"]["slots"]["blocks"][1].__setitem__(1, 2),
+        "duration": lambda d: d.update(elapsed_ns=81 * 10**9),
+        "proof": lambda d: d["runs"]["balanced"].update(proof="0" * 64),
+        "triple": lambda d: d["runs"]["triples"]["proof"][0].update(y=1),
+        "replay": lambda d: d["runs"]["short"]["proof"][0].update(replay=0),
+        "counter": lambda d: d["runs"]["balanced"]["blocks"][1][2][1].__setitem__(0, 1),
+        "placement": lambda d: d["runs"]["short"]["layout"][0].__setitem__(1, 4096),
+        "memory": lambda d: d["runs"]["short"]["layout"][0].__setitem__(0, 1),
+    }.items():
+        doc = copy.deepcopy(data["ab0"])
+        mutate(doc)
+        must_reject(key, lambda: t.validate(doc, TAG, be, "ab0", g))
+    one = data["ab0"]
+    for key, index, change in [
+        ("chrome-start", 0, {"compute": ["chrome"]}),
+        ("chrome-finish", -1, {"compute": ["chrome"]}),
+        ("amd", 0, {"amd_busy": "90"}),
+        ("nvidia", 0, {"cuda": "90, 200, 0, 0"}),
+        ("swap", -1, {"swap": 2}),
+        ("exit", -1, {"rc": 75}),
+        ("duration", -1, {"elapsed": 81}),
+    ]:
+        lines = envelope(one)
+        lines[index] = repr(r.ast.literal_eval(lines[index]) | change)
+        must_reject(key, lambda: r.guard_lines(lines, one, "SYNTHETIC"))
+    must_reject("digest", lambda: r.guard_lines(envelope(one), one, "alien"))
+    must_reject(
+        "phase loss", lambda: r.combined(TAG, be, g, dict(list(data.items())[1:]), logs)
+    )
+    for key, mutate in [
+        ("boot", lambda d: d["build"].update(boot="3" * 64)),
+        ("client", lambda d: d["build"]["files"].update(probe="4" * 64)),
+        ("extra", lambda d: d["runs"]["short"]["proof"][0].update(x=2)),
+        ("overlap", lambda d: d.update(utc=one["utc"])),
+    ]:
+        joined = dict(data)
+        joined["aa0"] = copy.deepcopy(joined["aa0"])
+        mutate(joined["aa0"])
+        must_reject(key, lambda: r.combined(TAG, be, g, joined, logs))
+    print(
+        be,
+        "synthetic",
+        result["calls"],
+        "simulated calls",
+        len(rejected),
+        "expected rejections",
+    )
+
+
+if __name__ == "__main__":
+    for name, expected in t.EXTRA.items():
+        need(target(t.cases()[name][0][1]) == expected, "target")
+    for be in t.DONORS:
+        test(be)

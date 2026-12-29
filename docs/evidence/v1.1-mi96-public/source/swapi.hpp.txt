@@ -1,0 +1,156 @@
+// Single-DSO ABI 1.1 client. Controlled by driver.py, replies one line per command.
+// Never resolve private implementation symbols or share native handles across processes.
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <dlfcn.h>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <time.h>
+#include <type_traits>
+#include <vector>
+#include "precision_abi_smoke_adapter.hpp"
+
+namespace {
+namespace smoke = gafime_precision_smoke;
+using U = uint64_t;
+using I = uint32_t;
+template<class T> using V = std::vector<T>;
+constexpr I cuda = GAFIME_BACKEND_CUDA, rocm = GAFIME_BACKEND_ROCM;
+constexpr I fp32 = GAFIME_PRECISION_FP32, mixed = GAFIME_PRECISION_MIXED, fp64 = GAFIME_PRECISION_FP64;
+constexpr I pearson = GAFIME_METRIC_PEARSON, r2 = GAFIME_METRIC_R2, mi = GAFIME_METRIC_MUTUAL_INFO;
+constexpr I immutable = GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
+constexpr auto v11 = GAFIME_PRECISION_ABI_VERSION;
+static_assert(fp32 == 1 && mixed == 2 && fp64 == 3 && cuda == 2 && rocm == 3);
+static_assert(std::endian::native == std::endian::little && sizeof(size_t) == 8);
+
+void check(bool ok, const char* label) {
+    if (!ok) throw std::runtime_error(label);
+}
+
+void abi(int status, const char* label) {
+    if (status != GAFIME_STATUS_OK) throw std::runtime_error(std::string(label) + " status=" + std::to_string(status));
+}
+
+U stamp(clockid_t id) {
+    timespec t{};
+    check(clock_gettime(id, &t) == 0, "clock");
+    return U(t.tv_sec) * 1000000000 + U(t.tv_nsec);
+}
+
+struct Api {
+    void *handle;
+    const char *path;
+    template<class T> T load(const char *symbol) const {
+        void *func = dlsym(handle, symbol);
+        Dl_info info{};
+        check(func && dladdr(func, &info) && info.dli_fname && !std::strcmp(info.dli_fname,path), symbol);
+        return reinterpret_cast<T>(func);
+    }
+#define BIND(name) decltype(&gafime_gpu_##name) name = load<decltype(&gafime_gpu_##name)>("gafime_gpu_" #name)
+    BIND(device_info);
+    BIND(graph_capability);
+    BIND(numeric_routes_v2);
+    BIND(matrix_alloc_v2);
+    BIND(matrix_upload_v2);
+    BIND(matrix_update_target_v2);
+    BIND(execute_v2);
+    BIND(permutation_pvalues_v2);
+    BIND(execution_memory_peak_v2);
+    BIND(permutation_memory_peak_v2);
+    BIND(interaction_diagnostics_v2);
+    BIND(matrix_free_v2);
+#undef BIND
+
+    I setup() const {
+        GafimeGpuDeviceInfo d{};
+        GafimeGpuGraphCapability graph{};
+        abi(device_info(0,&d), "device");
+        abi(graph_capability(0,&graph), "graph query");
+        check(d.abi_version == GAFIME_ABI_VERSION && d.device_id == 0 &&
+              graph.backend_kind == d.backend_kind && graph.abi_version == d.abi_version, "device route");
+        check((d.backend_kind == cuda && d.compute_major == 8 && d.compute_minor == 9) ||
+              (d.backend_kind == rocm && d.reserved[1] == 1150), "wrong device");
+        I count = 0;
+        abi(numeric_routes_v2(0,v11,sizeof(GafimeNumericRoute),nullptr,0,&count),"route count");
+        check(count >= 3 && count <= 32, "routes");
+        V<GafimeNumericRoute> routes(count);
+        abi(numeric_routes_v2(0,v11,sizeof(GafimeNumericRoute),routes.data(),count,&count),"routes");
+        check(routes.size() == count, "route count mismatch");
+        for (I p : {fp32,mixed,fp64}) {
+            const auto q = smoke::route_for_profile(p);
+            check(std::count_if(routes.begin(), routes.end(), [&](const auto& r) {
+                return r.abi_version == q.abi_version && r.struct_size >= sizeof(q) &&
+                    r.profile == p && r.route_id == q.route_id && r.storage_dtype == q.storage_dtype &&
+                    r.pointwise_dtype == q.pointwise_dtype && r.reduction_dtype == q.reduction_dtype &&
+                    r.result_dtype == q.result_dtype && r.overflow_policy == q.overflow_policy;
+            }) == 1, "numeric route");
+        }
+        std::cout << "{\"device\":" << std::quoted(d.name) << ",\"backend\":" << d.backend_kind
+                  << ",\"units\":" << d.multiprocessor_count << ",\"warp\":" << d.warp_size
+                  << ",\"arch\":" << (d.backend_kind == cuda ? d.compute_major * 10 + d.compute_minor : d.reserved[1])
+                  << ",\"driver\":" << d.driver_version << ",\"runtime\":" << d.runtime_version
+                  << ",\"graph_mode\":" << graph.graph_mode << ",\"routes\":" << count << "}" << std::endl;
+        return d.backend_kind;
+    }
+};
+
+U next(U& state) {
+    U x = (state += 0x9e3779b97f4a7c15ULL);
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+// Conventional independent reference: shuffle source row identities then gather.
+// The optimized launcher does not see these offsets on implicit calls.
+V<U> schedule(I rows, I draws, U seed) {
+    V<U> ids(U(rows) * draws);
+    for (I d=0; d<draws; ++d) {
+        U state = seed ^ (U(d)*0xd1b54a32d192ed03ULL) ^ 0xa5a5a5a59e3779b9ULL;
+        auto* draw = ids.data() + U(d)*rows;
+        std::iota(draw,draw+rows,U{0});
+        for (U n=rows; n>1; --n) std::swap(draw[n-1],draw[next(state)%n]);
+    }
+    return ids;
+}
+
+// Non-cryptographic reproducibility fingerprints. File provenance uses SHA-256 externally.
+template<class T> U fingerprint(const V<T>& values) {
+    U hash = 14695981039346656037ULL;
+    const auto* bytes = reinterpret_cast<const unsigned char*>(values.data());
+    for (size_t i=0; i<values.size()*sizeof(T); ++i) hash = (hash ^ bytes[i])*1099511628211ULL;
+    return hash;
+}
+
+template<class T> U bits(T v) {
+    if constexpr (sizeof(T) == 4) return std::bit_cast<I>(v);
+    else return std::bit_cast<U>(v);
+}
+
+template<class T> void same(const V<T>& left, const V<T>& right, const char* reason) {
+    check(left.size() == right.size(), "shape mismatch");
+    for (size_t i=0; i<left.size(); ++i) {
+        if (bits(left[i]) != bits(right[i])) {
+            std::cerr << reason << " slot=" << i << " observed=" << std::setprecision(17) << left[i] <<
+                " expected=" << right[i] << " bits=" << bits(left[i]) << "/" << bits(right[i]) << '\n';
+            throw std::runtime_error(reason);
+        }
+    }
+}
+
+template<class T> void dump(const V<T>& values) {
+    std::cout << '[';
+    for (size_t i=0; i<values.size(); ++i) std::cout << (i ? "," : "") << bits(values[i]);
+    std::cout << ']';
+}
+
+
+} // namespace

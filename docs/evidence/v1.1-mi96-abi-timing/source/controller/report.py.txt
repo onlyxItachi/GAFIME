@@ -1,0 +1,255 @@
+"""Replay only. Never query devices, run workers, or load a native payload."""
+
+import argparse
+import ast
+import datetime as dt
+import importlib
+import itertools
+import os
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+t = importlib.import_module("trial")
+s, audit, need = t.s, t.audit, t.need
+
+
+def guard_lines(lines, doc, receipt):
+    name = t.label(doc["tag"], doc["backend"], doc["phase"])
+    progress = [doc["phase"] + " " + key for key, spec, orders in doc["plan"]["cells"]]
+    right = ast.literal_eval(lines[-1])
+    index = len(lines) - len(progress) - 2
+    left = t.guard_start(lines[:index], name)
+    need(lines[index:-1] == progress + [receipt], "guard transcript")
+    need(
+        right["name"] == name
+        and right["event"] == "finish"
+        and right["rc"] == 0
+        and right["reason"] is None
+        and right["compute"] == []
+        and right["cuda"] != "unavailable",
+        "unsuccessful or contaminated guard",
+    )
+    need(
+        0 <= int(right["amd_busy"]) <= 100
+        and 0 <= int(right["cuda"].split(",")[0]) <= 100,
+        "device status",
+    )
+    need(
+        right["soft"] == left["soft"]
+        and right["mindisk"] > right["soft"]
+        and right["minram"] >= 2
+        and right["swap"] <= left["swap"] + 1,
+        "budget",
+    )
+    begin = dt.datetime.fromisoformat(left["ts"])
+    start = dt.datetime.fromisoformat(doc["utc"])
+    end = start + dt.timedelta(microseconds=doc["elapsed_ns"] // 1000)
+    stop = dt.datetime.fromisoformat(right["ts"])
+    need(
+        begin <= start < end < stop + dt.timedelta(seconds=1)
+        and doc["elapsed_ns"] / 1e9 <= right["elapsed"] + 0.001 <= 80.001
+        and abs((stop - begin).total_seconds() - right["elapsed"]) <= 1.01,
+        "guard clock",
+    )
+    return dict(
+        start=left["ts"],
+        end=right["ts"],
+        elapsed=right["elapsed"],
+        min_free=right["mindisk"],
+        min_ram=right["minram"],
+        cuda=[left["cuda"], right["cuda"]],
+        amd_busy=[left["amd_busy"], right["amd_busy"]],
+    )
+
+
+def guarded(tag, be, phase, path, doc):
+    log = t.logpath(tag, be, phase)
+    row = guard_lines(log.read_text().splitlines(), doc, t.summary_line(path, doc))
+    return dict(
+        **row,
+        log=s.sha(log),
+        sha256=s.sha(path),
+        raw_sha256=s.hashobj(doc),
+        size=path.stat().st_size,
+    )
+
+
+def pairing(data, name, i, j):
+    # Project each balanced 3-worker block to a pair. The timing from the
+    # third worker remains in the intact raw record and in both other pairs.
+    pairs = {}
+    strat = {}
+    for phase, doc in data.items():
+        blocks = []
+        for order, span, *workers in doc["runs"][name]["blocks"]:
+            calls = [workers[k][0] for k in (i, j)]
+            pair = [int(order.index(i) > order.index(j)), span, *calls]
+            blocks.append(pair)
+            if phase.startswith("ab"):
+                strat.setdefault("".join(map(str, order)), []).append(pair)
+        pairs[phase] = {"timings": {name: {"blocks": blocks}}}
+    record = audit.metric(pairs, name)
+    record["full_orders"] = {k: audit.both(v)[-1] for k, v in strat.items()}
+    # The original two-way screen is necessary. For three arms require
+    # direction agreement in all six individual order strata as well.
+    record["paired_screen"] = record["screen"]
+    if (record["screen"] == "gain" and min(record["full_orders"].values()) <= 1) or (
+        record["screen"] == "loss" and max(record["full_orders"].values()) >= 1
+    ):
+        record["screen"] = "inconclusive"
+    return record
+
+
+def details(data, name, n):
+    rows = {phase: d["runs"][name] for phase, d in data.items()}
+    peaks = {v[0] for row in rows.values() for v in row["layout"]}
+    need(len(peaks) == 1, "inconsistent ABI estimate")
+    out = {}
+    for phase, row in rows.items():
+        sums = []
+        for i in range(n):
+            cs = [block[i + 2][1] for block in row["blocks"]]
+            sums.append(
+                dict(
+                    endpoint_migrations=sum(a != b for a, b, *_ in cs),
+                    maxrss_kib=max(c[-1] for c in cs),
+                    totals=dict(
+                        zip(
+                            (
+                                "minor_faults",
+                                "major_faults",
+                                "voluntary",
+                                "involuntary",
+                                "user_us",
+                                "system_us",
+                            ),
+                            [sum(c[j] for c in cs) for j in range(2, 8)],
+                            strict=True,
+                        )
+                    ),
+                )
+            )
+        out[phase] = sums
+    return dict(estimated_device_bytes=next(iter(peaks)), workers=out)
+
+
+def combined(tag, be, g, data, logs):
+    need(list(data) == t.PHASES and list(logs) == t.PHASES, "phase coverage and order")
+    first = data[t.PHASES[0]]
+    slots = {}
+    last = None
+    for phase, doc in data.items():
+        t.validate(doc, tag, be, phase, g)
+        need(doc["build"] == first["build"], "client, boot or machine changed")
+        start = dt.datetime.fromisoformat(doc["utc"])
+        need(last is None or last <= start, "phase overlap or reordering")
+        last = start + dt.timedelta(microseconds=doc["elapsed_ns"] // 1000)
+        for key, row in doc["runs"].items():
+            need(
+                s.encoded(row["proof"]) == s.encoded(first["runs"][key]["proof"]),
+                "proof drift",
+            )
+            for arm, values in zip(doc["plan"]["arms"], row["layout"], strict=True):
+                need(
+                    slots.setdefault(arm, values[1]) == values[1],
+                    "DSO entry point placement drift",
+                )
+    arms = list(t.DONORS[be])
+    comparisons = {}
+    for i, j in itertools.combinations(range(len(arms)), 2):
+        comparisons[arms[i] + "/" + arms[j]] = {
+            key: pairing(data, key, i, j) for key in t.cases()
+        }
+    return dict(
+        schema=1,
+        tag=tag,
+        backend=be,
+        source=t.HEAD,
+        tree=t.TREE,
+        gate=t.GATES[be][1],
+        donors=t.DONORS[be],
+        device=g["device"],
+        build=first["build"],
+        logs=logs,
+        entry_mod4096=slots,
+        comparisons=comparisons,
+        calls=len(data) * len(t.cases()) * 6 * 9 * len(arms),
+        resources={name: details(data, name, len(arms)) for name in t.cases()},
+        extra_proofs={name: first["runs"][name]["proof"] for name in t.EXTRA},
+    )
+
+
+def replay(tag, be, through=None):
+    g = t.gate(be)
+    t.static_donors(be, g)
+    data, logs = {}, {}
+    for phase in t.PHASES:
+        path = t.output(tag, be, phase)
+        need(
+            not path.with_name(t.label(tag, be, phase) + ".rejected.json.gz").exists(),
+            "rejected phase",
+        )
+        doc = s.read(path)
+        need(
+            b"<HOME_PREFIX>" not in s.encoded(doc) and b"<TEMP_PREFIX>" not in s.encoded(doc),
+            "private paths",
+        )
+        t.validate(doc, tag, be, phase, g)
+        logs[phase] = guarded(tag, be, phase, path, doc)
+        data[phase] = doc
+        if phase == through:
+            return logs
+    return combined(tag, be, g, data, logs)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("tag")
+    parser.add_argument("backend", choices=t.DONORS)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--seal", action="store_true")
+    group.add_argument("--through", choices=t.PHASES)
+    args = parser.parse_args()
+    # No partial performance output until all six phases and envelopes pass.
+    result = replay(args.tag, args.backend, args.through)
+    if args.through:
+        print("T96 guards verified through", args.through, s.hashobj(result))
+        return
+    path = t.output(args.tag, args.backend, t.PHASES[0]).with_name(
+        args.backend + "-report.json"
+    )
+    raw = s.encoded(result)
+    if args.seal:
+        with path.open("xb") as fp:
+            fp.write(raw)
+            fp.flush()
+            os.fsync(fp.fileno())
+    if path.exists():
+        need(
+            path.is_file() and not path.is_symlink() and path.read_bytes() == raw,
+            "sealed report drift",
+        )
+    print(
+        "T96",
+        args.tag,
+        args.backend,
+        result["calls"],
+        "timed calls",
+        s.hashobj(result),
+        "sealed" if path.exists() else "read-only",
+    )
+    print("Entry point mod 4096", result["entry_mod4096"])
+    for contrast, cells in result["comparisons"].items():
+        print(contrast)
+        for key, row in cells.items():
+            audit.line(key, row)
+            print(
+                "  order ratios",
+                " ".join(f"{k}={r:.3f}" for k, r in sorted(row["full_orders"].items())),
+            )
+
+
+if __name__ == "__main__":
+    main()

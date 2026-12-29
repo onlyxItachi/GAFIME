@@ -1,0 +1,314 @@
+"""Bind the six public libraries and historical source to guarded build receipts."""
+
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parent
+W = Path.cwd()
+OPS = W / "ops"
+RUN = ROOT.parent / "run"
+HEAD = "cd075088090adb7d467c542f627e9ce7759ac608"
+TREE = "ab6084916481891702dc88f4210c72cf5ee8e2c9"
+ARCHIVE = "8fe8bbdc9b51a7181546b02b822a4aec7a63dac6fabaed3166e53cafb232d26f"
+ARMS = {"cuda": ("off", "on", "mask"), "rocm": ("off", "fold", "mask")}
+BASE = {"cuda": "mi96", "rocm": "hf96"}
+HEADERS = (
+    "gafime_gpu_abi.hpp",
+    "gafime_gpu_internal_abi.hpp",
+    "precision_abi_smoke_adapter.hpp",
+)
+UNITS = {
+    "cuda": ("precision_kernels.cu", "precision_launcher.cu"),
+    "rocm": ("kernels.hip", "launcher.hip"),
+}
+TOOLS = {
+    "nvcc": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+    "ptxas": "b3e295413e9628ee261a63ea3f70ec5af20988c9809214c064661662206574a3",
+    "clang++": "72967e6bb7977da4df0963b395dcbb875d772252f3b72a7a8bb58e754221b280",
+}
+SUPPORT = {
+    "mi96build30.py": "4cae99fe9eadefd2f75b8f97cfba92959e7f0f605269f29495c75034ba0e113a",
+    "hf96build30.py": "49da08608a0a028129c8000ad5c9646c0da39d9cdcdac7f4f32f17159a85beb0",
+    "dense-public/study.py": "77fa981749d7f9e4eb4f1412d4b723eaa88d6b7a9e08cf7fed8e97c931f400fb",
+    "swap-live/design.py": "27795a8f186c013626dcfed723ec30ff04a17fc658a65afb0e44c9a0bfecc40b",
+    "swap-live/driver.py": "3b6e801a5a18f0a2c71e5b1786380ce73c37d12c3b37cad9ae4400d85e92d0c7",
+    "swctx29.path": "57aaf689930e22964a79c8b4086ad63aed634f5194cc214b4fad101b3cddb6c4",
+    "env.sh": "6f7edb7d8af20b48f36d67bcfe061401bb497b0bd4f71b8aef06654be8cd8333",
+    "guard.py": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af",
+}
+PREVIOUS = {
+    "run/fold96-public/f96p4.json.gz": "dc03d64b4bdf202bfb651b39d14e19e37a90b3300eb656b804eccc32b7e26594",
+    "amd-fold-worker/hf96g1.json.gz": "d1d4e953cb520a84701d380a4b2ac5450bfd905c612d0f89369f70d44fa8e265",
+    "equal-count-exchange/exc29a.json.gz": "b46fe1e6ae1fb13f4aee4d1edcb8180418538116ab48d6fc9780f08b0b0503f9",
+}
+
+
+def need(ok, what):
+    if not ok:
+        raise ValueError(what)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def regular(path, limit=1 << 20):
+    need(
+        path.is_file()
+        and path.resolve() == path
+        and path.stat().st_uid == os.getuid()
+        and 0 <= path.stat().st_size <= limit,
+        "file " + path.name,
+    )
+    return path
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def imports():
+    for k, pin in SUPPORT.items():
+        need(sha(regular(OPS / k)) == pin, "controller " + k)
+    need(
+        ROOT == Path((OPS / "swctx29.path").read_text().strip()) / "mi96-residue-proof",
+        "private root",
+    )
+
+
+def git(*args):
+    return subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", W / "hip-rotate", *args],
+        env={
+            **os.environ,
+            "GIT_ALLOW_PROTOCOL": "",
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_OPTIONAL_LOCKS": "0",
+        },
+        timeout=10,
+    )
+
+
+def sources():
+    need(git("rev-parse", HEAD + "^{tree}").decode().strip() == TREE, "source revision")
+    files = [f"src/{d}/{f}" for d in ARMS for f in (*UNITS[d], "CMakeLists.txt")]
+    files.extend(f"src/common/{f}" for f in HEADERS)
+    files.extend(
+        f"tests/gpu/experiments/mi96_{f}"
+        for f in ("mask_walk.hpp", "sparse_walk.hpp", "sparse_walk_test.cpp")
+    )
+    result = {}
+    for name in files:
+        ref = HEAD + ":" + name
+        result[name] = dict(
+            sha256=digest(git("cat-file", "blob", ref)),
+            blob=git("rev-parse", ref).decode().strip(),
+        )
+    return result
+
+
+def folder(dev, arm):
+    return RUN / f"{BASE[dev]}-{HEAD[:10]}-{arm}"
+
+
+def recipes(dev, arm):
+    if dev == "cuda":
+        flags = [
+            "-DCMAKE_CUDA_COMPILER=<toolkit>/bin/nvcc",
+            "-DGAFIME_CUDA_ARCHITECTURES=89-real",
+            "-DGAFIME_CUDA_RT_BUILD_MODE=off",
+            "-DGAFIME_CUDA_BUILD_TESTS=ON",
+            "-DGAFIME_CUDA_LOCAL_MI_FOLD96=" + ("ON" if arm == "on" else "OFF"),
+            "-DGAFIME_CUDA_LOCAL_MI_MASK96=" + ("ON" if arm == "mask" else "OFF"),
+        ]
+    else:
+        flags = [
+            "-DCMAKE_HIP_COMPILER=<hip>/lib/llvm/bin/clang++",
+            "-DCMAKE_HIP_COMPILER_ROCM_ROOT=<hip>",
+            "-DCMAKE_HIP_COMPILER_ROCM_LIB=<hip>/lib",
+            "-DCMAKE_HIP_FLAGS=--rocm-path=<hip> --hip-path=<hip>",
+            "-DCMAKE_HIP_ARCHITECTURES=gfx1150",
+            "-DGAFIME_ROCM_BUILD_TESTS=ON",
+            "-DGAFIME_ROCM_LOCAL_MI96=" + arm,
+        ]
+    return [
+        "cmake",
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        *flags,
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+    ]
+
+
+def check(data):
+    need(set(data["builds"]) == set(ARMS), "backends")
+    libraries = set()
+    for dev, arms in ARMS.items():
+        records = data["builds"][dev]
+        need(set(records) == set(arms), "arm set")
+        lib = f"libgafime_{dev}_v1.so"
+        files = {
+            lib,
+            "compile_commands.json",
+            "CMakeCache.txt",
+            "build.ninja",
+            "resources",
+            "exports",
+        }
+        if dev == "rocm":
+            g = lib + ".0.hip-amdgcn-amd-amdhsa--gfx1150"
+            files.update((g, lib + ".0.host-x86_64-unknown-linux-gnu-"))
+            need(len({r["files"][g] for r in records.values()}) == 3, "HIP image alias")
+        for arm in arms:
+            row = records[arm]
+            need(row["recipe"] == recipes(dev, arm), "build recipe")
+            need(
+                (row["source"], row["tree"], row["archive"], row["arm"])
+                == (HEAD, TREE, ARCHIVE, arm),
+                "build source",
+            )
+            need(
+                row["kernel"] == data["code"][f"src/{dev}/{UNITS[dev][0]}"]["blob"]
+                and row["helper"] == SUPPORT[BASE[dev] + "build30.py"],
+                "kernel or helper",
+            )
+            need(
+                set(row["files"]) == files
+                and all(re.fullmatch("[0-9a-f]{64}", v) for v in row["files"].values()),
+                "artifact set",
+            )
+            need(
+                row["lib"] == row["files"][lib] and row["lib"] not in libraries,
+                "library binding",
+            )
+            libraries.add(row["lib"])
+            if dev == "cuda":
+                need(
+                    row["nvcc_sha256"] == TOOLS["nvcc"]
+                    and row["ptxas_sha256"] == TOOLS["ptxas"],
+                    "CUDA compiler",
+                )
+            else:
+                need(
+                    row["compiler_sha256"] == TOOLS["clang++"]
+                    and "AMD clang version 24.0.0git" in row["hipcc"],
+                    "HIP compiler",
+                )
+            need(set(row["commands"]) == set(UNITS[dev]), "translation units")
+            for unit, cmd in row["commands"].items():
+                parts = cmd.split()
+                if arm != "off":
+                    if dev == "cuda":
+                        feature = "FOLD" if arm == "on" else "MASK"
+                        define = "-DGAFIME_CUDA_LOCAL_MI_" + feature + "96=1"
+                    else:
+                        define = "-DGAFIME_ROCM_LOCAL_MI96_" + arm.upper() + "=1"
+                    for flag in [
+                        define,
+                        f"-I<source>/src/{dev}/../../tests/gpu/experiments",
+                    ]:
+                        need(parts.count(flag) == 1, "arm definition")
+                        parts.remove(flag)
+                baseline = records["off"]["commands"][unit]
+                need(
+                    parts == baseline.split()
+                    and "-O3" in parts
+                    and ("sm_89" if dev == "cuda" else "gfx1150") in baseline
+                    and all(
+                        bad not in baseline
+                        for bad in (
+                            "_LOCAL_MI",
+                            "fast",
+                            "unsafe-math",
+                            "finite-math-only",
+                            "-Ofast",
+                        )
+                    ),
+                    "compile command",
+                )
+
+
+def prepare():
+    imports()
+    data = dict(code=sources(), builds={})
+    for dev, arms in ARMS.items():
+        records = data["builds"][dev] = {}
+        for arm in arms:
+            root = folder(dev, arm)
+            raw = regular(root / "build.json").read_bytes()
+            meta = json.loads(raw)
+            lib = f"libgafime_{dev}_v1.so"
+            log = (
+                W
+                / "run"
+                / ("mask30" + ("cu" if dev == "cuda" else "hip") + "-" + arm + ".log")
+            )
+            lines = regular(log).read_text().splitlines()
+            success = " ".join(
+                (
+                    "success",
+                    HEAD,
+                    TREE,
+                    ARCHIVE,
+                    root.name,
+                    meta["files"][lib],
+                    digest(raw),
+                )
+            )
+            end = ast.literal_eval(lines[-1])
+            need(
+                lines.count(success) == 1
+                and end["rc"] == 0
+                and end["event"] == "finish"
+                and end["reason"] is None,
+                "guarded build " + root.name,
+            )
+            recipe = meta["recipe"]
+            compiler = Path(recipe[4].split("=", 1)[1])
+            prefix = str(compiler.parents[1 if dev == "cuda" else 3])
+            placeholder = "<toolkit>" if dev == "cuda" else "<hip>"
+            meta["recipe"] = [k.replace(prefix, placeholder) for k in recipe]
+            if dev == "rocm":
+                meta["hipcc"] = meta["hipcc"].replace(prefix, placeholder)
+                meta["hip_driver_hash"] = digest(meta.pop("hip_driver").encode())
+            commands = regular(root / "compile_commands.json").read_bytes()
+            need(
+                digest(commands) == meta["files"]["compile_commands.json"],
+                "compile database",
+            )
+            norm = {}
+            for entry in json.loads(commands):
+                cmd = entry["command"]
+                if f"CMakeFiles/gafime_{dev}_v1.dir/" not in cmd:
+                    continue
+                name = Path(entry["file"])
+                need(
+                    name.name not in norm and cmd.startswith(str(compiler) + " "),
+                    "compiler command",
+                )
+                norm[name.name] = cmd.replace(prefix, placeholder).replace(
+                    str(name.parents[2]), "<source>"
+                )
+            records[arm] = meta | dict(
+                commands=norm,
+                manifest=digest(raw),
+                lib=meta["files"][lib],
+                log=sha(log),
+            )
+    check(data)
+    result = json.dumps(data, sort_keys=True, indent=2).encode() + b"\n"
+    need(b"/home/" not in result and b"/tmp/" not in result, "private paths")
+    with (ROOT / "pins.json").open("xb") as dst:
+        dst.write(result)
+    print(digest(result))
+
+
+if __name__ == "__main__":
+    prepare()

@@ -1,0 +1,318 @@
+"""Small standalone model for the proposed fixed-96 support and synthetic populations.
+
+Python 3.11+, standard library only. No timings, GPU, external inputs or native code.
+"""
+
+from collections import Counter, defaultdict
+from functools import cache
+import json
+import math
+import struct
+
+X = (0, 2, 5, 8, 96)
+Y = (0, 1, 2, 32, 96)
+A = (
+    (18, 48, 2, 27, 23),
+    (28, 22, 48, 5, 9),
+    (1, 19, 1, 38, 27),
+    (8, 8, 21, 22, 23),
+    (30, 4, 47, 48, 32),
+)
+B = (
+    (3, 7, 24, 16, 10),
+    (3, 1, 12, 41, 3),
+    (17, 16, 9, 10, 8),
+    (5, 20, 6, 4, 25),
+    (14, 3, 21, 13, 9),
+)
+MIDS = {
+    41: (1, 2, 32),
+    42: (38, 38, 38),
+    43: (47, 47, 47),
+    44: (1, 1, 1),
+    45: (94, 94, 94),
+    46: (1, 94, 1),
+    47: (38, 47, 38),
+    48: (32, 64, 32),
+    49: (31, 63, 31),
+    50: (1, 33, 65),
+    51: (2, 34, 66),
+    52: (94, 62, 47),
+    53: (33, 65, 2),
+    54: (2, 4, 1),
+    55: (1, 3, 2),
+}
+NAMES = (
+    "sensitive",
+    "bin38",
+    "bin47",
+    "bin1",
+    "bin94",
+    "two-high",
+    "two-mid",
+    "low-collision",
+    "high-collision",
+    "odd-collision",
+    "even-collision",
+    "high-even",
+    "low-odd",
+    "fallback-even",
+    "fallback-odd",
+    "rare-even",
+    "rare-odd",
+    "all-collide",
+    "fallback-dense",
+    "target-infinity",
+    "x-original",
+    "x-exchanged",
+    "y-original",
+    "y-exchanged",
+    "axes-original",
+    "axes-exchanged",
+)
+
+
+def need(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def asword(val):
+    return int.from_bytes(struct.pack("<d", val), "little")
+
+
+@cache
+def population(kind, width=1):
+    need(41 <= kind <= 66 and width in (1, 4) and (kind < 61 or width == 1), "shape")
+    small = kind >= 61
+    samples = []
+    for a, row in enumerate(B if small else A):
+        for b, count in enumerate(row):
+            for k in range(count):
+                if small:
+                    group = 3 - a if kind % 2 == 0 and a in (1, 2) else a
+                    if kind <= 62:
+                        x, y = X[group], Y[b]
+                    elif kind <= 64:
+                        x, y = X[b], Y[group]
+                    else:
+                        x, y = Y[b], X[group]
+                else:
+                    x = X[a]
+                    y = (0, *MIDS.get(kind, MIDS[41]), 96)[b]
+                    if kind == 58:
+                        y = 32 * (k % 3) + (0, 1, 2, 0, 31)[b]
+                        if y == 95:
+                            y = 96
+                    if kind == 59:
+                        y = (
+                            0
+                            if len(samples) < 4
+                            else (96 if len(samples) >= 555 else 1 + len(samples) % 94)
+                        )
+                    if len(samples) == 1:
+                        y = {56: 4, 57: 3, 60: math.inf}.get(kind, y)
+                if y == 0 and len(samples) % 2:
+                    y = -0.0
+                samples.append((x, y))
+    x, y = map(tuple, zip(*samples, strict=True))
+    need(len(x) == (300 if small else 559), "population")
+    xs = [x]
+    if width == 4:
+        xs.extend(
+            [
+                x[:1] + (math.inf,) + x[2:],
+                x[:2] + (-math.inf,) + x[3:],
+                tuple({2: 5, 5: 2}.get(v, v) for v in x),
+            ]
+        )
+    return tuple(xs), y
+
+
+def permutation(kind):
+    if kind >= 61:
+        return [*range(60), *range(120, 180), *range(60, 120), *range(180, 300)]
+    ids = list(range(559))
+    r = 2 if kind in (56, 57) else 558
+    ids[1], ids[r] = ids[r], ids[1]
+    return ids
+
+
+def table(x, y):
+    valid = [
+        (a, b)
+        for a, b in zip(x, y, strict=True)
+        if math.isfinite(a) and math.isfinite(b)
+    ]
+    # All cases retain both endpoints even under any one-row omission.
+    for axis in zip(*valid, strict=True):
+        need(min(axis) == 0 and max(axis) == 96, "nonunit scale")
+    return Counter((min(95, int(a)), min(95, int(b))) for a, b in valid)
+
+
+def columns(joint):
+    return tuple(sorted({c for _, c in joint}))
+
+
+def eligibility(support):
+    residues = {y % 32 for y in support}
+    return (
+        0 in support
+        and 95 in support
+        and all(sum(r % 2 == p for r in residues) <= 2 for p in (0, 1))
+    )
+
+
+def reference(joint):
+    hx, hy = Counter(), Counter()
+    for (x, y), n in joint.items():
+        hx[x] += n
+        hy[y] += n
+    total = sum(hx.values())
+    terms = [
+        k / total * math.log(k * total / (hx[x] * hy[y])) for (x, y), k in joint.items()
+    ]
+    corrected = math.fsum(terms) - (len(hx) - 1) * (len(hy) - 1) / (2 * total)
+    return max(0, corrected) / math.log(min(len(hx), len(hy)))
+
+
+def reduce_order(dev, lanes, join):
+    if dev == "cuda":
+        steps = (16, 8, 4, 2, 1, 128, 64, 32)
+    else:
+        steps = (128, 64, 32, 16, 8, 4, 2, 1)
+    for stride in steps:
+        for i in range(len(lanes)):
+            if not i & stride:
+                lanes[i] = join(lanes[i], lanes[i + stride])
+    return lanes[0]
+
+
+@cache
+def walk(support, dev):
+    # Every nonempty address in every possible X bin, before specialization
+    # to any one input. Empty leaves are omitted from the symbolic tree.
+    if not eligibility(support):
+        return dict(route="fallback", probes=9216)
+    buckets = defaultdict(list)
+    for y in support:
+        buckets[y % 32].append(y)
+    slots = [
+        0,
+        next((r for r in buckets if r % 2 and r != 31), None),
+        next((r for r in buckets if r % 2 == 0 and r != 0), None),
+        31,
+    ]
+    old = [[] for _ in range(256)]
+    for x in range(96):
+        for y in support:
+            index = 96 * x + y
+            old[index % 256].append(index)
+    fresh = [[] for _ in range(256)]
+    probes = 0
+    for s, r in enumerate(slots):
+        if r is None:
+            continue
+        for g in range(8):
+            t = 8 * s + g if dev == "cuda" else 4 * g + s
+            if len(buckets[r]) == 1:
+                y = buckets[r][0]
+                first = 96 * ((3 * (g - y // 32)) % 8) + y
+                stride = 768
+            else:
+                first = 32 * g + r
+                stride = 256
+            ids = range(first, 96 * 96, stride)
+            probes += len(ids)
+            fresh[t] = [v for v in ids if v % 96 in support]
+            need(fresh[t] == old[32 * g + r], "ordered nonempty stream")
+
+    def join(left, right):
+        return (left, right) if left and right else left or right
+
+    need(
+        reduce_order(dev, old, join) == reduce_order(dev, fresh, join),
+        "arithmetic tree",
+    )
+    return dict(
+        route="collision" if len(support) > len(buckets) else "singleton", probes=probes
+    )
+
+
+def prediction(joint, dev):
+    # Host-only diagnostics. The observed device words, including ties,
+    # are authoritative for each actual device.
+    hx, hy = Counter(), Counter()
+    for (x, y), k in joint.items():
+        hx[x] += k
+        hy[y] += k
+    n = sum(hx.values())
+    lanes = [0.0] * 256
+    for (x, y), k in sorted(joint.items()):
+        q = k / n
+        ratio = (
+            q / ((hx[x] / n) * (hy[y] / n))
+            if dev == "cuda"
+            else k * n / (hx[x] * hy[y])
+        )
+        lanes[(96 * x + y) % 256] += q * math.log(ratio)
+    mi = reduce_order(dev, lanes, lambda x, y: x + y)
+    corrected = mi - (len(hx) - 1) * (len(hy) - 1) / (2 * n)
+    return asword(max(0, corrected) / math.log(min(len(hx), len(hy))))
+
+
+def matrix(kind):
+    (x,), y = population(kind)
+    return table(x, y)
+
+
+def design():
+    need(list(map(sum, B)) == [60] * 5, "equal blocks")
+    need(list(map(sum, zip(*B))) == [42, 47, 72, 84, 55], "column masses")
+    for k, m in [(41, A), (61, B), (63, tuple(zip(*B)))]:
+        need(
+            [[matrix(k)[min(95, x), min(95, y)] for y in Y] for x in X]
+            == list(map(list, m)),
+            "ordered counts",
+        )
+    routes = {}
+    predictions = {}
+    for k in range(41, 67):
+        joint = matrix(k)
+        support = columns(joint)
+        cuda, hip = (walk(support, d) for d in ("cuda", "rocm"))
+        need(cuda == hip, "support disagreement")
+        need(
+            (cuda["route"] == "fallback") == (k in (54, 55, 56, 57, 59, 65, 66)),
+            "route control",
+        )
+        routes[NAMES[k - 41]] = cuda
+        if k == 41 or k >= 61:
+            predictions[NAMES[k - 41]] = {
+                d: prediction(joint, d) for d in ("cuda", "rocm")
+            }
+        if k >= 61:
+            ids = permutation(k)
+            need(sorted(ids) == list(range(300)), "true permutation")
+            (x,), y = population(k)
+            alt = matrix(k + 1 if k % 2 else k - 1)
+            need(
+                joint != alt and table(x, [y[r] for r in ids]) == alt, "opposite table"
+            )
+            need(reference(joint) == reference(alt), "real score")
+    for k in (56, 57):
+        xs, y = population(k, 4)
+        for ids, want in (
+            (range(559), [False, True, False, False]),
+            (permutation(k), [False, False, True, False]),
+        ):
+            draw = [y[j] for j in ids]
+            need(
+                [eligibility(columns(table(x, draw))) for x in xs] == want,
+                "mask transition",
+            )
+    return {"proposed_walk": routes, "host_diagnostic_only": predictions}
+
+
+if __name__ == "__main__":
+    print(json.dumps(design(), sort_keys=True, indent=2))

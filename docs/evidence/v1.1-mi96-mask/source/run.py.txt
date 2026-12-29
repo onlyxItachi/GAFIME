@@ -1,0 +1,438 @@
+"""Six single-DSO ABI probes with a separate offline receipt reader."""
+
+from copy import deepcopy
+from datetime import datetime, timezone
+import gzip
+import hashlib
+import importlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parent
+PINS = {
+    "legacy.py": "d418d2726dffc26ed967db30ab35cd12ade0c86e5865c5eff0d048319fc687f7",
+    "oracle.py": "2b5212a427bb2a4366458e2c269b504f1a253de9bc7668972302bd822251987f",
+    "protocol.py": "b3f8fc89c4d8f6566579944323cd9ea69aae47540955c28811c56680a6bd8c9a",
+    "provenance.py": "32ea22522951b3a900e31adfdde2f545227ab86484781f02f4e0911ebf594d58",
+    "pins.json": "7f292cf110abcc716c60245ed1846e3a84cedc15a6a4f5e4eb1f143a233b549d",
+}
+
+
+def need(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def check_pins():
+    for k, pin in PINS.items():
+        path = ROOT / k
+        need(
+            path.resolve() == path
+            and path.is_file()
+            and path.stat().st_size < 65536
+            and hashlib.sha256(path.read_bytes()).hexdigest() == pin,
+            "input " + k,
+        )
+
+
+check_pins()
+sys.path.insert(0, str(ROOT))
+r = importlib.import_module("provenance")
+p = importlib.import_module("protocol")
+f, o = p.f, p.o
+RECORDS = json.loads((ROOT / "pins.json").read_bytes())
+r.check(RECORDS)
+OPTIONS = [
+    "-pipe",
+    "-std=c++20",
+    "-O2",
+    "-fno-fast-math",
+    "-ffp-contract=off",
+    "-DNDEBUG",
+    "-frandom-seed=dm29",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-I.",
+    "client.cpp",
+    "-ldl",
+    "-o",
+    "client",
+]
+HOST = (
+    "client.cpp",
+    "hip_order.hpp",
+    "residue.hpp",
+    "swapi.hpp",
+    "threshold.hpp",
+    "witness.hpp",
+)
+SCHEMA = "residue-abi-v1"
+
+
+def prior():
+    result = []
+    for key, pin in r.PREVIOUS.items():
+        raw = r.regular(ROOT.parent / key).read_bytes()
+        need(r.digest(raw) == pin, "prior gate " + key)
+        obj = json.loads(gzip.decompress(raw))
+        need(
+            obj["source"] == "e2f861ab53633b5b08c43a54c4f6c7c0de9d697b", "prior source"
+        )
+        result.append(obj)
+    a, b, e = result
+    need(a["plan"] == b["plan"][:47] and len(b["plan"]) == 56, "prior plans")
+    for doc in (a, b, *e["results"].values()):
+        need(
+            set(doc["observed"].values()) == {f.hashobj(doc["proof"])},
+            "prior agreement",
+        )
+    return result
+
+
+def inputs():
+    check_pins()
+    local = {
+        name: r.sha(r.regular(ROOT / name))
+        for name in ["run.py", "run.sh", *PINS, *("host/" + name for name in HOST)]
+    }
+    return dict(local=local, prior=r.PREVIOUS, controller=r.SUPPORT)
+
+
+def expected_files():
+    return {k: r.sha(r.regular(ROOT / "host" / k)) for k in HOST} | {
+        k: RECORDS["code"]["src/common/" + k]["sha256"] for k in r.HEADERS
+    }
+
+
+def compile_client(run, tmp):
+    for name in HOST:
+        (tmp / name).write_bytes((ROOT / "host" / name).read_bytes())
+    for name in r.HEADERS:
+        (tmp / name).write_bytes(
+            r.git("cat-file", "blob", r.HEAD + ":src/common/" + name)
+        )
+    files = {name: r.sha(tmp / name) for name in (*HOST, *r.HEADERS)}
+    need(files == expected_files(), "client sources")
+    subprocess.run([run.CXX, *OPTIONS], cwd=tmp, check=True, timeout=40)
+    (tmp / "client").rename(tmp / "probe")
+    return dict(
+        flags=OPTIONS,
+        sources=files,
+        probe=r.sha(tmp / "probe"),
+        compiler=subprocess.check_output(
+            [run.CXX, "--version"], text=True
+        ).splitlines()[0],
+    )
+
+
+def payloads():
+    r.imports()
+    need(RECORDS["code"] == r.sources(), "Git source")
+    cc = Path(os.environ["c"])
+    hip = Path(os.environ["h"])
+    for tool, pin in r.TOOLS.items():
+        path = hip / "lib/llvm/bin" / tool if tool == "clang++" else cc / "bin" / tool
+        need(r.sha(path) == pin, "compiler executable " + tool)
+    result = {}
+    inodes = set()
+    for dev, arms in r.ARMS.items():
+        libs = result[dev] = {}
+        for arm in arms:
+            root = r.folder(dev, arm)
+            meta = RECORDS["builds"][dev][arm]
+            receipt = r.regular(root / "build.json")
+            need(r.sha(receipt) == meta["manifest"], "build receipt " + root.name)
+            raw = json.loads(receipt.read_bytes())
+            need(raw["files"] == meta["files"], "member hashes")
+            need(
+                [
+                    v.replace(str(cc), "<toolkit>").replace(str(hip), "<hip>")
+                    for v in raw["recipe"]
+                ]
+                == meta["recipe"],
+                "actual tool roots",
+            )
+            for name, pin in meta["files"].items():
+                need(r.sha(r.regular(root / name, 1 << 27)) == pin, "member " + name)
+            lib = libs[arm] = root / f"libgafime_{dev}_v1.so"
+            inodes.add((lib.stat().st_dev, lib.stat().st_ino))
+    need(len(inodes) == 6, "physical aliases")
+    return result
+
+
+def check_row(name, spec, rows, old, dev):
+    if name in old[1]["proof"]:
+        f.check_case(name, spec, rows)
+        if dev == "rocm":
+            need(rows == old[1]["proof"][name], "prior ROCm")
+        elif name in old[0]["proof"]:
+            need(
+                p.strip_draws({name: rows})[name] == old[0]["proof"][name], "prior CUDA"
+            )
+    elif name in f.exchange_plan():
+        need(rows == old[2]["results"][dev]["proof"][name], "prior exchange")
+    else:
+        p.check_new(name, spec, rows)
+
+
+def collect(run, tmp, dev, paths, plan, old):
+    hw = old[2]["results"][dev]["hw"]
+    baseline = None
+    observed = {}
+    for arm, lib in paths.items():
+        print("gate", dev, arm, flush=True)
+        worker = run.Client(tmp, lib)
+        raw = {}
+        try:
+            need(worker.read() == hw, "specific historical device " + dev)
+            worker.verify()
+            need(r.sha(lib) == RECORDS["builds"][dev][arm]["lib"], "mapped library")
+            for name, (cfg, commands), _ in plan:
+                try:
+                    rows = [worker.call("gate " + " ".join(map(str, cfg)))]
+                    rows.extend(worker.call(cmd) for cmd in commands)
+                    need(worker.call("end") is True, "teardown")
+                    check_row(name, [cfg, commands], rows, old, dev)
+                    if baseline is not None and f.encoded(baseline[name]) != f.encoded(
+                        rows
+                    ):
+                        for pos, (a, b) in enumerate(
+                            zip(baseline[name], rows, strict=True)
+                        ):
+                            if f.encoded(a) != f.encoded(b):
+                                print(
+                                    "word mismatch",
+                                    dev,
+                                    arm,
+                                    name,
+                                    pos,
+                                    f.encoded(a)[:600],
+                                    f.encoded(b)[:600],
+                                    flush=True,
+                                )
+                                break
+                        raise ValueError("backend word agreement")
+                    raw[name] = rows
+                except Exception as exc:
+                    raise ValueError(f"{dev} {arm} {name}") from exc
+            worker.verify()
+            worker.quit()
+        finally:
+            worker.close_on_error()
+        p.check_proof(dev, raw, old)
+        observed[arm] = f.hashobj(raw)
+        if arm == "off":
+            baseline = raw
+    return dict(hw=hw, observed=observed, proof=baseline)
+
+
+def verify(doc, tag, old):
+    need(
+        doc["schema"] == SCHEMA
+        and (doc["source"], doc["tree"], doc["tag"]) == (r.HEAD, r.TREE, tag)
+        and doc["inputs"] == inputs(),
+        "identity",
+    )
+    need(doc["plan"] == p.case_plan(old[1]) and doc["design"] == o.design(), "workload")
+    r.check(doc)
+    need(
+        doc["builds"] == RECORDS["builds"] and doc["code"] == RECORDS["code"],
+        "frozen builds",
+    )
+    need(
+        doc["host"]["sources"] == expected_files()
+        and doc["host"]["flags"] == OPTIONS
+        and re.fullmatch("[a-f0-9]{64}", doc["host"]["probe"])
+        and doc["host"]["compiler"] == old[1]["host"]["compiler"],
+        "client identity",
+    )
+    need(set(doc["results"]) == set(r.ARMS) and len(doc["context"]) == 3, "two devices")
+    report = {}
+    for dev, result in doc["results"].items():
+        need(result["hw"] == old[2]["results"][dev]["hw"], "hardware")
+        need(
+            result["observed"]
+            == dict.fromkeys(r.ARMS[dev], f.hashobj(result["proof"])),
+            "arm response digest",
+        )
+        report[dev] = p.check_proof(dev, result["proof"], old)
+    raw = f.encoded(doc)
+    need(
+        len(raw) < 4 << 20
+        and not any(s in raw for s in (b"/home/", b"/tmp/", b"/run/user/")),
+        "record limits",
+    )
+    return report
+
+
+def launch(file, tag):
+    need(not file.exists() and not file.is_symlink(), "fresh tag")
+    r.imports()
+    sys.path.insert(0, str(r.OPS / "dense-public"))
+    s = importlib.import_module("study")
+    run = s.live()
+    need(
+        s.tmp_root() == r.RUN and shutil.disk_usage(ROOT).free > 1 << 30,
+        "scratch capacity",
+    )
+    old = prior()
+    doc = dict(
+        schema=SCHEMA,
+        tag=tag,
+        utc=datetime.now(timezone.utc).isoformat(),
+        source=r.HEAD,
+        tree=r.TREE,
+        inputs=inputs(),
+        plan=p.case_plan(old[1]),
+        design=o.design(),
+        results={},
+        context=[run.snapshot()],
+        **RECORDS,
+    )
+    libs = payloads()
+    with TemporaryDirectory(dir=ROOT, prefix="probe-") as temp:
+        tmp = Path(temp)
+        doc["host"] = compile_client(run, tmp)
+        for dev in r.ARMS:
+            doc["results"][dev] = collect(run, tmp, dev, libs[dev], doc["plan"], old)
+            doc["context"].append(run.snapshot())
+        need(r.sha(tmp / "probe") == doc["host"]["probe"], "probe drift")
+    need(
+        payloads() == libs and prior() == old and s.live() is run,
+        "post-launch provenance",
+    )
+    stats = verify(doc, tag, old)
+    raw = gzip.compress(f.encoded(doc), mtime=0)
+    need(len(raw) < 512 * 1024, "compressed bound")
+    with file.open("xb") as dst:
+        dst.write(raw)
+        dst.flush()
+        os.fsync(dst.fileno())
+    need(
+        file.read_bytes() == raw and gzip.decompress(raw) == f.encoded(doc),
+        "output round trip",
+    )
+    print("MASK96-ABI", tag, r.HEAD, r.TREE, r.sha(file), f.hashobj(doc), len(raw))
+    print(json.dumps(stats, sort_keys=True))
+
+
+def rejects(doc, old):
+    reasons = {
+        "manifest": "frozen builds",
+        "library": "library binding",
+        "compiler": "CUDA compiler",
+        "recipe": "build recipe",
+        "define": "arm definition",
+        "source": "identity",
+        "host": "client identity",
+        "history": "historical broad words",
+        "arm": "arm response digest",
+        "index": "residue indices",
+        "table": "paired histogram",
+        "max": "full-family maxima",
+        "tie": "inclusive repeated prefixes",
+        "graph": "inclusive repeated prefixes",
+        "offset": "literal repetitions",
+        "draw": "exchanged words",
+        "identity": "identity draws",
+    }
+    for mode, reason in reasons.items():
+        copy = deepcopy(doc)
+        row = copy["builds"]["cuda"]["mask"]
+        cu = copy["results"]["cuda"]
+        proof = cu["proof"]
+        control, exchange = proof["x-original"][2]
+        trial = proof["sensitive"][1]["trials"][1]
+        if mode == "manifest":
+            row["manifest"] = "0" * 64
+        if mode == "library":
+            row["lib"] = "0" * 64
+        if mode == "compiler":
+            row["nvcc_sha256"] = "0" * 64
+        if mode == "recipe":
+            row["recipe"].append("-ffast-math")
+        if mode == "define":
+            row["commands"] = copy["builds"]["cuda"]["off"]["commands"]
+        if mode == "source":
+            copy["tree"] = "0" * 40
+        if mode == "host":
+            copy["host"]["sources"]["residue.hpp"] = "0" * 64
+        if mode == "history":
+            proof["tie-2"][0]["score"][0] ^= 1
+        if mode == "index":
+            trial["indices"] ^= 1
+        if mode == "table":
+            proof["sensitive"][0]["hist"][0][2] += 1
+        if mode == "max":
+            trial["max"][0] ^= 1
+        if mode == "tie":
+            control["eager"][2] = control["graph_requested"][2] = f.bits(1 / 21)
+        if mode == "graph":
+            exchange["graph_requested"][1] ^= 1
+        if mode == "offset":
+            exchange["offsets"][0] ^= 1
+        if mode == "draw":
+            exchange["draws"][0] ^= 1
+        if mode == "identity":
+            trial = proof["single-2"][1]["trials"][1]
+            trial["draws"][0] += 1
+            trial["max"][0] += 1
+        cu["observed"] = dict.fromkeys(r.ARMS["cuda"], f.hashobj(proof))
+        if mode == "arm":
+            cu["observed"]["mask"] = "0" * 64
+        try:
+            verify(copy, copy["tag"], old)
+        except ValueError as err:
+            need(str(err) == reason, "unexpected " + mode + ": " + str(err))
+        else:
+            raise ValueError("accepted " + mode)
+    return len(reasons)
+
+
+def main():
+    if sys.argv[1:] == ["design"]:
+        old = prior()
+        plan = p.case_plan(old[1])
+        print(
+            "source",
+            r.HEAD,
+            r.TREE,
+            "cases",
+            len(plan),
+            "plan",
+            f.hashobj(plan),
+            "inputs",
+            f.hashobj(inputs()),
+            "oracle",
+            f.hashobj(o.design()),
+        )
+        return
+    action, tag, *args = sys.argv[1:]
+    need(re.fullmatch("[a-z][a-z0-9-]{2,24}", tag), "tag")
+    path = ROOT / (tag + ".json.gz")
+    if action == "run" and not args:
+        launch(path, tag)
+    elif action == "read" and len(args) == 1:
+        raw = r.regular(path, 512 * 1024).read_bytes()
+        need(r.digest(raw) == args[0], "launch hash")
+        data = gzip.decompress(raw)
+        doc = json.loads(data)
+        need(data == f.encoded(doc), "canonical bytes")
+        old = prior()
+        stats = verify(doc, tag, old)
+        count = rejects(doc, old)
+        print("verified", tag, r.digest(raw), f.hashobj(doc), count, "rejections")
+        print(json.dumps(stats, sort_keys=True))
+    else:
+        raise ValueError("design | run TAG | read TAG RECEIPT_SHA256")
+
+
+if __name__ == "__main__":
+    main()

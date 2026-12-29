@@ -1,0 +1,169 @@
+{
+  "builds": {
+    "cuda": {
+      "off": {
+        "commands": {
+          "precision_kernels.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda -I<source>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_kernels.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_kernels.cu.o",
+          "precision_launcher.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda -I<source>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_launcher.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_launcher.cu.o"
+        },
+        "data": "f4f9748eab269ecbd3694f91e381a78956f0491a2d84ebe72258878dd7ef4caa",
+        "library": "7b0ca0e31d80893cba1b92f747ba8e3dcc985ab7e49c341594076df064f287a0",
+        "receipt": "c57d7fc50bf5e6a2e26948468efe91f19c93926969909cd9636793a9dee925a2"
+      },
+      "on": {
+        "commands": {
+          "precision_kernels.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_CUDA_LOCAL_MI_FOLD96=1 -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda/../../tests/gpu/experiments -I<source>/src/cuda -I<source>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_kernels.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_kernels.cu.o",
+          "precision_launcher.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_CUDA_LOCAL_MI_FOLD96=1 -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda/../../tests/gpu/experiments -I<source>/src/cuda -I<source>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_launcher.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_launcher.cu.o"
+        },
+        "data": "e67d641073ab2d6ac18da435ea208e1da4897a9c1660575a2446c54dceeb9e77",
+        "library": "ca74da5027d608cbc86c7f8ed0dcda1e57c0f86d2e2a894e3977742f0d3d1e80",
+        "receipt": "ac1d33a189c5117177eae3567bd56514c68426fc5c6c554e8a44e17865f75e03"
+      }
+    },
+    "rocm": {
+      "fold": {
+        "commands": {
+          "kernels.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_ROCM_LOCAL_MI96_FOLD=1 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -DGAFIME_HIP_TARGET_ARCH_TAG=\\\"gfx1150\\\" -DGAFIME_HIP_WAVE_MI_MASK=1 -I<source>/src/rocm/../../tests/gpu/experiments -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/kernels.hip.o -x hip -c <source>/src/rocm/kernels.hip",
+          "launcher.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_ROCM_LOCAL_MI96_FOLD=1 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -I<source>/src/rocm/../../tests/gpu/experiments -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/launcher.hip.o -x hip -c <source>/src/rocm/launcher.hip"
+        },
+        "data": "a5880a19afffdd161cf4220719b176bbdd54cd0d5e010a2dd142f639372d1b1c",
+        "library": "0eff0acaec7ef6101778f9c1da2ab4a9125300f8dce06d4a72cb77094ad856c9",
+        "receipt": "77c58b1156e0b068b2b45357c69e733a7b8fd950135d7e862a9838d846412b53"
+      },
+      "off": {
+        "commands": {
+          "kernels.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -DGAFIME_HIP_TARGET_ARCH_TAG=\\\"gfx1150\\\" -DGAFIME_HIP_WAVE_MI_MASK=1 -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/kernels.hip.o -x hip -c <source>/src/rocm/kernels.hip",
+          "launcher.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/launcher.hip.o -x hip -c <source>/src/rocm/launcher.hip"
+        },
+        "data": "d890a55eaa624f3850039669458f4327459f87af009b981f9aef290ed58e312c",
+        "library": "07a69a991c32af5fdbe5a49bca8996a8a62228ee8ef06f8ea3135e4d817c5f4e",
+        "receipt": "b71c441a30a9fd4151b028f74e8ccbe5b0285b79d75b4cec9cd608815e238367"
+      },
+      "skip": {
+        "commands": {
+          "kernels.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_ROCM_LOCAL_MI96_SKIP=1 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -DGAFIME_HIP_TARGET_ARCH_TAG=\\\"gfx1150\\\" -DGAFIME_HIP_WAVE_MI_MASK=1 -I<source>/src/rocm/../../tests/gpu/experiments -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/kernels.hip.o -x hip -c <source>/src/rocm/kernels.hip",
+          "launcher.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_ROCM_LOCAL_MI96_SKIP=1 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -I<source>/src/rocm/../../tests/gpu/experiments -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/launcher.hip.o -x hip -c <source>/src/rocm/launcher.hip"
+        },
+        "data": "a0e8ad409e743134c29f44bb7303e340afb64c478be649284c1d9772673da0f8",
+        "library": "e62511f88b908ae23dbc8deaba6891657cd12be37beb1a0f792b69ecda3f0059",
+        "receipt": "c7d28cbb29d7fd54be649901b0519ccfc95d2783bdb3abcddf8a792843b62fe9"
+      }
+    }
+  },
+  "files": {
+    "src/common/gafime_gpu_abi.hpp": {
+      "blob": "b279579b7f8986d64cdaa5781e50e6d75b813630",
+      "sha256": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10"
+    },
+    "src/common/gafime_gpu_internal_abi.hpp": {
+      "blob": "2b83bf8f56051c58f6b6ebb16b157512a47b1f39",
+      "sha256": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d"
+    },
+    "src/common/precision_abi_smoke_adapter.hpp": {
+      "blob": "53242194de56126f4efa785fcfc4b9cfe668acbc",
+      "sha256": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4"
+    },
+    "src/cuda/CMakeLists.txt": {
+      "blob": "430754ff683e8ff10829d694906d30b611520d78",
+      "sha256": "2609fc7e848233de47c1d45389077e4ed79728ed46d82e10961e91bdfd3226a1"
+    },
+    "src/cuda/precision_kernels.cu": {
+      "blob": "7fa465494c93e323acdc7ff5c586b6fb28389e54",
+      "sha256": "2f0c97e1bc033b12ee60784dd0971fba8490a5c9d911f0c30afaca3d8a1a4fe5"
+    },
+    "src/cuda/precision_launcher.cu": {
+      "blob": "c2c3c1aa3c6d6d27e736e13a0257d9d1f5120dd7",
+      "sha256": "eeac94140d8da5a2143a576a880fd9013cb158afe138c1f61bd13dbcd2d3435f"
+    },
+    "src/rocm/CMakeLists.txt": {
+      "blob": "d234cdad78a03c176c20d13be2db875d96c1c6bb",
+      "sha256": "8f69c485eac4a34def8420c66b44310b4eb2c6b84bdd9dce77f1aee1311ed89d"
+    },
+    "src/rocm/kernels.hip": {
+      "blob": "f0f261d1309098f4de16ce8ffba18c7489f72d08",
+      "sha256": "9af89a45080ef5085f34bd22e46d1a10a8cf9f77e5365ee1b3be3deb35198eb5"
+    },
+    "src/rocm/kernels.hpp": {
+      "blob": "59dae64c911195fc6ff4270a2a89ffb9eb10b5b6",
+      "sha256": "e7eb0685d279e7857526c991b34f31cd313242dadfb43e900ba3309cf169a031"
+    },
+    "src/rocm/launcher.hip": {
+      "blob": "5f64bc02c66f111dbea610a9fa75289cd447676a",
+      "sha256": "03552f88861869536842a91beb4e2400d14d33a61d77af2a4ff8ac74eaf0b2e1"
+    },
+    "tests/gpu/experiments/mi96_sparse_walk.hpp": {
+      "blob": "9a45062e5e6e9124212c5fbaf07001ed7732ba08",
+      "sha256": "d8fe73bdcbf0054033a942af3e73443f723f71c1dff5c4a0cdfd3d9d0576074a"
+    }
+  },
+  "gates": {
+    "exc29a": {
+      "gate": {
+        "compute_clients": [
+          1,
+          1
+        ],
+        "log": "a312271db1b7f09862b9b6ea92f5a089deaa5b6eb08410441b944adb4decb369",
+        "rc": 0,
+        "utc": [
+          "2026-12-29T07:33:32+00:00",
+          "2026-12-29T07:33:37+00:00"
+        ]
+      },
+      "gzip": "b46fe1e6ae1fb13f4aee4d1edcb8180418538116ab48d6fc9780f08b0b0503f9",
+      "host": "4d02ebad0124133c16c0540f85691a7c8e69626680d435a378c6c3340595ef31",
+      "inputs": "b9c1f0bfbba85b6e0f78767a0c755546eb2b7702d0aa164876f51e2577ba01f4",
+      "json": "5ec014d188fe15479069f588e935f8ff49a86652199c042e9eb32038f381c490",
+      "plan": "65a7e9812fa4e3a1c13c037837cfb8e9fd5d6655974469dba4f1b19de3829ae3",
+      "read": {
+        "compute_clients": [
+          1,
+          1
+        ],
+        "log": "f7c406e4d3e467cf1a36de1673b9cdf9e4ddc3e9a426a5bcf4b795f8133159eb",
+        "rc": 0,
+        "utc": [
+          "2026-12-29T07:33:44+00:00",
+          "2026-12-29T07:33:44+00:00"
+        ]
+      },
+      "schema": "equal-count-abi-v1",
+      "utc": "2026-12-29T07:33:32.847413+00:00"
+    },
+    "hf96g1": {
+      "gate": {
+        "compute_clients": [
+          1,
+          1
+        ],
+        "log": "a14c3a30e0649a4de00148228b82c545d46e6575889f4516e9e718b285065200",
+        "rc": 0,
+        "utc": [
+          "2026-12-29T07:28:45+00:00",
+          "2026-12-29T07:28:53+00:00"
+        ]
+      },
+      "gzip": "d1d4e953cb520a84701d380a4b2ac5450bfd905c612d0f89369f70d44fa8e265",
+      "host": "fcde59ae773660bf30fd597d6a65963dba32e38524125f0bb6204c2a8ede2275",
+      "inputs": "735d30dc4c50a1cb52a9c08ba6f7904fcbfc29070e1411fda62be54a6d62c2b8",
+      "json": "19d1929174e7ece47a947a2718d48d5e3d03824faa3df9c7a4dbf510988d6eb5",
+      "plan": "a37fd0431f697ffb2afc46bb30a86ecb957619cb189176a085c3a67d74dd03ea",
+      "read": {
+        "compute_clients": [
+          1,
+          1
+        ],
+        "log": "da429775c6f78196249b04440e1b24a7af97df85dba1d82385eee6ef94028d51",
+        "rc": 0,
+        "utc": [
+          "2026-12-29T07:29:12+00:00",
+          "2026-12-29T07:29:12+00:00"
+        ]
+      },
+      "schema": "hf96-abi-v1",
+      "utc": "2026-12-29T07:28:45.375091+00:00"
+    }
+  },
+  "source": "e2f861ab53633b5b08c43a54c4f6c7c0de9d697b",
+  "tree": "a53e5e68d8268aa0f4eff22447c3f8660e24b530"
+}

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+ulimit -c 0
+here=$(realpath "$(dirname "$0")")
+source ops/env.sh
+test "$PWD" = "$W" && test "$here" = "$(cat "$W/ops/swctx29.path")/mi96-public-times" || exit 2
+test -z "${CUDA_LAUNCH_BLOCKING:-}${CUDA_FORCE_PTX_JIT:-}${LD_PRELOAD:-}${LD_AUDIT:-}${HSA_OVERRIDE_GFX_VERSION:-}"
+test -z "${HIP_LAUNCH_BLOCKING:-}${AMD_SERIALIZE_KERNEL:-}${AMD_SERIALIZE_COPY:-}"
+for device in "${CUDA_VISIBLE_DEVICES:-}" "${HIP_VISIBLE_DEVICES:-}" "${ROCR_VISIBLE_DEVICES:-}"; do
+    [[ -z "$device" || "$device" == 0 ]]
+done
+export CUDA_CACHE_DISABLE=1 CUDA_MODULE_LOADING=EAGER HSA_OVERRIDE_CPU_AFFINITY_DEBUG=0
+export GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 LC_ALL=C
+export TMPDIR="$here"
+test "$(findmnt -no FSTYPE -T "$TMPDIR")" = tmpfs
+mode=run
+if [[ "${1:-}" == "build-only" ]]; then
+    mode=build-only
+    shift
+fi
+exec taskset -c 2,3 python3 -IB "$here/trial.py" "$mode" "$@"

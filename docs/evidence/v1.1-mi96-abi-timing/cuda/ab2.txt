@@ -1,0 +1,18 @@
+{'ts': '2026-12-29T22:44:30+00:00', 'free': 141.822, 'soft': 140.518, 'hard': 93.679, 'ram': 10.122, 'swap': 0.0, 'load': 1.12158203125, 'psi': 'avg10=0.00', 'amd_busy': '0', 'cuda': '18, 558, 5.12, 44.09', 'compute': [], 'name': 't96p3-cuda-ab2', 'event': 'start', 'peak': 0.01, 'mem': 3.8}
+ab2 constant
+ab2 fallback64
+ab2 rare-131
+ab2 large-many
+ab2 interior
+ab2 offcenter-131
+ab2 triples
+ab2 hot-131
+ab2 balanced-eager
+ab2 many
+ab2 balanced
+ab2 three-131
+ab2 short
+ab2 slots
+ab2 large
+T96 t96p3 cuda ab2 15 15666 323568050cc2d585e6a2c93b074be9e7bd74c7d904693b3706034a3bd901c662 e4d5c095ca0771bd3a2b08437df76672033dfac1774a5df00b25cc2cab8455ca 6536658517
+{'ts': '2026-12-29T22:44:38+00:00', 'free': 141.822, 'soft': 140.518, 'hard': 93.679, 'ram': 10.053, 'swap': 0.0, 'load': 1.1025390625, 'psi': 'avg10=0.00', 'amd_busy': '0', 'cuda': '9, 558, 27.20, 47.77', 'compute': [], 'name': 't96p3-cuda-ab2', 'event': 'finish', 'elapsed': 7.112, 'minram': 9.768, 'mindisk': 141.822, 'reason': None, 'rc': 0}

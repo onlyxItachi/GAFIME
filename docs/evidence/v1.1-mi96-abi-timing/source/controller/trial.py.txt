@@ -1,0 +1,860 @@
+"""Mixed resident score trial. The private launcher requires a verified guard."""
+
+import argparse
+import ast
+import shlex
+import signal
+from collections import Counter
+import datetime as dt
+import gzip
+import hashlib
+import importlib.util
+import itertools
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+from tempfile import TemporaryDirectory
+from time import monotonic_ns
+
+HERE = Path(__file__).resolve().parent
+OPS = Path.cwd() / "ops"
+HEAD = "e2f861ab53633b5b08c43a54c4f6c7c0de9d697b"
+TREE = "a53e5e68d8268aa0f4eff22447c3f8660e24b530"
+GATES = {
+    "cuda": (
+        "run/fold96-public/f96p4.json.gz",
+        "dc03d64b4bdf202bfb651b39d14e19e37a90b3300eb656b804eccc32b7e26594",
+    ),
+    "rocm": (
+        "amd-fold-worker/hf96g1.json.gz",
+        "d1d4e953cb520a84701d380a4b2ac5450bfd905c612d0f89369f70d44fa8e265",
+    ),
+}
+DONORS = {
+    "cuda": {
+        "off": "c57d7fc50bf5e6a2e26948468efe91f19c93926969909cd9636793a9dee925a2",
+        "on": "ac1d33a189c5117177eae3567bd56514c68426fc5c6c554e8a44e17865f75e03",
+    },
+    "rocm": {
+        "off": "b71c441a30a9fd4151b028f74e8ccbe5b0285b79d75b4cec9cd608815e238367",
+        "skip": "c7d28cbb29d7fd54be649901b0519ccfc95d2783bdb3abcddf8a792843b62fe9",
+        "fold": "77c58b1156e0b068b2b45357c69e733a7b8fd950135d7e862a9838d846412b53",
+    },
+}
+PIN = "ccd800eb1cbf953b101174ea90b91f8285010d8f954fcd334918c3642139393d"
+
+
+def need(condition, what):
+    if not condition:
+        raise ValueError(what)
+
+
+def load():
+    module = HERE.parent / "amd-fold-worker/run.py"
+    need(hashlib.sha256(module.read_bytes()).hexdigest() == PIN, "loader")
+    spec = importlib.util.spec_from_file_location("amd_client", module)
+    code = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(code)
+    return code
+
+
+hip = load()
+f = hip.f
+s = hip.s
+audit = hip.audit
+need(HERE == s.tmp_root().parent / "mi96-public-times", "workspace")
+PHASES = s.PHASES
+EXTRA = {"short": (16565207666789859237, 517), "triples": (2254451078549643861, 16236)}
+
+
+def scripts():
+    physical = ("trial.py", "run.sh", "PROTOCOL.md", "report.py", "selftest.py")
+    return {k: s.sha(HERE / k) for k in physical} | {
+        "proof_inputs": s.hashobj(hip.inputs()),
+        "environment": s.sha(OPS / "env.sh"),
+        "guard": s.sha(OPS / "guard.py"),
+        "batches": s.sha(OPS / "batches.py"),
+    }
+
+
+def gate(be):
+    loc, digest = GATES[be]
+    path = HERE.parent / loc
+    need(path.resolve() == path and s.sha(path) == digest, "gate pin")
+    g = s.read(path)
+    need(
+        (g["source"], g["tree"]) == (HEAD, TREE)
+        and g["observed"] == dict.fromkeys(DONORS[be], s.hashobj(g["proof"])),
+        "gate source",
+    )
+    if be == "cuda":
+        f.verify(g, "f96p4", HEAD)
+        need(
+            {k: v["sha256"] for k, v in g["pins"].items()} == DONORS[be]
+            and g["plan"] == f.plan()
+            and g["build"]["scripts"] == f.inputs()
+            and g["private"] == s.PRIVATE,
+            "CUDA gate",
+        )
+    else:
+        hip.verify(g, "hf96g1", HEAD, DONORS[be])
+        need(g["inputs"] == hip.inputs() and g["plan"] == hip.plan(), "ROCm gate")
+        hip.check_donors(g["builds"], DONORS[be], HEAD, TREE)
+    return g
+
+
+def static_donors(be, g):
+    # Read-only byte checks, no compilation, toolchain probes or hardware.
+    family = "mi96" if be == "cuda" else "hf96"
+    members = g["pins" if be == "cuda" else "builds"]
+    for arm, pin in DONORS[be].items():
+        folder = s.tmp_root() / f"{family}-{HEAD[:10]}-{arm}"
+        for name, digest in {"build.json": pin, **members[arm]["files"]}.items():
+            path = folder / name
+            need(
+                path.resolve() == path and path.is_file() and s.sha(path) == digest,
+                "sealed " + arm + " " + name,
+            )
+
+
+def donors(run, be, g):
+    if be == "cuda":
+        f.compiler_check()
+        tree, code = f.source_proof(run, HEAD)
+        files = [
+            s.tmp_root() / f"mi96-{HEAD[:10]}-{arm}" / file
+            for arm in DONORS[be]
+            for file in (s.DSO, "build.json")
+        ]
+        bindings, records = f.donors(files, HEAD, TREE)
+        need(records == g["pins"], "CUDA donors")
+        paths = {arm: path for arm, (path, r) in bindings.items()}
+    else:
+        tree, code = hip.source_files(run, HEAD)
+        records, paths = hip.donors(DONORS[be], HEAD, TREE)
+        need(records == g["builds"], "ROCm donors")
+    need((tree, code) == (TREE, g["code"]), "source drift")
+    return paths
+
+
+def cases():
+    specs = s.cases(False)
+    specs["short"] = [[2, 1025, 8, 0, 0, 1, 1, 96, 1], []]
+    specs["triples"] = [[2, 32768, 48, 0, 0, 3, 1, 96, 1], []]
+    return specs
+
+
+def layout(be, phase):
+    need(phase in PHASES and be in GATES, "trial")
+    specs = cases()
+    names = sorted(specs, key=lambda k: s.hashobj(["dp29", phase, k]))
+    arms = list(DONORS[be])
+    count = len(arms)
+    # The order controls assign independently warmed resident clients.
+    if count == 2:
+        j = int(phase[-1]) % 2
+        startup = [j, 1 - j]
+    else:
+        startup = list(itertools.permutations(range(3)))[
+            (0, 3, 5, 2, 1, 4)[PHASES.index(phase)]
+        ]
+        startup = list(startup)
+    if phase.startswith("aa"):
+        arms = ["off"] * count
+    out = []
+    for pos, name in enumerate(names):
+        pivot = pos + int(phase[-1])
+        if count == 2:
+            order = [[(pivot + i) % 2, (pivot + 1 + i) % 2] for i in (0, 1, 1, 0, 0, 1)]
+        else:
+            # All permutations. Consecutive triples do not repeat a worker at
+            # the boundary, and each adjacent ordered pair appears twice.
+            pool = [[0, 1, 2], [0, 2, 1], [2, 1, 0], [1, 0, 2], [1, 2, 0], [2, 0, 1]]
+            start = (pivot + 2 * PHASES.index(phase)) % 6
+            order = pool[start:] + pool[:start]
+            need(
+                len(
+                    {
+                        (a[-1], b[0])
+                        for a, b in zip(order, order[1:] + order[:1], strict=True)
+                        if a[-1] != b[0]
+                    }
+                )
+                == 6,
+                "adjacent worker",
+            )
+        for lane in range(count):
+            need(
+                Counter(r[lane] for r in order)
+                == Counter({i: 6 // count for i in range(count)}),
+                "placement",
+            )
+        out.append([name, specs[name], order])
+    return {"startup": startup, "arms": arms, "cells": out}
+
+
+def source(be):
+    code = (hip.source() if be == "rocm" else f.source()).decode()
+
+    def patch(before, after):
+        nonlocal code
+        need(code.count(before) == 1, "client seam " + before)
+        code = code.replace(before, after)
+
+    patch(
+        '#include "swapi.hpp"',
+        '#include <sched.h>\n#include <sys/resource.h>\n#include "swapi.hpp"',
+    )
+    patch("(arity==1||arity==5)", "(arity==1||arity==3||arity==5)")
+    patch(
+        "x[U(i)*c.w+j]=z;",
+        """if(c.arity==3 && (i&1))z=-x[U(i-1)*c.w+j];
+                x[U(i)*c.w+j]=z;""",
+    )
+    patch(
+        "means[j]=S(total/R(c.n));",
+        """if(c.arity==3)check(total==0,"paired mean");
+            means[j]=S(total/R(c.n));""",
+    )
+    patch(
+        "add(1,unary);",
+        """if(c.arity==3){
+            check(c.n==32768 && c.w==48 && c.kind==0 && c.style==0,"triple shape");
+            for(I j=0;j<c.w;++j)unary[j]={j,(j+1)%c.w,(j+2)%c.w};
+            add(3,unary);
+        }else add(1,unary);""",
+    )
+    patch(
+        '            if(cmd=="time"){',
+        r"""            if(cmd=="placement"){
+                U peak=0;
+                abi(api.execution_memory_peak_v2(matrix,&launch,&peak),"peak");
+                // Host page residues only. No exported pointer values.
+                auto cls=[](auto p){return reinterpret_cast<uintptr_t>(p)%4096u;};
+                std::cout<<'['<<peak<<','<<cls(api.execute_v2)<<','<<cls(matrix)
+                         <<','<<cls(x.data())<<','<<cls(y.data())<<','<<cls(descriptors.data())
+                         <<','<<cls(scores.ptr())<<','<<cls(ids.ptr())<<']'<<std::endl;
+                continue;
+            }
+            if(cmd=="time"){""",
+    )
+    patch(
+        'check(warm,"untimed case");',
+        r"""check(warm,"untimed case");
+                rusage a{},b{};
+                check(getrusage(RUSAGE_SELF,&a)==0,"usage before");
+                int first=sched_getcpu();
+                std::cout<<'[';""",
+    )
+    patch(
+        """std::cout<<']'<<std::endl;
+                continue;
+            }
+            check(!warm""",
+        r"""const int last=sched_getcpu();
+                check(getrusage(RUSAGE_SELF,&b)==0,"usage after");
+                auto us=[](timeval a){return U(a.tv_sec)*1000000u+U(a.tv_usec);};
+                std::cout<<"],["<<first<<','<<last<<','<<b.ru_minflt-a.ru_minflt
+                         <<','<<b.ru_majflt-a.ru_majflt<<','<<b.ru_nvcsw-a.ru_nvcsw
+                         <<','<<b.ru_nivcsw-a.ru_nivcsw<<','<<us(b.ru_utime)-us(a.ru_utime)
+                         <<','<<us(b.ru_stime)-us(a.ru_stime)<<','<<b.ru_maxrss<<"]]"<<std::endl;
+                continue;
+            }
+            check(!warm""",
+    )
+    return code.encode()
+
+
+def compile_probe(run, tmp, be, g):
+    first = (s.LIVE / "probe.cpp").read_bytes().split(b"enum Work : I {", 1)
+    need(len(first) == 2, "ABI loader")
+    files = {
+        "client.cpp": source(be),
+        "swapi.hpp": first[0] + b"\n} // namespace\n",
+        "witness.hpp": (f.HERE / "witness.hpp").read_bytes(),
+    }
+    if be == "rocm":
+        files["hip_order.hpp"] = (hip.HERE / "hip_order.hpp").read_bytes()
+    for filename in run.d.HEADERS:
+        files[filename] = run.git("show", HEAD + ":src/common/" + filename)
+    baseline = g["host"]["sources"] if be == "rocm" else g["build"]["files"]
+    for name, data in files.items():
+        if name != "client.cpp":
+            need(hashlib.sha256(data).hexdigest() == baseline[name], "ABI source")
+        (tmp / name).write_bytes(data)
+    need(
+        hashlib.sha256(hip.source() if be == "rocm" else f.source()).hexdigest()
+        == baseline["client.cpp"],
+        "parent source",
+    )
+    options = hip.OPTIONS
+    compiler = sp.check_output([run.CXX, "--version"], text=True).splitlines()[0]
+    need(
+        compiler == g["host" if be == "rocm" else "build"]["compiler"], "host compiler"
+    )
+    sp.run([run.CXX, *options], cwd=tmp, check=True, timeout=30)
+    (tmp / "client").rename(tmp / "probe")
+    return dict(
+        boot=boot(),
+        flags=options,
+        compiler=compiler,
+        files={k: s.sha(tmp / k) for k in [*files, "probe"]},
+        scripts=scripts(),
+        affinity=sorted(os.sched_getaffinity(0)),
+        kernel=os.uname().release,
+        cpu=next(
+            line.split(":", 1)[1].strip()
+            for line in Path("/proc/cpuinfo").read_text().splitlines()
+            if line.startswith("model name")
+        ),
+    )
+
+
+def boot():
+    return s.sha(Path("/proc/sys/kernel/random/boot_id"))
+
+
+def private_lock():
+    # s.live independently requires the shared workstation flock in an ancestor.
+    q = (s.W.parent / "compute.lock").stat()
+    parents = set()
+    pid = os.getppid()
+    while pid > 1:
+        parents.add(pid)
+        pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    for row in Path("/proc/locks").read_text().splitlines():
+        cols = row.split()
+        if cols[1:4] == ["FLOCK", "ADVISORY", "WRITE"] and int(cols[4]) in parents:
+            a, b, c = cols[5].split(":")
+            if (int(a, 16), int(b, 16), int(c)) == (
+                os.major(q.st_dev),
+                os.minor(q.st_dev),
+                q.st_ino,
+            ):
+                return
+    raise ValueError("missing campaign lock")
+
+
+def view(run, workers=()):
+    # External clients, even desktop applications listed by the standard
+    # guard, disqualify this study. Never retain process names or IDs.
+    mine = {c.p.pid for c in workers}
+    kfd = Path("/sys/class/kfd/kfd/proc")
+    need(kfd.is_dir(), "KFD visibility unavailable")
+    gpu = Path("/sys/class/drm/card1/device")
+    need((gpu / "vendor").read_text().strip() == "0x1002", "AMD sensor mapping")
+    ids = sp.check_output(
+        ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"],
+        text=True,
+        timeout=3,
+    ).splitlines()
+    need(all(i.strip().isdigit() for i in ids), "CUDA visibility unavailable")
+    foreign_cuda = len(set(map(int, ids)) - mine)
+    foreign_hip = len({int(p.name) for p in kfd.iterdir() if p.name.isdigit()} - mine)
+    sample = dict(
+        host=run.snapshot(),
+        cuda=foreign_cuda,
+        kfd=foreign_hip,
+        amd_bytes=[
+            int((gpu / k).read_text())
+            for k in ("mem_info_vram_used", "mem_info_gtt_used")
+        ],
+    )
+    check_view(sample)
+    return sample
+
+
+def check_view(sample):
+    need(
+        set(sample) == {"host", "cuda", "kfd", "amd_bytes"}
+        and len(sample["host"]) == 4
+        and len(sample["amd_bytes"]) == 2
+        and all(
+            type(v) is int and v >= 0
+            for v in [
+                *sample["host"],
+                *sample["amd_bytes"],
+                sample["cuda"],
+                sample["kfd"],
+            ]
+        )
+        and sample["host"][3] <= 100,
+        "telemetry",
+    )
+    need(
+        sample["cuda"] == sample["kfd"] == 0,
+        "external CUDA/KFD process, timing rejected",
+    )
+
+
+def logpath(tag, be, phase):
+    path = s.W / "run" / (label(tag, be, phase) + ".log")
+    need(
+        path.resolve() == path and path.is_file() and path.stat().st_size <= 65536,
+        "guard log",
+    )
+    return path
+
+
+def check_guard_start(row, name):
+    need(
+        row["event"] == "start"
+        and row["name"] == name
+        and row["peak"] == 0.01
+        and row["mem"] == 3.8,
+        "guard identity",
+    )
+    need(
+        row["free"] - row["peak"] > row["soft"] + 1
+        and row["ram"] - row["mem"] >= 3
+        and float(row["psi"].split("=")[1]) < 2,
+        "guard resources",
+    )
+    need(row["compute"] == [], "external compute client at start, timing rejected")
+    need(
+        row["cuda"] != "unavailable"
+        and 0 <= int(row["cuda"].split(",")[0]) <= 25
+        and 0 <= int(row["amd_busy"]) <= 25,
+        "GPU busy at start, timing rejected",
+    )
+
+
+def guard_start(lines, name):
+    # guard.py can log up to six AMD settling samples before the actual start.
+    need(1 <= len(lines) <= 7, "guard prefix")
+    rows = [ast.literal_eval(line) for line in lines]
+    for pre in rows[:-1]:
+        need(
+            pre["event"] == "settle-amd"
+            and pre["name"] == name
+            and int(pre["amd_busy"]) > 25,
+            "settling sample",
+        )
+    check_guard_start(rows[-1], name)
+    return rows[-1]
+
+
+def label(tag, be, phase):
+    need(
+        re.fullmatch(r"t96[a-z0-9]{1,9}", tag) and be in DONORS and phase in PHASES,
+        "label",
+    )
+    return "-".join((tag, be, phase))
+
+
+def output(tag, be, phase):
+    path = HERE / tag / (label(tag, be, phase) + ".json.gz")
+    need(path.resolve() == path, "output")
+    return path
+
+
+def collect(run, tmp, be, g, doc, paths):
+    d = doc["plan"]
+    clients = {}
+    try:
+        for side in d["startup"]:
+            lib = paths[d["arms"][side]]
+            worker = clients[side] = run.Client(tmp, lib)
+            info = worker.read()
+            need(info == g["device"], "device drift")
+            worker.verify()
+            need(
+                "/access.so" not in Path(f"/proc/{worker.p.pid}/maps").read_text(),
+                "private image",
+            )
+            item = g["pins" if be == "cuda" else "builds"][d["arms"][side]]
+            need(s.sha(lib) == item["lib"], "mapped image")
+            doc["mapped"][side] = [item["lib"], s.hashobj(info)]
+        for name, spec, order in d["cells"]:
+            print(doc["phase"], name, flush=True)
+            row = {"before": view(run, clients.values()), "blocks": []}
+            doc["runs"][name] = row
+            common = None
+            for i in order[0]:
+                proof = s.open_case(clients[i], name, spec, False)
+                if common is None:
+                    common = proof
+                need(s.encoded(proof) == s.encoded(common), "arm answers " + name)
+                need(
+                    proof[0]["replay"] == 1 and proof[0]["first"] == 1,
+                    "warm observation flags",
+                )
+                if name not in EXTRA:
+                    need(
+                        s.encoded(proof) == s.encoded(g["proof"][name]),
+                        "vs gate " + name,
+                    )
+            row["proof"] = common if name in EXTRA else s.hashobj(common)
+            if name in EXTRA:
+                check_extra(name, spec, common)
+            rows = row["blocks"]
+            for seq in order:
+                begin = monotonic_ns()
+                batch = {side: clients[side].call("time") for side in seq}
+                rows.append(
+                    [seq, monotonic_ns() - begin, *[batch[i] for i in range(len(seq))]]
+                )
+            row["after"] = view(run, clients.values())
+            row["layout"] = []
+            for idx in range(len(clients)):
+                row["layout"].append(clients[idx].call("placement"))
+                need(clients[idx].call("end") is True, "restore")
+        for worker in clients.values():
+            worker.verify()
+            worker.quit()
+    finally:
+        for worker in clients.values():
+            worker.close_on_error()
+
+
+def check_extra(name, spec, proof):
+    s.check_case(name, spec, proof)
+    point = proof[0]
+    need(
+        point["first"] == point["replay"] == 1
+        and set(point) == {"x", "y", "rows", "first", "replay", "hist", "score"}
+        and all(type(point[k]) is int and 0 < point[k] < 2**64 for k in ("x", "y"))
+        and all(no != 1 << 63 for no in point["score"]),
+        "extra witness",
+    )
+    count = spec[0][1]
+    target, zeros = EXTRA[name]
+    need(target == point["y"], "extra target fingerprint")
+    for _, valid, ax, ay, low, mid, hi, _ in point["hist"]:
+        need(
+            valid == count == low + hi
+            and low == zeros
+            and ax > 2
+            and ay == 2
+            and mid == 0
+            and min(low, hi) > 0,
+            "binary support",
+        )
+
+
+def validate(doc, tag, be, phase, g):
+    need(
+        set(doc)
+        == {
+            "version",
+            "tag",
+            "backend",
+            "phase",
+            "source",
+            "tree",
+            "pins",
+            "device",
+            "gate",
+            "plan",
+            "utc",
+            "runs",
+            "mapped",
+            "context",
+            "build",
+            "elapsed_ns",
+        },
+        "phase fields",
+    )
+    shape = layout(be, phase)
+    expected = list(DONORS[be])
+    n = len(expected)
+    need(
+        doc["version"] == 1
+        and (doc["tag"], doc["backend"], doc["phase"]) == (tag, be, phase)
+        and doc["source"] == HEAD
+        and doc["tree"] == TREE
+        and doc["device"] == g["device"]
+        and doc["pins"] == DONORS[be]
+        and doc["gate"] == GATES[be][1]
+        and doc["plan"] == shape
+        and set(doc["runs"]) == set(cases()),
+        "identity",
+    )
+    build = doc["build"]
+    need(
+        set(build)
+        == {
+            "boot",
+            "flags",
+            "compiler",
+            "files",
+            "scripts",
+            "affinity",
+            "kernel",
+            "cpu",
+        },
+        "build fields",
+    )
+    need(
+        build["flags"] == hip.OPTIONS
+        and build["scripts"] == scripts()
+        and build["affinity"] == [2, 3]
+        and build["files"]["client.cpp"] == hashlib.sha256(source(be)).hexdigest(),
+        "client",
+    )
+    base = g["host"] if be == "rocm" else g["build"]
+    files = dict(base["sources" if be == "rocm" else "files"])
+    files["client.cpp"] = hashlib.sha256(source(be)).hexdigest()
+    files["probe"] = build["files"]["probe"]
+    need(
+        files == build["files"]
+        and hip.real_sha(files["probe"])
+        and hip.real_sha(build["boot"])
+        and build["compiler"] == base["compiler"]
+        and build["cpu"]
+        and build["kernel"],
+        "binary and platform",
+    )
+    pins = g["pins" if be == "cuda" else "builds"]
+    need(
+        doc["mapped"]
+        == [[pins[arm]["lib"], s.hashobj(g["device"])] for arm in shape["arms"]],
+        "loaded identities",
+    )
+    need(len(doc["context"]) == 2, "context endpoints")
+    for item in doc["context"]:
+        check_view(item)
+    need(dt.datetime.fromisoformat(doc["utc"]).tzinfo == dt.timezone.utc, "UTC clock")
+    total = 0
+    for name, spec, order in shape["cells"]:
+        row = doc["runs"][name]
+        need(
+            set(row) == {"before", "after", "blocks", "proof", "layout"}, "cell fields"
+        )
+        if name in EXTRA:
+            check_extra(name, spec, row["proof"])
+        else:
+            need(row["proof"] == s.hashobj(g["proof"][name]), "receipt gate")
+        for snap in ("before", "after"):
+            check_view(row[snap])
+        need(len(row["blocks"]) == 6, "sampling")
+        need(len(row["layout"]) == n, "placements")
+        for address in row["layout"]:
+            need(
+                len(address) == 8
+                and type(address[0]) is int
+                and address[0] > 0
+                and all(type(z) is int and 0 <= z < 4096 for z in address[1:]),
+                "placement residue",
+            )
+        need(len({a[0] for a in row["layout"]}) == 1, "arm ABI peak difference")
+        for seq, (obs, span, *batch) in zip(order, row["blocks"], strict=True):
+            need(
+                seq == obs and len(batch) == n and type(span) is int and span > 0,
+                "block assignment",
+            )
+            timed = 0
+            for calls, counters in batch:
+                need(
+                    len(calls) == 9
+                    and all(
+                        type(z) is int and 0 < z < 10**10
+                        for wall, cpu in calls
+                        for z in (wall, cpu)
+                    ),
+                    "call sample",
+                )
+                need(
+                    len(counters) == 9
+                    and counters[0] in (2, 3)
+                    and counters[1] in (2, 3)
+                    and all(type(x) is int and x >= 0 for x in counters[2:])
+                    and counters[-1] > 0,
+                    "resource counters",
+                )
+                timed += sum(w for w, t in calls)
+            need(span >= timed and span < 80 * 10**9, "host clock")
+            total += span
+    need(0 < total < doc["elapsed_ns"] <= 80 * 10**9, "phase budget")
+    return total
+
+
+def summary_line(path, doc):
+    return " ".join(
+        map(
+            str,
+            [
+                "T96",
+                doc["tag"],
+                doc["backend"],
+                doc["phase"],
+                len(doc["runs"]),
+                path.stat().st_size,
+                s.sha(path),
+                s.hashobj(doc),
+                doc["elapsed_ns"],
+            ],
+        )
+    )
+
+
+def preserve(path, doc):
+    raw = s.encoded(doc)
+    need(
+        b"<HOME_PREFIX>" not in raw and b"<TEMP_PREFIX>" not in raw and len(raw) < 512 * 1024,
+        "raw receipt",
+    )
+    with path.open("xb") as fp:
+        fp.write(gzip.compress(raw, mtime=0))
+        fp.flush()
+        os.fsync(fp.fileno())
+    need(s.read(path) == doc, "readback")
+
+
+def launch(tag, be, phase):
+    run = s.live()
+    private_lock()
+    name = label(tag, be, phase)
+    left = guard_start(logpath(tag, be, phase).read_text().splitlines(), name)
+    need(
+        0
+        <= (
+            dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(left["ts"])
+        ).total_seconds()
+        < 8,
+        "stale start",
+    )
+    path = output(tag, be, phase)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    rejected = path.with_name(name + ".rejected.json.gz")
+    need(not path.exists() and not rejected.exists(), "already recorded")
+    g = gate(be)
+    paths = donors(run, be, g)
+    doc = dict(
+        version=1,
+        tag=tag,
+        backend=be,
+        phase=phase,
+        source=HEAD,
+        tree=TREE,
+        pins=DONORS[be],
+        device=g["device"],
+        gate=GATES[be][1],
+        plan=layout(be, phase),
+        utc=dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds"),
+        runs={},
+        mapped=[None] * len(paths),
+        context=[view(run)],
+    )
+    start = monotonic_ns()
+    try:
+        with TemporaryDirectory(prefix="client-", dir=HERE) as folder:
+            tmp = Path(folder)
+            doc["build"] = compile_probe(run, tmp, be, g)
+            collect(run, tmp, be, g, doc, paths)
+            need(
+                s.sha(tmp / "probe") == doc["build"]["files"]["probe"], "binary changed"
+            )
+        doc["context"].append(view(run))
+        need(
+            paths == donors(run, be, g) and gate(be) == g and s.live() is run,
+            "changed donor",
+        )
+        private_lock()
+        doc["elapsed_ns"] = monotonic_ns() - start
+        validate(doc, tag, be, phase, g)
+        preserve(path, doc)
+    except BaseException as exc:
+        if doc["runs"]:
+            doc["version"] = "rejected"
+            doc["reason"] = type(exc).__name__
+            preserve(rejected, doc)
+        raise
+    print(summary_line(path, doc), flush=True)
+
+
+def plan(tag, be):
+    return [
+        shlex.join(
+            [
+                label(tag, be, phase),
+                "both",
+                ".01",
+                "3.8",
+                "75",
+                "bash",
+                str(HERE / "run.sh"),
+                tag,
+                be,
+                phase,
+            ]
+        )
+        for phase in PHASES
+    ]
+
+
+def build_only(be):
+    run = s.live()
+    private_lock()
+    g = gate(be)
+    paths = donors(run, be, g)
+    with TemporaryDirectory(prefix="audit-", dir=HERE) as folder:
+        build = compile_probe(run, Path(folder), be, g)
+        need(donors(run, be, g) == paths and s.live() is run, "changed build inputs")
+        private_lock()
+        print(
+            "T96-HOST-ONLY",
+            be,
+            HEAD,
+            build["files"]["probe"],
+            s.hashobj(build),
+            flush=True,
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for cmd in ("run", "plan"):
+        ap = sub.add_parser(cmd)
+        ap.add_argument("tag")
+        ap.add_argument("backend", choices=DONORS)
+        if cmd == "run":
+            ap.add_argument("phase", choices=PHASES)
+        else:
+            ap.add_argument("--phase", choices=PHASES)
+    sub.add_parser("design")
+    sub.add_parser("build-only").add_argument("backend", choices=DONORS)
+    args = parser.parse_args()
+    if args.cmd in ("run", "build-only"):
+
+        def expired(*unused):
+            raise TimeoutError("70 second internal phase limit")
+
+        signal.signal(signal.SIGALRM, expired)
+        signal.alarm(70)
+        if args.cmd == "run":
+            launch(args.tag, args.backend, args.phase)
+        else:
+            build_only(args.backend)
+    elif args.cmd == "plan":
+        lines = plan(args.tag, args.backend)
+        if args.phase:
+            lines = [lines[PHASES.index(args.phase)]]
+        print(*lines, sep="\n")
+    else:
+        for be in DONORS:
+            doc = gate(be)
+            static_donors(be, doc)
+            for phase in PHASES:
+                p = layout(be, phase)
+                for name, spec, order in p["cells"]:
+                    if name not in EXTRA:
+                        need(
+                            next(case for key, case, _ in doc["plan"] if key == name)
+                            == spec,
+                            "shape",
+                        )
+                        s.check_case(name, spec, doc["proof"][name])
+            print(
+                be,
+                len(cases()),
+                s.hashobj([layout(be, p) for p in PHASES]),
+                hashlib.sha256(source(be)).hexdigest(),
+            )
+        print(scripts())
+
+
+if __name__ == "__main__":
+    main()

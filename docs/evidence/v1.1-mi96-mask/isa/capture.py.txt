@@ -1,0 +1,196 @@
+"""Independent function-level disassembly and resource digest for bounded MI variants."""
+
+from pathlib import Path
+import collections, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+
+
+def sha(x):
+    return hashlib.sha256(x).hexdigest()
+
+
+def dump(*a):
+    return subprocess.check_output(a)
+
+
+def need(x, msg):
+    if not x:
+        raise ValueError(msg)
+
+
+root = Path(Path("ops/swctx29.path").read_text().strip())
+data = root / "run"
+h = Path(os.environ["h"]) / "lib/llvm/bin"
+cab = Path(shutil.which("cuobjdump"))
+compiler = {"sass": cab, "note": h / "llvm-readobj", "amd": h / "llvm-objdump"}
+
+
+def archive(folder):
+    p = folder / "build.json"
+    rec = json.loads(p.read_bytes())
+    for name, d in rec["files"].items():
+        src = folder / name
+        need(
+            src.is_file()
+            and src.resolve().parent == folder
+            and sha(src.read_bytes()) == d,
+            name,
+        )
+    return dict(
+        arm=folder.name,
+        build=sha(p.read_bytes()),
+        source=rec.get("source"),
+        tree=rec.get("tree"),
+    )
+
+
+def cuda(folder):
+    result = archive(folder)
+    lib = folder / "libgafime_cuda_v1.so"
+    res = dump(cab, "-res-usage", lib).decode()
+    meta = {}
+    for name, r in re.findall(r"Function (\w+mutual_info_kernelI\w+):\n(.*)", res):
+        t = re.search(r"kernelI([fd]{3})Lj(\d+)ELj(\d+)E", name)
+        if not t:
+            continue
+        kind, a, b = t.groups()
+        if a != "0" or b not in ("64", "96", "0"):
+            continue
+        asm = dump(cab, "-sass", "-fun", name, lib)
+        need(asm.count(b"Function : ") == 1 and name.encode() in asm, name)
+        tally = collections.Counter(
+            s.decode()
+            for s in re.findall(
+                rb"(?m)^\s*/\*[0-9a-f]+\*/\s+(?:@\S+\s+)?([A-Z0-9_]+)", asm
+            )
+        )
+        need(tally["EXIT"] and tally["SHFL"] and tally["LDS"], "no instructions")
+        key = "-".join([kind, a, b])
+        need(key not in meta, "duplicate")
+        meta[key] = dict(
+            sha256=sha(asm),
+            symbol=name,
+            resources={k: int(v) for k, v in re.findall(r"([A-Z]+):(\d+)", r)},
+            instructions=sum(tally.values()),
+            ops=dict(tally),
+        )
+    need(len(meta) == 9, sorted(meta))
+    result.update(lib=sha(lib.read_bytes()), functions=meta)
+    return result
+
+
+def hip(folder):
+    result = archive(folder)
+    lib = folder / "libgafime_rocm_v1.so"
+    obj = next(folder.glob("*.hip-amdgcn-amd-amdhsa--gfx1150"))
+    with tempfile.TemporaryDirectory(dir=root, prefix="object-") as tmp:
+        p = Path(tmp) / lib.name
+        shutil.copyfile(lib, p)
+        subprocess.run(
+            [compiler["amd"], "--offloading", p.name],
+            cwd=tmp,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        need(obj.read_bytes() == (p.parent / obj.name).read_bytes(), "offload mismatch")
+    raw = dump(compiler["note"], "--notes", obj).decode()
+    meta = {}
+    for seg in raw.split("  - .args:"):
+        m = re.search(
+            r"\.name:\s+(\w+score_mutual_info_chunk_kernel_staticI([fd]{3})Lj(\d+)ELj(\d+)EEE\w+)",
+            seg,
+        )
+        if not m:
+            continue
+        sym, kind, a, b = m.groups()
+        if b not in ("64", "96"):
+            continue
+        key = "-".join([kind, a, b])
+        need(key not in meta, "duplicate")
+        res = {
+            k: int(re.search(r"\." + k + r":\s+(\d+)", seg)[1])
+            for k in (
+                "group_segment_fixed_size",
+                "vgpr_count",
+                "vgpr_spill_count",
+                "sgpr_count",
+                "sgpr_spill_count",
+                "private_segment_fixed_size",
+                "wavefront_size",
+            )
+        }
+        out = dump(
+            compiler["amd"],
+            "--disassemble",
+            "--disassemble-symbols=" + sym,
+            "--no-show-raw-insn",
+            "--no-leading-addr",
+            obj,
+        ).decode()
+        need(out.count("<" + sym + ">:") == 1, "symbol")
+        parts = re.findall(
+            r"(?m)^\s*([a-z0-9_]+)\s+[^\n]*?// [0-9A-Fa-f]+: ((?:[0-9A-F]{8} ?)+)", out
+        )
+        tally = collections.Counter(k for k, _ in parts)
+        need(
+            tally["s_endpgm"] and tally["s_barrier"] + tally["s_barrier_signal"],
+            (key, tally.most_common(5)),
+        )
+        words = bytes.fromhex(" ".join(s for _, s in parts))
+        need(len(parts) == out.count("// "), "unparsed instruction")
+        meta[key] = dict(
+            sha256=sha(words),
+            symbol=sym,
+            resources=res,
+            instructions=len(parts),
+            ops=dict(tally),
+        )
+    need(len(meta) >= 6 and "fdd-1-96" in meta, sorted(meta))
+    result.update(lib=sha(lib.read_bytes()), gpu=sha(obj.read_bytes()), functions=meta)
+    return result
+
+
+tag = sys.argv[1]
+need(re.fullmatch(r"[a-zA-Z0-9-]+", tag), "invalid")
+out = data / (tag + ".json")
+need(not out.exists(), "new")
+allrows = []
+for prefix, arms, fun in [
+    ("mi96-cd07508809", ["off", "on", "mask"], cuda),
+    ("hf96-cd07508809", ["off", "fold", "mask"], hip),
+]:
+    for arm in arms:
+        row = fun(data / (prefix + "-" + arm))
+        allrows.append(row)
+        special = "fdd-" + ("0" if fun == cuda else "1") + "-96"
+        sample = row["functions"][special]
+        print(
+            row["arm"],
+            len(row["functions"]),
+            sample["sha256"][:12],
+            sample["instructions"],
+            sample["resources"],
+            flush=True,
+        )
+        if arm in ("native", "off"):
+            ref = row
+        else:
+            print(
+                "differs",
+                ",".join(
+                    k
+                    for k, f in row["functions"].items()
+                    if f["sha256"] != ref["functions"][k]["sha256"]
+                ),
+                flush=True,
+            )
+with out.open("x") as f:
+    json.dump(
+        dict(
+            rows=allrows,
+            tools={k: sha(p.read_bytes()) for k, p in compiler.items()},
+            protocol=sha(Path(__file__).read_bytes()),
+        ),
+        f,
+        sort_keys=True,
+    )
+print("digest", sha(out.read_bytes()), out.stat().st_size)

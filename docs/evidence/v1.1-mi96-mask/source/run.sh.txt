@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+ulimit -c 0
+test -z "${LD_PRELOAD:-}${HSA_OVERRIDE_GFX_VERSION:-}${HIP_LAUNCH_BLOCKING:-}${AMD_SERIALIZE_KERNEL:-}${AMD_SERIALIZE_COPY:-}${LD_AUDIT:-}"
+test -z "${CUDA_LAUNCH_BLOCKING:-}${CUDA_FORCE_PTX_JIT:-}"
+source ops/env.sh
+here=$(realpath "$(dirname "$0")")
+test "$PWD" = "$W"
+test "$here" = "$(cat "$W/ops/swctx29.path")/mi96-residue-proof"
+test "$(findmnt -no FSTYPE -T "$here")" = tmpfs
+for dev in "${HIP_VISIBLE_DEVICES:-}" "${ROCR_VISIBLE_DEVICES:-}" "${CUDA_VISIBLE_DEVICES:-}"; do
+   [[ -z "$dev" || "$dev" == 0 ]]
+done
+export TMPDIR="$here" HSA_OVERRIDE_CPU_AFFINITY_DEBUG=0
+export CUDA_CACHE_DISABLE=1 CUDA_MODULE_LOADING=EAGER
+export GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 LC_ALL=C
+exec taskset -c 2,3 python3 -IB "$here/run.py" run "$@"

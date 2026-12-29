@@ -1,0 +1,18 @@
+{'ts': '2026-12-29T22:43:49+00:00', 'free': 141.824, 'soft': 140.518, 'hard': 93.679, 'ram': 10.268, 'swap': 0.0, 'load': 0.96826171875, 'psi': 'avg10=0.00', 'amd_busy': '0', 'cuda': '17, 558, 8.76, 44.23', 'compute': [], 'name': 't96p3-cuda-aa0', 'event': 'start', 'peak': 0.01, 'mem': 3.8}
+aa0 slots
+aa0 rare-131
+aa0 offcenter-131
+aa0 hot-131
+aa0 balanced-eager
+aa0 large-many
+aa0 many
+aa0 short
+aa0 large
+aa0 constant
+aa0 fallback64
+aa0 triples
+aa0 interior
+aa0 three-131
+aa0 balanced
+T96 t96p3 cuda aa0 15 15193 5be58aa83ec521f3aa3b72479567fe978a5cd34243df020a195dcef73a6d29e0 ced3397b4b7b448efe48a4ad865dd785dfffc14ae6d6cb1b733172da17fdf553 6466525597
+{'ts': '2026-12-29T22:43:56+00:00', 'free': 141.824, 'soft': 140.518, 'hard': 93.679, 'ram': 9.943, 'swap': 0.0, 'load': 0.97119140625, 'psi': 'avg10=0.00', 'amd_busy': '0', 'cuda': '15, 558, 24.38, 48.08', 'compute': [], 'name': 't96p3-cuda-aa0', 'event': 'finish', 'elapsed': 7.056, 'minram': 9.725, 'mindisk': 141.824, 'reason': None, 'rc': 0}
