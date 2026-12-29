@@ -166,15 +166,26 @@ def verify_case(row, name, launch):
         require(timings == [], "check-only run")
         return
     k = len(ARMS)
-    require(len(timings) == k * k, "missing timing")
+    require(k % 2 == 0 and len(timings) == k * k, "missing timing")
+    offsets = [0]
+    for low in range(1, k // 2):
+        offsets.extend((low, k - low))
+    offsets.append(k // 2)
+    neighbors = set()
     for i, sample in enumerate(timings):
         require(len(sample) == 5 and all(type(t) is int for t in sample), "sample")
         turn, arm, total, scan, build = sample
         index = (i % k) if launch % 2 == 0 else (k - 1 - i % k)
-        offset = (0, 1, 11, 2, 10, 3, 9, 4, 8, 5, 7, 6)[index]
+        offset = offsets[index]
         require(turn == i // k and arm == (turn + 3 * launch + offset) % k, "order")
+        if i % k:
+            neighbors.add((timings[i - 1][1], arm))
         require(0 <= scan and 0 <= build and scan + build < total, "timing")
         require(scan == build == 0 if arm < 2 else min(scan, build) > 0, "timing scope")
+    require(
+        neighbors == {(a, b) for a in range(k) for b in range(k) if a != b},
+        "unbalanced neighbors",
+    )
 
 
 def summarize(row):
