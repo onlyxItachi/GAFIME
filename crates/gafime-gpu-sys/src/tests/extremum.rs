@@ -12,26 +12,34 @@ struct Winner {
     bits: u64,
 }
 
-fn winner(
+// Return the leading row and the raw bits of every requested score. The
+// one-column projection only defines the first score in its output stride.
+fn first_row(
     backend: &mut GpuBackend,
     matrix: &OwnedGpuMatrix,
     prepared: &PreparedContinuousExecution,
     rank: GafimeRankSpec,
     project: bool,
-) -> Winner {
+) -> (Winner, Vec<u64>) {
     let column = prepared
         .plan()
         .metric_ids()
         .iter()
         .position(|&id| id == rank.primary_metric)
         .unwrap();
+    let capacity = u64::from(rank.top_k);
     let mut table = TestResultTable::new(
-        1,
+        capacity,
         prepared.result_max_arity(),
         prepared.result_metric_count(),
     );
     let handle = matrix.handle();
-    let (rows, score) = if prepared.precision() == PrecisionProfile::Fp32 {
+    let width = if project {
+        1
+    } else {
+        prepared.result_metric_count() as usize
+    };
+    let (rows, score, bits) = if prepared.precision() == PrecisionProfile::Fp32 {
         table.metric_values.fill(f32::NAN);
         // SAFETY: the full-width table owns all buffers for this synchronous query.
         let selected = unsafe {
@@ -50,11 +58,15 @@ fn winner(
         (
             table.raw.row_count,
             f64::from(table.metric_values[selected]),
+            table.metric_values[..width]
+                .iter()
+                .map(|x| u64::from(x.to_bits()))
+                .collect(),
         )
     } else {
         let mut scores = vec![f64::NAN; table.metric_values.len()];
         let mut result = GafimeResultTableF64 {
-            capacity: 1,
+            capacity,
             max_arity: table.raw.max_arity,
             metric_count: table.raw.metric_count,
             metric_values: scores.as_mut_ptr(),
@@ -66,7 +78,7 @@ fn winner(
             ..Default::default()
         };
         // SAFETY: scores owns the full f64 stride. The other live, independent
-        // buffers come from the one-row table and are only written via result.
+        // buffers come from the same-capacity table and are only written via result.
         let selected = unsafe {
             if project {
                 prepared
@@ -80,15 +92,22 @@ fn winner(
             }
         };
         assert_eq!(selected, if project { 0 } else { column });
-        (result.row_count, scores[selected])
+        (
+            result.row_count,
+            scores[selected],
+            scores[..width].iter().map(|x| x.to_bits()).collect(),
+        )
     };
-    assert_eq!(rows, 1);
+    assert_eq!(rows, capacity);
     assert!(score.is_finite() && score != 0.0);
-    Winner {
-        id: table.candidate_ids[0],
-        combo: table.combo_indices,
-        bits: score.to_bits(),
-    }
+    (
+        Winner {
+            id: table.candidate_ids[0],
+            combo: table.combo_indices[..prepared.result_max_arity() as usize].to_vec(),
+            bits: score.to_bits(),
+        },
+        bits,
+    )
 }
 
 fn assert_extrema(backend: &mut GpuBackend, precision: PrecisionProfile) {
@@ -182,15 +201,29 @@ fn assert_extrema(backend: &mut GpuBackend, precision: PrecisionProfile) {
                 let positive = descending != (phase == 1);
                 if metric == GAFIME_METRIC_SPEARMAN {
                     // Only column five is negatively associated before target negation.
-                    let warm = winner(backend, &matrix, &unary, rank, true);
+                    let (warm, _) = first_row(backend, &matrix, &unary, rank, true);
                     if positive {
                         assert!(warm.id < 5);
                     } else {
                         assert_eq!(warm.id, 5);
                     }
                 }
-                let full = winner(backend, &matrix, &all, rank, false);
-                let selected = winner(backend, &matrix, &all, rank, true);
+                let (full, scores) = first_row(backend, &matrix, &all, rank, false);
+                if matches!(
+                    backend.backend_kind(),
+                    GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM
+                ) {
+                    // Check the direct single-winner copy against the separate
+                    // multi-winner gather, including all non-primary columns.
+                    let three = GafimeRankSpec { top_k: 3, ..rank };
+                    let (first, gathered) = first_row(backend, &matrix, &all, three, false);
+                    assert_eq!(full, first, "{precision:?} phase={phase} rank={rank:?}");
+                    assert_eq!(
+                        scores, gathered,
+                        "{precision:?} phase={phase} rank={rank:?}"
+                    );
+                }
+                let (selected, _) = first_row(backend, &matrix, &all, rank, true);
                 assert_eq!(selected, full, "{precision:?} phase={phase} rank={rank:?}");
                 if signed {
                     assert_eq!(selected.combo, [0, 1, 2, 3, if positive { 4 } else { 5 }]);
@@ -198,7 +231,7 @@ fn assert_extrema(backend: &mut GpuBackend, precision: PrecisionProfile) {
                 }
                 if metric == GAFIME_METRIC_SPEARMAN {
                     // Removing the unary chunk makes the target cache ineligible.
-                    let mut uncached = winner(backend, &matrix, &higher, rank, true);
+                    let (mut uncached, _) = first_row(backend, &matrix, &higher, rank, true);
                     uncached.id += 6;
                     assert_eq!(selected, uncached);
                 }
