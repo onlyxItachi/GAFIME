@@ -3032,23 +3032,37 @@ int precision_execute_typed(
         !checked_allocation_bytes(selected_metric_count, sizeof(ResultT), &selected_metric_bytes)) {
         return GAFIME_STATUS_OUT_OF_MEMORY;
     }
+    // Preserve the ranked allocation history used in later peak forecasts.
+    // Growing after a skipped reservation can change the overlap of buffers.
     status = ensure_precision_device_capacity(
         &matrix->selected_metric_values, &matrix->selected_metric_value_capacity,
         selected_metric_count, sizeof(ResultT), matrix->unified_memory);
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
+    const void* selected_source = matrix->selected_metric_values;
+    if (selected_count == 1) {
+        // Reading the selected indices completed the selector on both the
+        // managed and explicit-copy paths. Use the checked score table's
+        // input stride, never the caller's potentially wider output stride.
+        const uint64_t winner = selected_indices.front();
+        if (winner >= total_rows) return GAFIME_STATUS_DEVICE_ERROR;
+        selected_source = static_cast<const ResultT*>(matrix->metric_values)
+            + winner * protocol->metric_ids.len;
+    }
     std::vector<ResultT> selected_values(static_cast<size_t>(selected_metric_count));
-    status = hip_status(gafime_rocm_v1::launch_precision_copy_selected_metric_rows<ResultT>(
-        static_cast<const ResultT*>(matrix->metric_values), matrix->selected_indices,
-        selected_count, static_cast<uint32_t>(protocol->metric_ids.len),
-        static_cast<ResultT*>(matrix->selected_metric_values), nullptr
-    ));
-    if (status != GAFIME_STATUS_OK) {
-        return status;
+    if (selected_count > 1) {
+        status = hip_status(gafime_rocm_v1::launch_precision_copy_selected_metric_rows<ResultT>(
+            static_cast<const ResultT*>(matrix->metric_values), matrix->selected_indices,
+            selected_count, static_cast<uint32_t>(protocol->metric_ids.len),
+            static_cast<ResultT*>(matrix->selected_metric_values), nullptr
+        ));
+        if (status != GAFIME_STATUS_OK) {
+            return status;
+        }
     }
     status = copy_from_hip_storage(
-        selected_values.data(), matrix->selected_metric_values, selected_metric_bytes,
+        selected_values.data(), selected_source, selected_metric_bytes,
         matrix->unified_memory);
     if (status != GAFIME_STATUS_OK) {
         return status;

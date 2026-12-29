@@ -1,0 +1,62 @@
+{
+  "sources": {
+    "A": {
+      "commit": "4749185335e6c4c42d72e940a3028f11a61ddccd",
+      "tree": "ccd610602379f5d57150b4e68170fce4ff5ae95a",
+      "archive": "bc17c65971f18b7042a1f97dc9bd76c062349863989e564ab31a8f8aad47004e",
+      "cuda": "45fc45ec8b5d72f04cfff9367deb87eacb86c8d5801c2af8015d9533448854ac",
+      "rocm": "aefdafe7f564e3f41a0d6efe00333d767ac0339fb6f1f7d462a8ec0d43c2da86"
+    },
+    "pilot": {
+      "commit": "1331d8e4e9e75f5f2fd9ae6dc19371ae3f8a1e61",
+      "tree": "fe070e7e33f510ccadd170a40955c83a0988ec2f",
+      "archive": "59dc3213dca18d2ee9d02cbeab7a4f401ebc31166da1f31e7094fe0e536e3dfb",
+      "cuda": "5e29d2d9fd101a7bcb0707bbf77a22c8cb16397fa047f86f79925747941a3ea9",
+      "rocm": "296bde823491d2f2c6b60c86068bb5a35e72355dbadc8530bdcb8114fd1a6d7b"
+    },
+    "typed_test": {
+      "commit": "94093ebc0be7c406cff4a09d34344cd0bdc57952",
+      "tree": "1156a0fea8c85f370e000307a95be4adc8940764"
+    },
+    "B": {
+      "commit": "e10da829c3a5b246286ac478e70c65730e72709c",
+      "tree": "59eb080554a894739b5a1d007e66f67558a6d887",
+      "archive": "872dc663f9bdd7065d138473c0bc468eccd5ba0178ca39680d24e74bcc94bf08",
+      "cuda": "ee10747fa91bcb845b867fbe4a90190a996abee1bd41543bd11f79b8a8512c4c",
+      "rocm": "e0e2d51a75810fb660e08a74cd239cbabff5fd4f852e2dd990065f195e936886"
+    },
+    "legacy_test": {
+      "commit": "7d9baba7ef0125a8f7dbd5933ec6e66cf552de59",
+      "tree": "91c7fdfe34520c9baa8c91351f99f5d84d3b3014"
+    }
+  },
+  "artifact": {
+    "source": "4749185335e6c4c42d72e940a3028f11a61ddccd",
+    "wheel": "c60de333b2d53930c4333f54610825436598271f71a3a0b234941a8ba68006bf",
+    "native": "531a6c2f798babf321e1b070f9f452f92b87d094fe171054778354d708180e27"
+  },
+  "wheel_name": "gafime-1.0.0-cp315-cp315-manylinux_2_34_x86_64.whl",
+  "scripts": {
+    "sgdirect29.py": "bd3304a96d5b90a0876a2ff1a1c58e212dac674896f967d735729f2da7f835ba",
+    "sgwrap29.py": "8913785e8095325079d36a3cc320e819725e6e8f0bd4fda3445746e17f14497c",
+    "sgsum29.py": "afe86486361360089afbde7abb47cf83514d4e8110218c828a501aca468f4fa8",
+    "sgpub.py": "302f689c1e0de24acbe082ff41ef3bdf3296e7da965ce77fec924154577364d2",
+    "scores29.py": "b5db827006f57ebaa2337e8e7cacab0017a5350ed2e5a23ef2a8fc7bba8a372c",
+    "sgwrap29b.py": "4d8b148fba3e89b636bb4d93eb5ae7c8e5a2d44ddc5dfe74007089935050bc54",
+    "q-witness/trace.sh": "20083b030b1f87e2b9b78154c873684bfcac392b71b531e84ccb4b7ecab75404",
+    "q-witness/check.py": "b4572bcd64df465b9023bb8fa1b02a4b3c4f6dcbb7764da161eb8d883e586a18",
+    "q-witness/cuda.gdb": "59d6f7a83dad0b0767b19f836bb5ccd913cd3ea32f518ae25c8feaddd4756685",
+    "q-witness/rocm.gdb": "f49579d6b53429b8a9ffd7f5469276cd1c713d25bdca4411d9338301c03fc88b"
+  },
+  "helpers": {
+    "cold_lifecycle.py": "dc1d39259d740601aa8a09488adb9b221ce6b1e5076e93f4f660745ddaf4a053",
+    "time_device_extrema.py": "8cdaa7c641aba395d3e4223832d3e1798062930e627c8c5ec4ef05d1cd2f1da0"
+  },
+  "infrastructure_sha256": {
+    "fast-hw29.sh": "736b1ac65606676ff65f770b615dee4420ee43b318160abba7bc5b3cfa38b7ef",
+    "guard.py": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af",
+    "gq-payload.py": "f6c276e355f78b72a4bc5e3912680ae8a9dfb774e2af3995d48d6f4fa218c4e3"
+  },
+  "unpaired_worker": "aa591d1eb26d0402fb156e3ff3c3d0a496e4716e29d981554fe5f49e2e4c48d8",
+  "workers_sha256": "4a48aeb5105ab59cf20b71cdf25fb9e66e9d0b7c8983f11f592e3f6023aa3df2"
+}
