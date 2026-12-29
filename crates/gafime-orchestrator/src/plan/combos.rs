@@ -470,19 +470,21 @@ fn preflight_chunk_count(
     }
     // Even one row per higher arity needs sum(2..=last) descriptor
     // words. Keep the ordinary precision-specific budget test as well.
-    let too_large = request.rank.top_k == 0
-        && triangle(last).saturating_sub(1) * 4
-            > u128::from(DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
-    if too_large || chunks > MAX_CHUNKS {
-        // Rows cannot overflow first: each row needs at least one word,
-        // and descriptor arithmetic precedes the corresponding row sum.
-        let words = u128::from(unary) + higher_descriptor_words(width, last, cap);
-        if words > u128::from(u64::MAX) {
-            return Err(WORD_OVERFLOW);
-        }
-        if too_large {
-            return Err(UNRANKED_STORAGE_ERROR);
-        }
+    let minimum = triangle(last).saturating_sub(1);
+    // Check potential overflow before reserving either array. Rows cannot
+    // overflow first: each needs at least one word, checked before row sums.
+    let upper = u128::from(unary) + minimum * u128::from(cap);
+    if upper > u128::from(u64::MAX)
+        && u128::from(unary) + higher_descriptor_words(width, last, cap) > u128::from(u64::MAX)
+    {
+        return Err(WORD_OVERFLOW);
+    }
+    if request.rank.top_k == 0
+        && minimum * 4 > u128::from(DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES)
+    {
+        return Err(UNRANKED_STORAGE_ERROR);
+    }
+    if chunks > MAX_CHUNKS {
         return Err(OrchestratorError::Unsupported(
             "continuous arity metadata exceeds the host-memory budget",
         ));
@@ -892,6 +894,10 @@ mod tests {
             },
         };
         let identity = CombinationDescriptorSource::Identity(u32::MAX);
+        assert_eq!(
+            preflight_chunk_count(&request(MAX_CHUNKS as u32, u64::MAX, 1), &identity, true),
+            Err(WORD_OVERFLOW)
+        );
         assert_eq!(
             preflight_chunk_count(&request(MAX_CHUNKS as u32, 1, 1), &identity, true),
             Ok(MAX_CHUNKS)
