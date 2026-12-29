@@ -1,6 +1,6 @@
 use gafime_types::{
-    BackendKind, GafimeArityChunk, GafimePermutationSchedule, GafimeRankSpec, PrecisionProfile,
-    GAFIME_BACKEND_METAL, GAFIME_FAMILY_CONTINUOUS,
+    BackendKind, GafimeArityChunk, GafimePermutationSchedule, GafimeRankSpec, GafimeShapeHint,
+    PrecisionProfile, GAFIME_BACKEND_METAL, GAFIME_FAMILY_CONTINUOUS,
 };
 use std::{borrow::Cow, sync::Arc};
 
@@ -11,6 +11,17 @@ use super::{cpython_mt19937::PythonRandom, shapes, CompiledPlan, DEFAULT_DESCRIP
 pub const MI_TEMPLATE_BIN_LEVELS: &[u32] = &[2, 4, 8, 12, 16, 24, 32, 48, 64, 96];
 pub const MI_SAMPLES_PER_JOINT_BIN: u64 = 8;
 pub const DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+// These two arrays stay resident even with streamed descriptors. This
+// ceiling fits all arities executable with the native descriptor batch.
+const CHUNK_STORAGE_BYTES: usize = 512 * 1024 * 1024;
+const MAX_CHUNKS: usize =
+    CHUNK_STORAGE_BYTES / (size_of::<GafimeArityChunk>() + size_of::<GafimeShapeHint>());
+const _: () = assert!(MAX_CHUNKS >= DEFAULT_DESCRIPTOR_BATCH_WORDS);
+const UNRANKED_STORAGE_ERROR: OrchestratorError = OrchestratorError::Unsupported(
+    "unranked continuous candidate storage exceeds the host-memory budget",
+);
+const WORD_OVERFLOW: OrchestratorError =
+    OrchestratorError::InvalidPlan("continuous descriptor count overflows");
 
 /// Full feature ranges need only the width. Explicit orders borrow the
 /// caller's slices during planning and become shared owners only when lazy.
@@ -418,6 +429,67 @@ pub fn build_continuous_plan_for_feature_orders(
     build_ordered_plan(request, orders, include_unary)
 }
 
+fn triangle(n: u64) -> u128 {
+    u128::from(n) * (u128::from(n) + 1) / 2
+}
+
+// C(68,34) exceeds u64::MAX. For 34 <= k <= width-34, C(width,k)
+// is at least that large by monotonicity in k and width-k independently.
+// Sum the capped interior at once. Even at full cap the total is at most
+// triangle(u32::MAX) * u64::MAX < 2^127.
+fn higher_descriptor_words(width: u64, last: u64, cap: u64) -> u128 {
+    debug_assert!(last <= width && width <= u64::from(u32::MAX));
+    let term = |k| u128::from(k) * binomial_saturating_u128(width, k).min(u128::from(cap));
+    if width < 68 || last < 34 {
+        return (2..=last).map(term).sum();
+    }
+    let end = last.min(width - 34);
+    (2..=33).map(term).sum::<u128>()
+        + (triangle(end) - triangle(33)) * u128::from(cap)
+        + ((end + 1)..=last).map(term).sum::<u128>()
+}
+
+fn preflight_chunk_count(
+    request: &ContinuousPlanRequest,
+    orders: &CombinationDescriptorSource<&[u32]>,
+    include_unary: bool,
+) -> OrchestratorResult<usize> {
+    let cap = request.max_combinations_per_arity;
+    let unary = if include_unary {
+        cap.min(orders.feature_count(1) as u64)
+    } else {
+        0
+    };
+    let width = orders.feature_count(2) as u64;
+    let last = width.min(u64::from(request.max_arity));
+    let chunks = last.saturating_sub(1) as usize + usize::from(unary != 0);
+    if cap == 0 || chunks == 0 {
+        return Err(OrchestratorError::InvalidPlan(
+            "continuous plan generated no chunks",
+        ));
+    }
+    // Even one row per higher arity needs sum(2..=last) descriptor
+    // words. Keep the ordinary precision-specific budget test as well.
+    let too_large = request.rank.top_k == 0
+        && triangle(last).saturating_sub(1) * 4
+            > u128::from(DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
+    if too_large || chunks > MAX_CHUNKS {
+        // Rows cannot overflow first: each row needs at least one word,
+        // and descriptor arithmetic precedes the corresponding row sum.
+        let words = u128::from(unary) + higher_descriptor_words(width, last, cap);
+        if words > u128::from(u64::MAX) {
+            return Err(WORD_OVERFLOW);
+        }
+        if too_large {
+            return Err(UNRANKED_STORAGE_ERROR);
+        }
+        return Err(OrchestratorError::Unsupported(
+            "continuous arity metadata exceeds the host-memory budget",
+        ));
+    }
+    Ok(chunks)
+}
+
 fn build_ordered_plan(
     request: ContinuousPlanRequest,
     orders: CombinationDescriptorSource<&[u32]>,
@@ -445,18 +517,25 @@ fn build_ordered_plan(
     }
     orders.validate(request.n_features)?;
 
+    let chunk_count = preflight_chunk_count(&request, &orders, include_unary)?;
     let requested_max_arity = request.max_arity.min(request.n_features);
     let mut chunks = Vec::new();
     let mut total_rows = 0u64;
     let mut total_descriptor_words = 0u64;
     let mut shape_hints = Vec::new();
+    let reserve_error =
+        |_| OrchestratorError::Unsupported("insufficient memory for continuous arity metadata");
+    chunks
+        .try_reserve_exact(chunk_count)
+        .map_err(reserve_error)?;
+    shape_hints
+        .try_reserve_exact(chunk_count)
+        .map_err(reserve_error)?;
 
     for arity in 1..=requested_max_arity {
         // Unary and higher orders may differ. No larger arity can draw
         // without replacement once the screened pool is exhausted.
-        if request.max_combinations_per_arity == 0
-            || (arity > 1 && arity as usize > orders.feature_count(arity))
-        {
+        if arity > 1 && arity as usize > orders.feature_count(arity) {
             break;
         }
         if arity == 1 && !include_unary {
@@ -469,15 +548,10 @@ fn build_ordered_plan(
             continue;
         }
         let descriptor_offset = total_descriptor_words;
-        let descriptor_words =
-            limit
-                .checked_mul(u64::from(arity))
-                .ok_or(OrchestratorError::InvalidPlan(
-                    "continuous descriptor count overflows",
-                ))?;
-        total_descriptor_words = total_descriptor_words.checked_add(descriptor_words).ok_or(
-            OrchestratorError::InvalidPlan("continuous descriptor count overflows"),
-        )?;
+        let descriptor_words = limit.checked_mul(u64::from(arity)).ok_or(WORD_OVERFLOW)?;
+        total_descriptor_words = total_descriptor_words
+            .checked_add(descriptor_words)
+            .ok_or(WORD_OVERFLOW)?;
         let shape_hint_index = shape_hints.len() as u32;
         let mut shape_hint = shapes::default_shape_hint(request.backend_kind, arity);
         // The sample-size-selected MI template travels in vendor_hint.
@@ -506,11 +580,7 @@ fn build_ordered_plan(
             ))?;
     }
 
-    if chunks.is_empty() {
-        return Err(OrchestratorError::InvalidPlan(
-            "continuous plan generated no chunks",
-        ));
-    }
+    debug_assert_eq!(chunks.len(), chunk_count);
 
     let max_arity = chunks.iter().map(|chunk| chunk.arity).max().unwrap_or(1);
 
@@ -524,9 +594,7 @@ fn build_ordered_plan(
             request.precision,
         ) > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES
     {
-        return Err(OrchestratorError::Unsupported(
-            "unranked continuous candidate storage exceeds the host-memory budget",
-        ));
+        return Err(UNRANKED_STORAGE_ERROR);
     }
     if !bounded_rank || total_descriptor_words <= DEFAULT_DESCRIPTOR_BATCH_WORDS as u64 {
         // Eager descriptors own the selected IDs. Borrow the input orders
@@ -790,6 +858,66 @@ mod tests {
                 "continuous feature order contains a duplicate feature"
             ))
         ));
+    }
+
+    #[test]
+    fn wide_arity_preflight_preserves_capped_word_counts_and_overflow_order() {
+        for width in [1, 32, 33, 34, 67, 68, 69, 96, 131, 255] {
+            for cap in [0, 1, 65_537, u64::MAX] {
+                let mut expected = 0;
+                for last in 0..=width {
+                    if last > 1 {
+                        expected += u128::from(last)
+                            * binomial_saturating_u128(width, last).min(u128::from(cap));
+                    }
+                    assert_eq!(higher_descriptor_words(width, last, cap), expected);
+                }
+            }
+        }
+
+        let request = |max_arity, cap, top_k| ContinuousPlanRequest {
+            precision: PrecisionProfile::Mixed,
+            backend_kind: GAFIME_BACKEND_CPU,
+            n_samples: 64,
+            n_features: u32::MAX,
+            max_arity,
+            max_combinations_per_arity: cap,
+            metric_ids: vec![GAFIME_METRIC_PEARSON],
+            mi_bins: 96,
+            rank: GafimeRankSpec {
+                top_k,
+                primary_metric: GAFIME_METRIC_PEARSON,
+                descending: 1,
+                ..Default::default()
+            },
+        };
+        let identity = CombinationDescriptorSource::Identity(u32::MAX);
+        assert_eq!(
+            preflight_chunk_count(&request(MAX_CHUNKS as u32, 1, 1), &identity, true),
+            Ok(MAX_CHUNKS)
+        );
+        assert_eq!(
+            preflight_chunk_count(&request(MAX_CHUNKS as u32 + 1, 1, 1), &identity, false),
+            Ok(MAX_CHUNKS)
+        );
+        for cap in [1, 2] {
+            assert_eq!(
+                build_continuous_plan(request(u32::MAX, cap, 0)).err(),
+                Some(UNRANKED_STORAGE_ERROR)
+            );
+            assert!(matches!(
+                build_continuous_plan(request(u32::MAX, cap, 1)),
+                Err(OrchestratorError::Unsupported(
+                    "continuous arity metadata exceeds the host-memory budget"
+                ))
+            ));
+        }
+        for top_k in [0, 1] {
+            assert_eq!(
+                build_continuous_plan(request(u32::MAX, 3, top_k)).err(),
+                Some(WORD_OVERFLOW)
+            );
+        }
     }
 
     #[test]
