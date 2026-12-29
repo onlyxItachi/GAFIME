@@ -20,8 +20,10 @@ pub(crate) struct CombinationDescriptorSource {
 
 impl CombinationDescriptorSource {
     pub(crate) fn new(unary_features: &[u32], higher_features: &[u32]) -> Self {
+        let shared =
+            std::ptr::eq(unary_features, higher_features) || unary_features == higher_features;
         let unary_features: Arc<[u32]> = unary_features.into();
-        let higher_features = if unary_features.as_ref() == higher_features {
+        let higher_features = if shared {
             Arc::clone(&unary_features)
         } else {
             Arc::from(higher_features)
@@ -59,23 +61,35 @@ impl CombinationDescriptorSource {
     }
 
     pub(super) fn materialize(&self, chunks: &[GafimeArityChunk]) -> Vec<u32> {
-        let descriptor_words = chunks.iter().fold(0u64, |total, chunk| {
-            total.saturating_add(chunk.combo_count.saturating_mul(u64::from(chunk.arity)))
-        });
-        let capacity = usize::try_from(descriptor_words)
-            .expect("materialized descriptor buffer exceeds the host address space");
-        let mut descriptors = Vec::with_capacity(capacity);
-        for chunk in chunks {
-            generate_combinations_from_features_limited(
-                self.features_for_arity(chunk.arity),
-                chunk.arity as usize,
-                chunk.combo_count,
-                &mut descriptors,
-            );
-        }
-        debug_assert_eq!(descriptors.len(), capacity);
-        descriptors
+        materialize_orders(&self.unary_features, &self.higher_features, chunks)
     }
+}
+
+fn materialize_orders(
+    unary_features: &[u32],
+    higher_features: &[u32],
+    chunks: &[GafimeArityChunk],
+) -> Vec<u32> {
+    let descriptor_words = chunks.iter().fold(0u64, |total, chunk| {
+        total.saturating_add(chunk.combo_count.saturating_mul(u64::from(chunk.arity)))
+    });
+    let capacity = usize::try_from(descriptor_words)
+        .expect("materialized descriptor buffer exceeds the host address space");
+    let mut descriptors = Vec::with_capacity(capacity);
+    for chunk in chunks {
+        generate_combinations_from_features_limited(
+            if chunk.arity == 1 {
+                unary_features
+            } else {
+                higher_features
+            },
+            chunk.arity as usize,
+            chunk.combo_count,
+            &mut descriptors,
+        );
+    }
+    debug_assert_eq!(descriptors.len(), capacity);
+    descriptors
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -408,7 +422,6 @@ pub fn build_continuous_plan_for_feature_orders(
 
     let max_arity = chunks.iter().map(|chunk| chunk.arity).max().unwrap_or(1);
 
-    let descriptor_source = CombinationDescriptorSource::new(unary_features, higher_features);
     let bounded_rank = request.rank.top_k > 0;
     if !bounded_rank
         && unranked_candidate_storage_bytes(
@@ -424,7 +437,9 @@ pub fn build_continuous_plan_for_feature_orders(
         ));
     }
     if !bounded_rank || total_descriptor_words <= DEFAULT_DESCRIPTOR_BATCH_WORDS as u64 {
-        let combo_indices = descriptor_source.materialize(&chunks);
+        // Eager descriptors own the selected IDs. Borrow the input orders
+        // while assembling them, even for a much larger original pool.
+        let combo_indices = materialize_orders(unary_features, higher_features, &chunks);
         Ok(CompiledPlan::from_parts(
             request.backend_kind,
             request.n_samples,
@@ -443,7 +458,7 @@ pub fn build_continuous_plan_for_feature_orders(
             request.n_samples,
             request.n_features,
             max_arity,
-            descriptor_source,
+            CombinationDescriptorSource::new(unary_features, higher_features),
             request.metric_ids,
             chunks,
             shape_hints,
