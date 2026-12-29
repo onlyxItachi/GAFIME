@@ -152,6 +152,31 @@ to the reduction type and halves it. When quantiles are needed, adaptive MI
 uses integer division of `(i + j) × bins` by `2 × paired_rows` before compacting
 unoccupied bins. When distinct values already fit, use their ordered labels.
 
+For Core mixed and fp64 Spearman, two complete rank vectors on the same
+paired population have mean `(n−1)/2` on both axes. A permutation preserves
+that mean. After filtering missing pairs, use the new population size and
+recompute ranks on it. Through 300,079 pairs Core may supply the mean
+directly to its existing centered reduction. This applies only to midranks.
+Ordinary Pearson, R² and the fp32 route keep their original reductions.
+
+In doubled units every untied centered axis has squared norm
+`n(n²−1)/3`. Averaging a tie block preserves the sum and can only decrease
+that norm. Cauchy–Schwarz bounds the sum of absolute cross products by the
+same quantity. Through the cutoff it fits in 2⁵³, so each product and
+partial sum in quarter units is exact in binary64. The same holds for
+the first pass in half units since `n(n−1)` also fits. The square root,
+division and clamp still use the original finalizer.
+
+Above this sufficient bound Core keeps its previous two passes and ISA
+grouping. The [long tied-rank witness](evidence/v1.1-rank-choice/README.md)
+documents an existing gap against the scalar tolerances above. Switching
+to a row fold there changed a winner and an inclusive maxT decision.
+That discrepancy remains open. The
+[paired cutoff replay](evidence/v1.1-rank-cutoff/README.md) exercises both
+sides of the boundary in one report. The [reduction measurements](evidence/v1.1-midrank-leaf/README.md)
+and [installed analysis controls](evidence/v1.1-midrank-installed/README.md)
+time different parts of the workflow.
+
 Resident Core execution can retain one compatible target ordering per
 matrix. The retained labels and optional ranks together use at most 16 MiB
 of vector payload. Scratch and caller-owned data are additional. Reuse

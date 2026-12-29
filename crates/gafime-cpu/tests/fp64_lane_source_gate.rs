@@ -139,8 +139,29 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
     assert!(shared.contains("axis_parts(x, bins, with_spearman, cached_x)"));
     assert!(shared.contains("axis_parts(y, bins, with_spearman, cached)"));
     assert!(shared.contains("R::rank_correlation(&x_ranks, &y_ranks)"));
-    assert!(reduction.contains("pearson_f64(x, y)"));
-    for body in [standalone, axis, shared, reduction] {
+    assert!(reduction.contains("crate::simd::midrank_corr_f64(x, y)"));
+    let simd = include_str!("../src/simd/covariance_f64.rs");
+    let item = |name| {
+        simd.split_once(name)
+            .expect("binary64 rank adapter or guard")
+            .1
+            .split_once("\n}")
+            .expect("top-level item end")
+            .0
+    };
+    let guard = item("fn exact_midrank_mean(");
+    assert!(guard.contains("(1..=EXACT_MIDRANK_ROWS).contains(&n)"));
+    assert!(guard.contains("Some((n - 1) as f64 * 0.5)"));
+    let ranks = item("fn midrank_corr_f64(");
+    assert!(ranks.contains("let Some(mean) = exact_midrank_mean(x.len()) else"));
+    assert!(ranks.contains("return pearson_corr_f64(x, y);"));
+    assert!(ranks.contains("match finite_dispatch_isa()"));
+    for rung in ["avx512", "avx2", "sse42", "neon"] {
+        assert!(ranks.contains(&format!("centered_moments_{rung}(parts, mean, mean)")));
+    }
+    assert!(ranks.contains("centered_moments_scalar_f64(x, y, x.len(), mean, mean)"));
+    assert!(ranks.contains("moments.unwrap_or_default().finish()"));
+    for body in [standalone, axis, shared, reduction, guard, ranks] {
         for forbidden in ["pearson_f32", "pearson_mixed", " as f32", "Vec<f32>"] {
             assert!(
                 !body.contains(forbidden),

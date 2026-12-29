@@ -803,7 +803,7 @@ impl Reduction for f64 {
     }
 
     fn rank_correlation(x: &[Self], y: &[Self]) -> Self {
-        pearson_f64(x, y)
+        crate::simd::midrank_corr_f64(x, y)
     }
 
     fn r2(correlation: Self) -> Self {
