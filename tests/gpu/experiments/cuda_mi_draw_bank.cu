@@ -128,6 +128,10 @@ void rejection_controls(Resident& r, const Reference& ref, const Trial& t) {
     std::swap(expected[0], expected[1]);
     equal_bits(expected, refresh(), "new descriptor order");
     require(!t.reusable_for(before), "admitted reordered resident descriptors");
+    std::swap(r.descriptors[0], r.descriptors[1]);
+    ++r.base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT];
+    equal_bits(r.observed, refresh(), "original descriptor order");
+    require(!t.reusable_for(before), "admitted later descriptor generation");
     r.verify_target();
 }
 
