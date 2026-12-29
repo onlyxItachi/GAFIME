@@ -604,6 +604,7 @@ pub(crate) struct PermutationTarget<'a> {
     template: Option<u32>,
     with_ranks: bool,
     uses_unary_facts: bool,
+    pair_order_only: bool,
     reuse: bool,
     order: DrawOrder<'a>,
     axis: OnceCell<Option<RetainedOrder<'a>>>,
@@ -635,6 +636,12 @@ impl<'a> PermutationTarget<'a> {
             template: with_labels.then(|| select_adaptive_mi_bins(values.len(), bins)),
             with_ranks,
             uses_unary_facts: with_ranks || metrics.contains(&MetricKernel::MutualInfo),
+            pair_order_only: order.budget.pair_slots != 0
+                && metrics.iter().all(|m| match m {
+                    MetricKernel::Spearman => true,
+                    MetricKernel::MutualInfo => !approximate,
+                    MetricKernel::Pearson | MetricKernel::R2 => false,
+                }),
             reuse: values.len() > 1
                 && width != 0
                 && values.len() <= order.budget.max_order_bytes / width,
@@ -728,6 +735,9 @@ impl<'a> PermutationTarget<'a> {
     // is finite under every permutation. An empty (even initializing) slot
     // proves nothing. Never wait for publication just to avoid this work.
     fn complete_pair(&self, key: SignalOrder) -> Option<&AdaptiveTarget> {
+        if !self.pair_order_only {
+            return None;
+        }
         let (slot, _) = self.order.unary?.signal_slot(key, self.order.budget)?;
         let ColumnOrder::Native(axis) = slot.get()? else {
             return None;
@@ -741,13 +751,6 @@ impl<'a> PermutationTarget<'a> {
         target: &[T],
         out: &mut Vec<R>,
     ) -> Option<()> {
-        if !self.metrics.iter().all(|m| match m {
-            MetricKernel::Spearman => true,
-            MetricKernel::MutualInfo => !self.approximate,
-            MetricKernel::Pearson | MetricKernel::R2 => false,
-        }) {
-            return None;
-        }
         let x = R::borrow_axis(order)?;
         let n = target.len();
         if self.with_ranks && x.ranks.len() != n
@@ -890,8 +893,8 @@ impl<'a> PermutationTarget<'a> {
         }
     }
 
-    // Called only after paired finite filtering or the complete Spearman
-    // check. Filtering preserves order and can only remove rows. A shorter
+    // Called only after paired finite filtering, the complete Spearman
+    // check or proof from a complete directed order. A shorter
     // population can change both ranks and the adaptive MI template.
     pub(super) fn axis<T: PartialOrd, R: Reduction>(
         &self,

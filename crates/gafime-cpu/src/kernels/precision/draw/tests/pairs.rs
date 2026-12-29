@@ -210,6 +210,49 @@ fn only_complete_pair_order_metrics_can_skip_the_raw_product() {
 }
 
 #[test]
+fn constant_pair_keeps_rank_semantics_and_an_exhausted_lease_keeps_the_raw_route() {
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let m = CpuPrecisionMatrix::from_row_major_f64(
+            profile,
+            257,
+            2,
+            (0..257).flat_map(|i| [3., (i % 11) as f64]).collect(),
+            (0..257).map(|i| (i % 7) as f64).collect(),
+        )
+        .unwrap();
+        let metrics = &[Spearman, MutualInfo];
+        let mut budget = DrawOrderBudget::new(profile, 257, metrics, false, 8);
+        let orders = UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), true).unwrap();
+        // A constant product exits MI before ordering. Standalone rank
+        // scoring can still publish the full axis, with just one X bin.
+        for available in [1, 0, 1] {
+            budget.available = Some(AtomicUsize::new(available));
+            let draw = PermutationTarget::new(
+                profile,
+                m.target(),
+                metrics,
+                16,
+                false,
+                DrawOrder {
+                    unary: Some(&orders),
+                    ..DrawOrder::local(&budget)
+                },
+            );
+            let cold = orders.initialized_pairs(&budget) == 0;
+            assert_eq!(compare_product(&draw, &m, &[0, 1]), cold || available == 0);
+            assert_eq!(compare_product(&draw, &m, &[0, 1]), available == 0);
+            assert_eq!(orders.initialized_pairs(&budget), 1);
+            drop(draw);
+            assert_eq!(budget.available_slots(), Some(available));
+        }
+    }
+}
+
+#[test]
 fn only_complete_generated_pairs_bind_and_never_consume_unary_or_source_slots() {
     for profile in [
         PrecisionProfile::Fp32,

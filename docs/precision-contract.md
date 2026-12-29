@@ -330,11 +330,17 @@ original table.
 
 Keys follow physical column order, with the first feature varying
 slowest and the diagonal omitted. Only the longest prefix that fits
-is eligible. Reversing a pair changes the key. Each draw still builds
-the typed product in descriptor order. Only a complete finite
-population from the same immutable matrix can share ranks or adaptive
-MI labels. Missing pairs, other arities, arbitrary supplied signals and
-unreserved keys keep their usual scoring rules. No result, statistic,
+is eligible. Reversing a pair changes the key. Core forms the typed
+product in descriptor order. Only a complete finite population from
+the same immutable matrix can share ranks or adaptive MI labels.
+
+Once the directed pair's order is available, a draw scoring only
+Spearman, adaptive MI or both may omit rebuilding the raw product.
+It needs the matching labels or ranks and an admitted order for this
+draw's target. Both reductions still use the current target. Pearson,
+R² and fixed-width MI require the raw signal even in a mixed request.
+Missing pairs, other arities, arbitrary supplied signals and unreserved
+keys keep their usual scoring rules. No result, statistic,
 screening decision or target value is cached under a pair key. These
 orders expire at the end of the permutation phase.
 See the [full-table comparison](evidence/v1.1-pair-orders-installed/README.md)
