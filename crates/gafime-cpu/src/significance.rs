@@ -32,7 +32,9 @@ use gafime_orchestrator::{
 };
 use gafime_types::{BackendKind, PrecisionProfile, GAFIME_BACKEND_CPU, GAFIME_FAMILY_CONTINUOUS};
 
-use crate::kernels::precision::DrawOrder;
+use crate::kernels::precision::{
+    build_precision_interaction_f32_into, build_precision_interaction_f64_into, DrawOrder,
+};
 use crate::matrix::CpuMatrix;
 use crate::permutation::{for_each_swap, splitmix64};
 use crate::precision::{
@@ -962,7 +964,7 @@ fn evaluate_expanded_decision_path_f32(
         candidate_ids,
         metrics,
         params,
-        Vec::new(),
+        OrderFamily::default(),
         |permuted, budget| {
             let sources = discovery_features_for_draw(
                 screen,
@@ -1036,7 +1038,7 @@ fn evaluate_expanded_decision_path_mixed(
         candidate_ids,
         metrics,
         params,
-        Vec::new(),
+        OrderFamily::default(),
         |permuted, budget| {
             let sources = discovery_features_for_draw(
                 screen,
@@ -1115,7 +1117,7 @@ fn evaluate_expanded_decision_path_f64(
         candidate_ids,
         metrics,
         params,
-        Vec::new(),
+        OrderFamily::default(),
         |permuted, budget| {
             let sources = discovery_features_for_draw(
                 screen,
@@ -2387,6 +2389,14 @@ fn score_all_f64_into<'a>(
     scores
 }
 
+/// Only a fixed or adaptively re-screened continuous family can
+/// use pair orders. Rebuilt decision paths have different identities.
+#[derive(Default)]
+struct OrderFamily {
+    eligible: Vec<u32>,
+    pairs: bool,
+}
+
 /// Resolve a candidate once, before its serial repeat loop. Existing path and
 /// signal callers supply materialized slices. Continuous families have already
 /// validated the selected descriptors and own the observed metric values, so
@@ -2407,12 +2417,17 @@ trait BootstrapSignals<T>: Sync {
         target: &[T],
         backend: BackendKind,
         budget: &mut precision::DrawOrderBudget,
-        eligible: Vec<u32>,
+        family: OrderFamily,
     ) -> Option<precision::UnaryOrders<'_>> {
         if backend != GAFIME_BACKEND_CPU {
             return None;
         }
-        precision::UnaryOrders::for_permutations(budget, self.resident_matrix(target)?, eligible)
+        precision::UnaryOrders::for_permutations(
+            budget,
+            self.resident_matrix(target)?,
+            family.eligible,
+            family.pairs,
+        )
     }
 
     fn candidate_count(&self) -> usize;
@@ -3611,6 +3626,10 @@ pub fn evaluate_precision_with_null_family(
         .filter(|chunk| chunk.arity == 1)
         .fold(0u64, |count, chunk| count.saturating_add(chunk.combo_count));
     let mut eligible = candidate_columns(matrix, unary_count, metrics, params);
+    let pairs = null_family
+        .chunks()
+        .iter()
+        .any(|chunk| chunk.arity == 2 && chunk.combo_count != 0);
     let null_family = NullFamily::Plan(null_family.descriptor_batch_source()?);
     validate_precision_selected_oracles(
         matrix,
@@ -3639,7 +3658,7 @@ pub fn evaluate_precision_with_null_family(
                 candidate_ids,
                 metrics,
                 params,
-                eligible,
+                OrderFamily { eligible, pairs },
                 |permuted, budget| {
                     fixed_precision_maxima_f32(
                         matrix,
@@ -3664,7 +3683,7 @@ pub fn evaluate_precision_with_null_family(
                 candidate_ids,
                 metrics,
                 params,
-                eligible,
+                OrderFamily { eligible, pairs },
                 |permuted, budget| {
                     fixed_precision_maxima_mixed(
                         matrix,
@@ -3689,7 +3708,7 @@ pub fn evaluate_precision_with_null_family(
                 candidate_ids,
                 metrics,
                 params,
-                eligible,
+                OrderFamily { eligible, pairs },
                 |permuted, budget| {
                     fixed_precision_maxima_f64(
                         matrix,
@@ -3735,6 +3754,7 @@ pub fn evaluate_precision_with_adaptive_search(
         &mut Vec::new(),
     )?;
     validate_precision_adaptive_search(matrix, search)?;
+    let pairs = search.max_arity >= 2 && search.top_features_for_higher_arity >= 2;
     // Re-screening can visit unaries absent from the observed shortlist.
     let mut eligible =
         candidate_columns(matrix, search.unary_features.len() as u64, metrics, params);
@@ -3760,7 +3780,7 @@ pub fn evaluate_precision_with_adaptive_search(
                 candidate_ids,
                 metrics,
                 params,
-                eligible,
+                OrderFamily { eligible, pairs },
                 |permuted, budget| {
                     adaptive_precision_maxima_f32(matrix, permuted, metrics, params, search, budget)
                 },
@@ -3778,7 +3798,7 @@ pub fn evaluate_precision_with_adaptive_search(
                 candidate_ids,
                 metrics,
                 params,
-                eligible,
+                OrderFamily { eligible, pairs },
                 |permuted, budget| {
                     adaptive_precision_maxima_mixed(
                         matrix, permuted, metrics, params, search, budget,
@@ -3798,7 +3818,7 @@ pub fn evaluate_precision_with_adaptive_search(
                 candidate_ids,
                 metrics,
                 params,
-                eligible,
+                OrderFamily { eligible, pairs },
                 |permuted, budget| {
                     adaptive_precision_maxima_f64(matrix, permuted, metrics, params, search, budget)
                 },
@@ -3878,7 +3898,7 @@ fn finish_precision_f32(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    eligible: Vec<u32>,
+    eligible: OrderFamily,
     maxima_for_permutation: impl Fn(&[f32], DrawOrder<'_>) -> OrchestratorResult<Vec<f32>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
@@ -3951,7 +3971,7 @@ fn finish_precision_mixed(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    eligible: Vec<u32>,
+    eligible: OrderFamily,
     maxima_for_permutation: impl Fn(&[f32], DrawOrder<'_>) -> OrchestratorResult<Vec<f64>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
@@ -4024,7 +4044,7 @@ fn finish_precision_f64(
     candidate_ids: &[u64],
     metrics: &[MetricKernel],
     params: &SignificanceParams,
-    eligible: Vec<u32>,
+    eligible: OrderFamily,
     maxima_for_permutation: impl Fn(&[f64], DrawOrder<'_>) -> OrchestratorResult<Vec<f64>> + Sync,
 ) -> OrchestratorResult<Vec<PrecisionCandidateSignificance>> {
     if observed.is_empty() {
@@ -4141,89 +4161,18 @@ impl<'a> PrecisionSignificanceScratch<'a> {
     }
 }
 
-fn build_precision_interaction_f32_into(
-    matrix: &CpuPrecisionMatrix,
-    combo: &[u32],
-    interaction: &mut Vec<f32>,
-) -> OrchestratorResult<()> {
-    if combo.is_empty() {
-        return Err(OrchestratorError::InvalidPlan(
-            "precision significance combo is empty",
-        ));
-    }
-    interaction.clear();
-    interaction.resize(matrix.rows() as usize, 1.0f32);
-    for &feature in combo {
-        let column = matrix
-            .column_f32(feature as usize)
-            .ok_or(OrchestratorError::InvalidPlan(
-                "f32 precision significance combo exceeds resident columns",
-            ))?;
-        let mean =
-            matrix
-                .column_mean_f32(feature as usize)
-                .ok_or(OrchestratorError::InvalidPlan(
-                    "f32 precision significance combo has no resident mean",
-                ))?;
-        for (product, &value) in interaction.iter_mut().zip(column) {
-            *product *= value - mean;
-        }
-    }
-    Ok(())
-}
-
-fn build_precision_interaction_f64_into(
-    matrix: &CpuPrecisionMatrix,
-    combo: &[u32],
-    interaction: &mut Vec<f64>,
-) -> OrchestratorResult<()> {
-    if combo.is_empty() {
-        return Err(OrchestratorError::InvalidPlan(
-            "precision significance combo is empty",
-        ));
-    }
-    interaction.clear();
-    interaction.resize(matrix.rows() as usize, 1.0f64);
-    for &feature in combo {
-        let column = matrix
-            .column_f64(feature as usize)
-            .ok_or(OrchestratorError::InvalidPlan(
-                "fp64 precision significance combo exceeds resident columns",
-            ))?;
-        let mean =
-            matrix
-                .column_mean_f64(feature as usize)
-                .ok_or(OrchestratorError::InvalidPlan(
-                    "fp64 precision significance combo has no resident mean",
-                ))?;
-        for (product, &value) in interaction.iter_mut().zip(column) {
-            *product *= value - mean;
-        }
-    }
-    Ok(())
-}
-
 fn score_precision_combo_f32_into<'a>(
     matrix: &CpuPrecisionMatrix,
     combo: &[u32],
     scratch: &'a mut PrecisionSignificanceScratch<'_>,
 ) -> OrchestratorResult<&'a [f32]> {
-    let signal = if combo.len() == 1 {
-        matrix
-            .column_f32(combo[0] as usize)
-            .ok_or(OrchestratorError::InvalidPlan(
-                "fp32 significance combo exceeds resident columns",
-            ))?
-    } else {
-        build_precision_interaction_f32_into(matrix, combo, &mut scratch.interaction_f32)?;
-        &scratch.interaction_f32
-    };
     scratch
         .draw
-        .score_combo(
+        .score_descriptor(
             matrix,
             combo,
-            CpuPrecisionSlice::F32(signal),
+            &mut scratch.interaction_f32,
+            &mut scratch.interaction_f64,
             &mut scratch.score,
         )?
         .as_f32()
@@ -4237,22 +4186,13 @@ fn score_precision_combo_mixed_into<'a>(
     combo: &[u32],
     scratch: &'a mut PrecisionSignificanceScratch<'_>,
 ) -> OrchestratorResult<&'a [f64]> {
-    let signal = if combo.len() == 1 {
-        matrix
-            .column_f32(combo[0] as usize)
-            .ok_or(OrchestratorError::InvalidPlan(
-                "mixed significance combo exceeds resident columns",
-            ))?
-    } else {
-        build_precision_interaction_f32_into(matrix, combo, &mut scratch.interaction_f32)?;
-        &scratch.interaction_f32
-    };
     scratch
         .draw
-        .score_combo(
+        .score_descriptor(
             matrix,
             combo,
-            CpuPrecisionSlice::F32(signal),
+            &mut scratch.interaction_f32,
+            &mut scratch.interaction_f64,
             &mut scratch.score,
         )?
         .as_f64()
@@ -4266,22 +4206,13 @@ fn score_precision_combo_f64_into<'a>(
     combo: &[u32],
     scratch: &'a mut PrecisionSignificanceScratch<'_>,
 ) -> OrchestratorResult<&'a [f64]> {
-    let signal = if combo.len() == 1 {
-        matrix
-            .column_f64(combo[0] as usize)
-            .ok_or(OrchestratorError::InvalidPlan(
-                "fp64 significance combo exceeds resident columns",
-            ))?
-    } else {
-        build_precision_interaction_f64_into(matrix, combo, &mut scratch.interaction_f64)?;
-        &scratch.interaction_f64
-    };
     scratch
         .draw
-        .score_combo(
+        .score_descriptor(
             matrix,
             combo,
-            CpuPrecisionSlice::F64(signal),
+            &mut scratch.interaction_f32,
+            &mut scratch.interaction_f64,
             &mut scratch.score,
         )?
         .as_f64()
@@ -5840,7 +5771,7 @@ mod tests {
                     &[0],
                     &metrics,
                     &params,
-                    Vec::new(),
+                    OrderFamily::default(),
                     |permuted, order| {
                         assert!(order.unary.is_some());
                         assert!(permuted.iter().zip(&x).all(|(a, b)| *a == *b * high));
@@ -5955,7 +5886,10 @@ mod tests {
             &[0],
             &metrics,
             &params,
-            ids,
+            OrderFamily {
+                eligible: ids,
+                pairs: true,
+            },
             |shuffled, order| {
                 assert_eq!(order.budget.held_ids(), [7, 4096]);
                 let score = |o| {
@@ -6008,10 +5942,15 @@ mod tests {
         let mut budget = draw_order_budget(profile, y.len(), &metrics, &params);
         let copied = y.to_vec();
         assert!(signals
-            .unary_orders(&copied, GAFIME_BACKEND_CPU, &mut budget, Vec::new())
+            .unary_orders(
+                &copied,
+                GAFIME_BACKEND_CPU,
+                &mut budget,
+                OrderFamily::default()
+            )
             .is_none());
         assert!(signals
-            .unary_orders(y, GAFIME_BACKEND_CUDA, &mut budget, Vec::new())
+            .unary_orders(y, GAFIME_BACKEND_CUDA, &mut budget, OrderFamily::default())
             .is_none());
         for adaptive in [false, true] {
             finish_precision_mixed(
@@ -6021,7 +5960,10 @@ mod tests {
                 &[1],
                 &metrics,
                 &params,
-                Vec::new(),
+                OrderFamily {
+                    eligible: Vec::new(),
+                    pairs: true,
+                },
                 |shuffled, order| {
                     let maxima = |o| {
                         if adaptive {
@@ -6035,8 +5977,15 @@ mod tests {
                         }
                     };
                     let actual = maxima(order)?;
+                    let orders = order.unary.unwrap();
+                    let pairs = orders.initialized_pairs(order.budget);
+                    if adaptive {
+                        assert!((1..=6).contains(&pairs));
+                    } else {
+                        assert_eq!(pairs, 1);
+                    }
                     assert_eq!(
-                        order.unary.unwrap().initialized(),
+                        orders.initialized_prefix(order.budget),
                         if adaptive { 3 } else { 2 }
                     );
                     let ordinary = maxima(DrawOrder::local(order.budget))?;
@@ -6104,7 +6053,7 @@ mod tests {
                     &[0],
                     &metrics,
                     &params,
-                    Vec::new(),
+                    OrderFamily::default(),
                     |y, order| {
                         assert!(order.resident.is_none());
                         // The singleton starts after the first 32 callbacks join.
@@ -6998,7 +6947,7 @@ mod tests {
                 &ids,
                 &metrics,
                 &params,
-                Vec::new(),
+                OrderFamily::default(),
                 |_, _| Ok(vec![0.125]),
             )
             .unwrap();
@@ -7009,7 +6958,7 @@ mod tests {
                 &ids,
                 &metrics,
                 &params,
-                Vec::new(),
+                OrderFamily::default(),
                 |_, _| Ok(vec![0.125]),
             )
             .unwrap();
@@ -7020,7 +6969,7 @@ mod tests {
                 &ids,
                 &metrics,
                 &params,
-                Vec::new(),
+                OrderFamily::default(),
                 |_, _| Ok(vec![0.125]),
             )
             .unwrap();

@@ -1,6 +1,8 @@
 use super::*;
 use MetricKernel::{MutualInfo, Pearson, Spearman, R2};
 
+mod pairs;
+
 // Independent O(n²) definition on tiny complete populations. Count strict
 // predecessors and equal elements directly, with no production sort, tie
 // walk, rank conversion, adaptive bin mapper or template selection.
@@ -278,7 +280,7 @@ fn unary_capacity_charges_slot_metadata_after_the_entire_target_window() {
             .sharing_plan(usize::MAX, usize::MAX, false)
             .map_or(0, |p| p.columns)
     };
-    assert_eq!(capacity(2, 1, 2), MAX_UNARY_SLOTS);
+    assert_eq!(capacity(2, 1, 2), MAX_ORDER_SLOTS);
     for (n, width, draws) in [
         (1, 9, 25),
         (128, 0, 25),
@@ -314,6 +316,22 @@ impl DrawOrderBudget {
 }
 
 impl UnaryOrders<'_> {
+    pub(crate) fn initialized_prefix(&self, budget: &DrawOrderBudget) -> usize {
+        self.slots[..self.slots.len() - budget.pair_slots]
+            .iter()
+            .filter(|slot| slot.get().is_some())
+            .count()
+    }
+
+    pub(crate) fn initialized_pairs(&self, budget: &DrawOrderBudget) -> usize {
+        self.slots
+            .iter()
+            .rev()
+            .take(budget.pair_slots)
+            .filter(|slot| slot.get().is_some())
+            .count()
+    }
+
     pub(crate) fn initialized(&self) -> usize {
         self.slots
             .iter()
@@ -381,7 +399,8 @@ fn complete_permutation_facts_outlive_neither_generation_nor_population() {
                 (&[Spearman][..], false),
             ] {
                 let mut budget = DrawOrderBudget::new(profile, rows, metrics, fixed, 1);
-                let witness = UnaryOrders::for_permutations(&mut budget, &matrix, Vec::new());
+                let witness =
+                    UnaryOrders::for_permutations(&mut budget, &matrix, Vec::new(), false);
                 assert_eq!(witness.is_none(), version == 1);
                 if let Some(facts) = &witness {
                     assert!(facts.slots.is_empty());
@@ -445,8 +464,8 @@ fn unary_orders_use_a_physical_prefix_even_when_the_uncached_column_wins() {
     // excluded column before the last admitted one in both draws.
     let profile = PrecisionProfile::Mixed;
     let metrics = [Spearman, MutualInfo];
-    let cols = MAX_UNARY_SLOTS + 1;
-    let last = MAX_UNARY_SLOTS - 1;
+    let cols = MAX_ORDER_SLOTS + 1;
+    let last = MAX_ORDER_SLOTS - 1;
     let first = [-2., -1., -0., 0.];
     let second = [-2., -0., -1., 0.];
     let mut features = vec![0.; 4 * cols];
@@ -459,7 +478,7 @@ fn unary_orders_use_a_physical_prefix_even_when_the_uncached_column_wins() {
             .unwrap();
     let mut budget = DrawOrderBudget::new(profile, 4, &metrics, false, 2);
     let orders = budget.unary_orders(&matrix).unwrap();
-    assert_eq!(orders.slots.len(), MAX_UNARY_SLOTS);
+    assert_eq!(orders.slots.len(), MAX_ORDER_SLOTS);
     let mut scratch = PrecisionScoreScratch::new(profile);
     let mut seen_cacheable = false;
     for (target, winner) in [(&first, last), (&second, last + 1)] {
@@ -675,7 +694,7 @@ fn index_compares_useful_coverage_before_dropping_a_source_or_typed_slots() {
     );
     let mut prefix: Vec<_> = (0..13).collect();
     assert!(budget.indexed_plan(&dense, &mut prefix, 2, true).is_none());
-    let mut oversized = Vec::with_capacity(MAX_UNARY_SLOTS + 1);
+    let mut oversized = Vec::with_capacity(MAX_ORDER_SLOTS + 1);
     oversized.push(25);
     assert!(budget
         .indexed_plan(&dense, &mut oversized, 2, true)
@@ -704,7 +723,7 @@ fn sparse_slots_follow_physical_ids_and_separate_source_from_columns() {
         .unwrap();
     let mut budget = DrawOrderBudget::new(profile, rows, &[Spearman], false, 32);
     let ids = vec![11, 7, 1, 9, 4, 5, 11];
-    let orders = pool.install(|| budget.prepare_orders(&matrix, ids).unwrap());
+    let orders = pool.install(|| budget.prepare_orders(&matrix, ids, false).unwrap());
     assert_eq!(budget.planned_columns, [1, 4, 5, 7, 9, 11]);
     assert_eq!(orders.slots.len(), 7);
     assert_eq!(budget.typed_prefix, 4);
@@ -1149,7 +1168,7 @@ fn cold_rank_source_tracks_typed_target_replacement_and_stays_unshuffled() {
                 }
             };
             let mut budget = DrawOrderBudget::new(profile, 8, &[Spearman], false, 25);
-            let orders = UnaryOrders::for_permutations(&mut budget, &matrix, Vec::new());
+            let orders = UnaryOrders::for_permutations(&mut budget, &matrix, Vec::new(), false);
             if y[2].is_nan() {
                 assert!(orders.is_none());
                 continue;
@@ -1570,7 +1589,7 @@ fn sharing_retains_full_windows_or_charges_for_every_lease_and_slot() {
                             + count * (size_of::<OnceLock<ColumnOrder>>() + row_bytes)
                             + limit * row_bytes;
                         assert!(charged <= MAX_TARGET_ORDER_BYTES);
-                        assert!((1..=cols.min(MAX_UNARY_SLOTS)).contains(&count));
+                        assert!((1..=cols.min(MAX_ORDER_SLOTS)).contains(&count));
                         assert!((workers.max(1).min(draws)..=draws).contains(&limit));
                     }
                 }
@@ -1678,9 +1697,9 @@ fn spill_plan_matches_exhaustive_layouts() {
         }
     }
     let budget = DrawOrderBudget::new(PrecisionProfile::Fp64, 2, &[Spearman], false, 25);
-    for cols in [MAX_UNARY_SLOTS - 1, MAX_UNARY_SLOTS, usize::MAX] {
+    for cols in [MAX_ORDER_SLOTS - 1, MAX_ORDER_SLOTS, usize::MAX] {
         let plan = budget.sharing_plan(cols, 2, true).unwrap();
-        assert_eq!(plan.slots(), MAX_UNARY_SLOTS);
-        assert_eq!(plan.source, cols < MAX_UNARY_SLOTS);
+        assert_eq!(plan.slots(), MAX_ORDER_SLOTS);
+        assert_eq!(plan.source, cols < MAX_ORDER_SLOTS);
     }
 }

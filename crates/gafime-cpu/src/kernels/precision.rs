@@ -25,7 +25,10 @@ use crate::precision::{
 #[cfg(test)]
 mod adaptive_order_tests;
 mod draw;
-pub(crate) use draw::{DrawOrder, DrawOrderBudget, PermutationTarget, UnaryOrders};
+pub(crate) use draw::{
+    build_precision_interaction_f32_into, build_precision_interaction_f64_into, DrawOrder,
+    DrawOrderBudget, PermutationTarget, UnaryOrders,
+};
 #[cfg(test)]
 mod fixed_mi_preparation_probe;
 mod fixed_mi_stripes;
@@ -428,7 +431,7 @@ fn build_interaction_f64(
 #[derive(Clone, Copy)]
 enum TargetOwner<'a, 'data> {
     Resident(&'a CpuPrecisionMatrix),
-    Draw(&'a PermutationTarget<'data>, Option<usize>),
+    Draw(&'a PermutationTarget<'data>, Option<draw::SignalOrder>),
 }
 
 #[derive(Clone, Copy)]
@@ -695,8 +698,8 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         }
         (filtered.0.as_slice(), filtered.1.as_slice(), None)
     };
-    if let (Some(y_ranks), Some(TargetOwner::Draw(draw, Some(col)))) = (cached, owner) {
-        if let Some((_, _, x_ranks)) = draw.unary_axis::<_, R>(col, x) {
+    if let (Some(y_ranks), Some(TargetOwner::Draw(draw, Some(key)))) = (cached, owner) {
+        if let Some((_, _, x_ranks)) = draw.signal_axis::<_, R>(key, x) {
             return x_ranks.correlation(y_ranks);
         }
     }
@@ -975,7 +978,7 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     let bins = select_adaptive_mi_bins(x.len(), max_bins);
     let mut scores = AdaptiveScores::default();
     let cached_x = match owner {
-        Some(TargetOwner::Draw(draw, Some(col))) => draw.unary_axis::<_, R>(col, x),
+        Some(TargetOwner::Draw(draw, Some(key))) => draw.signal_axis::<_, R>(key, x),
         _ => None,
     };
     let (x_bins, x_count, x_ranks) = cached_x.unwrap_or_else(|| {

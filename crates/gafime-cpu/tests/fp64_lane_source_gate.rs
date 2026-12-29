@@ -131,20 +131,20 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
     let shared = precision_item("fn adaptive_scores<");
     let reduction = precision_item("impl Reduction for f64 {");
     assert!(standalone.contains("R::rank_correlation(&x_ranks, &y_ranks)"));
-    assert!(standalone.contains("draw.unary_axis::<_, R>(col, x)"));
+    assert!(standalone.contains("draw.signal_axis::<_, R>(key, x)"));
     assert!(standalone.contains("return x_ranks.correlation(y_ranks)"));
     let axis = precision_item("fn axis_parts<");
     assert!(axis.contains("Cow::Borrowed(axis.ranks.as_slice())"));
     assert!(axis.contains("ordered_axis::<_, R>(values, bins, with_spearman)"));
     assert!(axis.contains("Cow::Owned(axis.ranks)"));
-    assert!(shared.contains("draw.unary_axis::<_, R>(col, x)"));
+    assert!(shared.contains("draw.signal_axis::<_, R>(key, x)"));
     assert!(shared.contains("cached_x.unwrap_or_else(||"));
     assert!(shared.contains("axis_parts(x, bins, with_spearman, None)"));
     assert!(shared.contains("ColumnRanks::Native(ranks)"));
     assert!(shared.contains("axis_parts(y, bins, with_spearman, cached)"));
     assert!(shared.contains("scores.spearman = Some(x_ranks.correlation(&y_ranks))"));
     let draw = include_str!("../src/kernels/precision/draw.rs")
-        .split_once("fn unary_axis<")
+        .split_once("fn signal_axis<")
         .expect("shared column ranks")
         .1
         .split_once("\n    }")
