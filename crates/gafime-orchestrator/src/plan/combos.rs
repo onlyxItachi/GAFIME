@@ -141,6 +141,35 @@ impl<T: AsRef<[u32]>> CombinationDescriptorSource<T> {
         if positions.is_empty() {
             positions.extend(0..arity);
         }
+        if arity == 2 {
+            // A lexicographic pair run has a fixed first position and a
+            // contiguous suffix. Batches and caps can split any such run.
+            let mut left = positions[0];
+            let mut right = positions[1];
+            let mut remaining = count as usize;
+            while remaining != 0 {
+                let n = remaining.min(width - right);
+                let end = right + n;
+                match order {
+                    Some(ids) => {
+                        let prefix = ids[left];
+                        out.extend(ids[right..end].iter().flat_map(|&id| [prefix, id]));
+                    }
+                    None => out.extend((right as u32..end as u32).flat_map(|id| [left as u32, id])),
+                }
+                remaining -= n;
+                if remaining == 0 && first + count == chunk.combo_count {
+                    right = end - 1;
+                } else if end == width {
+                    left += 1;
+                    right = left + 1;
+                } else {
+                    right = end;
+                }
+            }
+            positions.copy_from_slice(&[left, right]);
+            return;
+        }
         for row in first..first + count {
             match order {
                 Some(ids) => out.extend(positions.iter().map(|&pos| ids[pos])),
@@ -761,6 +790,71 @@ mod tests {
                 "continuous feature order contains a duplicate feature"
             ))
         ));
+    }
+
+    #[test]
+    fn generated_pairs_and_triples_match_nested_loops_across_batches() {
+        for (width, k, cap) in [(1_050u32, 2, 541_027u64), (130, 3, u64::MAX)] {
+            let request = ContinuousPlanRequest {
+                precision: PrecisionProfile::Mixed,
+                backend_kind: GAFIME_BACKEND_CPU,
+                n_samples: 64,
+                n_features: width,
+                max_arity: k,
+                max_combinations_per_arity: cap,
+                metric_ids: vec![GAFIME_METRIC_PEARSON],
+                mi_bins: 96,
+                rank: GafimeRankSpec {
+                    top_k: 1,
+                    primary_metric: GAFIME_METRIC_PEARSON,
+                    descending: 1,
+                    ..Default::default()
+                },
+            };
+            let ids = (0..width).rev().collect::<Vec<_>>();
+            for reversed in [false, true] {
+                let plan = if reversed {
+                    build_continuous_plan_for_feature_orders(request.clone(), &ids, &ids, true)
+                } else {
+                    build_continuous_plan(request.clone())
+                }
+                .unwrap();
+                assert!(plan.uses_generated_descriptors());
+                let id = |x| if reversed { width - 1 - x } else { x };
+                let mut expected: Vec<_> = (0..width).map(id).collect();
+                let mut pairs = 0;
+                'pairs: for i in 0..width {
+                    for j in i + 1..width {
+                        if pairs == cap {
+                            break 'pairs;
+                        }
+                        expected.extend([id(i), id(j)]);
+                        pairs += 1;
+                    }
+                }
+                if k == 3 {
+                    for i in 0..width {
+                        for j in i + 1..width {
+                            for l in j + 1..width {
+                                expected.extend([id(i), id(j), id(l)]);
+                            }
+                        }
+                    }
+                }
+                // First pair run fits exactly at one boundary. A smaller
+                // odd limit cuts through both pair and triple runs.
+                for words in [2 * (width as usize - 1), 379] {
+                    let mut rest = expected.as_slice();
+                    for batch in plan.descriptor_batches(words).unwrap() {
+                        rest = rest
+                            .strip_prefix(batch.combo_indices())
+                            .expect("cursor order");
+                    }
+                    assert!(rest.is_empty());
+                }
+                assert_eq!(plan.combo_indices(), expected);
+            }
+        }
     }
 
     #[test]
