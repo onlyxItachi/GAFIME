@@ -762,15 +762,6 @@ fn prepare_screened_in_order(
         .max(unary_table.max_arity() as u32);
     let result_metric_count = higher.result_metric_count();
     let needs_null_family = config.permutation_tests > 0 || config.num_repeats > 1;
-    let complete_descriptor_words = higher
-        .plan()
-        .logical_descriptor_words()
-        .saturating_add(unary_table.row_count() as u64);
-    let retained_complete_descriptor_words = if needs_null_family {
-        complete_descriptor_words
-    } else {
-        0
-    };
     let screened_storage = screened_candidate_storage_bytes(
         config.precision,
         unary_table.row_count() as u64,
@@ -778,7 +769,7 @@ fn prepare_screened_in_order(
         result_capacity,
         result_max_arity,
         result_metric_count,
-        retained_complete_descriptor_words,
+        needs_null_family,
     );
     if screened_storage > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES {
         drop(higher);
@@ -2506,7 +2497,7 @@ mod tests {
             10_000_000,
             5,
             1,
-            0,
+            false,
         );
 
         assert_eq!(bytes, 720_000_000);
@@ -2523,7 +2514,7 @@ mod tests {
             assert!(u * (u - 1) / 2 >= h);
             let p = PrecisionProfile::Fp32;
             let complete = unranked_candidate_storage_bytes(u + h, u + 2 * h, 2, metrics, p);
-            let split = screened_candidate_storage_bytes(p, u, 2 * h, u + h, 2, metrics, 0);
+            let split = screened_candidate_storage_bytes(p, u, 2 * h, u + h, 2, metrics, false);
             assert!(complete <= DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
             assert!(split > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES);
         }

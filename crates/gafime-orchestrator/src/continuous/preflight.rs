@@ -13,8 +13,15 @@ pub fn screened_candidate_storage_bytes(
     combined_rows: u64,
     combined_max_arity: u32,
     metric_count: u32,
-    retained_complete_descriptor_words: u64,
+    retain_complete: bool,
 ) -> u64 {
+    // One unary word per row, then the same higher-order descriptors.
+    // Both owners coexist when the complete family is kept for statistics.
+    let retained_complete_descriptor_words = if retain_complete {
+        unary_rows.saturating_add(higher_descriptor_words)
+    } else {
+        0
+    };
     unranked_candidate_storage_bytes(unary_rows, 0, 1, metric_count, precision).saturating_add(
         unranked_candidate_storage_bytes(
             combined_rows,
@@ -65,17 +72,19 @@ pub fn preflight_screened_continuous_execution(
     if !screened {
         return Ok(());
     }
+    // Screening already ran on this matrix before the observed launch.
+    // Metal may overlap the two descriptor generations. Retained CUDA and
+    // ROCm buffers can grow geometrically while an old allocation is live.
+    let check_next = |next: &CompiledPlan| {
+        check_footprint(
+            screening_peak(&unary, next, config.precision, fixed),
+            budget,
+        )
+    };
     if config.graph_requested {
-        stage(unary_count, higher_count, true)?;
-        return Ok(());
+        return check_next(&stage(unary_count, higher_count, true)?);
     }
     let higher = stage(0, higher_count, false)?;
-    // Distinct simulated generations model two real owners. In particular
-    // Metal may briefly hold both descriptor allocations during replacement.
-    check_footprint(
-        screening_peak(&unary, &higher, config.precision, fixed),
-        budget,
-    )?;
     let complete = config.permutation_tests > 0 || config.num_repeats > 1;
     let rows_unary = unary.planned_row_count();
     let rows_combined = rows_unary.saturating_add(higher.planned_row_count());
@@ -86,9 +95,18 @@ pub fn preflight_screened_continuous_execution(
         rows_combined,
         unary.max_arity().max(higher.max_arity()),
         higher.metric_count(),
-        0,
+        complete,
     );
-    if complete || split > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES {
+    if split > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES {
+        // The split plan is dropped before use. Only the combined launch
+        // replaces the unary buffers on this route.
+        return check_next(&stage(unary_count, higher_count, true)?);
+    }
+    check_next(&higher)?;
+    if complete {
+        // Retained for the null family, not a third observed GPU launch.
+        // Preparation still checks its standalone footprint. Resampled
+        // plans and ranked projections enforce their own runtime peaks.
         stage(unary_count, higher_count, true)?;
     }
     Ok(())
@@ -96,14 +114,14 @@ pub fn preflight_screened_continuous_execution(
 
 fn screening_peak(
     unary: &CompiledPlan,
-    higher: &CompiledPlan,
+    next: &CompiledPlan,
     precision: PrecisionProfile,
     fixed: u64,
 ) -> u64 {
     let mut launches = continuous_plan_launch_footprint_shapes(unary, unary.rank(), 1);
     launches.extend(continuous_plan_launch_footprint_shapes(
-        higher,
-        higher.rank(),
+        next,
+        next.rank(),
         2,
     ));
     continuous_launch_sequence_peak_bytes(unary.backend_kind(), precision, fixed, launches)
@@ -190,6 +208,119 @@ mod tests {
             );
             preflight_screened_continuous_execution(&cfg, rows - 1, cols).unwrap();
         }
+    }
+
+    #[test]
+    fn graph_replacement_includes_the_screening_buffers() {
+        for (kind, rows, cols, peak) in [
+            (GAFIME_BACKEND_CUDA, 244, 1024, 1_051_532),
+            (GAFIME_BACKEND_ROCM, 246, 1024, 1_050_564),
+            (GAFIME_BACKEND_METAL, 256, 1010, 1_048_592),
+        ] {
+            let mut cfg = gpu(kind);
+            cfg.graph_requested = true;
+            cfg.budget.top_features_for_higher_k = 2;
+            let ids = (0..cols).collect::<Vec<_>>();
+            // Each plan fits by itself. No backend execution is needed
+            // to check the descriptor and retained-buffer transitions.
+            let prepare = |higher: &[u32]| {
+                prepare_continuous_execution_for_feature_orders(
+                    &cfg,
+                    rows,
+                    cols,
+                    &ids,
+                    higher,
+                    true,
+                    !higher.is_empty(),
+                )
+                .unwrap()
+            };
+            let unary = prepare(&[]);
+            let combined = prepare(&ids[..2]);
+            assert_eq!(
+                continuous_staged_device_footprint_bytes(&[&unary, &combined]),
+                peak
+            );
+            assert!(peak > 1024 * 1024);
+            assert_eq!(
+                preflight_screened_continuous_execution(&cfg, rows, cols),
+                Err(OrchestratorError::Unsupported(
+                    "continuous plan device footprint exceeds budget.vram_budget_mb"
+                ))
+            );
+            preflight_screened_continuous_execution(&cfg, rows - 1, cols).unwrap();
+        }
+    }
+
+    #[test]
+    fn host_fallback_replaces_unary_with_combined_even_without_graphs() {
+        // Model millions of rows of results without creating them. With
+        // just one pair the standalone plans fit, but both retained buffers
+        // have to double in capacity for the combined launch.
+        let mut cfg = gpu(GAFIME_BACKEND_CUDA);
+        cfg.budget.max_combinations_per_k = u64::MAX;
+        cfg.budget.top_features_for_higher_k = 2;
+        let rows = 64;
+        for cols in [8_500_000, 9_000_000] {
+            let n = u64::from(cols);
+            let fixed = continuous_matrix_device_footprint_bytes(
+                cfg.backend_kind,
+                cfg.precision,
+                rows,
+                cols,
+            );
+            cfg.budget.vram_budget_mb = (fixed + 8 * n + 16).div_ceil(1024 * 1024);
+            let fits_plain = cols == 8_500_000;
+            for (permutations, repeats) in [(0, 1), (2, 1), (0, 2)] {
+                cfg.permutation_tests = permutations;
+                cfg.num_repeats = repeats;
+                let retain = repeats > 1 || permutations > 0;
+                let split =
+                    screened_candidate_storage_bytes(cfg.precision, n, 2, n + 1, 2, 1, retain);
+                assert_eq!(split, 60 * n + 40 + if retain { 4 * (n + 2) } else { 0 });
+                let result = preflight_screened_continuous_execution(&cfg, rows, cols);
+                if fits_plain && !retain {
+                    assert_eq!(result, Ok(()));
+                } else {
+                    assert_eq!(
+                        result,
+                        Err(OrchestratorError::Unsupported(
+                            "continuous plan device footprint exceeds budget.vram_budget_mb"
+                        ))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retained_null_family_is_not_a_third_observed_launch() {
+        let mut cfg = gpu(GAFIME_BACKEND_METAL);
+        cfg.budget.max_combinations_per_k = 124_750;
+        cfg.budget.top_features_for_higher_k = 500;
+        cfg.budget.vram_budget_mb = 2;
+        cfg.num_repeats = 2;
+        let (rows, cols) = (128, 500);
+        let ids = (0..cols).collect::<Vec<_>>();
+        let prepare = |u: &[u32], h: &[u32], retain| {
+            prepare_continuous_execution_for_feature_orders(
+                &cfg,
+                rows,
+                cols,
+                u,
+                h,
+                !u.is_empty(),
+                retain,
+            )
+            .unwrap()
+        };
+        let u = prepare(&ids, &[], false);
+        let h = prepare(&[], &ids, false);
+        let c = prepare(&ids, &ids, true);
+        let budget = 2 * 1024 * 1024;
+        assert!(continuous_staged_device_footprint_bytes(&[&u, &h]) <= budget);
+        assert!(continuous_staged_device_footprint_bytes(&[&u, &h, &c]) > budget);
+        preflight_screened_continuous_execution(&cfg, rows, cols).unwrap();
     }
 
     #[test]
