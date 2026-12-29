@@ -58,6 +58,14 @@ still take work proportional to physical width at each new report.
 D also builds a temporary list of normalized labels. Peak allocation
 during that conversion was not isolated.
 
+The integrated version adds two safeguards after these measurements.
+It freezes the column references before formatting a name, so a custom
+`__str__` cannot replace the next column while the report is being built.
+It also resolves the generated suffix boundary and family to immutable
+values shared by rows and significance. Taking a temporary tuple from a
+list costs one additional reference per column during conversion.
+The A–D timings below still describe the recorded builds.
+
 ## Source and installed artifacts
 
 | Arm | Commit | Tree |

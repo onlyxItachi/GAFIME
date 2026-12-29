@@ -323,10 +323,14 @@ class _ReportFeatureNames(tuple):
     def __new__(cls, names):
         if type(names) is cls:
             return names
-        # A custom __str__ can return a subclass carrying mutable state.
+        # Freeze column references before invoking any user __str__. It can
+        # edit the source list or return a subclass carrying mutable state.
         return super().__new__(
             cls,
-            [name if type(name) is str else str.__str__(str(name)) for name in names],
+            [
+                name if type(name) is str else str.__str__(str(name))
+                for name in tuple(names)
+            ],
         )
 
     def combo(self, values) -> Tuple[int, ...]:

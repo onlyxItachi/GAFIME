@@ -780,6 +780,29 @@ def test_lazy_views_and_significance_share_one_isolated_name_snapshot():
     assert view[0].expression == "base*base"
 
 
+@pytest.mark.parametrize("replacement", [[], ["replaced"]])
+def test_compiled_report_freezes_column_references_before_formatting(replacement):
+    class Alias(str):
+        def __str__(self):
+            names[1:] = replacement
+            return super().__str__()
+
+    names = [Alias("first"), "original"]
+    native = _NativeReport(significance=True)
+    native.combo = lambda index: [1]
+    config = EngineConfig(metric_names=("pearson",), permutation_tests=3, num_repeats=2)
+    handle = _NativeArtifact({"backend": "core"})
+    handle.analyze = lambda: native
+    compiled = v1_adapter.NativeCompiledGafime(config, names, handle, "custom")
+    report = compiled.analyze()
+    compiled.close()
+    assert names[1:] == replacement
+    assert report.feature_names == ["first", "original"]
+    view = report.interactions
+    for row in (view[0], view.top_k(1)[0], report.stability[0], report.permutations[0]):
+        assert row.expression == "original"
+
+
 def test_generated_start_is_resolved_once_for_rows_and_significance():
     class Boundary:
         reads = 0
