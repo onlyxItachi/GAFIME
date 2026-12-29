@@ -4,6 +4,7 @@ from array import array
 from collections.abc import Iterator, Sequence as SequenceABC
 from dataclasses import asdict, dataclass, field, is_dataclass
 from numbers import Integral, Real
+from operator import index as _sequence_index
 from typing import Any, Dict, List, Tuple
 import warnings as _warnings
 
@@ -475,7 +476,8 @@ class NativeContinuousInteractions(SequenceABC):
         # There is at most one generated suffix. The lookup above already
         # bounds-checked the indices, including any negative sequence index.
         if self._generated_feature_start is not None:
-            for index in combo:
+            for feature in combo:
+                index = _sequence_index(feature)
                 if index < 0:
                     index += len(self._feature_names)
                 if index >= self._generated_feature_start:

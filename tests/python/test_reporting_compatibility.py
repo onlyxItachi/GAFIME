@@ -89,6 +89,27 @@ def test_generated_suffix_uses_resolved_sequence_indices(family, start, generate
     assert view.top_k(1)[0].family == (family if generated else "interaction")
 
 
+def test_generated_batch_honors_the_sequence_index_protocol() -> None:
+    class Last:
+        def __index__(self):
+            return -1
+
+    class BatchedReport(_FakeNativeReport):
+        def interaction_components_batch(self, start, count):
+            return [
+                ([Last()], [0.5], row) for row in range(start, min(3, start + count))
+            ]
+
+    view = NativeContinuousInteractions(
+        BatchedReport(),
+        ["raw", "generated"],
+        ("pearson",),
+        generated_feature_start=1,
+        generated_family="time_series",
+    )
+    assert [item.family for item in view] == ["time_series"] * 3
+
+
 def test_native_family_uses_generated_column_boundary_not_feature_spelling() -> None:
     view = NativeContinuousInteractions(
         _FakeNativeReport(),
