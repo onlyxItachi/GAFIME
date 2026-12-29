@@ -149,8 +149,8 @@ def read():
     pin = json.loads(file("manifest.json", PIN))
     inputs = pin["input_hashes"]
     file("chain.cpp.txt", inputs["chain.cpp"])
-    file("draws.py", inputs["draws.py"])
-    generator = runpy.run_path(str(ROOT / "draws.py"))
+    file("draws.py.txt", inputs["draws.py"])
+    generator = runpy.run_path(str(ROOT / "draws.py.txt"))
     header = sha(generator["generate"]().encode("ascii"))
     for n, count in ((128, 3), (129, 7)):
         for legacy in (False, True):

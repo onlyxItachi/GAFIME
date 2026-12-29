@@ -1,7 +1,7 @@
 # Reproducing the target-update checks
 
 [Results and scope](README.md) · [Manifest](manifest.json) ·
-[Source client](chain.cpp.txt) · [Generator](draws.py)
+[Source client](chain.cpp.txt) · [Generator](draws.py.txt)
 
 ## Replay without a GPU
 
@@ -83,7 +83,7 @@ The two verification steps have different evidence.
 
 For the significance tags ending in E or G the last letter selects
 eager or graph requested. A prefix trial starts at one. The exact
-[generator](draws.py) emits C++ row-index tables for both shuffle
+[generator](draws.py.txt) emits C++ row-index tables for both shuffle
 mixers. The [reader](replay.py) derives each draw counter independently
 and checks the generated table's digest. A tolerance of 10⁻¹⁴ on the
 reported *maximum host errors* permits small host math library variation.
@@ -127,7 +127,7 @@ for h in gafime_gpu_abi.hpp gafime_gpu_internal_abi.hpp precision_abi_smoke_adap
 do
   git -C "$GAFIME_CHECKOUT" show "$rev:src/common/$h" > "$client_dir/$h"
 done
-python3 -IB draws.py "$client_dir/draws.hpp"
+python3 -IB draws.py.txt "$client_dir/draws.hpp"
 cp chain.cpp.txt "$client_dir/chain.cpp"
 case "$BACKEND" in
   cuda) args=(-DCHAIN_CUDA -lcudart) ;;

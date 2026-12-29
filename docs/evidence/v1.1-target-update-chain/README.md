@@ -17,7 +17,7 @@ updates. The optional ABI 1.0 significance symbol exists on CUDA only.
 HIP legacy coverage ends at scoring, graph replay and target changes.
 
 [Reproduction](REPRODUCE.md) · [Source and artifact digests](manifest.json) ·
-[Native client](chain.cpp.txt) · [Row-index generator](draws.py) ·
+[Native client](chain.cpp.txt) · [Row-index generator](draws.py.txt) ·
 [Original output](records.xz) · [Reader](replay.py) · [Negative controls](checks.py)
 
 ## What the comparisons cover
