@@ -6037,7 +6037,7 @@ mod tests {
             top_features_for_higher_arity: 2,
             planning_seed_words: &[7],
         };
-        for adaptive in [false, true] {
+        for (adaptive, pairs) in [(false, false), (true, false), (false, true), (true, true)] {
             let check = |matrix: &CpuPrecisionMatrix| {
                 let observed =
                     precision::score_precision_continuous_combo(matrix, &[0], &metrics, 4, true)
@@ -6053,14 +6053,24 @@ mod tests {
                     &[0],
                     &metrics,
                     &params,
-                    OrderFamily::default(),
+                    OrderFamily {
+                        eligible: Vec::new(),
+                        pairs,
+                    },
                     |y, order| {
                         assert!(order.resident.is_none());
                         // The singleton starts after the first 32 callbacks join.
                         // A, B and the source must still be warm before it scores.
                         let final_draw = order.seed == permutation_seed(params.random_seed, 32);
                         if final_draw {
-                            assert_eq!(order.unary.unwrap().initialized(), 3);
+                            let orders = order.unary.unwrap();
+                            assert_eq!(orders.initialized_prefix(order.budget), 3);
+                            let retained = orders.initialized_pairs(order.budget);
+                            if pairs && adaptive {
+                                assert!((1..=2).contains(&retained));
+                            } else {
+                                assert_eq!(retained, usize::from(pairs));
+                            }
                             assert_eq!(order.budget.replays(), 32);
                         }
                         let scores = if adaptive {
@@ -6102,6 +6112,109 @@ mod tests {
             matrix.replace_target_f32(c.to_vec()).unwrap();
             assert_eq!(matrix.target_f32().unwrap(), &c);
             assert_eq!(check(&matrix), 1.); // C is orthogonal to A.
+        }
+    }
+
+    #[test]
+    fn only_an_unreported_pair_hits_on_draw_thirty_three() {
+        // Balanced binary columns. Absolute Spearman reaches 1 exactly
+        // for equal or opposite sign vectors. Independent Fisher-Yates
+        // replay (time_draw_axes.py, shuffled(a, i, 381)) selects AB
+        // on the singleton after a 32-draw window without any hits.
+        let a = [1., -1., 1., -1., 1., -1., 1., -1.];
+        let b = [1., 1., -1., -1., 1., 1., -1., -1.];
+        let ab = [1., -1., -1., 1., 1., -1., -1., 1.];
+        for index in 0..33 {
+            let y = permutation_target(&a, 381, index);
+            for x in [a, b, ab] {
+                let dot: f32 = x.into_iter().zip(&y).map(|(u, v)| u * v).sum();
+                assert_eq!(dot.abs() == 8., index == 32 && x == ab);
+            }
+        }
+        let metrics = [MetricKernel::Spearman];
+        let search = AdaptiveSearchSpec {
+            unary_features: &[1, 0],
+            candidate_feature_count: 2,
+            max_arity: 2,
+            max_combinations_per_arity: 1,
+            top_features_for_higher_arity: 2,
+            planning_seed_words: &[381],
+        };
+        let (one, four) = precision_test_pools();
+        for precision in precision_profiles() {
+            let matrix = CpuPrecisionMatrix::from_row_major_f64(
+                precision,
+                8,
+                2,
+                (0..8).flat_map(|i| [a[i].into(), b[i].into()]).collect(),
+                a.map(f64::from).to_vec(),
+            )
+            .unwrap();
+            let plan = build_continuous_plan(ContinuousPlanRequest {
+                precision,
+                backend_kind: GAFIME_BACKEND_CPU,
+                n_samples: 8,
+                n_features: 2,
+                max_arity: 2,
+                max_combinations_per_arity: 2,
+                metric_ids: vec![gafime_types::GAFIME_METRIC_SPEARMAN],
+                mi_bins: 4,
+                rank: GafimeRankSpec::default(),
+            })
+            .unwrap();
+            let observed =
+                [
+                    precision::score_precision_continuous_combo(&matrix, &[0], &metrics, 4, true)
+                        .unwrap(),
+                ];
+            for (permutation_tests, hits) in [(32, 0), (33, 1)] {
+                let params = SignificanceParams {
+                    permutation_tests,
+                    num_repeats: 1,
+                    random_seed: 381,
+                    ..precision_parity_params()
+                };
+                let expected = match precision {
+                    PrecisionProfile::Fp32 => CpuPrecisionValues::F32(vec![
+                        (hits + 1) as f32 / (permutation_tests + 1) as f32,
+                    ]),
+                    _ => CpuPrecisionValues::F64(vec![
+                        (hits + 1) as f64 / (permutation_tests + 1) as f64,
+                    ]),
+                };
+                for pool in [&one, &four] {
+                    let (fixed, adaptive) = pool.install(|| {
+                        (
+                            evaluate_precision_with_null_family(
+                                &matrix,
+                                &[vec![0]],
+                                &observed,
+                                &[41],
+                                &plan,
+                                &metrics,
+                                &params,
+                            )
+                            .unwrap(),
+                            evaluate_precision_with_adaptive_search(
+                                &matrix,
+                                &[vec![0]],
+                                &observed,
+                                &[41],
+                                &plan,
+                                &metrics,
+                                &params,
+                                &search,
+                            )
+                            .unwrap(),
+                        )
+                    });
+                    for actual in [fixed, adaptive] {
+                        assert_eq!(actual.len(), 1);
+                        assert_eq!(actual[0].candidate_id, 41);
+                        assert_eq!(actual[0].pvalues, expected);
+                    }
+                }
+            }
         }
     }
 
