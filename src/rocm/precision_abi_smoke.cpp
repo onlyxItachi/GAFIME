@@ -581,6 +581,75 @@ int run_fixed_mi_overflow(uint32_t profile) {
     return require_status(matrix_free(matrix), "mi_overflow_free") || failed;
 }
 
+// MI lanes surround Spearman without a covariance pass to pre-zero them.
+// The second signal has no paired rows. Exercise replacement and graph
+// reuse at the same caller address, including a one-ULP minority class.
+template <typename StorageT, typename ScoreT>
+int run_constant_mi(uint32_t profile) {
+    const auto route = route_for_profile(profile);
+    const auto desc = matrix_desc(profile, route.storage_dtype);
+    const auto nan = std::numeric_limits<StorageT>::quiet_NaN();
+    const StorageT x[kRows * kCols] = {0, nan, 0, nan, 0, nan, 1, nan};
+    StorageT y[kRows] = {-3, -3, -3, -3};
+    ProtocolFixture fixture;
+    fixture.metrics[0] = fixture.metrics[3] = GAFIME_METRIC_MUTUAL_INFO;
+    fixture.base.flags |= GAFIME_LAUNCH_FLAG_MI_APPROX;
+    const auto protocol = fixture.precision(profile);
+
+    GafimeGpuMatrix matrix = nullptr;
+    if (require_status(matrix_alloc(0, &desc, &matrix), "constant_mi_alloc")) return 1;
+    int failed = require_status(
+        matrix_upload(matrix, route.storage_dtype, x, y, kRows, kCols), "constant_mi_upload");
+    auto check = [&](bool constant) {
+        // The variable case has two joint cells with counts 3 and 1.
+        const double expected =
+            (-0.75 * std::log(0.75) - 0.25 * std::log(0.25) - 1.0 / (2 * kRows)) / std::log(2.0);
+        const double tolerance = std::is_same_v<ScoreT, float> ? 2e-6 : 5e-13;
+        for (unsigned pass = 0; !failed && pass < 3; ++pass) {
+            if (pass == 0) fixture.base.flags &= ~GAFIME_LAUNCH_FLAG_GRAPH;
+            else fixture.base.flags |= GAFIME_LAUNCH_FLAG_GRAPH;
+            std::conditional_t<std::is_same_v<ScoreT, float>, ResultF32, ResultF64> result;
+            for (auto& v : result.values) v = -9;
+            failed = require_status(
+                execute(matrix, &protocol, &result.table, route.result_dtype), "constant_mi_execute");
+            if (failed) return;
+            failed = require_true(
+                result.table.row_count == kCandidateCount && result.combos[0] == 0 &&
+                result.combos[1] == 1 &&
+                ((result.table.flags & GAFIME_RESULT_FLAG_GRAPH_REPLAYED) != 0) == (pass != 0),
+                "constant_mi_shape");
+            for (uint32_t i = 0; !failed && i < kCandidateCount * kMetricCount; ++i) {
+                const auto value = result.values[i];
+                const bool zero = constant || i >= kMetricCount;
+                failed = require_true(
+                    zero ? value == 0 && !std::signbit(value)
+                         : std::abs(value - (i == 1 ? 1.0 : expected)) < tolerance,
+                    "constant_mi_lane");
+            }
+        }
+    };
+    auto update = [&]() {
+        if (!failed) failed = require_status(
+            matrix_update_target(matrix, route.storage_dtype, y, kRows), "constant_mi_update");
+    };
+    check(true);
+    for (auto& v : y) v = 1;
+    y[kRows - 1] = std::nextafter(StorageT{1}, StorageT{2});
+    update();
+    check(false);
+    for (uint64_t i = 0; i < kRows; ++i) y[i] = i % 2 == 0 ? StorageT{0} : -StorageT{0};
+    update();
+    check(true);
+    y[kRows - 1] = 1;
+    if (!failed) failed = require_status(
+        matrix_update_target(matrix, route.storage_dtype, y, kRows - 1),
+        "constant_mi_reject", GAFIME_STATUS_INVALID_ARGUMENT);
+    check(true);
+    update();
+    check(false);
+    return require_status(matrix_free(matrix), "constant_mi_free") || failed;
+}
+
 constexpr uint64_t kCacheRows = 128;
 constexpr uint32_t kCacheCols = 2;
 constexpr uint32_t kCacheCandidates = 2;
@@ -890,5 +959,8 @@ int main() {
     if (!failed) {
         failed = run_fixed_mi_overflow<double, double>(GAFIME_PRECISION_FP64);
     }
+    if (!failed) failed = run_constant_mi<float, float>(GAFIME_PRECISION_FP32);
+    if (!failed) failed = run_constant_mi<float, double>(GAFIME_PRECISION_MIXED);
+    if (!failed) failed = run_constant_mi<double, double>(GAFIME_PRECISION_FP64);
     return failed;
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -842,6 +843,7 @@ struct PrecisionHipMatrix : HipMatrixHeader {
     bool content_valid;
     bool features_are_finite;
     bool target_is_finite;
+    bool constant_mi_target = false;
     const PrecisionDispatchTable* dispatch;
 
     // These pointer types are deliberately erased only at the opaque matrix
@@ -892,6 +894,7 @@ struct PrecisionHipMatrix : HipMatrixHeader {
     hipGraph_t graph;
     hipGraphExec_t graph_exec;
     bool graph_valid;
+    bool graph_constant_mi_target = false;
     uint32_t graph_chunk_count;
     uint64_t graph_combo_len;
     uint64_t graph_metric_value_count;
@@ -1586,6 +1589,7 @@ void precision_destroy_graph_cache(PrecisionHipMatrix* matrix) {
         matrix->graph = nullptr;
     }
     matrix->graph_valid = false;
+    matrix->graph_constant_mi_target = false;
     matrix->graph_metrics.clear();
     matrix->graph_chunk_shapes.clear();
     matrix->graph_profile = 0;
@@ -2193,6 +2197,34 @@ int finish_precision_transfer(PrecisionHipMatrix* matrix) {
     return GAFIME_STATUS_OK;
 }
 
+// The target belongs to the matrix in its storage precision. A rounded
+// mean, moment or host floating comparison (e.g. DAZ) cannot prove equality.
+// Probe for cheap rejection, then require every storage word to match.
+// Only the two signs of zero are equivalent.
+template <typename StorageT>
+bool constant_finite_mi_target(const std::vector<StorageT>& target) {
+    static_assert(std::numeric_limits<StorageT>::is_iec559);
+    using Word = std::conditional_t<std::is_same_v<StorageT, float>, uint32_t, uint64_t>;
+    constexpr Word magnitude_mask = std::numeric_limits<Word>::max() >> 1;
+    if (target.empty()) return false;
+    const auto first = std::bit_cast<Word>(target.front());
+    const auto magnitude = first & magnitude_mask;
+    if (magnitude >= std::bit_cast<Word>(std::numeric_limits<StorageT>::infinity())) {
+        return false;
+    }
+    if (target.size() == 1) return true;
+    const Word mask = magnitude == 0 ? magnitude_mask : std::numeric_limits<Word>::max();
+    const auto same = [first, mask](const StorageT& value) {
+        return ((std::bit_cast<Word>(value) ^ first) & mask) == 0;
+    };
+    if (!same(target.back()) || !same(target[target.size() / 2])) return false;
+    if (magnitude == 0) {
+        return std::all_of(target.begin() + 1, target.end(), same);
+    }
+    return std::memcmp(
+        target.data(), target.data() + 1, (target.size() - 1) * sizeof(StorageT)) == 0;
+}
+
 template <typename StorageT, typename AccumT, typename ResultT>
 int precision_upload_typed(
     PrecisionHipMatrix* matrix,
@@ -2244,6 +2276,7 @@ int precision_upload_typed(
     // matrix. From the first managed store to successful synchronization,
     // neither the old nor the new contents are valid for execution.
     matrix->content_valid = false;
+    matrix->constant_mi_target = false;
     precision_destroy_graph_cache(matrix);
     precision_invalidate_descriptor_cache(matrix);
     matrix->spearman_target_ranks_ready = false;
@@ -2280,6 +2313,8 @@ int precision_upload_typed(
     }
     matrix->features_are_finite = features_are_finite;
     matrix->target_is_finite = target_magnitude.all_finite;
+    matrix->constant_mi_target =
+        !matrix->legacy_abi10 && matrix->target_is_finite && constant_finite_mi_target(resident_target);
     matrix->feature_abs_exponents.swap(feature_abs_exponents);
     matrix->target_abs_exponent = target_magnitude.exponent();
     matrix->content_valid = true;
@@ -2314,6 +2349,7 @@ int precision_update_target_typed(
     resident_target.assign(typed_target, typed_target + rows);
     const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
     matrix->content_valid = false;
+    matrix->constant_mi_target = false;
     precision_destroy_graph_cache(matrix);
     precision_invalidate_descriptor_cache(matrix);
     matrix->spearman_target_ranks_ready = false;
@@ -2329,6 +2365,8 @@ int precision_update_target_typed(
         return status;
     }
     matrix->target_is_finite = target_magnitude.all_finite;
+    matrix->constant_mi_target =
+        !matrix->legacy_abi10 && matrix->target_is_finite && constant_finite_mi_target(resident_target);
     matrix->target_abs_exponent = target_magnitude.exponent();
     matrix->content_valid = true;
     return GAFIME_STATUS_OK;
@@ -2518,6 +2556,24 @@ int precision_launch_score_kernels(
             if (protocol->metric_ids.ptr[metric_index] != GAFIME_METRIC_MUTUAL_INFO) {
                 continue;
             }
+            if (matrix->constant_mi_target) {
+                // Preserve the original one-block-per-candidate admission
+                // limit even though the fill needs only one thread per row.
+                constexpr auto threads = gafime_rocm_v1::kMiThreadsPerBlock;
+                if (!gafime_gpu_abi::hip_grid_x_fits(chunk.combo_count, threads)) {
+                    return hip_status(hipErrorInvalidValue);
+                }
+                const auto blocks = 1 + (chunk.combo_count - 1) / threads;
+                hipLaunchKernelGGL(
+                    HIP_KERNEL_NAME((gafime_rocm_v1::kernel::precision_kernel::
+                        fill_constant_mi_kernel<ResultT>)),
+                    dim3(static_cast<unsigned int>(blocks)), dim3(threads), 0, stream,
+                    chunk.combo_count, metric_count, metric_index, output
+                );
+                status = hip_status(hipGetLastError());
+                if (status != GAFIME_STATUS_OK) return status;
+                continue;
+            }
             status = hip_status(gafime_rocm_v1::launch_precision_mutual_info<StorageT, AccumT, ResultT>(
                 features, target, means, matrix->combo_indices, matrix->rows, chunk.arity,
                 chunk.descriptor_offset, chunk.combo_count, metric_count, metric_index,
@@ -2635,6 +2691,7 @@ bool precision_graph_shape_matches(
 ) {
     if (!matrix->graph_valid || matrix->graph_exec == nullptr ||
         matrix->graph_profile != matrix->profile ||
+        matrix->graph_constant_mi_target != matrix->constant_mi_target ||
         matrix->graph_chunk_count != protocol->chunk_count ||
         matrix->graph_chunk_shapes.size() != protocol->chunk_count ||
         matrix->covariance_layout.size() != protocol->chunk_count ||
@@ -2670,6 +2727,7 @@ int precision_store_graph_shape(
     }
     if (!matrix->graph_metrics.capture(*protocol, matrix->legacy_abi10)) return GAFIME_STATUS_DEVICE_ERROR;
     matrix->graph_profile = matrix->profile;
+    matrix->graph_constant_mi_target = matrix->constant_mi_target;
     matrix->graph_chunk_count = protocol->chunk_count;
     matrix->graph_combo_len = protocol->combo_indices.len;
     matrix->graph_metric_value_count = metric_value_count;

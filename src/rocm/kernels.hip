@@ -2252,5 +2252,24 @@ GAFIME_HIP_INSTANTIATE_PRECISION_RANKING(double)
 #undef GAFIME_HIP_STRINGIFY
 #undef GAFIME_HIP_STRINGIFY_INNER
 
+namespace precision_kernel {
+
+// For a constant finite target every paired subset has <= 1 observation
+// or no target spread. Match the dense MI kernel's positive zero exactly.
+// Reused output may hold a previous score. Write only the requested lane.
+template <typename ResultT>
+__global__ void fill_constant_mi_kernel(
+    uint64_t combo_count, uint32_t metric_count, uint32_t metric_index, ResultT* metric_values
+) {
+    const uint64_t row = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (row < combo_count) {
+        metric_values[row * metric_count + metric_index] = static_cast<ResultT>(0);
+    }
+}
+
+template __global__ void fill_constant_mi_kernel<float>(uint64_t, uint32_t, uint32_t, float*);
+template __global__ void fill_constant_mi_kernel<double>(uint64_t, uint32_t, uint32_t, double*);
+
+}  // namespace precision_kernel
 
 }  // namespace gafime_rocm_v1::kernel

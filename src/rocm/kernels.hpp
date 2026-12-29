@@ -220,6 +220,11 @@ __global__ void copy_selected_rows_kernel(
     ResultT* selected_metric_values
 );
 
+template <typename ResultT>
+__global__ void fill_constant_mi_kernel(
+    uint64_t combo_count, uint32_t metric_count, uint32_t metric_index, ResultT* metric_values
+);
+
 }  // namespace kernel::precision_kernel
 
 // Frozen ABI 1.0 accepted arbitrary runtime arities.  Keep only one compact
