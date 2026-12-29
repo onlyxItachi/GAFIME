@@ -1,0 +1,385 @@
+{
+  "commands": {
+    "off": {
+      "compile": {
+        "precision_kernels.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<tmp>/src/cuda -I<tmp>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <tmp>/src/cuda/precision_kernels.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_kernels.cu.o",
+        "precision_launcher.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<tmp>/src/cuda -I<tmp>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <tmp>/src/cuda/precision_launcher.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_launcher.cu.o"
+      },
+      "exports": [
+        "gafime_gpu_device_info",
+        "gafime_gpu_execute",
+        "gafime_gpu_execute_v2",
+        "gafime_gpu_execution_memory_peak",
+        "gafime_gpu_execution_memory_peak_v2",
+        "gafime_gpu_graph_capability",
+        "gafime_gpu_interaction_diagnostics",
+        "gafime_gpu_interaction_diagnostics_v2",
+        "gafime_gpu_matrix_alloc",
+        "gafime_gpu_matrix_alloc_v2",
+        "gafime_gpu_matrix_free",
+        "gafime_gpu_matrix_free_v2",
+        "gafime_gpu_matrix_update_target",
+        "gafime_gpu_matrix_update_target_v2",
+        "gafime_gpu_matrix_upload",
+        "gafime_gpu_matrix_upload_v2",
+        "gafime_gpu_numeric_routes_v2",
+        "gafime_gpu_permutation_memory_peak",
+        "gafime_gpu_permutation_memory_peak_v2",
+        "gafime_gpu_permutation_pvalues",
+        "gafime_gpu_permutation_pvalues_v2"
+      ],
+      "resources": "REG:47 STACK:0 SHARED:37940 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0",
+      "symbol": "Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj96EEEvPKT_S4_S4_PKjmjmmjjjPT1_:"
+    },
+    "on": {
+      "compile": {
+        "precision_kernels.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_CUDA_LOCAL_MI_FOLD96=1 -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<tmp>/src/cuda/../../tests/gpu/experiments -I<tmp>/src/cuda -I<tmp>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <tmp>/src/cuda/precision_kernels.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_kernels.cu.o",
+        "precision_launcher.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_CUDA_LOCAL_MI_FOLD96=1 -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<tmp>/src/cuda/../../tests/gpu/experiments -I<tmp>/src/cuda -I<tmp>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <tmp>/src/cuda/precision_launcher.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_launcher.cu.o"
+      },
+      "exports": [
+        "gafime_gpu_device_info",
+        "gafime_gpu_execute",
+        "gafime_gpu_execute_v2",
+        "gafime_gpu_execution_memory_peak",
+        "gafime_gpu_execution_memory_peak_v2",
+        "gafime_gpu_graph_capability",
+        "gafime_gpu_interaction_diagnostics",
+        "gafime_gpu_interaction_diagnostics_v2",
+        "gafime_gpu_matrix_alloc",
+        "gafime_gpu_matrix_alloc_v2",
+        "gafime_gpu_matrix_free",
+        "gafime_gpu_matrix_free_v2",
+        "gafime_gpu_matrix_update_target",
+        "gafime_gpu_matrix_update_target_v2",
+        "gafime_gpu_matrix_upload",
+        "gafime_gpu_matrix_upload_v2",
+        "gafime_gpu_numeric_routes_v2",
+        "gafime_gpu_permutation_memory_peak",
+        "gafime_gpu_permutation_memory_peak_v2",
+        "gafime_gpu_permutation_pvalues",
+        "gafime_gpu_permutation_pvalues_v2"
+      ],
+      "resources": "REG:47 STACK:0 SHARED:37940 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0",
+      "symbol": "Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj96EEEvPKT_S4_S4_PKjmjmmjjjPT1_:"
+    }
+  },
+  "gates": {
+    "d29p1": {
+      "guard": {
+        "cuda": [
+          [
+            26.0,
+            801.0,
+            13.34,
+            44.87
+          ],
+          [
+            15.0,
+            801.0,
+            21.98,
+            47.62
+          ]
+        ],
+        "exit": 0,
+        "guard_s": 10.006,
+        "min_ram_gib": 9.109,
+        "min_space_gib": 142.051,
+        "process_counts": [
+          1,
+          1
+        ],
+        "sha256": "dd36845a86111a7ed905b53e8a3b23ea1dfb08cc553ca9c405d21a9a6b638bce",
+        "utc": [
+          "2026-12-29T07:09:46+00:00",
+          "2026-12-29T07:09:56+00:00"
+        ]
+      },
+      "json": "16f001dbddfd1a4b02e7740df0d47bc67a9cfb5cc1fbb6e07870b990a9ba77e6",
+      "raw": "378c6a0432d2c4021989095acc786024c216cf6dd458f5d6a940ce413d29516d",
+      "size": 17054
+    },
+    "f96p3": {
+      "guard": {
+        "cuda": [
+          [
+            18.0,
+            666.0,
+            10.73,
+            43.78
+          ],
+          [
+            11.0,
+            666.0,
+            21.93,
+            46.85
+          ]
+        ],
+        "exit": 0,
+        "guard_s": 6.023,
+        "min_ram_gib": 8.911,
+        "min_space_gib": 142.043,
+        "process_counts": [
+          1,
+          1
+        ],
+        "sha256": "7ecdd3ec4c44f3905a36aa5ba28f48716d3874ed01a6acb1d2915d7b084c0db7",
+        "utc": [
+          "2026-12-29T07:20:18+00:00",
+          "2026-12-29T07:20:24+00:00"
+        ]
+      },
+      "json": "1c2b823f98fd88f9d925dcca71d54bc99a94e0a1c1fdd9d3d4c7cc0c0873f256",
+      "raw": "b26e5f29db499dec4b1baf9d0951443278142c45baf134f8f0f12d02b308692b",
+      "reader": {
+        "cuda": [
+          [
+            11.0,
+            666.0,
+            21.93,
+            46.85
+          ],
+          [
+            5.0,
+            666.0,
+            21.1,
+            46.93
+          ]
+        ],
+        "exit": 0,
+        "guard_s": 0.456,
+        "min_ram_gib": 9.187,
+        "min_space_gib": 142.043,
+        "process_counts": [
+          1,
+          1
+        ],
+        "sha256": "9f97034db067961864b252a5df7961832703ccebb050d042141ec821b1892a78",
+        "utc": [
+          "2026-12-29T07:20:24+00:00",
+          "2026-12-29T07:20:24+00:00"
+        ]
+      },
+      "size": 16720
+    }
+  },
+  "preflight": {
+    "f96p1": {
+      "driver": "868f9474c62baef33c1520f94633809694123658587d58eee5ca6ae56c0a5187",
+      "guard": {
+        "cuda": [
+          [
+            23.0,
+            682.0,
+            11.03,
+            45.15
+          ],
+          [
+            19.0,
+            682.0,
+            20.62,
+            47.54
+          ]
+        ],
+        "exit": 1,
+        "guard_s": 4.507,
+        "min_ram_gib": 9.031,
+        "min_space_gib": 142.046,
+        "process_counts": [
+          1,
+          1
+        ],
+        "sha256": "560801873e9f6a209835faf6af845b206ba5dd9e7090df1c59c1e815afce5a3e",
+        "utc": [
+          "2026-12-29T07:18:29+00:00",
+          "2026-12-29T07:18:33+00:00"
+        ]
+      }
+    },
+    "f96p2": {
+      "deltas": {
+        "context": [
+          [
+            1792605,
+            5159378,
+            1557,
+            0
+          ],
+          [
+            1791794,
+            1718746,
+            1512,
+            0
+          ]
+        ],
+        "elapsed_ns": 5827156742,
+        "observed": {
+          "off": "95f453ca6e1438ef96e932c3a80d612371b1c56e02762225793a06c0e252d84a",
+          "on": "95f453ca6e1438ef96e932c3a80d612371b1c56e02762225793a06c0e252d84a"
+        },
+        "utc": "2026-12-29T07:19:21.909951+00:00"
+      },
+      "driver": "7d106e7c5e606b61a6e641c53aa5f18d65a7314f3fce7320346163ebdfad430a",
+      "guard": {
+        "cuda": [
+          [
+            18.0,
+            682.0,
+            13.57,
+            44.64
+          ],
+          [
+            22.0,
+            682.0,
+            22.25,
+            47.48
+          ]
+        ],
+        "exit": 0,
+        "guard_s": 6.022,
+        "min_ram_gib": 8.898,
+        "min_space_gib": 142.044,
+        "process_counts": [
+          1,
+          1
+        ],
+        "sha256": "03b5213ac9c27aef03a15335f4c260d128f010306004921b88f08546915fc9fb",
+        "utc": [
+          "2026-12-29T07:19:21+00:00",
+          "2026-12-29T07:19:27+00:00"
+        ]
+      },
+      "json": "528c48c4a52dfbe949f92ac50933e962d22a2557d0ca5523512399aef5341902",
+      "raw": "e4de2e27fcb578338d5b02629514db4f17a76ed58b3649d89b650ab9ebf64832",
+      "reader": {
+        "cuda": [
+          [
+            22.0,
+            682.0,
+            22.1,
+            47.54
+          ],
+          [
+            5.0,
+            682.0,
+            21.42,
+            47.71
+          ]
+        ],
+        "exit": 1,
+        "guard_s": 0.455,
+        "min_ram_gib": 9.142,
+        "min_space_gib": 142.044,
+        "process_counts": [
+          1,
+          1
+        ],
+        "sha256": "4956610708b32ac993784d596d21ca25a9c879dec53232d565c6ec4658258210",
+        "utc": [
+          "2026-12-29T07:19:27+00:00",
+          "2026-12-29T07:19:28+00:00"
+        ]
+      },
+      "size": 16720
+    }
+  },
+  "schema": 1,
+  "sources": {
+    "d29p1": {
+      "files": {
+        "src/common/gafime_gpu_abi.hpp": {
+          "blob": "b279579b7f8986d64cdaa5781e50e6d75b813630",
+          "sha256": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+          "size": 18394
+        },
+        "src/common/gafime_gpu_internal_abi.hpp": {
+          "blob": "2b83bf8f56051c58f6b6ebb16b157512a47b1f39",
+          "sha256": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d",
+          "size": 1951
+        },
+        "src/common/precision_abi_smoke_adapter.hpp": {
+          "blob": "53242194de56126f4efa785fcfc4b9cfe668acbc",
+          "sha256": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4",
+          "size": 11527
+        },
+        "src/cuda/CMakeLists.txt": {
+          "blob": "7373df99aa02aaca91b55fa5b2e9cbbdd32e7791",
+          "sha256": "4778336c829a4c141192d71befffb4d4103190529d37dcb256f5b6eb66917f2f",
+          "size": 34875
+        },
+        "src/cuda/kernels.cuh": {
+          "blob": "2de07af23c45330c359a9e5489c3d57a0a8f570b",
+          "sha256": "46177a39384cd9f00240c61c2cf1db746fdd039675e1e0ec8e073e60ff5fdb7c",
+          "size": 2448
+        },
+        "src/cuda/precision_kernels.cu": {
+          "blob": "a4334f6483c55175e699cb73ef7c07ddaab5dc96",
+          "sha256": "8a69b3374a39fbfcc18172ad7a7ffc3ec5308a5dce0f9be28e0c354fe5f3d0dd",
+          "size": 86107
+        },
+        "src/cuda/precision_launcher.cu": {
+          "blob": "c2c3c1aa3c6d6d27e736e13a0257d9d1f5120dd7",
+          "sha256": "eeac94140d8da5a2143a576a880fd9013cb158afe138c1f61bd13dbcd2d3435f",
+          "size": 148497
+        }
+      },
+      "rev": "2d0980bd50dbde79e4856b442b68fc79566ec832",
+      "tree": "879ccf8f404a4c42d27dfa84d3e2103ed9fcef21"
+    },
+    "f96p3": {
+      "files": {
+        "src/common/gafime_gpu_abi.hpp": {
+          "blob": "b279579b7f8986d64cdaa5781e50e6d75b813630",
+          "sha256": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+          "size": 18394
+        },
+        "src/common/gafime_gpu_internal_abi.hpp": {
+          "blob": "2b83bf8f56051c58f6b6ebb16b157512a47b1f39",
+          "sha256": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d",
+          "size": 1951
+        },
+        "src/common/precision_abi_smoke_adapter.hpp": {
+          "blob": "53242194de56126f4efa785fcfc4b9cfe668acbc",
+          "sha256": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4",
+          "size": 11527
+        },
+        "src/cuda/CMakeLists.txt": {
+          "blob": "9a20f3098334980b93ae29434cfb15c57e6d7212",
+          "sha256": "75e8a2bd95f75c18f4125c82ace1b3a8467156a068316d0413f9a9dc48682b38",
+          "size": 35845
+        },
+        "src/cuda/kernels.cuh": {
+          "blob": "2de07af23c45330c359a9e5489c3d57a0a8f570b",
+          "sha256": "46177a39384cd9f00240c61c2cf1db746fdd039675e1e0ec8e073e60ff5fdb7c",
+          "size": 2448
+        },
+        "src/cuda/precision_kernels.cu": {
+          "blob": "9b80ba112cd3baa64da8a1f467303c65e25faecc",
+          "sha256": "880400685fc36332982672e09ed233ba3285bc042bd001da78652d98034a4189",
+          "size": 86809
+        },
+        "src/cuda/precision_launcher.cu": {
+          "blob": "c2c3c1aa3c6d6d27e736e13a0257d9d1f5120dd7",
+          "sha256": "eeac94140d8da5a2143a576a880fd9013cb158afe138c1f61bd13dbcd2d3435f",
+          "size": 148497
+        },
+        "tests/gpu/experiments/cuda_mi_fold96.hpp": {
+          "blob": "e45662f2f545c8cfd27ba9038123def36cb79c54",
+          "sha256": "9b0f30ce1664d35f09f76fd48e01e0f99b500667a15729ae1f95d52f8d1ea1ce",
+          "size": 1633
+        },
+        "tests/gpu/experiments/cuda_mi_fold96.md": {
+          "blob": "d64aae21725e9a57f973322995cdb910cd3d077a",
+          "sha256": "edbd4c9774cf6d2fa2fec49c2dbd8a3ad53c36b71870438e2eb55dbaf82ea9f7",
+          "size": 2817
+        },
+        "tests/gpu/experiments/cuda_mi_fold96_test.cpp": {
+          "blob": "f4da36f9b21a1eeaa39cc3765b5f1ee411dfdea4",
+          "sha256": "103480df1493708a08bb158130558b7c8b5afaf4e24fe632c48c3d9aaae321a7",
+          "size": 3267
+        }
+      },
+      "rev": "b8fd5ea162792f600aefddc6c2171fd27249a157",
+      "tree": "fbf500041326f1fd05ca0991ebb964e60c25fa3c"
+    }
+  }
+}
