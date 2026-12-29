@@ -679,6 +679,17 @@ pub(crate) fn prepare_screened_continuous_execution(
 ) -> Result<PreparedContinuousRun, PyBoundaryError> {
     let seed = config.effective_planning_seed_words();
     let order = screening_order(config, cols, &seed);
+    // A capped pool consumes one full-width shuffle. Generate the later
+    // rank permutation from that very stream instead of advancing a second
+    // copy over the discarded tail. Keep the existing bounded fallback.
+    let order = if has_adaptive_higher_order_search(config, cols)
+        && u64::from(config.effective_feature_candidate_count(cols))
+            > config.budget.max_combinations_per_k
+    {
+        order.for_generated_replay()
+    } else {
+        order
+    };
     prepare_screened_in_order(config, rows, cols, backend, &order, None)
 }
 
