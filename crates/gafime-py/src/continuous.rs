@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 
 use gafime_cpu::{
     kernels::MetricKernel,
@@ -679,7 +679,7 @@ pub(crate) fn prepare_screened_continuous_execution(
 ) -> Result<PreparedContinuousRun, PyBoundaryError> {
     let seed = config.effective_planning_seed_words();
     let order = screening_order(config, cols, &seed);
-    prepare_screened_in_order(config, rows, cols, backend, &order)
+    prepare_screened_in_order(config, rows, cols, backend, &order, None)
 }
 
 fn prepare_screened_in_order(
@@ -688,11 +688,12 @@ fn prepare_screened_in_order(
     cols: u32,
     backend: &CompiledContinuousBackend,
     order: &ScreeningOrder<'_>,
+    observed_unary: Option<&[u32]>,
 ) -> Result<PreparedContinuousRun, PyBoundaryError> {
     if config.effective_feature_candidate_count(cols) == 0 {
         return Ok(PreparedContinuousRun::empty(config.metric_ids.len()));
     }
-    let unary_features = order.unary_features();
+    let unary_features = observed_unary.map_or_else(|| order.unary_features(), Cow::Borrowed);
     let needs_screening = config.budget.max_comb_size >= 2
         && config.budget.top_features_for_higher_k >= 2
         && unary_features.len() >= 2;
@@ -1823,10 +1824,19 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
     // Share only target-independent scheduling within this call. Replacements,
     // reseeding and expanded families build a new order from their own config.
     let seed = adaptive_search.then(|| permutation_config.effective_planning_seed_words());
+    let observed_unary = if adaptive_search {
+        state.observed_unary(&permutation_config, cols)
+    } else {
+        None
+    };
     let screening = seed.as_deref().map(|seed| {
         let order = screening_order(&permutation_config, cols, seed);
         if config.permutation_tests > 1 {
-            order.for_generated_replay()
+            if let Some(features) = observed_unary {
+                order.for_replay(features.len())
+            } else {
+                order.for_generated_replay()
+            }
         } else {
             order
         }
@@ -1849,6 +1859,7 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
                     cols,
                     &state.backend,
                     screening,
+                    observed_unary,
                 )?;
                 update_draw_maxima::<T>(&state.backend, &run, metric_ids, &mut maxima)?;
             } else {
@@ -2146,10 +2157,15 @@ fn compute_cpu_significance(
     {
         let planning_seed_words = config.effective_planning_seed_words();
         let candidate_cols = config.effective_feature_candidate_count(matrix.cols());
-        let unary_features = legacy_unary_feature_order(
-            candidate_cols,
-            config.budget.max_combinations_per_k,
-            &planning_seed_words,
+        let unary_features = state.observed_unary(config, matrix.cols()).map_or_else(
+            || {
+                Cow::Owned(legacy_unary_feature_order(
+                    candidate_cols,
+                    config.budget.max_combinations_per_k,
+                    &planning_seed_words,
+                ))
+            },
+            Cow::Borrowed,
         );
         let search = AdaptiveSearchSpec {
             unary_features: &unary_features,
@@ -2414,6 +2430,30 @@ struct InteractionDiagnosticsCache {
 }
 
 impl ContinuousRunState {
+    // Only the target-independent pool belongs to every draw. The observed
+    // higher-order shortlist, scores and ranks never do. This state and its
+    // config are replaced together on reseed, target or family changes. A
+    // generated plan must never be materialized to obtain this optimization.
+    fn observed_unary(&self, config: &EngineConfig, cols: u32) -> Option<&[u32]> {
+        let plan = self.primary.as_ref()?.plan();
+        if plan.uses_generated_descriptors() || plan.rank().top_k != 0 {
+            return None;
+        }
+        let unary = plan.chunks().first()?;
+        let expected = u64::from(config.effective_feature_candidate_count(cols))
+            .min(config.budget.max_combinations_per_k);
+        if unary.arity != 1
+            || unary.family != gafime_types::GAFIME_FAMILY_CONTINUOUS
+            || unary.combo_row_offset != 0
+            || unary.descriptor_offset != 0
+            || unary.combo_count != expected
+            || unary.descriptor_count != expected
+        {
+            return None;
+        }
+        plan.combo_indices().get(..expected as usize)
+    }
+
     fn complete_family(&self) -> Result<&PreparedContinuousExecution, PyBoundaryError> {
         self.primary.as_ref().ok_or_else(|| {
             PyBoundaryError::InvalidInput(
@@ -2623,7 +2663,8 @@ mod tests {
             }
             let seed = config.effective_planning_seed_words();
             let order = screening_order(&config, cols, &seed).for_generated_replay();
-            let draw = prepare_screened_in_order(&config, rows, cols, backend, &order).unwrap();
+            let draw =
+                prepare_screened_in_order(&config, rows, cols, backend, &order, None).unwrap();
             // Compare this small replay against the independently prepared
             // observed family, including tie order and invalid unary scores.
             assert_eq!(
@@ -3106,6 +3147,88 @@ mod tests {
         check!(Fp32, F32, f32, 0x7fc0_0042, as_f32);
         check!(Mixed, F32, f32, 0x7fc0_0042, as_f32);
         check!(Fp64, F64, f64, 0x7ff8_0000_0000_0042, as_f64);
+    }
+
+    #[test]
+    fn replay_borrows_only_the_current_materialized_unary_prefix() {
+        let mut cfg = EngineConfig {
+            backend_kind: GAFIME_BACKEND_CPU,
+            precision: PrecisionProfile::Fp32,
+            metric_ids: vec![GAFIME_METRIC_PEARSON],
+            permutation_tests: 3,
+            num_repeats: 1,
+            random_seed: 5,
+            planning_seed_words: vec![5, 0, 0, 0, 4],
+            ..Default::default()
+        };
+        cfg.budget.max_comb_size = 2;
+        cfg.budget.max_combinations_per_k = 5;
+        cfg.budget.top_features_for_higher_k = 4;
+        let (rows, cols) = (8, 10);
+        cfg.budget.max_feature_candidate = 9;
+        let mut state = build_continuous_state(
+            &cfg,
+            rows,
+            cols,
+            OwnedNumericInput::F32 {
+                features: (0..80).map(|x| (x % 13) as f32).collect(),
+                target: (0..8).map(|x| x as f32).collect(),
+            },
+        )
+        .unwrap();
+        // CPython shuffled range(9), first with (1 << 130) + 5 and then 5.
+        for (reseed, expected) in [(false, [5, 1, 7, 2, 4]), (true, [2, 3, 1, 0, 8])] {
+            if reseed {
+                cfg.planning_seed_words = vec![5];
+                let run = prepare_screened_continuous_execution(&cfg, rows, cols, &state.backend)
+                    .unwrap();
+                state.replace_plans(run);
+            }
+            let prefix = state.observed_unary(&cfg, cols).unwrap();
+            assert_eq!(prefix, expected);
+            let complete = state.complete_family().unwrap().plan();
+            assert_eq!(prefix.as_ptr(), complete.combo_indices().as_ptr());
+            let seed = cfg.effective_planning_seed_words();
+            let order = screening_order(&cfg, cols, &seed).for_replay(prefix.len());
+            let draw =
+                prepare_screened_in_order(&cfg, rows, cols, &state.backend, &order, Some(prefix))
+                    .unwrap();
+            assert_eq!(
+                draw.primary.unwrap().plan().combo_indices(),
+                complete.combo_indices()
+            );
+        }
+        cfg.budget.max_combinations_per_k = 4;
+        assert!(state.observed_unary(&cfg, cols).is_none());
+        let rank = GafimeRankSpec {
+            top_k: 1,
+            primary_metric: GAFIME_METRIC_PEARSON,
+            descending: 1,
+            ..Default::default()
+        };
+        cfg.budget.max_feature_candidate = -2;
+        cfg.budget.max_combinations_per_k = 10;
+        cfg.permutation_tests = 0;
+        state.primary = Some(
+            gafime_orchestrator::continuous::prepare_ranked_continuous_execution(
+                &cfg, rows, cols, rank,
+            )
+            .unwrap(),
+        );
+        assert!(state
+            .complete_family()
+            .unwrap()
+            .plan()
+            .uses_generated_descriptors());
+        assert!(state.observed_unary(&cfg, cols).is_none());
+        assert_eq!(
+            state
+                .complete_family()
+                .unwrap()
+                .plan()
+                .materialized_descriptor_words(),
+            0
+        );
     }
 
     #[test]
