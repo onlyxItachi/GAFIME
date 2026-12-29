@@ -2,6 +2,7 @@
 
 #include "cuda_mi_draw_reference.hpp"
 #include <array>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -318,6 +319,35 @@ struct Trial {
             r.admits() && descriptors_resident(&m, &p) && saved.matches(r);
     }
 
+    // Avoid stale answers across arms. A skipped gather write must still
+    // produce an in-range address so the audit itself cannot cause an OOB.
+    void poison_targets(Arm a) {
+        if (gather(a)) {
+            size_t pos = 0;
+            for (unsigned d = 0; d < g.draws; ++d) {
+                for (unsigned n = g.rows; n; --n) {
+                    if (ref.bank[size_t(d) * g.rows + n-1] == float(g.side())) {
+                        require(pos < g.minority() * g.draws, "poison capacity");
+                        ids.data[pos++] = n == 1 ? 1u : 0u;
+                    }
+                }
+            }
+            require(pos == g.minority() * g.draws, "poison mass");
+            checked(cudaMemcpy(indices.data, ids.data, ids.size, cudaMemcpyHostToDevice),
+                "poison address list");
+        } else if (host_mask(a)) {
+            std::fill_n(masks.data, size_t(g.words()) * g.draws, UINT32_MAX);
+            for (unsigned d = 0; d < g.draws; ++d) {
+                for (unsigned i = 0; i < g.rows; ++i) {
+                    if (ref.bank[size_t(d) * g.rows + i] == 1.f)
+                        masks.data[d * g.words() + i/32] ^= 1u << (i%32);
+                }
+            }
+            checked(cudaMemcpy(words.data, masks.data, masks.size, cudaMemcpyHostToDevice),
+                "poison mask words");
+        }
+    }
+
     Time run(Arm a, bool full) {
         auto& m = r.matrix();
         const auto& k = *m.kernels;
@@ -337,6 +367,7 @@ struct Trial {
                 checked(cudaMemset(tags.data, 0xff, tags.size), "poison X");
                 checked(cudaMemset(counts.data, 0xff, counts.size), "poison marginals");
                 checked(cudaMemset(words.data, 0xff, words.size), "poison Y");
+                poison_targets(a);
                 checked(cudaDeviceSynchronize(), "poison complete");
             }
             const auto start = Clock::now();

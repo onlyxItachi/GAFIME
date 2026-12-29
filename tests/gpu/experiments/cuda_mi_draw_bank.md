@@ -22,7 +22,7 @@ that bin's marginal. Each count fits uint32, including the entire population.
 Four warp-local packed pairs use at most 8,192 increments in either 16-bit
 field per block. The compact reference sees the nominal 96 × 96 table
 through an indexed view and uses a finalizer extracted byte-for-byte
-from `src/cuda/precision_kernels.cu`. Two additional controls specialize
+from `src/cuda/precision_kernels.cu`. Two reduction strategies specialize
 the arithmetic for exactly two occupied Y bins. Every arm uses global
 counts, the binary64 correction and the same logarithm and normalization.
 
@@ -115,7 +115,9 @@ with the existing double-result absolute limit of 2e−13. Only this secondary
 calculation has a tolerance. GPU scores, maxima and p-values must agree
 bit-for-bit with the ordinary eager prefix oracle. The graph oracle replays
 every prefix. Custom arms check every target, X tags where retained, every
-cell, maxima, hits and p-values. Tests cover constant columns, reversed
+cell, maxima, hits and p-values. Before full audits both host and device
+mask words start complemented and gathered addresses start deliberately
+wrong but in range. Tests cover constant columns, reversed
 descriptors, one-ULP boundaries, subnormal and overflowing spans, ragged
 tails, signed zeros, both minority orientations and larger-than-16-bit counts.
 
