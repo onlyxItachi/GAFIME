@@ -1,0 +1,61 @@
+// Additional cases for the frozen dense-public ABI client, inside its namespace.
+// 96 raw units span all bins. Exact positive integers in [0,95) map
+// to themselves and raw 96 clips into 95. Only explicit near-ULPs move.
+enum Extra : I {
+    order48=19,order47,order49,left48,right48,left49,leftall49,
+    dual,one47,one49,swap47,swap49
+};
+constexpr I witness_n=49460+21904+7101+9993;
+constexpr I transitions_n=257;
+constexpr I relabel[8][2]={{2,5},{2,1},{1,5},{3,5},{8,5},{2,3},{5,2},{5,6}};
+constexpr bool swaps(I kind){return kind==swap47||kind==swap49;}
+constexpr bool witness(I kind){return kind>=order48&&kind<=one49;}
+
+template<class S> S extra_target(I kind,I row) {
+    if(swaps(kind))return row==1?S(kind==swap47?47:49):S((row%3)*48);
+    check(witness(kind),"extra target");
+    if(row<49460)return 0;
+    if(row<71364||row>=78465)return 96;
+    switch(kind){
+        case order47:return 47;
+        case order49:return 49;
+        case left48:return std::nextafter(S(48),S(0));
+        case right48:return std::nextafter(S(48),S(96));
+        case left49:return std::nextafter(S(49),S(0));
+        case leftall49:return std::nextafter(S(49),S(96));
+        case dual:if(row==71364)return 47;
+                  if(row==71365)return 49;
+                  return 48;
+        case one47:if(row==71364)return 47;
+                   return 48;
+        case one49:if(row==78464)return 49;
+                   return 48;
+        default:return 48;
+    }
+}
+template<class S> S extra_x(I kind,I row,I col,S raw) {
+    if(swaps(kind)){
+        if(row==1)return col==0?std::numeric_limits<S>::quiet_NaN():
+            (col==1?std::numeric_limits<S>::infinity():-std::numeric_limits<S>::infinity());
+        if(col==0)return S((row%3)*48);
+        if(col==1)return S(0);
+        return raw;
+    }
+    if(!witness(kind))return raw;
+    check(col<8,"witness width");
+    if(row<49460)return 0;
+    if(row<71364)return S(relabel[col][0]);
+    if(row<78465)return S(relabel[col][1]);
+    return 96;
+}
+void true_aba(V<U>& ids) {
+    check(ids.size()==3*transitions_n,"swap rows");
+    for(size_t pass=0;pass<3;++pass){
+        auto* order=ids.data()+pass*transitions_n;
+        std::iota(order,order+transitions_n,U{0});
+        if(pass==1)std::swap(order[1],order[4]);
+        V<U> sorted(order,order+transitions_n);
+        std::sort(sorted.begin(),sorted.end());
+        for(I i=0;i<transitions_n;++i)check(sorted[i]==i,"not bijective");
+    }
+}

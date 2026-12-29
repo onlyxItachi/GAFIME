@@ -1,0 +1,33 @@
+// Supplement to the frozen public ABI client. 3 columns in this table
+// correspond to y labels 0,48,96. Rows B and C have the same size.
+constexpr I cells[][4][3]={
+    {{20,13,12},{22,11,13},{19,18,9},{11,16,11}},
+    {{13,16,13},{11,15,16},{17,10,15},{22,20,12}},
+    {{19,9,16},{13,18,13},{20,11,13},{12,14,15}},
+    {{9,0,2},{65,0,1},{0,4,62},{0,12,5}}
+};
+constexpr bool hip_order(I k){return k>=31 && k<=38;}
+constexpr I shifted=39;
+constexpr I shifted_binary=40;
+constexpr I klass(I k){return (k-31)/2;}
+I mass(I k,I g) {
+    auto& r=cells[klass(k)][g];
+    return r[0]+r[1]+r[2];
+}
+I coordinate_of(I k,I row,bool target) {
+    constexpr I x[2][4]={{0,1,4,96},{0,4,1,96}};
+    for(I g=0;g<4;++g){
+        for(I h=0;h<3;++h){
+            const I n=cells[klass(k)][g][h];
+            if(row<n)return target?48*h:x[(k-31)%2][g];
+            row-=n;
+        }
+    }
+    throw std::runtime_error("HIP order row");
+}
+void exchange(V<U>& ids,I k,I n){
+    const I a=mass(k,0), b=mass(k,1);
+    check(mass(k,2)==b && n==a+2*b+mass(k,3) && ids.size()==3*n,"group sizes");
+    for(I d=0;d<3;++d)std::iota(ids.begin()+n*d,ids.begin()+n*(d+1),U(0));
+    for(I i=0;i<b;++i)std::swap(ids[n+a+i],ids[n+a+b+i]);
+}

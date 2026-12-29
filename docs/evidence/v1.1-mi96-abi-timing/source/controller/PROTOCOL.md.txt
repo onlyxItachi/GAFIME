@@ -1,0 +1,157 @@
+# HF1 mixed MI resident scoring trial
+
+Private predeclared comparison on e2f861ab53633b5b08c43a54c4f6c7c0de9d697b,
+tree a53e5e68d8268aa0f4eff22447c3f8660e24b530. The 13 original cells and
+two-arm statistics come from dense-public. The generated d29p1 variants and
+their kernel-event results do not enter these measurements.
+
+## Questions
+
+The primary comparisons are CUDA OFF/ON and HIP OFF/FOLD on balanced
+(81,923 × 48, binary) and three-131 (131,083 × 48, centered ternary).
+An eligible 96-bin histogram can replace 9,216 probes with 288 probes
+while preserving the device's own in-lane term order. The proposed benefit
+is lower warm public execute_v2 time. HIP OFF/SKIP and SKIP/FOLD are
+secondary contrasts on every cell. SKIP helps separate the effects of
+skipping empty work and the ordered fold. Keep unfavorable results.
+
+All cases use mixed precision. Each uses graph replay except balanced-eager.
+The remaining original controls are many, interior, constant, fallback64,
+slots (Pearson, MI, R², MI), hot-131, rare-131, offcenter-131, large and
+large-many. The last two use 1,048,583 × 8. Many-valued and off-center
+targets exercise fallback, rare eligibility varies by descriptor, and
+constant and 64-bin targets check unrelated paths. Short uses 1,025 × 8.
+Triples uses 32,768 × 48, with 48 cyclic three-column products of paired
+opposite rows to make each column mean exactly zero. Both extra cells have
+independently recomputed binary target fingerprints, including signed zero.
+They are screened for fixed overhead and interaction cost. The two extra
+cells are supplementary and were absent from the prior hardware gates.
+
+## Correctness and timing
+
+The worker replays the pinned f96p4 or hf96g1 gate and checks the exact
+CMake Release receipts, build helper, compiler files, kernel definitions,
+DSO bytes and source hashes. Every client sees one public DSO. Verify the
+mapped inode, path, affinity, live library hash and device properties against
+the matching backend's gate. No private access library is permitted. Compare
+all exposed output bits across arms within one backend. Each original cell
+must reproduce the corresponding old proof exactly. For the two additions
+require identical current arm proofs and identical proofs on all six fresh
+launches. Do not pool devices or assume the same tie arithmetic between them.
+
+Before measuring, check ordinary execution and two graph calls, signed score
+words, replay flags, descriptor scatter, IDs, padding, output sentinels and
+three untimed calls using the measured route. The scalar histogram checks all
+candidates through 4,096 rows, and first two and last on larger shapes. Its
+long-double MI reference must agree within 2e-13. Every timed call checks its
+result, flags and boundaries outside the clock. Check final restoration.
+
+Time one synchronous public execute_v2 per sample with CLOCK_MONOTONIC_RAW
+and CLOCK_THREAD_CPUTIME_ID. The timed work includes validation, launch,
+synchronization and returning results to host memory. The CPU clock includes
+polling. Exclude compilation, setup, allocation, upload, graph capture,
+warmup, poison fill, checking, parent pipes and teardown. No permutation,
+kernel-only, Python, full workflow, or release inference follows.
+
+Use fresh resident clients per launch in order ab0 aa0 ab1 ab2 aa1 ab3.
+A/A runs have two or three independent OFF clients. A/B runs use OFF and
+ON on CUDA, or OFF, SKIP and FOLD on HIP. Deterministically shuffle cases
+per phase. Six consecutive paired or triplet blocks per cell each contain
+nine timed calls per client. Keep every sample including the first after
+changing clients. CUDA alternates the L R R L L R first-client schedule
+and complement. HIP rotates all six permutations so each client occupies
+each position twice per cell and every ordered adjacent pair occurs twice
+inside the blocks. Startup also uses all six permutations across launches,
+with opposite pairs for both the two A/A and the four A/B launches.
+The planned raw totals are 9,720 CUDA calls and 14,580 HIP calls.
+The three HIP contrasts share these samples.
+
+## Interpretation
+
+For each pair divide the two within-block medians A/B. Take the median
+across six blocks in each launch, then across the four A/B launches.
+Report absolute times separately, spread, CPU, both A/A controls and
+relative first-worker order. A consistent gain or loss requires all four
+launch ratios to clear the larger of 1.02 and the maximum symmetric A/A
+deviation, agreement by first-worker stratum and same-direction median
+CPU. HIP also requires same-direction medians in all six exact orders.
+Other changes are inconclusive. These are descriptive screens.
+
+Report pooled nearest-rank wall p95, launch p95s, maximum, counts over
+1.5 times each pooled median and median first-call/rest ratio. A possible
+adverse tail requires pooled B/A p95 above both 1.05 and the symmetric
+pooled A/A p95 envelope and at least three launches above 1.05.
+
+Retain block-level worker CPU endpoints, minor and major faults, voluntary
+and involuntary context switches, process user and system time increments
+and cumulative maximum RSS. These counters include the surrounding worker
+operations. The ABI peak is an estimate. The AMD VRAM/GTT sensors are
+system-wide. Require equal ABI estimates on matching cells. Host placement
+records the public entry point, opaque matrix, x, y, descriptor, score and
+ID pointers modulo 4096. Require entry point consistency per DSO. Previous
+AMD relinking changed FP32 upload latency with identical loop bytes. This
+trial excludes upload, but code placement can still affect the measured
+path. The residues do not identify internal loop addresses. Interpret a
+shift as a comparison of these exact binaries. A/A checks cannot separate
+placement from a change to the compiled kernel.
+
+## Admission and replay
+
+Run from W only. Use a fresh tag per study. Keep all failure logs and
+unadmitted samples. The guard requires the private queue and shared
+workstation flock, at most two low-priority jobs and CPUs 2,3. The inner
+alarm is 70 seconds, the outer guard limit 75 seconds and the admission
+ceiling 80 seconds. The start must leave over 1 GiB above the 15% disk
+margin, 3 GiB RAM after the requested 3.8 GiB and memory pressure below 2.
+Require both GPUs at most 25% busy at start. Require empty NVIDIA compute
+lists at guarded start and finish, even if desktop clients are permitted by
+the general workstation guard. Sample external CUDA and KFD clients before
+and after the measured cells and at phase endpoints. Any other client,
+including Chrome, an unavailable sensor, mismatched post-boot sensor
+mapping, or a failed guard disqualifies the phase. The reader rejects
+cross-boot phases, different host builds, reordered or incomplete records,
+and mixed or unverified proof identities. Endpoint sampling cannot prove
+exclusive GPU use throughout. Defer until naturally idle. Do not interrupt
+the desktop or select replacement launches based on observed performance.
+
+The following checks are offline and create no physical samples.
+
+```bash
+P="$(cat ops/swctx29.path)/mi96-public-times"
+python3 -IB "$P/trial.py" design
+python3 -IB "$P/selftest.py"
+```
+
+The parent may use an independent guarded host build check before GPU
+availability. It verifies the prebuilt payload files and compiles the
+temporary ABI client, then discards that temporary host binary. No client
+executes. Use unique names with the campaign launcher.
+
+```bash
+python3 -B ops/guard.py --name t96host1-cuda --device cpu --peak .01 --mem 1.5 --seconds 75 -- bash "$P/run.sh" build-only cuda
+python3 -B ops/guard.py --name t96host1-rocm --device cpu --peak .01 --mem 1.5 --seconds 75 -- bash "$P/run.sh" build-only rocm
+```
+
+For physical collection the parent creates one private plan per guard
+acquisition. Choose one backend at a time. The other uses the same steps
+with be=rocm. The guard writes ordinary campaign logs. The raw data and
+report stay in this directory. Re-run report.py without --seal to compare
+against the saved report. A complete read emits no timings before the
+entire backend passes. A partial read with --through verifies the guard
+envelopes and individual phases without emitting performance data.
+
+```bash
+set -euo pipefail
+set -C
+umask 077
+tag=t96p1
+be=cuda
+for phase in ab0 aa0 ab1 ab2 aa1 ab3; do
+    plan="ops/$tag-$be-$phase.plan"
+    python3 -IB "$P/trial.py" plan "$tag" "$be" --phase "$phase" >"$plan"
+    python3 -B ops/batches.py "$plan"
+    python3 -IB "$P/report.py" "$tag" "$be" --through "$phase"
+done
+python3 -IB "$P/report.py" "$tag" "$be" --seal
+python3 -IB "$P/report.py" "$tag" "$be"
+```

@@ -1,0 +1,18 @@
+{'ts': '2026-12-29T22:23:50+00:00', 'free': 141.917, 'soft': 140.518, 'hard': 93.679, 'ram': 10.545, 'swap': 0.0, 'load': 1.34130859375, 'psi': 'avg10=0.00', 'amd_busy': '0', 'cuda': '23, 558, 10.39, 44.49', 'compute': [], 'name': 't96p2-rocm-ab3', 'event': 'start', 'peak': 0.01, 'mem': 3.8}
+ab3 constant
+ab3 many
+ab3 triples
+ab3 offcenter-131
+ab3 balanced
+ab3 fallback64
+ab3 rare-131
+ab3 hot-131
+ab3 interior
+ab3 large
+ab3 short
+ab3 slots
+ab3 three-131
+ab3 balanced-eager
+ab3 large-many
+T96 t96p2 rocm ab3 15 24488 54278d019896a33d71855dd4fc3bd913dd6dbd428c5ef376ddba2484e077e051 d66ed9f4af7c6d9c04f197abaae9d7430cd8510d3066cd6498011f33096e1ffd 11203271259
+{'ts': '2026-12-29T22:24:02+00:00', 'free': 141.916, 'soft': 140.518, 'hard': 93.679, 'ram': 10.704, 'swap': 0.0, 'load': 1.443359375, 'psi': 'avg10=0.00', 'amd_busy': '82', 'cuda': '14, 558, 13.64, 48.86', 'compute': [], 'name': 't96p2-rocm-ab3', 'event': 'finish', 'elapsed': 11.764, 'minram': 9.576, 'mindisk': 141.916, 'reason': None, 'rc': 0}

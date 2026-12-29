@@ -1,0 +1,399 @@
+{
+  "builds": {
+    "cuda": {
+      "off": {
+        "commands": {
+          "precision_kernels.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda -I<source>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_kernels.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_kernels.cu.o",
+          "precision_launcher.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda -I<source>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_launcher.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_launcher.cu.o"
+        },
+        "data": "f4f9748eab269ecbd3694f91e381a78956f0491a2d84ebe72258878dd7ef4caa",
+        "library": "7b0ca0e31d80893cba1b92f747ba8e3dcc985ab7e49c341594076df064f287a0",
+        "receipt": "c57d7fc50bf5e6a2e26948468efe91f19c93926969909cd9636793a9dee925a2"
+      },
+      "on": {
+        "commands": {
+          "precision_kernels.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_CUDA_LOCAL_MI_FOLD96=1 -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda/../../tests/gpu/experiments -I<source>/src/cuda -I<source>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_kernels.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_kernels.cu.o",
+          "precision_launcher.cu": "<toolkit>/bin/nvcc -forward-unknown-to-host-compiler -DGAFIME_CUDA_LOCAL_MI_FOLD96=1 -DGAFIME_GPU_BUILDING_DLL -Dgafime_cuda_v1_EXPORTS -I<source>/src/cuda/../../tests/gpu/experiments -I<source>/src/cuda -I<source>/src/cuda/../common -isystem <toolkit>/include -isystem <toolkit>/include/cccl -O3 -DNDEBUG -std=c++20 \"--generate-code=arch=compute_89,code=[sm_89]\" -Xcompiler=-fPIC -Xcompiler=-fvisibility=hidden -O3 -x cu -rdc=true -c <source>/src/cuda/precision_launcher.cu -o CMakeFiles/gafime_cuda_v1.dir/precision_launcher.cu.o"
+        },
+        "data": "e67d641073ab2d6ac18da435ea208e1da4897a9c1660575a2446c54dceeb9e77",
+        "library": "ca74da5027d608cbc86c7f8ed0dcda1e57c0f86d2e2a894e3977742f0d3d1e80",
+        "receipt": "ac1d33a189c5117177eae3567bd56514c68426fc5c6c554e8a44e17865f75e03"
+      }
+    },
+    "rocm": {
+      "fold": {
+        "commands": {
+          "kernels.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_ROCM_LOCAL_MI96_FOLD=1 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -DGAFIME_HIP_TARGET_ARCH_TAG=\\\"gfx1150\\\" -DGAFIME_HIP_WAVE_MI_MASK=1 -I<source>/src/rocm/../../tests/gpu/experiments -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/kernels.hip.o -x hip -c <source>/src/rocm/kernels.hip",
+          "launcher.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_ROCM_LOCAL_MI96_FOLD=1 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -I<source>/src/rocm/../../tests/gpu/experiments -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/launcher.hip.o -x hip -c <source>/src/rocm/launcher.hip"
+        },
+        "data": "a5880a19afffdd161cf4220719b176bbdd54cd0d5e010a2dd142f639372d1b1c",
+        "library": "0eff0acaec7ef6101778f9c1da2ab4a9125300f8dce06d4a72cb77094ad856c9",
+        "receipt": "77c58b1156e0b068b2b45357c69e733a7b8fd950135d7e862a9838d846412b53"
+      },
+      "off": {
+        "commands": {
+          "kernels.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -DGAFIME_HIP_TARGET_ARCH_TAG=\\\"gfx1150\\\" -DGAFIME_HIP_WAVE_MI_MASK=1 -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/kernels.hip.o -x hip -c <source>/src/rocm/kernels.hip",
+          "launcher.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/launcher.hip.o -x hip -c <source>/src/rocm/launcher.hip"
+        },
+        "data": "d890a55eaa624f3850039669458f4327459f87af009b981f9aef290ed58e312c",
+        "library": "07a69a991c32af5fdbe5a49bca8996a8a62228ee8ef06f8ea3135e4d817c5f4e",
+        "receipt": "b71c441a30a9fd4151b028f74e8ccbe5b0285b79d75b4cec9cd608815e238367"
+      },
+      "skip": {
+        "commands": {
+          "kernels.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_ROCM_LOCAL_MI96_SKIP=1 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -DGAFIME_HIP_TARGET_ARCH_TAG=\\\"gfx1150\\\" -DGAFIME_HIP_WAVE_MI_MASK=1 -I<source>/src/rocm/../../tests/gpu/experiments -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/kernels.hip.o -x hip -c <source>/src/rocm/kernels.hip",
+          "launcher.hip": "<hip>/lib/llvm/bin/clang++  -DGAFIME_GPU_BUILDING_DLL -DGAFIME_GPU_MI_ACCUMULATION_FP64=0 -DGAFIME_HIP_PRECISION_PROFILE_MASK=7 -DGAFIME_ROCM_LOCAL_MI96_SKIP=1 -D__HIP_ROCclr__=1 -Dgafime_rocm_v1_EXPORTS -I<source>/src/rocm/../../tests/gpu/experiments -I<source>/src/rocm -I<source>/src/rocm/../common --rocm-path=<hip> --hip-path=<hip> -O3 -DNDEBUG --offload-arch=gfx1150 -fPIC -fvisibility=hidden --std=c++23 -O3 -o CMakeFiles/gafime_rocm_v1.dir/launcher.hip.o -x hip -c <source>/src/rocm/launcher.hip"
+        },
+        "data": "a0e8ad409e743134c29f44bb7303e340afb64c478be649284c1d9772673da0f8",
+        "library": "e62511f88b908ae23dbc8deaba6891657cd12be37beb1a0f792b69ecda3f0059",
+        "receipt": "c7d28cbb29d7fd54be649901b0519ccfc95d2783bdb3abcddf8a792843b62fe9"
+      }
+    }
+  },
+  "captures": {
+    "cuda": {
+      "device": {
+        "arch": 89,
+        "backend": 2,
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "driver": 13050,
+        "graph_mode": 1,
+        "routes": 3,
+        "runtime": 13050,
+        "units": 24,
+        "warp": 32
+      },
+      "gate": "dc03d64b4bdf202bfb651b39d14e19e37a90b3300eb656b804eccc32b7e26594",
+      "host": {
+        "affinity": [
+          2,
+          3
+        ],
+        "boot": "within-study",
+        "compiler": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+        "cpu": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+        "files": {
+          "client.cpp": "39d48f9e206719f5df42f90dc1b730b208e42689eb08ebc9bf0894eef1a77db2",
+          "gafime_gpu_abi.hpp": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+          "gafime_gpu_internal_abi.hpp": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d",
+          "precision_abi_smoke_adapter.hpp": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4",
+          "probe": "984eea928dfbbb988aaf9c9a0fbb44d76afdf50eb3cf017237cfacc13df3a2f2",
+          "swapi.hpp": "b76964a6cd6120205460ef46ff1f1a6496ea744f2d2d07b8f0cda029d0304b82",
+          "witness.hpp": "857d3b67b8b8694f1e0d02b3f215f11ee4369d0678ebcbf3cb509e9045dd926e"
+        },
+        "flags": [
+          "-pipe",
+          "-std=c++20",
+          "-O2",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-DNDEBUG",
+          "-frandom-seed=dm29",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-I.",
+          "client.cpp",
+          "-ldl",
+          "-o",
+          "client"
+        ],
+        "kernel": "7.0.0-56-generic",
+        "scripts": {
+          "PROTOCOL.md": "7b62ed2c7f6df20067dff2e60a168127a144aa9cef9fa19e7283f19664e833cd",
+          "batches": "4a717d4462e1ee51f927f0f212c7039c6fdc21a0690f6c2ba6be64ec1070f62d",
+          "environment": "6f7edb7d8af20b48f36d67bcfe061401bb497b0bd4f71b8aef06654be8cd8333",
+          "guard": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af",
+          "proof_inputs": "735d30dc4c50a1cb52a9c08ba6f7904fcbfc29070e1411fda62be54a6d62c2b8",
+          "report.py": "61208556bacd59188e03e95f899df6409d4b1b651417e31492d302f876a71d83",
+          "run.sh": "58e93825a158bc75a3c8a947c87210ee53f1ec3eba24c90f1f712c8de26c8fef",
+          "selftest.py": "299c1e661b5dff8886147f0f7e5c2b814c050896c5b0c9a1d5c0664fd6747981",
+          "trial.py": "e1af04e178301871e85454c527ea8e27fa0c49306aa553107276512c6819e374"
+        }
+      },
+      "original_readout": "9ae098ec22c7d3014e1a70cc2660bee472685cbf96a44a051bc59581834b8318",
+      "original_report": "7ff0a1dff7bed1774497ae8e342395af413c94587fb617723304d9030654ed9d",
+      "phases": {
+        "aa0": {
+          "guard": "2dbb9c4b9f75ba57c9c07466a4fb988039f9ae2e132b81f3f4ca726fde45f2bd",
+          "gzip": "c54ac9c0bd420d48c18dfe1f89c65c452dc978ad0bbbe8f91b5e5dec662c0fe9",
+          "json": "72f96bc1591f458dbeb3c0cbb251bce8c02c0894bfe374f3223df91d039fffc7",
+          "original_gzip": "5be58aa83ec521f3aa3b72479567fe978a5cd34243df020a195dcef73a6d29e0",
+          "original_json": "ced3397b4b7b448efe48a4ad865dd785dfffc14ae6d6cb1b733172da17fdf553",
+          "original_plan": "c334bd15374adcc05cd38322e0ec243b6370d15b436313903f0c208d9c9a6f12",
+          "original_size": 15193
+        },
+        "aa1": {
+          "guard": "53f2c51d4993f4a8828f1c18258aedb007ef4060b5ee443fb08da765121c2f5b",
+          "gzip": "69f022ba9f71a36ba87426c80859007646e3c4eedb3e83e50f0b461c112de169",
+          "json": "1bf26c3bd6995af957166b02660ea7ceaeb3cdbce325b221f775770a52c0166b",
+          "original_gzip": "98d3336aeff6d36f23df5c9ae84fcfd26b5aae77c122212a94dddd95d514ee4d",
+          "original_json": "777bf179dfdf33710f1d6a313e3fc317dacb7c704c298114a7fbe4735e17b1ac",
+          "original_plan": "dee6a31433c7aeef267ae6173f9d4c55c16a3a01efae05890e015687e8a282e7",
+          "original_size": 14982
+        },
+        "ab0": {
+          "guard": "8ca3344a4c9618cb65293b6f89e291c861840fdd2853efd61f895a8673860c64",
+          "gzip": "f40e7699bc20cbe3c24f7ab149ed722bcef144531b59e1305925f18d3159b5d3",
+          "json": "d19025f9348aa1d25e41db6c7172e6c55fa0a5a604e023cdbfb93c2f8ee08da8",
+          "original_gzip": "3c067d420bc41790b2b5793ac417b9a45be170a553d7aa24617f8397e3fa7514",
+          "original_json": "be8e741086b320667cec2df45122b2d3bd16207acfa049f1cdc519f4187c8e9a",
+          "original_plan": "bd86bae47a961558f9215325f77a6c937488415a604f7cd04243241c449b9008",
+          "original_size": 15508
+        },
+        "ab1": {
+          "guard": "ebb46e93127e26387355f5f2ebee7b7e1d32fd05a7c2628991f9b52e0e854dbf",
+          "gzip": "22c85eff62c4420ad82c66cf52c332419966c15710cb0031ead2392864cc971d",
+          "json": "a67024e942575107890aab039cdfbb7170c5d6160941da098b503b64247d3b9e",
+          "original_gzip": "7eb89948ee222dd7d8714f18469bdf3c36d5d66df758398dfece3972b1d63262",
+          "original_json": "c746aaedbf5fb55e56e72aca450bc27e08d0d207aa29ec2178ec8f7410785de5",
+          "original_plan": "adbaea28986b13ca7def6db4ade2f13c47c28048e4a7aba5bdd4d2664fe0162b",
+          "original_size": 15378
+        },
+        "ab2": {
+          "guard": "c13ed951a6ce091df9d733cbfdc5c82c11941f9e3c6d0cd7804a0275fc36cf66",
+          "gzip": "e9b84cd91e89e686a4a8a945ba55f7ccc5cddf21e7269713ee4bdae46fa4e3be",
+          "json": "58ffa0c793a645ba8147220dd7977e06003f84c7123c19356b3ede9de026a60c",
+          "original_gzip": "323568050cc2d585e6a2c93b074be9e7bd74c7d904693b3706034a3bd901c662",
+          "original_json": "e4d5c095ca0771bd3a2b08437df76672033dfac1774a5df00b25cc2cab8455ca",
+          "original_plan": "58db5423a7288f1f800af4dd3970a740e5d0bca61b7d06415349548759c85d01",
+          "original_size": 15666
+        },
+        "ab3": {
+          "guard": "20eda25921fc68318f0e57fba5846392679e215dcf61fb5b4c0a6225889ef83b",
+          "gzip": "6e41be091c35283aa7727486f42659ed6845caa52d3e4308416f65bc306bc232",
+          "json": "8abedc04ae477aedc9f220f5caba8363317c24de6ff9f0530033950914e6488c",
+          "original_gzip": "2b10395698e24335555628d9d142a6f237dbd354fe623e37a6e094dfd7dcd9d5",
+          "original_json": "6e1c09e6c7f424e9cd3a1da98f9075b4a76d9c5e08fdd6514dd5e2dc798ede08",
+          "original_plan": "4fddd8367addcb2c48c961ba820ae900e84977cfc0f440fc22ab0fd260ca6d30",
+          "original_size": 15430
+        }
+      },
+      "plan": "2e8b09864de16904dd16a60807360a0a61da850f70954d070654fd6409b933c0",
+      "public_report": "b4573420d082d56c66eb52ec47668a3938e77c29e4ead165da301fdb11e2ee94",
+      "tag": "t96p3"
+    },
+    "rocm": {
+      "device": {
+        "arch": 1150,
+        "backend": 3,
+        "device": "AMD Radeon 890M Graphics",
+        "driver": 71726434,
+        "graph_mode": 1,
+        "routes": 3,
+        "runtime": 71726434,
+        "units": 8,
+        "warp": 32
+      },
+      "gate": "d1d4e953cb520a84701d380a4b2ac5450bfd905c612d0f89369f70d44fa8e265",
+      "host": {
+        "affinity": [
+          2,
+          3
+        ],
+        "boot": "within-study",
+        "compiler": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+        "cpu": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+        "files": {
+          "client.cpp": "0ddc5de474c45bab96fe3e6223633a681f9a7afb23e2e2af4cceb21611c6701f",
+          "gafime_gpu_abi.hpp": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+          "gafime_gpu_internal_abi.hpp": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d",
+          "hip_order.hpp": "3b03037b5b4e37517db625afcf759938a9d2f6ea1a95d8a28a580d67437303dc",
+          "precision_abi_smoke_adapter.hpp": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4",
+          "probe": "b5177a848777d7f66e80f06a83951d1aa62bff05bf81ad8d14a0a596b2a0ebf8",
+          "swapi.hpp": "b76964a6cd6120205460ef46ff1f1a6496ea744f2d2d07b8f0cda029d0304b82",
+          "witness.hpp": "857d3b67b8b8694f1e0d02b3f215f11ee4369d0678ebcbf3cb509e9045dd926e"
+        },
+        "flags": [
+          "-pipe",
+          "-std=c++20",
+          "-O2",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-DNDEBUG",
+          "-frandom-seed=dm29",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-I.",
+          "client.cpp",
+          "-ldl",
+          "-o",
+          "client"
+        ],
+        "kernel": "7.0.0-56-generic",
+        "scripts": {
+          "PROTOCOL.md": "7b62ed2c7f6df20067dff2e60a168127a144aa9cef9fa19e7283f19664e833cd",
+          "batches": "4a717d4462e1ee51f927f0f212c7039c6fdc21a0690f6c2ba6be64ec1070f62d",
+          "environment": "6f7edb7d8af20b48f36d67bcfe061401bb497b0bd4f71b8aef06654be8cd8333",
+          "guard": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af",
+          "proof_inputs": "735d30dc4c50a1cb52a9c08ba6f7904fcbfc29070e1411fda62be54a6d62c2b8",
+          "report.py": "61208556bacd59188e03e95f899df6409d4b1b651417e31492d302f876a71d83",
+          "run.sh": "58e93825a158bc75a3c8a947c87210ee53f1ec3eba24c90f1f712c8de26c8fef",
+          "selftest.py": "299c1e661b5dff8886147f0f7e5c2b814c050896c5b0c9a1d5c0664fd6747981",
+          "trial.py": "e1af04e178301871e85454c527ea8e27fa0c49306aa553107276512c6819e374"
+        }
+      },
+      "original_readout": "39d35b37a984047804aeeea443a96800e1b1e39c9f7998ed137e1d59906d0b01",
+      "original_report": "7c350258f55cd5ef2d519aa34655618c03deacc177b3e39f8e11526080987059",
+      "phases": {
+        "aa0": {
+          "guard": "9897cf0e9bb363c50517ea96c869b53fbaace8bec16c066f57b1750d8eef03c5",
+          "gzip": "025b511a3bd088977398def51da562b93974fd992734ec7abc57c044c7b017bd",
+          "json": "66b6ae3b5b5b5cfd190c2aa4efdb13e5ca67c1267b2648c6a692bc6cfaff9940",
+          "original_gzip": "461ef0e261fd46ddea9a1c81450d1ca9cf1d80e389cae8236c31ec55a2baa684",
+          "original_json": "c8a05cf515dba4813fa555b360a57690a14803eb28b874740e5ae5ae3af7712f",
+          "original_plan": "963fc8f27482006f2979ded7aad0096b28d5b851285931355d929ac5aa458f11",
+          "original_size": 24464
+        },
+        "aa1": {
+          "guard": "6bec343edcbc121fb1d9726654578476f8c05edf3923d63278757620f634149a",
+          "gzip": "5df180ef5cf807ee2070256a9fc814d0bfdb14e7c4c134c0e6c07650efd79da0",
+          "json": "d71fd11ac9d68384dcbbe22382f7a3b1888774485f56929ba8a272a6be5b321b",
+          "original_gzip": "4c01adcf13dad93242b5957fcabe0dc35c5d3fe24016905346d52be9524a8124",
+          "original_json": "be09971883e90256986a93d7bc88a8b10c1d3e896be9dc44c07772b0811ccbb5",
+          "original_plan": "b15b0e2154bed66b6c0e0df6223916431bd41e7411269f2b5f1b135fa7388ad1",
+          "original_size": 24305
+        },
+        "ab0": {
+          "guard": "b06505a25ecc666afb865a1dc709e09def7a5720a72b6c160c18e47edfe52d2b",
+          "gzip": "dbd3c4e510aae39ad72502fe938eca5a8895ec9baa377f8e0e0dd42e6071fe32",
+          "json": "007b3610e3b4c044e9b033cdf73b4c276c56f10ff5789960e5a7ecce380758e9",
+          "original_gzip": "e030318025dbe347079ce9ebf37ad6fff91f740570479988c4be467079928a5e",
+          "original_json": "cbd71bcdb69fff7634ae27eabce8272dedac34e675d21a8cf853ebbc99b8c86d",
+          "original_plan": "9c365fc8cb74c7d57d12663d175249942a4df3a3df0cfd140aaa0fcc75b0cb63",
+          "original_size": 24628
+        },
+        "ab1": {
+          "guard": "80afc72d177e24b2d8caeeb78541986d397449da7ad149c45d01de312f9f8d3a",
+          "gzip": "b6c7243ffce62865c0ad9425976fd619eea639464cdfb1bfc32567148c14cd34",
+          "json": "05da5e5882d9fae2d266fe863ed5d28d07316bb0c072a53dbe28913c576c3c69",
+          "original_gzip": "8cff7b38392e1e3f96fe71da793f20ee2388dbfe255af0317d9bbb8937320077",
+          "original_json": "8e8528d947d29e37e1a37bb58f3dbb620bc825079335b71e97907718c8aeddaa",
+          "original_plan": "78c6012b7636380754a80f659129f62f57cc86e1067b172568ce7f16a6152767",
+          "original_size": 24126
+        },
+        "ab2": {
+          "guard": "0452445841789213f5845db88ee566b256a7287736630a451f14e3b0a8146dbc",
+          "gzip": "6f738c63ad8ed2f2efa55cf85f65fe1e6e50d1c422c88175febc637672b531bc",
+          "json": "62269b372ada77966a4561d9c8938a13802fedec2d7ccde7f9820150ad1d5257",
+          "original_gzip": "75c02b0208a182ee861e402f1656ad2fc176ef9dc4e76b627ee58bd404c9b601",
+          "original_json": "5378f3f9cefed4e6dd87dc3015cb6d03be3d14a85b19c749dadae5c7ba85f590",
+          "original_plan": "49343c1ab4d2f27994b97f10b32628915bc9cc763e85334a18723eef2086de02",
+          "original_size": 24426
+        },
+        "ab3": {
+          "guard": "1ddb8a96137c4ddf12182eb8d033606f3ee7b041fa3921d936222259caf98342",
+          "gzip": "1295bdffa2583b5697d1a19c3632af61f472afb40bd647430d8f8399e58696c9",
+          "json": "fecb306508f592eacbb80035ed9ef3ae875f15f315b97039fd15f811880eb289",
+          "original_gzip": "54278d019896a33d71855dd4fc3bd913dd6dbd428c5ef376ddba2484e077e051",
+          "original_json": "d66ed9f4af7c6d9c04f197abaae9d7430cd8510d3066cd6498011f33096e1ffd",
+          "original_plan": "6956d5b9bad987a76d9bc3e324288e6d837ffd833b82e53b24ea4cca7beaff82",
+          "original_size": 24488
+        }
+      },
+      "plan": "6c48b67effe5e9ee9b4e0f06019bfd0cab387be6f3b22bc9daa204ac8655c992",
+      "public_report": "b16e42e8b3ed04ba84fe9a07a2de7ec035c23c6176e73366fb5e17ed5414fcc3",
+      "tag": "t96p2"
+    }
+  },
+  "files": {
+    "src/common/gafime_gpu_abi.hpp": {
+      "blob": "b279579b7f8986d64cdaa5781e50e6d75b813630",
+      "sha256": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10"
+    },
+    "src/common/gafime_gpu_internal_abi.hpp": {
+      "blob": "2b83bf8f56051c58f6b6ebb16b157512a47b1f39",
+      "sha256": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d"
+    },
+    "src/common/precision_abi_smoke_adapter.hpp": {
+      "blob": "53242194de56126f4efa785fcfc4b9cfe668acbc",
+      "sha256": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4"
+    },
+    "src/cuda/CMakeLists.txt": {
+      "blob": "430754ff683e8ff10829d694906d30b611520d78",
+      "sha256": "2609fc7e848233de47c1d45389077e4ed79728ed46d82e10961e91bdfd3226a1"
+    },
+    "src/cuda/precision_kernels.cu": {
+      "blob": "7fa465494c93e323acdc7ff5c586b6fb28389e54",
+      "sha256": "2f0c97e1bc033b12ee60784dd0971fba8490a5c9d911f0c30afaca3d8a1a4fe5"
+    },
+    "src/cuda/precision_launcher.cu": {
+      "blob": "c2c3c1aa3c6d6d27e736e13a0257d9d1f5120dd7",
+      "sha256": "eeac94140d8da5a2143a576a880fd9013cb158afe138c1f61bd13dbcd2d3435f"
+    },
+    "src/rocm/CMakeLists.txt": {
+      "blob": "d234cdad78a03c176c20d13be2db875d96c1c6bb",
+      "sha256": "8f69c485eac4a34def8420c66b44310b4eb2c6b84bdd9dce77f1aee1311ed89d"
+    },
+    "src/rocm/kernels.hip": {
+      "blob": "f0f261d1309098f4de16ce8ffba18c7489f72d08",
+      "sha256": "9af89a45080ef5085f34bd22e46d1a10a8cf9f77e5365ee1b3be3deb35198eb5"
+    },
+    "src/rocm/kernels.hpp": {
+      "blob": "59dae64c911195fc6ff4270a2a89ffb9eb10b5b6",
+      "sha256": "e7eb0685d279e7857526c991b34f31cd313242dadfb43e900ba3309cf169a031"
+    },
+    "src/rocm/launcher.hip": {
+      "blob": "5f64bc02c66f111dbea610a9fa75289cd447676a",
+      "sha256": "03552f88861869536842a91beb4e2400d14d33a61d77af2a4ff8ac74eaf0b2e1"
+    },
+    "tests/gpu/experiments/mi96_sparse_walk.hpp": {
+      "blob": "9a45062e5e6e9124212c5fbaf07001ed7732ba08",
+      "sha256": "d8fe73bdcbf0054033a942af3e73443f723f71c1dff5c4a0cdfd3d9d0576074a"
+    }
+  },
+  "inputs": {
+    "dense-public/assessment.py": "cc873b6306d6af23c3f455ebaa86d08ab2728cf101f03e8be1684be2b68ecf05",
+    "dense-public/client.cpp": "eda68895cf331b33c3b56cbc59eeb69688584469619d73fa5fd1f5bb323cf0d0",
+    "dense-public/study.py": "77fa981749d7f9e4eb4f1412d4b723eaa88d6b7a9e08cf7fed8e97c931f400fb",
+    "fold96-public/run.py": "5fab0cc4fd57cd3a5f6b3d2c71a58487d6e0a39bd7a29e23f95e1b896959fff6",
+    "fold96-public/witness.hpp": "857d3b67b8b8694f1e0d02b3f215f11ee4369d0678ebcbf3cb509e9045dd926e",
+    "hip_order.hpp": "3b03037b5b4e37517db625afcf759938a9d2f6ea1a95d8a28a580d67437303dc",
+    "run.py": "ccd800eb1cbf953b101174ea90b91f8285010d8f954fcd334918c3642139393d",
+    "run.sh": "57d1ae24b7ff07b0b66e320e6e3ffc5fa87040a56cb8f6d22d96d1866bc7a09c",
+    "swap-live/design.py": "27795a8f186c013626dcfed723ec30ff04a17fc658a65afb0e44c9a0bfecc40b",
+    "swap-live/driver.py": "3b6e801a5a18f0a2c71e5b1786380ce73c37d12c3b37cad9ae4400d85e92d0c7",
+    "swap-live/probe.cpp": "0e1af1249cda90efc52db48ee57d944378fe63267a8c8db6706a2e62b547e17c"
+  },
+  "reader_modules": {
+    "checks.py": "8494d5ca82840dee8edd5caca2a862a89cc6ad7c029e13629589c5a2ec30929f",
+    "fixtures.py": "d641e8b5f952013e3ebebd65f7d57a06b306ded463146fc8e6d7aebee27fba7b",
+    "paired.py": "96c90d3809373a1f7611daeecdfd111d8889ad33995553eed3aa55c277c212f8",
+    "tables.py": "86df6e9dcfb3687c13f88e005bcf0cd1252fefd6f4508479f8b4da98be573aa1"
+  },
+  "rejected": [
+    {
+      "amd_percent": 0,
+      "name": "t96p1-rocm-ab0",
+      "nvidia_percent": 27,
+      "original_log": "322680f801d5647e921a40a2c942db91d57700c125c3795ff94412fb854edad6",
+      "rc": 1,
+      "samples": 0,
+      "utc": "2026-12-29T22:19:52+00:00"
+    },
+    {
+      "amd_percent": 0,
+      "name": "t96p2-cuda-aa0",
+      "nvidia_percent": 62,
+      "original_log": "92c155f90a0b20dcc8a45d7b3c38dc59761d9eaa6966fa07b44709efb27f2dea",
+      "rc": 1,
+      "samples": 0,
+      "utc": "2026-12-29T22:24:40+00:00"
+    }
+  ],
+  "schema": 1,
+  "scripts": {
+    "PROTOCOL.md": "7b62ed2c7f6df20067dff2e60a168127a144aa9cef9fa19e7283f19664e833cd",
+    "batches": "4a717d4462e1ee51f927f0f212c7039c6fdc21a0690f6c2ba6be64ec1070f62d",
+    "environment": "6f7edb7d8af20b48f36d67bcfe061401bb497b0bd4f71b8aef06654be8cd8333",
+    "guard": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af",
+    "proof_inputs": "735d30dc4c50a1cb52a9c08ba6f7904fcbfc29070e1411fda62be54a6d62c2b8",
+    "report.py": "61208556bacd59188e03e95f899df6409d4b1b651417e31492d302f876a71d83",
+    "run.sh": "58e93825a158bc75a3c8a947c87210ee53f1ec3eba24c90f1f712c8de26c8fef",
+    "selftest.py": "299c1e661b5dff8886147f0f7e5c2b814c050896c5b0c9a1d5c0664fd6747981",
+    "trial.py": "e1af04e178301871e85454c527ea8e27fa0c49306aa553107276512c6819e374"
+  },
+  "source": "e2f861ab53633b5b08c43a54c4f6c7c0de9d697b",
+  "tree": "a53e5e68d8268aa0f4eff22447c3f8660e24b530"
+}
