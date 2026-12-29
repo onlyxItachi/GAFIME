@@ -1,1 +1,2 @@
 check_hidden_mi.py text eol=lf
+check_hidden_spearman.py text eol=lf

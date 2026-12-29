@@ -1,0 +1,2 @@
+*.json.xz binary
+*.py text eol=lf

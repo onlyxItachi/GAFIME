@@ -46,3 +46,4 @@ docs/evidence/v1.1-midrank-installed/*.json.xz binary
 docs/evidence/v1.1-midrank-pairs/*.json.xz binary
 docs/evidence/v1.1-midrank-installed/replay.py text eol=lf
 docs/evidence/v1.1-compact-installed/*.json.xz binary
+docs/evidence/v1.1-indexed-installed/*.json.xz binary

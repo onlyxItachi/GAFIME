@@ -26,7 +26,10 @@ use crate::precision::{
 mod adaptive_order_tests;
 mod adaptive_terms;
 mod draw;
-pub(crate) use draw::{DrawOrder, DrawOrderBudget, PermutationTarget, UnaryOrders};
+pub(crate) use draw::{
+    build_precision_interaction_f32_into, build_precision_interaction_f64_into, DrawOrder,
+    DrawOrderBudget, PermutationTarget, UnaryOrders,
+};
 #[cfg(test)]
 mod fixed_mi_preparation_probe;
 mod fixed_mi_stripes;
@@ -181,6 +184,9 @@ pub fn score_precision_continuous_combo_into<'a>(
     }
     scratch.ensure_profile(matrix.profile())?;
 
+    if no_finite_product(matrix, combo) {
+        return score_empty_pairs(matrix.profile(), metrics, mi_bins, mi_approximate, scratch);
+    }
     let mi = MiInput {
         bins: mi_bins,
         approximate: mi_approximate,
@@ -370,6 +376,43 @@ fn score_signal_metrics_into<'a>(
     }
 }
 
+// A nonfinite *stored* mean (including finite input sum overflow) makes
+// every value-minus-mean nonfinite. No IEEE multiplication can turn that
+// into a finite product, even with a zero factor. Validate every index so
+// a bad suffix still takes the ordinary error path. Unaries are uncentered.
+fn no_finite_product(matrix: &CpuPrecisionMatrix, combo: &[u32]) -> bool {
+    if combo.len() < 2 {
+        return false;
+    }
+    let invalid = match matrix.profile() {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            combo.iter().try_fold(false, |bad, &col| {
+                Some(bad | !matrix.column_mean_f32(col as usize)?.is_finite())
+            })
+        }
+        PrecisionProfile::Fp64 => combo.iter().try_fold(false, |bad, &col| {
+            Some(bad | !matrix.column_mean_f64(col as usize)?.is_finite())
+        }),
+    };
+    invalid.unwrap_or(false)
+}
+
+// Keep the ordinary typed metric logic, including its empty-population
+// conventions. Never expose this shortcut as a materialized signal.
+fn score_empty_pairs<'s>(
+    profile: PrecisionProfile,
+    metrics: &[MetricKernel],
+    bins: u32,
+    approximate: bool,
+    scratch: &'s mut PrecisionScoreScratch,
+) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
+    let empty = match profile {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => CpuPrecisionSlice::F32(&[]),
+        PrecisionProfile::Fp64 => CpuPrecisionSlice::F64(&[]),
+    };
+    score_precision_signal_metrics_into(profile, empty, empty, metrics, bins, approximate, scratch)
+}
+
 fn build_interaction_f32(
     matrix: &CpuPrecisionMatrix,
     combo: &[u32],
@@ -429,7 +472,7 @@ fn build_interaction_f64(
 #[derive(Clone, Copy)]
 enum TargetOwner<'a, 'data> {
     Resident(&'a CpuPrecisionMatrix),
-    Draw(&'a PermutationTarget<'data>, Option<usize>),
+    Draw(&'a PermutationTarget<'data>, Option<draw::SignalOrder>),
 }
 
 #[derive(Clone, Copy)]
@@ -696,8 +739,8 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         }
         (filtered.0.as_slice(), filtered.1.as_slice(), None)
     };
-    if let (Some(y_ranks), Some(TargetOwner::Draw(draw, Some(col)))) = (cached, owner) {
-        if let Some((_, _, x_ranks)) = draw.unary_axis::<_, R>(col, x) {
+    if let (Some(y_ranks), Some(TargetOwner::Draw(draw, Some(key)))) = (cached, owner) {
+        if let Some((_, _, x_ranks)) = draw.signal_axis::<_, R>(key, x) {
             return x_ranks.correlation(y_ranks);
         }
     }
@@ -976,7 +1019,7 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     let bins = select_adaptive_mi_bins(x.len(), max_bins);
     let mut scores = AdaptiveScores::default();
     let cached_x = match owner {
-        Some(TargetOwner::Draw(draw, Some(col))) => draw.unary_axis::<_, R>(col, x),
+        Some(TargetOwner::Draw(draw, Some(key))) => draw.signal_axis::<_, R>(key, x),
         _ => None,
     };
     let (x_bins, x_count, x_ranks) = cached_x.unwrap_or_else(|| {
