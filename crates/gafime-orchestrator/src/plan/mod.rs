@@ -692,7 +692,7 @@ impl CompiledPlan {
                     ));
                 }
             } else if let DescriptorStorage::Generated { source, .. } = &self.descriptors {
-                let feature_count = source.features_for_arity(chunk.arity).len() as u64;
+                let feature_count = source.feature_count(chunk.arity) as u64;
                 let available = combos::binomial_saturating_u128(feature_count, chunk.arity as u64);
                 if u128::from(chunk.combo_count) > available {
                     return Err(OrchestratorError::InvalidPlan(
@@ -789,20 +789,13 @@ impl Iterator for DescriptorBatchIter {
                         .extend_from_slice(&all_combo_indices[descriptor_start..descriptor_end]);
                 }
                 DescriptorBatchSourceStorage::Generated(source) => {
-                    let features = source.features_for_arity(source_chunk.arity);
-                    if self.positions.is_empty() {
-                        self.positions.extend(0..arity);
-                    }
-                    for row in 0..batch_count {
-                        combo_indices
-                            .extend(self.positions.iter().map(|&position| features[position]));
-                        let emitted = self.chunk_rows_emitted + row + 1;
-                        if emitted < source_chunk.combo_count {
-                            let advanced =
-                                advance_combination_positions(&mut self.positions, features.len());
-                            debug_assert!(advanced);
-                        }
-                    }
+                    source.append(
+                        &source_chunk,
+                        self.chunk_rows_emitted,
+                        batch_count,
+                        &mut self.positions,
+                        &mut combo_indices,
+                    );
                 }
             }
 
@@ -819,7 +812,7 @@ impl Iterator for DescriptorBatchIter {
 fn advance_combination_positions(positions: &mut [usize], feature_count: usize) -> bool {
     let arity = positions.len();
     for pivot in (0..arity).rev() {
-        if positions[pivot] != pivot + feature_count - arity {
+        if positions[pivot] != feature_count - arity + pivot {
             positions[pivot] += 1;
             for index in pivot + 1..arity {
                 positions[index] = positions[index - 1] + 1;
