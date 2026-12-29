@@ -152,34 +152,17 @@ impl<T: AsRef<[u32]>> CombinationDescriptorSource<T> {
         if positions.is_empty() {
             positions.extend(0..arity);
         }
-        if arity == 2 {
-            // A lexicographic pair run has a fixed first position and a
-            // contiguous suffix. Batches and caps can split any such run.
-            let mut left = positions[0];
-            let mut right = positions[1];
-            let mut remaining = count as usize;
-            while remaining != 0 {
-                let n = remaining.min(width - right);
-                let end = right + n;
-                match order {
-                    Some(ids) => {
-                        let prefix = ids[left];
-                        out.extend(ids[right..end].iter().flat_map(|&id| [prefix, id]));
-                    }
-                    None => out.extend((right as u32..end as u32).flat_map(|id| [left as u32, id])),
-                }
-                remaining -= n;
-                if remaining == 0 && first + count == chunk.combo_count {
-                    right = end - 1;
-                } else if end == width {
-                    left += 1;
-                    right = left + 1;
-                } else {
-                    right = end;
-                }
-            }
-            positions.copy_from_slice(&[left, right]);
-            return;
+        let more = first + count < chunk.combo_count;
+        let n = count as usize;
+        match arity {
+            2 => return append_runs::<2>(width, order, positions, out, n, more),
+            3 => return append_runs::<3>(width, order, positions, out, n, more),
+            4 => return append_runs::<4>(width, order, positions, out, n, more),
+            5 => return append_runs::<5>(width, order, positions, out, n, more),
+            6 => return append_runs::<6>(width, order, positions, out, n, more),
+            7 => return append_runs::<7>(width, order, positions, out, n, more),
+            8 => return append_runs::<8>(width, order, positions, out, n, more),
+            _ => {}
         }
         for row in first..first + count {
             match order {
@@ -190,6 +173,52 @@ impl<T: AsRef<[u32]>> CombinationDescriptorSource<T> {
                 let advanced = super::advance_combination_positions(positions, width);
                 debug_assert!(advanced);
             }
+        }
+    }
+}
+
+// Consecutive lexicographic rows have a fixed prefix and contiguous
+// final positions. Reuse that prefix even when a cap/batch splits a run.
+// A fixed-size row lets the optimizer emit short interleaved stores.
+fn append_runs<const K: usize>(
+    width: usize,
+    order: Option<&[u32]>,
+    positions: &mut [usize],
+    out: &mut Vec<u32>,
+    mut remaining: usize,
+    more: bool,
+) {
+    let positions: &mut [usize; K] = positions.try_into().expect("cursor arity");
+    while remaining != 0 {
+        let start = positions[K - 1];
+        let n = remaining.min(width - start);
+        let end = start + n;
+        let mut row = [0; K];
+        match order {
+            Some(ids) => {
+                for i in 0..K - 1 {
+                    row[i] = ids[positions[i]];
+                }
+                out.extend(ids[start..end].iter().flat_map(|&id| {
+                    row[K - 1] = id;
+                    row
+                }));
+            }
+            None => {
+                for i in 0..K - 1 {
+                    row[i] = positions[i] as u32;
+                }
+                out.extend((start as u32..end as u32).flat_map(|id| {
+                    row[K - 1] = id;
+                    row
+                }));
+            }
+        }
+        remaining -= n;
+        positions[K - 1] = end - 1;
+        if remaining != 0 || more {
+            let advanced = super::advance_combination_positions(positions, width);
+            debug_assert!(advanced);
         }
     }
 }
@@ -923,6 +952,54 @@ mod tests {
                 build_continuous_plan(request(u32::MAX, 3, top_k)).err(),
                 Some(WORD_OVERFLOW)
             );
+        }
+    }
+
+    #[test]
+    fn fixed_and_dynamic_descriptor_runs_match_independent_subset_order() {
+        const WIDTH: u32 = 12;
+        let ids = (0..WIDTH).map(|i| (5 * i + 3) % WIDTH).collect::<Vec<_>>();
+        for k in 2..=WIDTH {
+            let mut subsets = (0..1u32 << WIDTH)
+                .filter(|mask| mask.count_ones() == k)
+                .map(|mask| {
+                    (0..WIDTH)
+                        .filter(|&i| mask & (1 << i) != 0)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            subsets.sort();
+            for source in [
+                CombinationDescriptorSource::Identity(WIDTH),
+                CombinationDescriptorSource::new(&[], &ids),
+            ] {
+                let expected: Vec<_> = subsets
+                    .iter()
+                    .flatten()
+                    .map(|&i| source.order(k).map_or(i, |order| order[i as usize]))
+                    .collect();
+                for limit in [1, subsets.len().div_ceil(2), subsets.len()] {
+                    let chunk = GafimeArityChunk {
+                        arity: k,
+                        combo_count: limit as u64,
+                        ..Default::default()
+                    };
+                    for step in [1, 3, 11, limit] {
+                        let mut cursor = Vec::new();
+                        let mut out = Vec::new();
+                        for i in (0..limit).step_by(step) {
+                            source.append(
+                                &chunk,
+                                i as u64,
+                                (limit - i).min(step) as u64,
+                                &mut cursor,
+                                &mut out,
+                            );
+                        }
+                        assert_eq!(out, expected[..limit * k as usize]);
+                    }
+                }
+            }
         }
     }
 
