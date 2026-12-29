@@ -1261,8 +1261,9 @@ std::vector<Storage>& precision_target_host(PrecisionCudaMatrix* matrix) {
     }
 }
 
-// Use the same storage-precision snapshot for the device upload, target
-// facts and permutation restore. Reuse the existing per-matrix allocation.
+// Preserve the original storage words for target facts and permutation
+// restore. The synchronous ABI keeps the caller's input stable through
+// return, so the device copy can still use a page-locked source directly.
 template <typename Storage>
 const std::vector<Storage>& stage_precision_target(
     PrecisionCudaMatrix* matrix, const Storage* target_host
@@ -1327,7 +1328,7 @@ int upload_precision(
     const size_t mean_bytes = static_cast<size_t>(cols) * sizeof(Storage);
     status = cuda_status(cudaMemcpy(matrix->features, resident.data(), feature_bytes, cudaMemcpyHostToDevice));
     if (status != GAFIME_STATUS_OK) return status;
-    status = cuda_status(cudaMemcpy(matrix->target, saved.data(), target_bytes, cudaMemcpyHostToDevice));
+    status = cuda_status(cudaMemcpy(matrix->target, target_host, target_bytes, cudaMemcpyHostToDevice));
     if (status != GAFIME_STATUS_OK) return status;
     status = cuda_status(cudaMemcpy(matrix->column_means, means.data(), mean_bytes, cudaMemcpyHostToDevice));
     if (status != GAFIME_STATUS_OK) return status;
@@ -1355,7 +1356,7 @@ int update_precision_target(PrecisionCudaMatrix* matrix, const Storage* target_h
     if (status != GAFIME_STATUS_OK) return status;
     const auto& saved = stage_precision_target(matrix, target_host);
     status = cuda_status(cudaMemcpy(
-        matrix->target, saved.data(), static_cast<size_t>(rows) * sizeof(Storage), cudaMemcpyHostToDevice));
+        matrix->target, target_host, static_cast<size_t>(rows) * sizeof(Storage), cudaMemcpyHostToDevice));
     if (status != GAFIME_STATUS_OK) return status;
     status = refresh_precision_target_stats(matrix, nullptr);
     if (status != GAFIME_STATUS_OK) return status;
