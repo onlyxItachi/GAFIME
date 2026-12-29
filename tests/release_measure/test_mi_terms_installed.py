@@ -31,7 +31,9 @@ class InstalledTerms(unittest.TestCase):
             self.assertTrue(all(len(v) == rounds for v in cases.values()))
             records = [R["summary"](v) for v in cases.values()]
             metrics = ("warm", "first", "compile_first", "next", "eager")
-            self.assertEqual([sum(t["wall"][m]["wins"] for t in records) for m in metrics], wins)
+            self.assertEqual(
+                [sum(t["wall"][m]["wins"] for t in records) for m in metrics], wins
+            )
         rows = [r["worker"] for w in self.windows for r in w["records"]]
         self.assertEqual(len(rows), 400)
         self.assertEqual(sum(len(r["clocks"]["warm"]) for r in rows), 2576)
@@ -50,17 +52,26 @@ class InstalledTerms(unittest.TestCase):
         self.assertGreater(abs(w["J3twins"][1]), 50)
         mixed = R["summary"](panels["followup"]["mixed"])
         for k in ("J2", "J3", "J2t", "J3t"):
-            self.assertEqual(sorted(order.index(k) for order in mixed["orders"]), [0, 0, 1, 1, 2, 2, 3, 3])
+            self.assertEqual(
+                sorted(order.index(k) for order in mixed["orders"]),
+                [0, 0, 1, 1, 2, 2, 3, 3],
+            )
         w = mixed["wall"]["warm"]
         self.assertEqual(w["wins"], 8)
         self.assertEqual(sum(d > 0 for d in w["reverse"]), 7)
         self.assertAlmostEqual(median(w["primary"]), 10.02, places=2)
-        self.assertAlmostEqual(median(map(abs, w["J3twins"])), .85, places=2)
+        self.assertAlmostEqual(median(map(abs, w["J3twins"])), 0.85, places=2)
 
     def test_controls_and_decisions(self):
         cases = R["verify"](self.data)["initial"]
-        for key, coverage in (("n2047", [0, 0]), ("n2048", [6, 6]), ("holes16", [1, 1]),
-                              ("thirdy", [0, 6]), ("thirdx", [0, 0]), ("rect", [6, 6])):
+        for key, coverage in (
+            ("n2047", [0, 0]),
+            ("n2048", [6, 6]),
+            ("holes16", [1, 1]),
+            ("thirdy", [0, 6]),
+            ("thirdx", [0, 0]),
+            ("rect", [6, 6]),
+        ):
             self.assertEqual(R["summary"](cases[key])["eligible"], [coverage] * 2)
         joint = cases["joint"][2]["J3"]["result"]
         self.assertTrue(joint["changed"]["decision"])
