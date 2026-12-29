@@ -7,7 +7,7 @@ namespace {
 namespace trial {
 
 constexpr unsigned arms = methods.size();
-static_assert(arms == 16 && arms == names.size() && std::size(workloads) == 6);
+static_assert(arms == 18 && arms == names.size() && std::size(workloads) == 6);
 
 void device() {
     checked(cudaSetDevice(0), "select device");

@@ -15,10 +15,11 @@ constexpr unsigned max_draws = 15;
 
 enum class Arm {
     Abi, Graph, Native, Scalar, Stripe, Labels, Margin, Mask, Gather, Resident, Skip, Fold,
-    Inv4, Inv8, Emit, EmitFold
+    Inv4, Inv8, Emit, EmitFold, Select4, Select8
 };
 constexpr bool emit(Arm a) { return a == Arm::Emit || a == Arm::EmitFold; }
-constexpr bool interleaved(Arm a) { return a == Arm::Inv4 || a == Arm::Inv8; }
+constexpr bool select_bits(Arm a) { return a == Arm::Select4 || a == Arm::Select8; }
+constexpr bool interleaved(Arm a) { return a == Arm::Inv4 || a == Arm::Inv8 || select_bits(a); }
 constexpr bool gather(Arm a) { return a == Arm::Gather || a == Arm::Resident || emit(a); }
 constexpr bool folded(Arm a) { return a == Arm::Fold || interleaved(a) || a == Arm::EmitFold; }
 constexpr bool host_mask(Arm a) {

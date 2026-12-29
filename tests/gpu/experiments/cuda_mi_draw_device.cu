@@ -279,6 +279,8 @@ cudaError_t score(Arm arm, Geometry g, Buffers b) {
         case Arm::Scalar: count<Arm::Scalar><<<grid, block>>>(g, b); break;
         case Arm::Stripe: count<Arm::Stripe><<<grid, block>>>(g, b); break;
         case Arm::Labels: count<Arm::Labels><<<grid, block>>>(g, b); break;
+        case Arm::Select4:
+        case Arm::Select8:
         case Arm::Inv4:
         case Arm::Inv8:
         case Arm::Skip:

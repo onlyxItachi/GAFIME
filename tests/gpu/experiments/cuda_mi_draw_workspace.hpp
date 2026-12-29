@@ -11,20 +11,25 @@ namespace trial {
 constexpr std::array methods{
     Arm::Abi, Arm::Graph, Arm::Native, Arm::Scalar, Arm::Stripe,
     Arm::Labels, Arm::Margin, Arm::Mask, Arm::Gather, Arm::Resident, Arm::Skip, Arm::Fold,
-    Arm::Inv4, Arm::Inv8, Arm::Emit, Arm::EmitFold
+    Arm::Inv4, Arm::Inv8, Arm::Emit, Arm::EmitFold, Arm::Select4, Arm::Select8
 };
 constexpr std::array names{
     "abi", "graph", "native", "scalar", "stripe",
     "labels", "margin", "mask", "gather", "resident", "skip", "fold",
-    "inv4", "inv8", "emit", "emit_fold"
+    "inv4", "inv8", "emit", "emit_fold", "select4", "select8"
 };
 
 // m = floor((B-1)/n), B=2^64, so 1 <= B-m*n <= n. For x<B,
 // x*m/B is at most x/n and less than one below it. The quotient
 // needs at most one correction. Keep the full remainder until then.
+template<bool Select>
 inline uint64_t reduce_draw(uint64_t x, uint64_t n, uint64_t m) {
     const auto q = uint64_t((__uint128_t(x) * m) >> 64);
     const uint64_t r = x - q * n;
+    if constexpr (Select) {
+        // Select either zero or n with an unsigned all-zero/all-one mask.
+        return r - (n & (uint64_t{0} - uint64_t(r >= n)));
+    }
     return r >= n ? r - n : r;
 }
 
@@ -149,7 +154,7 @@ struct Trial {
 
     // One terminal position per stream, one shared inverse per n.
     // No extra RNG draws and no persistent table.
-    template<unsigned L, bool Audit>
+    template<unsigned L, bool Audit, bool Select>
     void masks_at(unsigned first) {
         std::array<uint64_t, L> states;
         std::array<uint8_t*, L> slots;
@@ -169,7 +174,7 @@ struct Trial {
                 const uint64_t m = n > 1 ? UINT64_MAX / n : 0;
                 each_draw<L>([&](auto i) {
                     const uint64_t x = n > 1 ? splitmix64_next(&states[i]) : 0;
-                    const auto j = reduce_draw(x, n, m);
+                    const auto j = reduce_draw<Select>(x, n, m);
                     if constexpr (Audit) require(j == x % n, "bounded draw index");
                     packed[i] |= unsigned(slots[i][j]) << (pos % 32);
                     slots[i][j] = slots[i][pos];
@@ -179,18 +184,24 @@ struct Trial {
         }
     }
 
-    template<bool Audit>
-    void across_draws(Arm a) {
+    template<bool Audit, bool Select>
+    void groups(Arm a) {
         unsigned d = 0;
-        if (a == Arm::Inv8) {
-            for (; d + 8 <= g.draws; d += 8) masks_at<8, Audit>(d);
+        if (a == Arm::Inv8 || a == Arm::Select8) {
+            for (; d + 8 <= g.draws; d += 8) masks_at<8, Audit, Select>(d);
         }
-        for (; d + 4 <= g.draws; d += 4) masks_at<4, Audit>(d);
+        for (; d + 4 <= g.draws; d += 4) masks_at<4, Audit, Select>(d);
         if (d + 2 <= g.draws) {
-            masks_at<2, Audit>(d);
+            masks_at<2, Audit, Select>(d);
             d += 2;
         }
-        if (d < g.draws) masks_at<1, Audit>(d);
+        if (d < g.draws) masks_at<1, Audit, Select>(d);
+    }
+
+    template<bool Audit>
+    void across_draws(Arm a) {
+        if (select_bits(a)) groups<Audit, true>(a);
+        else groups<Audit, false>(a);
     }
 
     void make_bank(Arm a) {

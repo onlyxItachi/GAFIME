@@ -12,7 +12,7 @@ from pathlib import Path
 BINS = 96
 ARMS = (
     "abi graph native scalar stripe labels margin mask gather resident skip fold "
-    "inv4 inv8 emit emit_fold"
+    "inv4 inv8 emit emit_fold select4 select8"
 ).split()
 CASES = {
     "tie": (8192, 3, 3, 4096),
@@ -106,6 +106,8 @@ def check_memory(row):
         single + ranges + words,
         single + ranges + ids,
         single + ranges + ids,
+        single + ranges + words,
+        single + ranges + words,
     ]
     require(row["prefix_pool"] == 9 * n, "host prefix capacity")
     require(row["all_device"] == all_device and row["all_pinned"] == all_pinned, "pool")
