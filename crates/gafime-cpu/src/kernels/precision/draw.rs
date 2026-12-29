@@ -1,7 +1,10 @@
 //! Worker-local scoring against one immutable shuffled target.
 use std::{
     cell::OnceCell,
-    sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    sync::{
+        atomic::{AtomicUsize, Ordering as AtomicOrdering},
+        OnceLock,
+    },
 };
 
 use super::*;
@@ -12,12 +15,27 @@ use super::*;
 /// that window independently of the pool size.
 pub(crate) struct DrawOrderBudget {
     max_order_bytes: usize,
+    compact_savings: usize,
+    typed_prefix: usize,
     available: Option<AtomicUsize>,
     batch: usize,
     standalone_ranks: Option<PrecisionProfile>,
     // Count successful replay in the scorer, independently of helper calls.
     #[cfg(test)]
     replays: AtomicUsize,
+}
+
+struct SharingPlan {
+    columns: usize,
+    source: bool,
+    typed_prefix: usize,
+    leases: usize,
+}
+
+impl SharingPlan {
+    fn slots(&self) -> usize {
+        self.columns + usize::from(self.source)
+    }
 }
 
 impl DrawOrderBudget {
@@ -32,6 +50,11 @@ impl DrawOrderBudget {
         let labels = !approximate && metrics.contains(&MetricKernel::MutualInfo);
         let mut budget = Self::for_shape(rows, row_bytes(profile, ranks, labels), batch);
         budget.standalone_ranks = (ranks && !labels).then_some(profile);
+        if ranks && profile != PrecisionProfile::Fp32 && budget.batch != 0 {
+            // A full target must fit first. Thus rows <= 2^21 and every
+            // zero-based doubled midrank is <= 2 * (rows - 1), within u32.
+            budget.compact_savings = rows * (size_of::<f64>() - size_of::<u32>());
+        }
         budget
     }
 
@@ -40,6 +63,8 @@ impl DrawOrderBudget {
         if rows <= 1 || batch == 0 || bytes == 0 || bytes > MAX_TARGET_ORDER_BYTES {
             return Self {
                 max_order_bytes: 0,
+                compact_savings: 0,
+                typed_prefix: 0,
                 available: None,
                 batch: 0,
                 standalone_ranks: None,
@@ -52,6 +77,8 @@ impl DrawOrderBudget {
         let capacity = MAX_TARGET_ORDER_BYTES / bytes;
         Self {
             max_order_bytes: bytes,
+            compact_savings: 0,
+            typed_prefix: 0,
             available: (capacity < batch).then(|| AtomicUsize::new(capacity)),
             batch,
             standalone_ranks: None,
@@ -64,24 +91,42 @@ impl DrawOrderBudget {
     // full window. This is a planning preference, never a concurrency
     // bound. Nested work can overlap more orders, so leases enforce the
     // resulting count even in pools with very few workers.
-    fn sharing_plan(&self, columns: usize, workers: usize) -> Option<(usize, usize)> {
+    fn sharing_plan(&self, columns: usize, workers: usize, cold: bool) -> Option<SharingPlan> {
         if self.batch < 2 || columns == 0 {
             return None;
         }
         let target = self.max_order_bytes;
         let reserve = self.batch.min(workers.max(1));
-        let header = size_of::<UnaryOrders<'_>>();
-        let per_column = target + size_of::<OnceLock<AdaptiveTarget>>();
-        let free = MAX_TARGET_ORDER_BYTES.checked_sub(header)?;
+        let free = MAX_TARGET_ORDER_BYTES.checked_sub(size_of::<UnaryOrders<'_>>())?;
         let space = free.checked_sub(reserve.checked_mul(target)?)?;
-        let count = (space / per_column).min(columns).min(MAX_UNARY_SLOTS);
+        // Charge every physical slot, even when the column is incomplete
+        // or never scored. Only the rank component of X can be compact.
+        let full = target + size_of::<OnceLock<ColumnOrder>>();
+        let compact = full - self.compact_savings;
+        let count = (space / compact).min(columns).min(MAX_UNARY_SLOTS);
         if count == 0 {
             return None;
         }
-        Some((
-            count,
-            ((free - count * per_column) / target).min(self.batch),
-        ))
+        // First maximize column coverage. A cold source always costs a
+        // full typed slot, and only follows a complete physical prefix.
+        let mut slack = space - count * compact;
+        let source = cold && count == columns && count < MAX_UNARY_SLOTS && slack >= full;
+        if source {
+            slack -= full;
+        }
+        // Keep as many columns typed as possible before assigning
+        // additional leases beyond the worker reserve.
+        let typed_prefix = slack
+            .checked_div(self.compact_savings)
+            .unwrap_or(count)
+            .min(count);
+        slack -= typed_prefix * self.compact_savings;
+        Some(SharingPlan {
+            columns: count,
+            source,
+            typed_prefix,
+            leases: (reserve + slack / target).min(self.batch),
+        })
     }
 
     pub(crate) fn unary_orders<'a>(
@@ -91,30 +136,28 @@ impl DrawOrderBudget {
         if matrix.target_has_nonfinite() || self.batch < 2 {
             return None;
         }
-        // The optional source ranks cost exactly one more column slot.
-        // Keep every physical column and the worker reserve ahead of it.
-        // This can reduce the number of leases above that reserve.
         // A labels-only resident order still owns the observed cache.
         // Do not add a second source for that generation.
         let cold = self.standalone_ranks == Some(matrix.profile())
             && matrix.adaptive_target().get().is_none();
         let columns = matrix.cols() as usize;
-        let requested = columns.saturating_add(usize::from(cold));
         let workers = rayon::current_num_threads();
-        let (mut count, mut limit) = self.sharing_plan(requested, workers)?;
+        let mut plan = self.sharing_plan(columns, workers, cold)?;
         let mut slots = Vec::new();
-        if slots.try_reserve_exact(count).is_err() {
-            if count <= columns {
+        if slots.try_reserve_exact(plan.slots()).is_err() {
+            if !plan.source {
                 return None;
             }
-            // A failed optional allocation must not cost the column table.
-            (count, limit) = self.sharing_plan(columns, workers)?;
-            slots.try_reserve_exact(count).ok()?;
+            // Reclaim the optional source's space for typed columns or
+            // extra leases without losing the physical column table.
+            plan = self.sharing_plan(columns, workers, false)?;
+            slots.try_reserve_exact(plan.slots()).ok()?;
         }
-        slots.resize_with(count, OnceLock::new);
+        slots.resize_with(plan.slots(), OnceLock::new);
         // Commit the changed reservation only after allocation succeeds.
         // For ordinary small plans limit == batch and there is no CAS.
-        self.available = (limit < self.batch).then(|| AtomicUsize::new(limit));
+        self.available = (plan.leases < self.batch).then(|| AtomicUsize::new(plan.leases));
+        self.typed_prefix = plan.typed_prefix;
         self.batch = 0; // only one shared table for this request
         Some(UnaryOrders {
             matrix,
@@ -139,9 +182,14 @@ impl DrawOrderBudget {
 // of the order workers reach different columns. Limit metadata for tiny rows.
 const MAX_UNARY_SLOTS: usize = 4096;
 
+enum ColumnOrder {
+    Native(AdaptiveTarget),
+    Twice(AdaptiveAxis<u32>),
+}
+
 pub(crate) struct UnaryOrders<'a> {
     matrix: &'a CpuPrecisionMatrix,
-    slots: Box<[OnceLock<AdaptiveTarget>]>,
+    slots: Box<[OnceLock<ColumnOrder>]>,
 }
 
 impl<'a> UnaryOrders<'a> {
@@ -186,17 +234,22 @@ impl<'a> UnaryOrders<'a> {
             return None;
         }
         let slot = self.slots.get(self.matrix.cols() as usize)?;
-        Some(slot.get_or_init(|| match self.matrix.target() {
-            CpuPrecisionSlice::F32(y) if self.matrix.profile() == PrecisionProfile::Fp32 => {
-                AdaptiveTarget::F32(ranks_only(y))
-            }
-            CpuPrecisionSlice::F32(y) => AdaptiveTarget::F64(ranks_only(y)),
-            CpuPrecisionSlice::F64(y) => AdaptiveTarget::F64(ranks_only(y)),
-        }))
+        match slot.get_or_init(|| {
+            ColumnOrder::Native(match self.matrix.target() {
+                CpuPrecisionSlice::F32(y) if self.matrix.profile() == PrecisionProfile::Fp32 => {
+                    AdaptiveTarget::F32(ranks_only(y))
+                }
+                CpuPrecisionSlice::F32(y) => AdaptiveTarget::F64(ranks_only(y)),
+                CpuPrecisionSlice::F64(y) => AdaptiveTarget::F64(ranks_only(y)),
+            })
+        }) {
+            ColumnOrder::Native(axis) => Some(axis),
+            ColumnOrder::Twice(_) => None,
+        }
     }
 }
 
-fn ranks_only<T: PartialOrd, R: Reduction>(values: &[T]) -> AdaptiveAxis<R> {
+fn ranks_only<T: PartialOrd, R: RankValue>(values: &[T]) -> AdaptiveAxis<R> {
     AdaptiveAxis {
         template: 0,
         labels: Vec::new(),
@@ -389,11 +442,11 @@ impl<'a> PermutationTarget<'a> {
         unary_column: Option<usize>,
         scratch: &'s mut PrecisionScoreScratch,
     ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
-        let slot = unary_column.and_then(|c| self.order.unary?.slots.get(c));
         let mi = MiInput {
             bins: self.bins,
             approximate: self.approximate,
-            owner: (self.reuse || unary_column.is_some()).then_some(TargetOwner::Draw(self, slot)),
+            owner: (self.reuse || unary_column.is_some())
+                .then_some(TargetOwner::Draw(self, unary_column)),
             unary_column,
         };
         score_signal_metrics_into(self.profile, signal, self.values, self.metrics, mi, scratch)
@@ -403,7 +456,7 @@ impl<'a> PermutationTarget<'a> {
         Some(self.order.unary?.matrix)
     }
 
-    fn sorted_axis<T: PartialOrd, R: Reduction>(&self, values: &[T]) -> AdaptiveAxis<R> {
+    fn sorted_axis<T: PartialOrd, R: RankValue>(&self, values: &[T]) -> AdaptiveAxis<R> {
         if let Some(template) = self.template {
             ordered_axis(values, template, self.with_ranks)
         } else {
@@ -414,15 +467,58 @@ impl<'a> PermutationTarget<'a> {
     // The kernel has already filtered the pairs in row order. Only a full
     // population can use the column order across different target shuffles.
     // OnceLock runs one serial sort per slot with no calls into Rayon.
-    pub(super) fn unary_axis<'s, T: PartialOrd, R: Reduction>(
+    pub(super) fn unary_axis<T: PartialOrd, R: Reduction>(
         &self,
-        slot: &'s OnceLock<AdaptiveTarget>,
+        col: usize,
         paired_signal: &[T],
-    ) -> Option<&'s AdaptiveAxis<R>> {
+    ) -> Option<ColumnParts<'_, R>> {
         if paired_signal.len() != self.values.len() || !self.reuse {
             return None;
         }
-        R::borrow_axis(slot.get_or_init(|| R::store_axis(self.sorted_axis(paired_signal))))
+        let orders = self.order.unary?;
+        if col >= orders.matrix.cols() as usize {
+            return None; // the optional last slot belongs only to the target
+        }
+        let slot = orders.slots.get(col)?;
+        let compact = col >= self.order.budget.typed_prefix;
+        let len = paired_signal.len();
+        if compact {
+            let bytes = self.order.budget.max_order_bytes - self.order.budget.compact_savings;
+            let stride = size_of::<u32>() + usize::from(self.template.is_some());
+            if !self.with_ranks || self.order.budget.compact_savings == 0 || len > bytes / stride {
+                return None;
+            }
+        }
+        let compatible = |bins, labels, ranks| {
+            self.template.is_none_or(|b| b == bins && labels == len)
+                && (!self.with_ranks || ranks == len)
+        };
+        match slot.get_or_init(|| {
+            if compact {
+                ColumnOrder::Twice(self.sorted_axis(paired_signal))
+            } else {
+                ColumnOrder::Native(R::store_axis(self.sorted_axis(paired_signal)))
+            }
+        }) {
+            ColumnOrder::Native(order) => {
+                let axis = R::borrow_axis(order)?;
+                compatible(axis.template, axis.labels.len(), axis.ranks.len()).then_some((
+                    Cow::Borrowed(&axis.labels),
+                    axis.occupied,
+                    ColumnRanks::Native(Cow::Borrowed(&axis.ranks)),
+                ))
+            }
+            ColumnOrder::Twice(axis) => {
+                if !compatible(axis.template, axis.labels.len(), axis.ranks.len()) {
+                    return None;
+                }
+                Some((
+                    Cow::Borrowed(&axis.labels),
+                    axis.occupied,
+                    ColumnRanks::Twice(&axis.ranks),
+                ))
+            }
+        }
     }
 
     // Called only after paired finite filtering or the complete Spearman
