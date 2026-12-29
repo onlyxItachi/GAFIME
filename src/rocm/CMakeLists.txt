@@ -8,6 +8,12 @@ option(GAFIME_ROCM_LOCAL_RECIPE_UNARY "Specialize local FP32-storage square and 
 option(GAFIME_ROCM_LOCAL_RECIPE_PEARSON "Enable local ROCm resident recipe Pearson scoring" OFF)
 option(GAFIME_ROCM_LOCAL_RECIPE_PEARSON_PARALLEL
     "Compare row-parallel ROCm resident recipe Pearson scoring" OFF)
+set(GAFIME_ROCM_LOCAL_MI96 "off" CACHE STRING
+    "Local mixed MI 96-bin walk (off, skip empty columns, or fold sparse streams)")
+set_property(CACHE GAFIME_ROCM_LOCAL_MI96 PROPERTY STRINGS off skip fold)
+if(NOT GAFIME_ROCM_LOCAL_MI96 MATCHES "^(off|skip|fold)$")
+    message(FATAL_ERROR "GAFIME_ROCM_LOCAL_MI96 must be off, skip or fold")
+endif()
 
 if(NOT DEFINED CMAKE_HIP_ARCHITECTURES)
     set(CMAKE_HIP_ARCHITECTURES "gfx1150")
@@ -109,6 +115,16 @@ target_compile_definitions(gafime_rocm_v1 PRIVATE
     GAFIME_GPU_MI_ACCUMULATION_FP64=${GAFIME_HIP_MI_ACCUMULATION_FP64}
     GAFIME_HIP_PRECISION_PROFILE_MASK=${GAFIME_HIP_PRECISION_PROFILE_MASK}
 )
+if(NOT GAFIME_ROCM_LOCAL_MI96 STREQUAL "off")
+    set(gafime_rocm_mi96_src "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/experiments")
+    if(NOT EXISTS "${gafime_rocm_mi96_src}/mi96_sparse_walk.hpp")
+        message(FATAL_ERROR "The local MI experiment requires the complete development checkout")
+    endif()
+    target_include_directories(gafime_rocm_v1 PRIVATE "${gafime_rocm_mi96_src}")
+    string(TOUPPER "${GAFIME_ROCM_LOCAL_MI96}" gafime_rocm_mi96_arm)
+    target_compile_definitions(gafime_rocm_v1 PRIVATE
+        $<$<COMPILE_LANGUAGE:HIP>:GAFIME_ROCM_LOCAL_MI96_${gafime_rocm_mi96_arm}=1>)
+endif()
 
 # -O3 is a performance/optimization flag that does not relax IEEE semantics, so it
 # is permitted by the "Compiler Ownership" contract without changing numerical
@@ -136,6 +152,11 @@ endif()
 option(GAFIME_ROCM_BUILD_TESTS "Build ROCm v1 ABI smoke tests" OFF)
 if(GAFIME_ROCM_BUILD_TESTS)
     include(CTest)
+    if(NOT GAFIME_ROCM_LOCAL_MI96 STREQUAL "off")
+        add_executable(gafime_rocm_mi96_test "${gafime_rocm_mi96_src}/mi96_sparse_walk_test.cpp")
+        target_compile_features(gafime_rocm_mi96_test PRIVATE cxx_std_20)
+        add_test(NAME gafime_rocm_mi96 COMMAND gafime_rocm_mi96_test)
+    endif()
     if(GAFIME_ROCM_LOCAL_RECIPE_APPLY)
         add_executable(gafime_rocm_resident_recipe_apply_test
             "${gafime_rocm_recipe_src}/cuda_resident_recipe_apply_test.cpp")

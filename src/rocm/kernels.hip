@@ -7,6 +7,18 @@
 
 #include "../common/gafime_gpu_abi.hpp"
 
+#ifndef GAFIME_ROCM_LOCAL_MI96_SKIP
+#define GAFIME_ROCM_LOCAL_MI96_SKIP 0
+#endif
+#ifndef GAFIME_ROCM_LOCAL_MI96_FOLD
+#define GAFIME_ROCM_LOCAL_MI96_FOLD 0
+#endif
+#if GAFIME_ROCM_LOCAL_MI96_SKIP && GAFIME_ROCM_LOCAL_MI96_FOLD
+#error "Select one local MI walk"
+#elif GAFIME_ROCM_LOCAL_MI96_SKIP || GAFIME_ROCM_LOCAL_MI96_FOLD
+#include "mi96_sparse_walk.hpp"
+#endif
+
 namespace gafime_rocm_v1::kernel {
 
 constexpr int kThreadsPerBlock = gafime_rocm_v1::kThreadsPerBlock;
@@ -1586,7 +1598,24 @@ __global__ void score_mutual_info_chunk_kernel_static(
     AccumT local_mi = static_cast<AccumT>(0);
     uint32_t local_active_x = 0;
     uint32_t local_active_y = 0;
-    for (uint32_t idx = threadIdx.x; idx < Bins * Bins; idx += blockDim.x) {
+    uint32_t first = threadIdx.x;
+    uint32_t cell_stride = blockDim.x;
+#if GAFIME_ROCM_LOCAL_MI96_SKIP || GAFIME_ROCM_LOCAL_MI96_FOLD
+    static_assert(kMiThreadsPerBlock == 256);
+    if constexpr (Bins == 96u && std::is_same_v<StorageT, float> &&
+                  std::is_same_v<AccumT, double> && std::is_same_v<ResultT, double>) {
+#if GAFIME_ROCM_LOCAL_MI96_SKIP
+        constexpr auto layout = gafime_mi96::Layout::HipSkip;
+#else
+        constexpr auto layout = gafime_mi96::Layout::HipFold;
+#endif
+        const auto plan = gafime_mi96::walk<layout>(
+            threadIdx.x, blockDim.x, n_samples, valid_count, hist_y[0], hist_y[48], hist_y[95]);
+        first = plan.first;
+        cell_stride = plan.stride;
+    }
+#endif
+    for (uint32_t idx = first; idx < Bins * Bins; idx += cell_stride) {
         const uint32_t bin_x = idx / Bins;
         const uint32_t bin_y = idx - bin_x * Bins;
         const uint32_t count = joint[idx];
