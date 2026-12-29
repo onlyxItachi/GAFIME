@@ -1,5 +1,9 @@
 # Installed Core reports and feature labels
 
+For the implementation that freezes both column references and generated
+boundaries, see the [combined installed-wheel study](combined/README.md).
+The earlier stages below isolate the cost of labels and batch iteration.
+
 With 65,536 input columns capped to 32 effective columns, warm public
 `analyze()` returned the same 60 interactions in **1.132 ms versus
 3.130 ms** with five permutation draws and **1.070 ms versus 2.068 ms**
