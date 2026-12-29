@@ -1,5 +1,10 @@
 # MI96 target masks and exact permutation decisions
 
+[Static kernel comparison](isa/README.md) covers these six binaries.
+The [earlier warm timing measurements](../v1.1-mi96-abi-timing/README.md)
+used the fixed three-column walk at a different revision. They do not
+measure the residue mask.
+
 All six tested builds preserved the default score words and permutation
 decisions **within their own backend** across 94 cases per build. A
 300-row example shows why that distinction matters. On the RTX 4060
