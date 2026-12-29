@@ -86,13 +86,25 @@ fn fixture(profile: PrecisionProfile, offset: usize) -> CpuPrecisionMatrix {
 }
 
 fn compare(draw: &PermutationTarget<'_>, matrix: &CpuPrecisionMatrix, combo: &[u32]) {
+    compare_product(draw, matrix, combo);
+}
+
+// Return whether the descriptor needed raw interaction scratch. The oracle
+// always materializes and filters independently of either order cache.
+fn compare_product(
+    draw: &PermutationTarget<'_>,
+    matrix: &CpuPrecisionMatrix,
+    combo: &[u32],
+) -> bool {
     let mut scratch = PrecisionScoreScratch::new(draw.profile);
+    let mut actual_narrow = Vec::new();
+    let mut actual_wide = Vec::new();
     let got = bits(
         draw.score_descriptor(
             matrix,
             combo,
-            &mut Vec::new(),
-            &mut Vec::new(),
+            &mut actual_narrow,
+            &mut actual_wide,
             &mut scratch,
         )
         .unwrap(),
@@ -126,6 +138,118 @@ fn compare(draw: &PermutationTarget<'_>, matrix: &CpuPrecisionMatrix, combo: &[u
         draw.profile,
         draw.metrics
     );
+    !actual_narrow.is_empty() || !actual_wide.is_empty()
+}
+
+#[test]
+fn only_complete_pair_order_metrics_can_skip_the_raw_product() {
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let m = fixture(profile, 0);
+        let other = fixture(profile, 1);
+        for (metrics, fixed, replay) in [
+            (&[Spearman][..], false, true),
+            (&[Spearman, Spearman], true, true),
+            (&[MutualInfo], false, true),
+            (&[MutualInfo, Spearman, MutualInfo, Spearman], false, true),
+            (&[Spearman, R2], false, false),
+            (&[MutualInfo, Pearson], false, false),
+            (&[Spearman, MutualInfo], true, false),
+        ] {
+            let mut budget = DrawOrderBudget::new(profile, 257, metrics, fixed, 8);
+            let orders = UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), true).unwrap();
+            for seed in [0, 9, 23] {
+                let mut y: Vec<_> = (0..257).map(|i| (i * 79 % 23) as f64).collect();
+                crate::permutation::for_each_swap(y.len(), seed, |a, b| y.swap(a, b));
+                let narrow: Vec<_> = y.iter().map(|&v| v as f32).collect();
+                let target = if profile == PrecisionProfile::Fp64 {
+                    CpuPrecisionSlice::F64(&y)
+                } else {
+                    CpuPrecisionSlice::F32(&narrow)
+                };
+                let draw = PermutationTarget::new(
+                    profile,
+                    target,
+                    metrics,
+                    16,
+                    fixed,
+                    DrawOrder {
+                        unary: Some(&orders),
+                        seed,
+                        ..DrawOrder::local(&budget)
+                    },
+                );
+                for pair in [&[0, 1][..], &[1, 0]] {
+                    assert_eq!(compare_product(&draw, &m, pair), seed == 0 || !replay);
+                    assert_eq!(compare_product(&draw, &m, pair), !replay);
+                    assert!(compare_product(&draw, &other, pair));
+                }
+                for raw in [&[3, 4][..], &[1, 1], &[0, 1, 2]] {
+                    assert!(compare_product(&draw, &m, raw));
+                }
+                let wrong = if profile == PrecisionProfile::Fp64 {
+                    PrecisionProfile::Mixed
+                } else {
+                    PrecisionProfile::Fp64
+                };
+                assert!(draw
+                    .score_descriptor(
+                        &m,
+                        &[0, 1],
+                        &mut Vec::new(),
+                        &mut Vec::new(),
+                        &mut PrecisionScoreScratch::new(wrong)
+                    )
+                    .is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn constant_pair_keeps_rank_semantics_and_an_exhausted_lease_keeps_the_raw_route() {
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let m = CpuPrecisionMatrix::from_row_major_f64(
+            profile,
+            257,
+            2,
+            (0..257).flat_map(|i| [3., (i % 11) as f64]).collect(),
+            (0..257).map(|i| (i % 7) as f64).collect(),
+        )
+        .unwrap();
+        let metrics = &[Spearman, MutualInfo];
+        let mut budget = DrawOrderBudget::new(profile, 257, metrics, false, 8);
+        let orders = UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), true).unwrap();
+        // A constant product exits MI before ordering. Standalone rank
+        // scoring can still publish the full axis, with just one X bin.
+        for available in [1, 0, 1] {
+            budget.available = Some(AtomicUsize::new(available));
+            let draw = PermutationTarget::new(
+                profile,
+                m.target(),
+                metrics,
+                16,
+                false,
+                DrawOrder {
+                    unary: Some(&orders),
+                    ..DrawOrder::local(&budget)
+                },
+            );
+            let cold = orders.initialized_pairs(&budget) == 0;
+            assert_eq!(compare_product(&draw, &m, &[0, 1]), cold || available == 0);
+            assert_eq!(compare_product(&draw, &m, &[0, 1]), available == 0);
+            assert_eq!(orders.initialized_pairs(&budget), 1);
+            drop(draw);
+            assert_eq!(budget.available_slots(), Some(available));
+        }
+    }
 }
 
 #[test]
