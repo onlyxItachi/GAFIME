@@ -15,6 +15,8 @@ option(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_PARALLEL
 option(GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
     "Reuse prepared target statistics in local row-parallel recipe Pearson" OFF)
 option(GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT "Enable local CUDA recipe device signal export" OFF)
+option(GAFIME_CUDA_LOCAL_MI_FOLD96
+    "Experiment with a sparse mixed-precision MI traversal for 96 bins" OFF)
 set(GAFIME_CUDA_RT_BUILD_MODE "" CACHE STRING "CUDA RT-core build mode: off, on, or both")
 set_property(CACHE GAFIME_CUDA_RT_BUILD_MODE PROPERTY STRINGS off on both)
 set(GAFIME_CUDA_OPTIX_PTX_ARCH "compute_75" CACHE STRING "Virtual architecture used for OptiX PTX")
@@ -45,6 +47,12 @@ if(NOT GAFIME_CUDA_RT_BUILD_MODE MATCHES "^(off|on|both)$")
 endif()
 if(GAFIME_CUDA_LOCAL_RECIPE_UNARY AND NOT GAFIME_CUDA_LOCAL_RECIPE_APPLY)
     message(FATAL_ERROR "Unary specialization requires the local recipe apply experiment")
+endif()
+if(GAFIME_CUDA_LOCAL_MI_FOLD96)
+    set(gafime_fold96_src "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/experiments")
+    if(NOT EXISTS "${gafime_fold96_src}/cuda_mi_fold96.hpp")
+        message(FATAL_ERROR "The local MI experiment requires the complete development checkout")
+    endif()
 endif()
 if(GAFIME_CUDA_LOCAL_RECIPE_PEARSON AND NOT GAFIME_CUDA_LOCAL_RECIPE_APPLY)
     message(FATAL_ERROR "Local recipe Pearson scoring requires the resident recipe experiment")
@@ -106,6 +114,11 @@ function(gafime_cuda_add_v1_target target_name output_name enable_optix_rt)
     target_compile_definitions(${target_name} PRIVATE
         GAFIME_GPU_BUILDING_DLL
     )
+    if(GAFIME_CUDA_LOCAL_MI_FOLD96)
+        target_include_directories(${target_name} PRIVATE "${gafime_fold96_src}")
+        target_compile_definitions(${target_name} PRIVATE
+            $<$<COMPILE_LANGUAGE:CUDA>:GAFIME_CUDA_LOCAL_MI_FOLD96=1>)
+    endif()
     target_include_directories(${target_name} PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
         ${CMAKE_CURRENT_LIST_DIR}/../common
@@ -220,6 +233,11 @@ endif()
 if(GAFIME_CUDA_BUILD_TESTS)
     include(CTest)
     find_package(Threads REQUIRED)
+    if(GAFIME_CUDA_LOCAL_MI_FOLD96)
+        add_executable(gafime_cuda_mi_fold96_test "${gafime_fold96_src}/cuda_mi_fold96_test.cpp")
+        target_compile_features(gafime_cuda_mi_fold96_test PRIVATE cxx_std_20)
+        add_test(NAME gafime_cuda_mi_fold96 COMMAND gafime_cuda_mi_fold96_test)
+    endif()
     if(GAFIME_CUDA_LOCAL_RECIPE_APPLY)
         add_executable(gafime_cuda_resident_recipe_apply_test
             "${gafime_local_recipe_src}/cuda_resident_recipe_apply_test.cpp")

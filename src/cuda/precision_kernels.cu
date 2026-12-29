@@ -5,6 +5,10 @@
 #include <cstdint>
 #include <type_traits>
 
+#if defined(GAFIME_CUDA_LOCAL_MI_FOLD96)
+#include "cuda_mi_fold96.hpp"
+#endif
+
 namespace gafime_cuda_v1::precision_kernel {
 
 constexpr int kThreads = gafime_cuda_v1::kThreadsPerBlock;
@@ -1034,7 +1038,19 @@ __global__ void mutual_info_kernel(
         Accumulation local_mi = static_cast<Accumulation>(0);
         uint32_t local_active_x = 0;
         uint32_t local_active_y = 0;
-        for (uint32_t index = threadIdx.x; index < effective_bins * effective_bins; index += blockDim.x) {
+        uint32_t first = threadIdx.x;
+        uint32_t stride = blockDim.x;
+#if defined(GAFIME_CUDA_LOCAL_MI_FOLD96)
+        static_assert(kCudaWarpSize == 32 && kMiWarpsPerBlock == 8 && kMaxMiBins == 96);
+        if constexpr (StaticBins == 96u && std::is_same_v<Storage, float> &&
+                      std::is_same_v<Accumulation, double> && std::is_same_v<Result, double>) {
+            const auto plan = fold96::walk(threadIdx.x, blockDim.x, n_samples, valid_count,
+                                           hist_y[0], hist_y[48], hist_y[95]);
+            first = plan.first;
+            stride = plan.stride;
+        }
+#endif
+        for (uint32_t index = first; index < effective_bins * effective_bins; index += stride) {
             const uint32_t x_bin = index / effective_bins;
             const uint32_t y_bin = index - x_bin * effective_bins;
             const unsigned int count = joint[index];
