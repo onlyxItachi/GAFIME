@@ -28,6 +28,7 @@ from .reporting import (
     PermutationResult,
     StabilityResult,
 )
+from .reporting.report import _ReportFeatureNames
 
 
 _BOUNDARY_MODULE_ENV = "GAFIME_V1_BOUNDARY_MODULE"
@@ -903,7 +904,6 @@ class _NativeDecisionPathInteractions(NativeContinuousInteractions):
         native_candidate_id,
         *,
         source_index: int,
-        coerce: bool,
         diagnostic=None,
     ):
         result = super()._result_from_components(
@@ -911,7 +911,6 @@ class _NativeDecisionPathInteractions(NativeContinuousInteractions):
             metric_values,
             native_candidate_id,
             source_index=source_index,
-            coerce=coerce,
             diagnostic=diagnostic,
         )
         if result.family != "decision_path":
@@ -1003,16 +1002,18 @@ def _diagnostic_from_native_report(
     *,
     generated_feature_start: int | None = None,
 ) -> DiagnosticReport:
-    names = list(feature_names)
+    # Keep the public list mutable and isolated from lazy rows and
+    # significance. Snapshot the same names only once per native result.
+    snapshot = _ReportFeatureNames(feature_names)
     interactions = _native_interactions(
         config,
         native_report,
-        names,
+        snapshot,
         generated_feature_start=generated_feature_start,
     )
     stability, permutations, decision = _significance_from_native(
         native_report,
-        names,
+        snapshot,
         config,
         generated_feature_start=generated_feature_start,
     )
@@ -1041,7 +1042,7 @@ def _diagnostic_from_native_report(
             )
     return DiagnosticReport(
         config=config,
-        feature_names=names,
+        feature_names=list(snapshot),
         interactions=interactions,
         stability=stability,
         permutations=permutations,
@@ -2427,7 +2428,7 @@ def _significance_from_native(
         )
 
     metric_names = tuple(str(name) for name in config.metric_names)
-    names = tuple(str(name) for name in feature_names)
+    names = _ReportFeatureNames(feature_names)
     rows = _native_significance_rows(native_report)
     pvalues = (
         _native_significance_matrix(
@@ -2459,8 +2460,8 @@ def _significance_from_native(
     signal = False
 
     for position, row in enumerate(rows):
-        combo = tuple(int(value) for value in native_report.combo(row))
-        candidate_feature_names = tuple(names[idx] for idx in combo if idx < len(names))
+        combo = names.combo(native_report.combo(row))
+        candidate_feature_names = tuple(names[idx] for idx in combo)
         family = _family_for_combo(config, combo, generated_feature_start)
         expression = "*".join(candidate_feature_names)
         native_candidate_id = int(native_report.candidate_id(row))
