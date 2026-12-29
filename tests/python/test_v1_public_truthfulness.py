@@ -780,6 +780,49 @@ def test_lazy_views_and_significance_share_one_isolated_name_snapshot():
     assert view[0].expression == "base*base"
 
 
+def test_snapshot_resolves_generated_aliases_in_every_report_reader():
+    class MutableName:
+        text = "path"
+
+        def __str__(self):
+            return self.text
+
+    class Label(str):
+        def __str__(self):
+            return self
+
+    native = _NativeReport(significance=True)
+    native.combo = lambda index: [-1]
+    native.decision_path_params = lambda feature: {"column": feature}
+    config = EngineConfig(
+        metric_names=("pearson",),
+        permutation_tests=3,
+        num_repeats=2,
+        enable_decision_path_functions=True,
+    )
+    name = MutableName()
+    report = v1_adapter._diagnostic_from_native_report(
+        config, native, [0, Label("raw"), name], [], generated_feature_start=2
+    )
+    name.text = "changed"
+    assert report.feature_names == ["0", "raw", "path"]
+    assert all(type(value) is str for value in report.feature_names)
+    for row in (report.interactions[0], report.stability[0], report.permutations[0]):
+        assert row.combo == (2,)
+        assert row.candidate_id == "decision_path:7"
+        assert row.params["column"] == 2
+        assert row.expression == "path"
+
+
+@pytest.mark.parametrize("bad", [1, -2, 0.25])
+def test_native_significance_rejects_invalid_feature_indices(bad):
+    native = _NativeReport(significance=True)
+    native.combo = lambda index: [0, bad]
+    config = EngineConfig(metric_names=("pearson",), permutation_tests=3)
+    with pytest.raises((TypeError, IndexError)):
+        v1_adapter._diagnostic_from_native_report(config, native, ["x"], [])
+
+
 def test_significance_identity_matches_generated_interaction_family():
     native = _NativeReport(significance=True, pvalue=0.01, std=0.01)
     native.combo = lambda index: [1]

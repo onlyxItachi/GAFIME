@@ -323,7 +323,17 @@ class _ReportFeatureNames(tuple):
     def __new__(cls, names):
         if type(names) is cls:
             return names
-        return super().__new__(cls, map(str, names))
+        # A custom __str__ can return a subclass carrying mutable state.
+        return super().__new__(cls, map(str.__str__, map(str, names)))
+
+    def combo(self, values) -> Tuple[int, ...]:
+        """Resolve external sequence indices once for every native reader."""
+        combo = tuple(map(_sequence_index, values))
+        for index in combo:
+            if index < 0:
+                columns = range(len(self))
+                return tuple(columns[position] for position in combo)
+        return combo
 
 
 class NativeContinuousInteractions(SequenceABC):
@@ -435,6 +445,7 @@ class NativeContinuousInteractions(SequenceABC):
     def __getitem__(self, index):
         if isinstance(index, slice):
             return [self[i] for i in range(*index.indices(len(self)))]
+        index = _sequence_index(index)
         if index < 0:
             index += len(self)
         if index < 0 or index >= len(self):
@@ -452,7 +463,6 @@ class NativeContinuousInteractions(SequenceABC):
             metric_values,
             native_candidate_id,
             source_index=source_index,
-            coerce=True,
         )
 
     def _result_from_components(
@@ -462,24 +472,15 @@ class NativeContinuousInteractions(SequenceABC):
         native_candidate_id,
         *,
         source_index: int,
-        coerce: bool,
         diagnostic=None,
     ):
-        if coerce:
-            combo = tuple(int(value) for value in combo_values)
-            metrics = dict(zip(self._metric_names, metric_values))
-        else:
-            combo = tuple(combo_values)
-            metrics = dict(zip(self._metric_names, metric_values))
+        combo = self._feature_names.combo(combo_values)
+        metrics = dict(zip(self._metric_names, metric_values))
         feature_names = tuple(self._feature_names[idx] for idx in combo)
         family = "interaction"
-        # There is at most one generated suffix. The lookup above already
-        # bounds-checked the indices, including any negative sequence index.
+        # A native report has at most one generated suffix.
         if self._generated_feature_start is not None:
-            for feature in combo:
-                index = _sequence_index(feature)
-                if index < 0:
-                    index += len(self._feature_names)
+            for index in combo:
                 if index >= self._generated_feature_start:
                     family = self._generated_family
                     break
@@ -544,7 +545,6 @@ class NativeContinuousInteractions(SequenceABC):
                     metric_values,
                     candidate_id,
                     source_index=start + offset,
-                    coerce=False,
                     diagnostic=None if diagnostics is None else diagnostics[offset],
                 )
 

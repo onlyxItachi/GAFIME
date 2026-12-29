@@ -904,7 +904,6 @@ class _NativeDecisionPathInteractions(NativeContinuousInteractions):
         native_candidate_id,
         *,
         source_index: int,
-        coerce: bool,
         diagnostic=None,
     ):
         result = super()._result_from_components(
@@ -912,7 +911,6 @@ class _NativeDecisionPathInteractions(NativeContinuousInteractions):
             metric_values,
             native_candidate_id,
             source_index=source_index,
-            coerce=coerce,
             diagnostic=diagnostic,
         )
         if result.family != "decision_path":
@@ -1004,10 +1002,9 @@ def _diagnostic_from_native_report(
     *,
     generated_feature_start: int | None = None,
 ) -> DiagnosticReport:
-    names = list(feature_names)
     # Keep the public list mutable and isolated from lazy rows and
     # significance. Snapshot the same names only once per native result.
-    snapshot = _ReportFeatureNames(names)
+    snapshot = _ReportFeatureNames(feature_names)
     interactions = _native_interactions(
         config,
         native_report,
@@ -1045,7 +1042,7 @@ def _diagnostic_from_native_report(
             )
     return DiagnosticReport(
         config=config,
-        feature_names=names,
+        feature_names=list(snapshot),
         interactions=interactions,
         stability=stability,
         permutations=permutations,
@@ -2463,8 +2460,8 @@ def _significance_from_native(
     signal = False
 
     for position, row in enumerate(rows):
-        combo = tuple(int(value) for value in native_report.combo(row))
-        candidate_feature_names = tuple(names[idx] for idx in combo if idx < len(names))
+        combo = names.combo(native_report.combo(row))
+        candidate_feature_names = tuple(names[idx] for idx in combo)
         family = _family_for_combo(config, combo, generated_feature_start)
         expression = "*".join(candidate_feature_names)
         native_candidate_id = int(native_report.candidate_id(row))

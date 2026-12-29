@@ -95,6 +95,9 @@ def test_generated_batch_honors_the_sequence_index_protocol() -> None:
             return -1
 
     class BatchedReport(_FakeNativeReport):
+        def interaction_components(self, index):
+            return [Last()], [0.5], index
+
         def interaction_components_batch(self, start, count):
             return [
                 ([Last()], [0.5], row) for row in range(start, min(3, start + count))
@@ -108,6 +111,11 @@ def test_generated_batch_honors_the_sequence_index_protocol() -> None:
         generated_family="time_series",
     )
     assert [item.family for item in view] == ["time_series"] * 3
+    assert list(view) == view[:]
+    assert view[Last()] == view[2]
+    assert view[0].combo == (1,)
+    with pytest.raises(TypeError):
+        _ = view[0.0]
 
 
 def test_native_family_uses_generated_column_boundary_not_feature_spelling() -> None:
