@@ -998,17 +998,21 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     }
     drop(x_ranks);
     drop(y_ranks);
+    scores.mi = ordered_mi(&x_bins, &y_bins, x_count, y_count);
+    scores
+}
+
+fn ordered_mi<R: Reduction>(x_bins: &[u8], y_bins: &[u8], x_count: usize, y_count: usize) -> R {
     if x_count < 2 || y_count < 2 {
-        return scores;
+        return R::default();
     }
     // Labels already use the complete paired population. Only their
     // counters need widening, including for two balanced, low-cardinality axes.
-    scores.mi = if wide_counts(x_bins.len()) {
-        adaptive_from_labels::<u64, R>(&x_bins, &y_bins, x_count, y_count)
+    if wide_counts(x_bins.len()) {
+        adaptive_from_labels::<u64, R>(x_bins, y_bins, x_count, y_count)
     } else {
-        adaptive_from_labels::<u32, R>(&x_bins, &y_bins, x_count, y_count)
-    };
-    scores
+        adaptive_from_labels::<u32, R>(x_bins, y_bins, x_count, y_count)
+    }
 }
 
 fn adaptive_from_labels<C: MiCount, R: Reduction>(

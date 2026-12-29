@@ -643,9 +643,9 @@ impl<'a> PermutationTarget<'a> {
         }
     }
 
-    /// Build a generated signal here. Neither an arbitrary borrowed
-    /// signal nor an externally assigned pair ID proves its arithmetic.
-    /// Per-draw metric work and descriptor validation stay unchanged.
+    /// Only this entry point can build and bind a generated pair signal.
+    /// Neither an arbitrary borrowed signal nor an externally assigned
+    /// pair ID proves its arithmetic.
     pub(crate) fn score_descriptor<'s>(
         &self,
         matrix: &CpuPrecisionMatrix,
@@ -677,16 +677,6 @@ impl<'a> PermutationTarget<'a> {
             };
             return self.score_combo(matrix, combo, signal, scratch);
         }
-        let product = match self.profile {
-            PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
-                build_precision_interaction_f32_into(matrix, combo, narrow)?;
-                CpuPrecisionSlice::F32(narrow)
-            }
-            PrecisionProfile::Fp64 => {
-                build_precision_interaction_f64_into(matrix, combo, wide)?;
-                CpuPrecisionSlice::F64(wide)
-            }
-        };
         let key = match (self.order.unary, combo) {
             (Some(orders), &[a, b])
                 if self.order.budget.pair_slots != 0
@@ -699,7 +689,90 @@ impl<'a> PermutationTarget<'a> {
             }
             _ => None,
         };
+        if let Some(axis) = key.and_then(|key| self.complete_pair(key)) {
+            scratch.ensure_profile(self.profile)?;
+            match (self.profile, self.values) {
+                (PrecisionProfile::Fp32, CpuPrecisionSlice::F32(y))
+                    if self.replay_pair(axis, y, &mut scratch.scores_f32).is_some() =>
+                {
+                    return Ok(CpuPrecisionSlice::F32(&scratch.scores_f32));
+                }
+                (PrecisionProfile::Mixed, CpuPrecisionSlice::F32(y))
+                    if self.replay_pair(axis, y, &mut scratch.scores_f64).is_some() =>
+                {
+                    return Ok(CpuPrecisionSlice::F64(&scratch.scores_f64));
+                }
+                (PrecisionProfile::Fp64, CpuPrecisionSlice::F64(y))
+                    if self.replay_pair(axis, y, &mut scratch.scores_f64).is_some() =>
+                {
+                    return Ok(CpuPrecisionSlice::F64(&scratch.scores_f64));
+                }
+                _ => {}
+            }
+        }
+        let product = match self.profile {
+            PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+                build_precision_interaction_f32_into(matrix, combo, narrow)?;
+                CpuPrecisionSlice::F32(narrow)
+            }
+            PrecisionProfile::Fp64 => {
+                build_precision_interaction_f64_into(matrix, combo, wide)?;
+                CpuPrecisionSlice::F64(wide)
+            }
+        };
         self.score_with_order(product, key, scratch)
+    }
+
+    // A published directed slot certifies that this matrix's exact product
+    // was built and survived full finite-pair filtering. The bound target
+    // is finite under every permutation. An empty (even initializing) slot
+    // proves nothing. Never wait for publication just to avoid this work.
+    fn complete_pair(&self, key: SignalOrder) -> Option<&AdaptiveTarget> {
+        let (slot, _) = self.order.unary?.signal_slot(key, self.order.budget)?;
+        let ColumnOrder::Native(axis) = slot.get()? else {
+            return None;
+        };
+        Some(axis)
+    }
+
+    fn replay_pair<T: PartialOrd, R: Reduction>(
+        &self,
+        order: &AdaptiveTarget,
+        target: &[T],
+        out: &mut Vec<R>,
+    ) -> Option<()> {
+        if !self.metrics.iter().all(|m| match m {
+            MetricKernel::Spearman => true,
+            MetricKernel::MutualInfo => !self.approximate,
+            MetricKernel::Pearson | MetricKernel::R2 => false,
+        }) {
+            return None;
+        }
+        let x = R::borrow_axis(order)?;
+        let n = target.len();
+        if self.with_ranks && x.ranks.len() != n
+            || self
+                .template
+                .is_some_and(|b| x.template != b || x.labels.len() != n)
+        {
+            return None;
+        }
+        let y = self.axis::<_, R>(target)?;
+        let rank = self
+            .with_ranks
+            .then(|| R::rank_correlation(&x.ranks, &y.ranks));
+        let mi = self
+            .template
+            .map(|_| ordered_mi::<R>(&x.labels, &y.labels, x.occupied, y.occupied));
+        out.clear();
+        for metric in self.metrics {
+            out.push(match metric {
+                MetricKernel::Spearman => rank?,
+                MetricKernel::MutualInfo => mi?,
+                MetricKernel::Pearson | MetricKernel::R2 => return None,
+            });
+        }
+        Some(())
     }
 
     fn score_combo<'s>(
