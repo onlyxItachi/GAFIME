@@ -180,6 +180,71 @@ __global__ void finish(Geometry g, Buffers b) {
 #include "cuda_mi_draw_finalize.inc"
 }
 
+// For this exact experiment each occupied cell is at x*96 + {0,95}.
+// With 256 threads the corresponding native lane is 0 or 31, and its
+// warp w satisfies w = (3*x + {0,2}) mod 8. Invert 3 modulo 8 to visit
+// precisely that lane's twelve possible terms, in their original order.
+// The fixed-width launch never sees missing pairs or extra Y bins.
+template<bool Fold>
+__global__ void finish_binary(Geometry g, Buffers b) {
+    static_assert(bins == 96 && threads == 256 && warps == 8);
+    const unsigned row = blockIdx.x;
+    const unsigned lane = threadIdx.x & 31u;
+    const unsigned warp = threadIdx.x / 32;
+    const unsigned owner = Fold ? lane % warps : warp;
+    const unsigned side = Fold ? lane / warps : unsigned(lane == 31);
+    const double total = static_cast<double>(g.rows);
+    const unsigned* counts = b.counts + row % g.width * bins;
+    const unsigned* cells = b.joint + row * bins;
+    double value = 0.0;
+    unsigned active = 0;
+
+    if (Fold ? lane < 2 * warps : (lane == 0 || lane == 31)) {
+        const unsigned y = side ? g.ones : g.rows - g.ones;
+        const unsigned start = (3 * owner + 2 * side) % warps;
+        #pragma unroll 1
+        for (unsigned x = start; x < bins; x += warps) {
+            const unsigned x_total = counts[x];
+            if (side == 0 && x_total != 0) ++active;
+            const unsigned count = side == g.side() ? cells[x] : x_total - cells[x];
+            if (count == 0) continue;
+            // Same operands and accumulator dependency as the pinned finalizer.
+            const double pxy = static_cast<double>(count) / total;
+            const double px = static_cast<double>(x_total) / total;
+            const double py = static_cast<double>(y) / total;
+            value += pxy * native::device_log(pxy / (px * py));
+        }
+    }
+    if constexpr (Fold) {
+        // Native lane 0 meets 31 on the final offset-1 add. All other
+        // operands of that warp tree were zero. Recreate its eight roots.
+        const double other = __shfl_down_sync(0xffffffffu, value, warps);
+        value = lane < warps ? value + other : 0.0;
+    } else {
+        __shared__ double roots[warps];
+        __shared__ unsigned populations[warps];
+        value = native::warp_reduce_sum(value);
+        // Only lane 0 counted X, once per row of this joint histogram.
+        if (lane == 0) {
+            roots[warp] = value;
+            populations[warp] = active;
+        }
+        __syncthreads();
+        if (warp != 0) return;
+        value = lane < warps ? roots[lane] : 0.0;
+        active = lane < warps ? populations[lane] : 0;
+    }
+    const double information = native::warp_reduce_sum(value);
+    const unsigned active_x = native::warp_reduce_sum(active);
+    if (lane == 0) {
+        // Both Y bins are occupied. X has at least one finite observation.
+        const double correction = static_cast<double>(active_x - 1) / (2.0 * total);
+        const double corrected = information > correction ? information - correction : 0.0;
+        const double scale = active_x > 1 ? native::device_log(2.0) : 0.0;
+        b.scores[row] = scale > 0.0 ? corrected / scale : 0.0;
+    }
+}
+
 }  // namespace
 
 cudaError_t prepare(Arm arm, Geometry g, Buffers b) {
@@ -202,7 +267,7 @@ cudaError_t score(Arm arm, Geometry g, Buffers b) {
     if (!g.eligible() || !compact(arm)) return cudaErrorInvalidValue;
     auto status = cudaMemsetAsync(b.joint, 0, g.table(arm) * sizeof(unsigned), nullptr);
     if (status != cudaSuccess) return status;
-    if (!gather(arm) && arm != Arm::Mask) {
+    if (!gather(arm) && !host_mask(arm)) {
         pack_y<<<dim3((g.rows+block-1)/block, g.draws), block>>>(g, b);
         status = cudaGetLastError();
         if (status != cudaSuccess) return status;
@@ -214,6 +279,8 @@ cudaError_t score(Arm arm, Geometry g, Buffers b) {
         case Arm::Scalar: count<Arm::Scalar><<<grid, block>>>(g, b); break;
         case Arm::Stripe: count<Arm::Stripe><<<grid, block>>>(g, b); break;
         case Arm::Labels: count<Arm::Labels><<<grid, block>>>(g, b); break;
+        case Arm::Skip:
+        case Arm::Fold:
         case Arm::Mask:
         case Arm::Margin: count<Arm::Margin><<<grid, block>>>(g, b); break;
         case Arm::Gather:
@@ -222,7 +289,9 @@ cudaError_t score(Arm arm, Geometry g, Buffers b) {
     }
     status = cudaGetLastError();
     if (status != cudaSuccess) return status;
-    if (margin(arm)) finish<true><<<g.scores(), threads>>>(g, b);
+    if (arm == Arm::Skip) finish_binary<false><<<g.scores(), threads>>>(g, b);
+    else if (arm == Arm::Fold) finish_binary<true><<<g.scores(), 32>>>(g, b);
+    else if (margin(arm)) finish<true><<<g.scores(), threads>>>(g, b);
     else finish<false><<<g.scores(), threads>>>(g, b);
     return cudaGetLastError();
 }

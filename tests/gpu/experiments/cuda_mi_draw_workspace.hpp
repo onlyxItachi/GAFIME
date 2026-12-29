@@ -7,11 +7,11 @@ namespace trial {
 
 constexpr std::array methods{
     Arm::Abi, Arm::Graph, Arm::Native, Arm::Scalar, Arm::Stripe,
-    Arm::Labels, Arm::Margin, Arm::Mask, Arm::Gather, Arm::Resident
+    Arm::Labels, Arm::Margin, Arm::Mask, Arm::Gather, Arm::Resident, Arm::Skip, Arm::Fold
 };
 constexpr std::array names{
     "abi", "graph", "native", "scalar", "stripe",
-    "labels", "margin", "mask", "gather", "resident"
+    "labels", "margin", "mask", "gather", "resident", "skip", "fold"
 };
 
 template<class T, bool Pinned = false>
@@ -116,7 +116,7 @@ struct Trial {
         if (!compact(a)) return n;
         if (a != Arm::Resident) n += ranges.size;
         return n + (labels(a) ? tags.size : 0) + (margin(a) ? counts.size : 0)
-            + (gather(a) || a == Arm::Mask ? 0 : words.size) + sizeof(unsigned) * g.table(a);
+            + (gather(a) || host_mask(a) ? 0 : words.size) + sizeof(unsigned) * g.table(a);
     }
 
     size_t allocated() const {
@@ -139,7 +139,7 @@ struct Trial {
                 for (unsigned n = g.rows; n > 1; --n) {
                     std::swap(out[n-1], out[bounded_random(&state, n)]);
                 }
-            } else if (a == Arm::Mask) {
+            } else if (host_mask(a)) {
                 // Same final-position observation as in the sparse variant.
                 // Descend in blocks of at most 32, clearing the ragged tail.
                 std::copy(initial.begin(), initial.end(), scratch.begin());
@@ -278,7 +278,7 @@ struct Trial {
                 const auto b = buffers(a);
                 if (gather(a)) checked(cudaMemcpyAsync(indices.data, ids.data, ids.size,
                     cudaMemcpyHostToDevice, nullptr), "address upload");
-                else if (a == Arm::Mask) checked(cudaMemcpyAsync(words.data, masks.data, masks.size,
+                else if (host_mask(a)) checked(cudaMemcpyAsync(words.data, masks.data, masks.size,
                     cudaMemcpyHostToDevice, nullptr), "mask upload");
                 else checked(cudaMemcpyAsync(classes.data, bits.data, bits.size,
                     cudaMemcpyHostToDevice, nullptr), "class upload");

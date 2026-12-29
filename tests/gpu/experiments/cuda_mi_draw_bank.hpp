@@ -13,9 +13,12 @@ constexpr unsigned max_rows = 262147;
 constexpr unsigned max_features = 48;
 constexpr unsigned max_draws = 15;
 
-enum class Arm { Abi, Graph, Native, Scalar, Stripe, Labels, Margin, Mask, Gather, Resident };
+enum class Arm {
+    Abi, Graph, Native, Scalar, Stripe, Labels, Margin, Mask, Gather, Resident, Skip, Fold
+};
 constexpr bool gather(Arm a) { return a == Arm::Gather || a == Arm::Resident; }
-constexpr bool margin(Arm a) { return a == Arm::Margin || a == Arm::Mask || gather(a); }
+constexpr bool host_mask(Arm a) { return a == Arm::Mask || a == Arm::Skip || a == Arm::Fold; }
+constexpr bool margin(Arm a) { return a == Arm::Margin || host_mask(a) || gather(a); }
 constexpr bool labels(Arm a) { return a == Arm::Labels || margin(a); }
 constexpr bool compact(Arm a) { return a >= Arm::Scalar; }
 
@@ -32,7 +35,7 @@ struct Geometry {
     size_t marginals() const { return size_t(width) * bins; }
     size_t table(Arm a) const { return scores() * bins * (margin(a) ? 1 : 2); }
     size_t transfer(Arm a) const {
-        if (a == Arm::Mask) return size_t(words()) * draws * sizeof(uint32_t);
+        if (host_mask(a)) return size_t(words()) * draws * sizeof(uint32_t);
         if (gather(a)) return size_t(minority()) * draws * sizeof(uint32_t);
         return ysize() * (compact(a) ? 1 : sizeof(float));
     }

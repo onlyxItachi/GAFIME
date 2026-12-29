@@ -10,7 +10,7 @@ import struct
 from pathlib import Path
 
 BINS = 96
-ARMS = "abi graph native scalar stripe labels margin mask gather resident".split()
+ARMS = "abi graph native scalar stripe labels margin mask gather resident skip fold".split()
 CASES = {
     "tie": (8192, 3, 3, 4096),
     "edge": (8193, 8, 3, 4097),
@@ -97,6 +97,8 @@ def check_memory(row):
         single + ranges + words,
         single + ranges + ids,
         single + ids,
+        single + ranges + words,
+        single + ranges + words,
     ]
     require(row["all_device"] == all_device and row["all_pinned"] == all_pinned, "pool")
     require(row["abi_forecast"] >= 4 * n * (w + 1), "ABI forecast")
@@ -161,7 +163,7 @@ def verify_case(row, name, launch):
         require(len(sample) == 5 and all(type(t) is int for t in sample), "sample")
         turn, arm, total, scan, build = sample
         index = (i % k) if launch % 2 == 0 else (k - 1 - i % k)
-        offset = (0, 1, 9, 2, 8, 3, 7, 4, 6, 5)[index]
+        offset = (0, 1, 11, 2, 10, 3, 9, 4, 8, 5, 7, 6)[index]
         require(turn == i // k and arm == (turn + 3 * launch + offset) % k, "order")
         require(0 <= scan and 0 <= build and scan + build < total, "timing")
         require(scan == build == 0 if arm < 2 else min(scan, build) > 0, "timing scope")
@@ -215,7 +217,26 @@ def read(path):
     return device, cases, end
 
 
+def check_binary_lanes():
+    """All 192 possibly occupied cells must reach their original owner in order."""
+    require(BINS == 96, "fixed geometry")
+    for thread in range(256):
+        native = [
+            divmod(index, BINS)
+            for index in range(thread, BINS * BINS, 256)
+            if index % BINS in (0, BINS - 1)
+        ]
+        warp, lane = divmod(thread, 32)
+        active = []
+        if lane in (0, 31):
+            side = int(lane == 31)
+            first = (3 * warp + 2 * side) % 8
+            active = [(x, side * (BINS - 1)) for x in range(first, BINS, 8)]
+        require(native == active, "binary lane sequence")
+
+
 def verify(gate, benches, launches):
+    check_binary_lanes()
     device, rows, end = read(gate)
     require(end == {"complete": True, "mode": "check", "group": 0, "launch": 0}, "gate")
     for name, row in zip(CASES, rows, strict=True):

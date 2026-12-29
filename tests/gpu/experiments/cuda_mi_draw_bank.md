@@ -20,11 +20,11 @@ fixed for all bijective draws. Every target maps to bin 0 or 95. Counting the
 minority side in each X bin gives the other count by exact subtraction from
 that bin's marginal. Each count fits uint32, including the entire population.
 Four warp-local packed pairs use at most 8,192 increments in either 16-bit
-field per block. The device sees the original nominal 96 × 96 table through
-an indexed view. It traverses the same cells in the same lanes and uses the
-production binary64 correction, logarithm, normalization and reduction tail,
-extracted byte-for-byte from `src/cuda/precision_kernels.cu`. It never averages
-per-tile scores or moves the upper column to a different reduction lane.
+field per block. The compact reference sees the nominal 96 × 96 table
+through an indexed view and uses a finalizer extracted byte-for-byte
+from `src/cuda/precision_kernels.cu`. Two additional controls specialize
+the arithmetic for exactly two occupied Y bins. Every arm uses global
+counts, the binary64 correction and the same logarithm and normalization.
 
 | Arm | Work inside each warm interval |
 | --- | --- |
@@ -37,6 +37,26 @@ per-tile scores or moves the upper column to a different reduction lane.
 | mask | Same minority kernel with directly emitted host mask words |
 | gather | X tags and marginals computed once per call, descending minority row lists, indexed reads |
 | resident | Gather with separately prepared immutable X tags and counts |
+| skip | Mask, visiting just the possible contributions in the original lanes |
+| fold | Mask, packing the same sixteen contribution streams into one warp |
+
+### Preserving the reduction tree
+
+With 256 threads the two possible cells for X bin `x` have linear addresses
+`96*x` and `96*x+95`. They belong to lane 0 of warp `3*x mod 8` and lane
+31 of warp `(3*x+2) mod 8`. Inverting these maps gives first X bins
+`3*w mod 8` and `(3*w+2) mod 8` for warp `w`. Subsequent bins in that
+lane are eight apart. The verifier enumerates all addresses and checks
+each of the 256 ordered subsequences.
+
+The skip arm preserves all eight warp reductions. In each native warp
+the two contributions first meet at the last addition of the shuffle tree.
+The fold arm assigns these streams to lanes `w` and `w+8`, adds the same
+two partial sums in order, and reduces the eight roots as before.
+Only side zero counts occupied X bins. Both Y bins are known to be
+occupied. Neither an arbitrary reduction of 192 cells nor a change to
+the estimator is covered by this argument. Device score comparisons
+remain bit-exact, including the corrected zero and the maxT tie.
 
 The compact controls adapt the two strongest histogram strategies in the
 [SM89 ablation](../../../docs/evidence/v1.1-cuda-compact-mi-ablation.md) to
@@ -91,7 +111,7 @@ It retains one observation key and up to 48 host column indices per trial.
 Each timed process owns two shapes. Group 0 varies draws at small width,
 group 1 covers wider shapes and group 2 tests sparse Y and skewed X. The
 [verifier](cuda_mi_draw_bank.py) fixes their full dimensions and seeds.
-A warmup precedes ten rounds of a balanced Williams design. Every arm occurs
+A warmup precedes twelve rounds of a balanced Williams design. Every arm occurs
 once per position and every ordered pair once as within-round neighbors.
 Odd launches reverse both order and shape order. Each `ns` sample contains
 round, arm index, total nanoseconds, admission and bank construction. The
