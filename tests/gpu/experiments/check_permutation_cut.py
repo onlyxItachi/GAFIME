@@ -23,9 +23,7 @@ api = SimpleNamespace(**runpy.run_path(str(API)))
 oracle = SimpleNamespace(**runpy.run_path(str(REFERENCE)))
 U, L, D = C.c_uint32, C.c_uint64, C.c_double
 ref = C.byref
-N = 32
 DRAWS = (1, 19, 20, 25)
-IDS = (0, 1)
 SEED = 201
 
 
@@ -58,14 +56,13 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def fixture():
-    def indicators(positions):
-        return [float(i in positions) for i in range(N)]
-
-    return [
-        indicators(range(4)),
-        indicators({0, 1, *range(8, 17), 20, 27, 29}),
-    ], indicators(range(8))
+def fixtures():
+    # Zero-based positions of the ones. The other entries are zero.
+    return {
+        "hidden": (32, [range(4), {0, 1, *range(8, 17), 20, 27, 29}], range(8)),
+        "miss": (32, [{2, 3, 4, 5, 6, 7, 11}], {0}),
+        "hit": (64, [range(28), {6, 7, 8, 9, 10, 22, 27, 28}], range(6)),
+    }
 
 
 def measure(backend, library):
@@ -80,33 +77,49 @@ def measure(backend, library):
     route, status, detail, _ = api._select_route(f, backend, "fp64")
     ok(status, detail)
     require(route and api._route_ok(route, "fp64"), "FP64 unavailable")
-    x, y = fixture()
-    orders = [oracle.cuda_order(N, i) for i in range(max(DRAWS))]
-    features = (D * (2 * N))(*(v for row in zip(*x, strict=True) for v in row))
-    target = (D * N)(*y)
+    return {
+        name: evaluate(backend, f, route, *spec) for name, spec in fixtures().items()
+    }
+
+
+def evaluate(backend, f, route, n, columns, positives):
+    def indicators(positions):
+        return [float(i in positions) for i in range(n)]
+
+    x = [indicators(col) for col in columns]
+    y = indicators(positives)
+    width = len(x)
+    family = tuple(range(width))
+    reports = (family,) if width == 1 else (family, (0,), tuple(reversed(family)))
+
+    orders = [oracle.cuda_order(n, i) for i in range(max(DRAWS))]
+    features = (D * (width * n))(*(v for row in zip(*x, strict=True) for v in row))
+    target = (D * n)(*y)
     desc = api._MatrixDesc(
         abi_version=api.ABI_VERSION,
         struct_size=C.sizeof(api._MatrixDesc),
         route=route,
         layout=1,
-        rows=N,
-        cols=2,
-        row_stride=2,
+        rows=n,
+        cols=width,
+        row_stride=width,
         bytes=C.sizeof(features),
     )
     # No clipping, explicit offsets, screening or candidate-dependent
-    # permutation schedule. Report subsets keep the two-row null family.
-    combos = (U * 2)(*IDS)
+    # permutation schedule. Report subsets keep the full null family.
+    combos = (U * width)(*family)
     metrics = (U * 1)(1)
-    chunk = api._ArityChunk(arity=1, family=1, combo_count=2, descriptor_count=2)
+    chunk = api._ArityChunk(
+        arity=1, family=1, combo_count=width, descriptor_count=width
+    )
     base = api._LaunchProtocol(
         abi_version=1 << 16,
         backend_kind=api.BACKEND_KINDS[backend],
         max_arity=1,
-        n_samples=N,
-        n_features=2,
+        n_samples=n,
+        n_features=width,
         family_count=1,
-        combo_indices=api._SliceU32(combos, 2),
+        combo_indices=api._SliceU32(combos, width),
         metric_ids=api._SliceU32(metrics, 1),
         chunks=C.pointer(chunk),
         chunk_count=1,
@@ -124,15 +137,17 @@ def measure(backend, library):
         return api._mutable_view(route.result_dtype, data, len(data))
 
     def scores():
-        result = (D * 2)(math.nan, math.nan)
-        ids = (L * 2)(2, 2)
-        ranks, families, flags, indices = ((U * 2)(3, 3) for _ in range(4))
+        result = (D * width)(*([math.nan] * width))
+        ids = (L * width)(*([width] * width))
+        ranks, families, flags, indices = (
+            (U * width)(*([width + 1] * width)) for _ in range(4)
+        )
         table = api._NumericResult(
             abi_version=api.ABI_VERSION,
             struct_size=C.sizeof(api._NumericResult),
             max_arity=1,
             metric_count=1,
-            capacity=2,
+            capacity=width,
             combo_indices=indices,
             metric_values=values(result),
             ranks=ranks,
@@ -142,10 +157,10 @@ def measure(backend, library):
         )
         ok(f["execute"](handle, ref(plan), ref(table)), "scores")
         require(
-            table.row_count == 2
+            table.row_count == width
             and not table.flags
-            and tuple(ids) == tuple(indices) == tuple(ranks) == IDS
-            and tuple(families) == (1, 1)
+            and tuple(ids) == tuple(indices) == tuple(ranks) == family
+            and tuple(families) == (1,) * width
             and not any(flags),
             "score metadata",
         )
@@ -183,20 +198,20 @@ def measure(backend, library):
     try:
         ok(
             f["upload"](
-                handle, ref(route), ref(inputs(features)), ref(inputs(target)), N, 2
+                handle, ref(route), ref(inputs(features)), ref(inputs(target)), n, width
             ),
             "upload",
         )
         observed = scores()
         nulls = []
         for order in orders:
-            current = (D * N)(*(y[j] for j in order))
+            current = (D * n)(*(y[j] for j in order))
             ok(
-                f["update_target"](handle, ref(route), ref(inputs(current)), N),
+                f["update_target"](handle, ref(route), ref(inputs(current)), n),
                 "replace",
             )
             nulls.append(scores())
-        ok(f["update_target"](handle, ref(route), ref(inputs(target)), N), "restore")
+        ok(f["update_target"](handle, ref(route), ref(inputs(target)), n), "restore")
 
         def words(row):
             return [s.hex() for s in row]
@@ -212,7 +227,7 @@ def measure(backend, library):
             ]
             expected = [(h + 1) / (count + 1) for h in hits]
             results = []
-            for selected in (IDS, (0,), (1, 0)):
+            for selected in reports:
                 p = significance(count, selected)
                 require(
                     words(p) == words([expected[i] for i in selected]),
@@ -244,7 +259,7 @@ def main():
     print(
         json.dumps(
             dict(
-                schema=1,
+                schema=2,
                 backend=args.backend,
                 profile="fp64",
                 device=0,
@@ -253,7 +268,7 @@ def main():
                 script_sha256=digest(Path(__file__)),
                 api_sha256=digest(API),
                 oracle_sha256=digest(REFERENCE),
-                **result,
+                fixtures=result,
             ),
             sort_keys=True,
             allow_nan=False,
