@@ -104,6 +104,14 @@ struct CudaPrecisionKernelSet {
         const CudaKernelLaunchPolicy& launch_policy,
         cudaStream_t stream
     );
+    cudaError_t (*fill_constant_mi)(
+        uint64_t combo_count,
+        uint32_t metric_count,
+        uint32_t metric_index,
+        void* metric_values,
+        const CudaKernelLaunchPolicy& launch_policy,
+        cudaStream_t stream
+    );
     cudaError_t (*build_target_ranks)(
         const void* target,
         uint64_t n_samples,

@@ -1615,6 +1615,31 @@ cudaError_t launch_continuous_erased(
     return cudaGetLastError();
 }
 
+// A finite constant target has no spread on any finite-pair subset.
+// Match mutual_info_kernel's +0 even when all interactions overflow.
+// The score buffer can hold previous results. Only overwrite this lane.
+template <typename Result>
+__global__ void fill_constant_mi_kernel(
+    uint64_t combo_count, uint32_t metric_count, uint32_t metric_index, Result* values
+) {
+    const uint64_t row = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (row < combo_count) values[row * metric_count + metric_index] = static_cast<Result>(0);
+}
+
+template <typename Result>
+cudaError_t launch_constant_mi(
+    uint64_t combo_count, uint32_t metric_count, uint32_t metric_index, void* values,
+    const CudaKernelLaunchPolicy& policy, cudaStream_t stream
+) {
+    // Keep the same one-block-per-candidate admission limit as the dense kernel.
+    if (!gafime_gpu_abi::cuda_grid_x_fits(combo_count)) return cudaErrorInvalidConfiguration;
+    const uint32_t blocks = gafime_gpu_abi::cuda_item_blocks(combo_count, 1, policy.threads_per_block);
+    if (blocks == 0) return cudaErrorInvalidConfiguration;
+    fill_constant_mi_kernel<Result><<<blocks, policy.threads_per_block, 0, stream>>>(
+        combo_count, metric_count, metric_index, static_cast<Result*>(values));
+    return cudaGetLastError();
+}
+
 template <GafimePrecisionProfile Profile, uint32_t StaticArity, uint32_t StaticBins>
 cudaError_t launch_mutual_info_static(
     const void* features, const void* target, const void* means, const uint32_t* combos,
@@ -1887,6 +1912,7 @@ CudaPrecisionKernelSet make_kernel_set() {
     set.continuous = &launch_continuous_erased<Profile>;
     set.continuous_unary = &launch_continuous_unary_erased<Profile>;
     set.mutual_info = &launch_mutual_info_erased<Profile>;
+    set.fill_constant_mi = &launch_constant_mi<Result>;
     set.build_target_ranks = &launch_build_target_ranks_erased<Profile>;
     set.spearman = &launch_spearman_erased<Profile>;
     set.legacy_spearman = nullptr;

@@ -730,6 +730,131 @@ bool run_explicit_permutations() {
     return ok;
 }
 
+// The late minority lies beyond the first 4 KiB in either storage lane.
+// Two identical binary axes have corrected MI (entropy - 1/(2n)) / log(2).
+template <GafimePrecisionProfile Profile>
+bool run_constant_mi_transitions() {
+    using Storage = std::conditional_t<Profile == GAFIME_PRECISION_FP64, double, float>;
+    constexpr bool single = Profile == GAFIME_PRECISION_FP32;
+    using Value = std::conditional_t<single, float, double>;
+    using Result = std::conditional_t<single, GafimeResultTable, GafimeResultTableF64>;
+    using Significance = std::conditional_t<
+        single, GafimePermutationSignificanceTable, GafimePermutationSignificanceTableF64>;
+    constexpr uint32_t rows = 1031, cols = 2, minority = rows - 2;
+    const double q = 1.0 / rows, p = 1.0 - q;
+    const double mi = (-p * std::log(p) - q * std::log(q) - 0.5 * q) / std::log(2.0);
+    const auto route = route_for_profile(Profile);
+    std::vector<Storage> features(rows * cols, 0), target(rows, Storage(-3.25));
+    features[minority * cols] = 1;
+    for (uint32_t i = 0; i < rows; ++i) {
+        features[i * cols + 1] = std::numeric_limits<Storage>::quiet_NaN();
+    }
+    GafimePrecisionMatrixDesc desc{};
+    desc.abi_version = kAbi11;
+    desc.profile = Profile;
+    desc.dtype = route.storage_dtype;
+    desc.layout = GAFIME_MATRIX_ROW_MAJOR;
+    desc.rows = rows;
+    desc.cols = desc.row_stride = cols;
+    desc.bytes = features.size() * sizeof(Storage);
+    GafimeGpuMatrix matrix = nullptr;
+    if (!check(matrix_alloc(0, &desc, &matrix) == GAFIME_STATUS_OK, "constant MI alloc")) return false;
+    ProtocolFixture fixture(rows, cols);
+    fixture.precision.profile = Profile;
+    std::fill(fixture.metrics.begin(), fixture.metrics.end(), GAFIME_METRIC_MUTUAL_INFO);
+    auto& base = fixture.base;
+    base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 0x250005ull;
+    GafimeShapeHint hint{};
+    hint.vendor_hint = 2;
+    base.shape_hints = &hint;
+    base.shape_hint_count = 1;
+    std::array<Value, 8> values{}, tails{};
+    uint32_t combos[2]{}, ranks[2]{}, families[2]{}, flags[2]{};
+    uint64_t ids[2]{};
+    Result result{};
+    init_result(&result, single ? kAbi10 : kAbi11, combos, values.data(), ranks, families, ids, flags);
+    Significance sig{};
+    sig.abi_version = single ? kAbi10 : kAbi11;
+    sig.metric_count = 4;
+    sig.row_count = 2;
+    sig.candidate_ids = ids;
+    sig.observed_metric_values = values.data();
+    sig.p_values = tails.data();
+    std::vector<uint64_t> offsets(2 * rows, 0);
+    for (uint32_t i = 0; i < rows; ++i) offsets[rows + i] = i;
+    const auto score = [&](bool signal, bool graph, bool selected) {
+        base.permutations = {};
+        base.rank.top_k = selected ? 1 : 0;
+        base.rank.primary_metric = GAFIME_METRIC_MUTUAL_INFO;
+        base.rank.descending = 1;
+        base.flags = GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL | (graph ? GAFIME_LAUNCH_FLAG_GRAPH : 0u);
+        values.fill(std::numeric_limits<Value>::quiet_NaN());
+        result.row_count = 0;
+        if (!check(execute(matrix, &fixture.precision, &result, route.result_dtype) == GAFIME_STATUS_OK &&
+                   result.row_count == (selected ? 1u : 2u) && ids[0] == 0 && (selected || ids[1] == 1) &&
+                   bool(result.flags & GAFIME_RESULT_FLAG_GRAPH_REPLAYED) == (graph && !selected),
+                   "constant MI score order and replay flag")) return false;
+        for (size_t i = 0; i < 4 * result.row_count; ++i) {
+            const bool histogram = fixture.metrics[i % 4] == GAFIME_METRIC_MUTUAL_INFO;
+            const double expected = signal && i < 4 ? (histogram ? mi : 1.0) : 0.0;
+            if (!check(expected == 0 ? values[i] == 0 && (!histogram || !std::signbit(values[i]))
+                                     : std::abs(values[i] - expected) < (single ? 2e-6 : 5e-13),
+                       "MI late minority, positive zero or adjacent covariance lane")) return false;
+        }
+        return true;
+    };
+    const auto exercise = [&](bool signal) {
+        if (!score(signal, false, false) || !score(signal, true, false) ||
+            !score(signal, true, false)) return false;
+        const auto observed = values;
+        // A flat draw, then the identity. Neither the temporary target nor a
+        // failed second gather may invalidate or replace the saved proof.
+        for (bool invalid : {false, true}) {
+            offsets.back() = invalid ? rows : rows - 1;
+            base.permutations.permutation_count = 2;
+            base.permutations.target_offsets = {offsets.data(), offsets.size()};
+            tails.fill(-1);
+            const int status = permutation_pvalues(matrix, &fixture.precision, &sig, route.result_dtype);
+            if (!check(status == (invalid ? GAFIME_STATUS_INVALID_ARGUMENT : GAFIME_STATUS_OK),
+                       "constant MI permutation status")) return false;
+            for (size_t i = 0; i < tails.size(); ++i) {
+                const Value expected = signal && i < 4 ? Value(2) / Value(3) : Value(1);
+                if (!check(tails[i] == (invalid ? Value(-1) : expected),
+                           "constant MI full-family ties or failed gather output")) return false;
+            }
+            if (!score(signal, true, false) || !check(values == observed, "constant MI restore")) return false;
+        }
+        return score(signal, true, true);
+    };
+    const auto upload = [&] {
+        return check(matrix_upload(matrix, desc.dtype, features.data(), target.data(), rows, cols) ==
+                     GAFIME_STATUS_OK, "constant MI upload");
+    };
+    const auto replace = [&] {
+        return check(matrix_update_target(matrix, desc.dtype, target.data(), rows) == GAFIME_STATUS_OK,
+                     "constant MI replacement");
+    };
+    bool ok = upload() && exercise(false);
+    target[minority] = std::nextafter(target.front(), Storage(0));
+    ok = ok && replace() && exercise(true);
+    for (uint32_t i = 0; i < rows; ++i) {
+        features[i * cols + 1] = 0;
+        target[i] = i % 2 ? Storage(-0.0) : Storage(0.0);
+    }
+    fixture.metrics[1] = GAFIME_METRIC_PEARSON;
+    fixture.metrics[3] = GAFIME_METRIC_R2;
+    ++base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT];
+    hint.vendor_hint = 96;
+    ok = ok && upload() && exercise(false);
+    target[minority] = 1;
+    ok = ok && check(matrix_update_target(matrix, desc.dtype, target.data(), rows - 1) ==
+                     GAFIME_STATUS_INVALID_ARGUMENT, "reject truncated replacement") &&
+        score(false, true, false) && replace() && exercise(true);
+    target[minority] = 0;
+    ok = ok && replace() && exercise(false);
+    return check(matrix_free(matrix) == GAFIME_STATUS_OK, "constant MI free") && ok;
+}
+
 bool run_profile_identity_separation() {
     // All three matrices deliberately receive the same logical inputs and the
     // exact same immutable descriptor generation.  Their profile components
@@ -1097,6 +1222,9 @@ int main() {
     return run_fp32() && run_mixed() && run_fp64() && run_diagnostic_storage_width_contract() &&
             run_fp64_distinguishing_values() &&
             run_profile_identity_separation() && run_family_and_arity_coverage() &&
+            run_constant_mi_transitions<GAFIME_PRECISION_FP32>() &&
+            run_constant_mi_transitions<GAFIME_PRECISION_MIXED>() &&
+            run_constant_mi_transitions<GAFIME_PRECISION_FP64>() &&
             run_explicit_permutations<GAFIME_PRECISION_FP32>() &&
             run_explicit_permutations<GAFIME_PRECISION_MIXED>() &&
             run_explicit_permutations<GAFIME_PRECISION_FP64>() &&

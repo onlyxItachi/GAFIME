@@ -94,6 +94,83 @@ static void check_observed_rank_marker(bool legacy) {
     }
 }
 
+// A correct +0 alone cannot distinguish the two kernels. Observe the
+// launcher directly, for both score-only and target-copy graph identities.
+static void check_constant_mi_dispatch(bool legacy) {
+    constexpr uint32_t rows = 1031;
+    uint32_t combo = 0, metric = GAFIME_METRIC_MUTUAL_INFO;
+    GafimeArityChunk chunk{};
+    chunk.arity = chunk.descriptor_count = chunk.combo_count = 1;
+    chunk.family = GAFIME_FAMILY_CONTINUOUS;
+    GafimeLaunchProtocol base{};
+    base.flags = GAFIME_LAUNCH_FLAG_GRAPH | GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
+    base.n_samples = rows;
+    base.n_features = base.family_count = base.max_arity = base.chunk_count = 1;
+    base.combo_indices = {&combo, 1};
+    base.metric_ids = {&metric, 1};
+    base.chunks = &chunk;
+    base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 5;
+    GafimePrecisionLaunchProtocol protocol{};
+    protocol.profile = legacy ? GAFIME_PRECISION_FP32 : GAFIME_PRECISION_MIXED;
+    protocol.base = &base;
+    using Policy = gafime_cuda_v1::CudaKernelLaunchPolicy;
+    unsigned calls[2]{};
+    gafime_cuda_v1::CudaPrecisionKernelSet kernels{};
+    kernels.result_bytes = legacy ? sizeof(float) : sizeof(double);
+    kernels.mutual_info = [](const void*, const void*, const void*, const uint32_t*,
+                             uint64_t, uint32_t, uint64_t, uint64_t, uint32_t, uint32_t,
+                             uint32_t, void* out, const Policy&, cudaStream_t) {
+        ++static_cast<unsigned*>(out)[0];
+        return cudaSuccess;
+    };
+    kernels.fill_constant_mi = [](uint64_t, uint32_t, uint32_t, void* out,
+                                  const Policy&, cudaStream_t) {
+        ++static_cast<unsigned*>(out)[1];
+        return cudaSuccess;
+    };
+    PrecisionCudaMatrix matrix{};
+    matrix.profile = legacy ? GAFIME_PRECISION_FP32 : GAFIME_PRECISION_MIXED;
+    matrix.legacy_abi10 = legacy;
+    matrix.rows = rows;
+    matrix.cols = 1;
+    matrix.kernels = &kernels;
+    matrix.combo_indices = &combo;
+    matrix.metric_ids = &metric;
+    matrix.metric_values = calls;
+    matrix.descriptor_generation = 5;
+    matrix.spearman_target_ranks_ready = true;
+    float input[rows]{}, draw[rows]{};
+    matrix.permutation_target_host = draw;
+    input[rows - 2] = -0.0f;
+    const auto submit = [&](bool constant, bool finite, float next) {
+        const auto& saved = stage_precision_target(&matrix, input);
+        CHECK(!matrix.content_valid && !matrix.constant_mi_target && !matrix.graph_valid);
+        CHECK(!matrix.spearman_target_ranks_ready && matrix.descriptor_generation == 0);
+        input[rows - 2] = next;  // Must not change what was staged.
+        publish_precision_target(&matrix, saved);
+        CHECK(matrix.target_is_finite == finite && matrix.constant_mi_target == constant);
+        refresh_covariance_layout(&matrix, &base);
+        for (bool copy : {false, true}) {
+            base.permutations.permutation_count = copy ? 1 : 0;
+            if (copy) begin_precision_target_mutation(&matrix);
+            calls[0] = calls[1] = 0;
+            CHECK(launch_precision_score_kernels(&matrix, &base, nullptr) == GAFIME_STATUS_OK);
+            CHECK(calls[0] == unsigned(!constant) && calls[1] == unsigned(constant));
+            CHECK(store_graph_shape(&matrix, &protocol, 1, copy) == GAFIME_STATUS_OK);
+            matrix.graph_exec = reinterpret_cast<cudaGraphExec_t>(&matrix);
+            matrix.graph_valid = true;
+            CHECK(graph_shape_matches(&matrix, &protocol, 1, copy));
+            matrix.constant_mi_target = !constant;
+            CHECK(!graph_shape_matches(&matrix, &protocol, 1, copy));
+            matrix.constant_mi_target = constant;
+            matrix.graph_exec = nullptr;  // Never send our sentinel to CUDA.
+        }
+    };
+    submit(!legacy, true, std::numeric_limits<float>::denorm_min());
+    submit(false, true, std::numeric_limits<float>::infinity());
+    submit(false, false, 0.0f);
+}
+
 static void check_offset_layout() {
     constexpr unsigned rows = 65;
     uint64_t order[rows];
@@ -155,6 +232,8 @@ static void check_offset_layout() {
 int main() {
     check_observed_rank_marker(false);
     check_observed_rank_marker(true);
+    check_constant_mi_dispatch(false);
+    check_constant_mi_dispatch(true);
     check_offset_layout();
     PrecisionCudaMatrix matrix{};
     matrix.rows = 4;

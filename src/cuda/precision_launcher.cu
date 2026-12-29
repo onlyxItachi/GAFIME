@@ -92,6 +92,10 @@ struct PrecisionCudaMatrix {
     bool content_valid;
     bool features_are_finite;
     bool target_is_finite;
+    // Facts about the saved target survive temporary device permutations.
+    // Every in-range gather of a finite constant is itself constant, even
+    // with repeated offsets. A constant draw cannot prove the converse.
+    bool constant_mi_target = false;
     uint64_t feature_generation;
     uint64_t target_generation;
     uint32_t feature_stats_profile;
@@ -150,6 +154,7 @@ struct PrecisionCudaMatrix {
     bool graph_valid;
     bool graph_has_target_copy;
     bool graph_target_is_finite;
+    bool graph_constant_mi_target = false;
     uint32_t graph_profile;
     uint32_t graph_chunk_count;
     uint64_t graph_combo_len;
@@ -450,6 +455,7 @@ void destroy_precision_graph(PrecisionCudaMatrix* matrix) {
     matrix->graph_valid = false;
     matrix->graph_has_target_copy = false;
     matrix->graph_target_is_finite = false;
+    matrix->graph_constant_mi_target = false;
     matrix->graph_profile = 0;
     matrix->graph_chunk_count = 0;
     matrix->graph_combo_len = 0;
@@ -947,6 +953,13 @@ int launch_precision_score_kernels(
         }
         for (uint32_t metric_index = 0; metric_index < metric_count; ++metric_index) {
             if (protocol->metric_ids.ptr[metric_index] != GAFIME_METRIC_MUTUAL_INFO) continue;
+            if (matrix->constant_mi_target) {
+                const int status = cuda_status(matrix->kernels->fill_constant_mi(
+                    chunk.combo_count, static_cast<uint32_t>(metric_count), metric_index,
+                    output, matrix->launch_policy, stream));
+                if (status != GAFIME_STATUS_OK) return status;
+                continue;
+            }
             const int status = cuda_status(matrix->kernels->mutual_info(
                 matrix->features, matrix->target, matrix->column_means, matrix->combo_indices,
                 matrix->rows, chunk.arity, chunk.descriptor_offset, chunk.combo_count,
@@ -990,6 +1003,7 @@ bool graph_shape_matches(
     if (!matrix->graph_valid || matrix->graph_exec == nullptr ||
         matrix->graph_profile != protocol->profile || matrix->graph_has_target_copy != target_copy ||
         matrix->graph_target_is_finite != matrix->target_is_finite ||
+        matrix->graph_constant_mi_target != matrix->constant_mi_target ||
         matrix->graph_target_copy_ptr != target_pointer || matrix->graph_chunk_count != base->chunk_count ||
         matrix->graph_chunk_shapes.size() != base->chunk_count ||
         matrix->covariance_modes.size() != base->chunk_count ||
@@ -1025,6 +1039,7 @@ int store_graph_shape(
     matrix->graph_profile = protocol->profile;
     matrix->graph_has_target_copy = target_copy;
     matrix->graph_target_is_finite = matrix->target_is_finite;
+    matrix->graph_constant_mi_target = matrix->constant_mi_target;
     matrix->graph_chunk_count = base->chunk_count;
     matrix->graph_combo_len = base->combo_indices.len;
     matrix->graph_metric_value_count = metric_count;
@@ -1237,6 +1252,42 @@ void update_graph_result_flag(GafimeResultTableF64* result, bool replayed) {
     if (replayed) result->flags |= GAFIME_RESULT_FLAG_GRAPH_REPLAYED;
 }
 
+template <typename Storage>
+std::vector<Storage>& precision_target_host(PrecisionCudaMatrix* matrix) {
+    if constexpr (std::is_same_v<Storage, float>) {
+        return matrix->target_host_f32;
+    } else {
+        return matrix->target_host_f64;
+    }
+}
+
+// Use the same storage-precision snapshot for the device upload, target
+// facts and permutation restore. Reuse the existing per-matrix allocation.
+template <typename Storage>
+const std::vector<Storage>& stage_precision_target(
+    PrecisionCudaMatrix* matrix, const Storage* target_host
+) {
+    begin_precision_target_mutation(matrix);
+    matrix->constant_mi_target = false;
+    destroy_precision_graph(matrix);
+    invalidate_precision_descriptors(matrix);
+    matrix->spearman_target_ranks_ready = false;
+    auto& saved = precision_target_host<Storage>(matrix);
+    saved.assign(target_host, target_host + matrix->rows);
+    return saved;
+}
+
+template <typename Storage>
+void publish_precision_target(PrecisionCudaMatrix* matrix, const std::vector<Storage>& saved) {
+    const auto facts = gafime_gpu_abi::precision_target_facts(
+        saved.data(), saved.size(), matrix->legacy_abi10);
+    matrix->target_generation = next_precision_generation();
+    matrix->target_is_finite = facts.magnitude.all_finite;
+    matrix->target_abs_exponent = facts.magnitude.exponent();
+    matrix->constant_mi_target = matrix->target_is_finite && facts.constant_mi_target;
+    matrix->content_valid = true;
+}
+
 template <GafimePrecisionProfile Profile, typename Storage, typename Accumulation>
 int upload_precision(
     PrecisionCudaMatrix* matrix, const Storage* features_host, const Storage* target_host,
@@ -1270,17 +1321,13 @@ int upload_precision(
         build_host_resident<Storage, Accumulation>(
             features_host, rows, cols, &resident, &means, &exponents, &features_finite);
     }
-    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(target_host, rows);
-    begin_precision_target_mutation(matrix);
-    destroy_precision_graph(matrix);
-    invalidate_precision_descriptors(matrix);
-    matrix->spearman_target_ranks_ready = false;
+    const auto& saved = stage_precision_target(matrix, target_host);
     const size_t feature_bytes = static_cast<size_t>(rows) * cols * sizeof(Storage);
     const size_t target_bytes = static_cast<size_t>(rows) * sizeof(Storage);
     const size_t mean_bytes = static_cast<size_t>(cols) * sizeof(Storage);
     status = cuda_status(cudaMemcpy(matrix->features, resident.data(), feature_bytes, cudaMemcpyHostToDevice));
     if (status != GAFIME_STATUS_OK) return status;
-    status = cuda_status(cudaMemcpy(matrix->target, target_host, target_bytes, cudaMemcpyHostToDevice));
+    status = cuda_status(cudaMemcpy(matrix->target, saved.data(), target_bytes, cudaMemcpyHostToDevice));
     if (status != GAFIME_STATUS_OK) return status;
     status = cuda_status(cudaMemcpy(matrix->column_means, means.data(), mean_bytes, cudaMemcpyHostToDevice));
     if (status != GAFIME_STATUS_OK) return status;
@@ -1289,19 +1336,9 @@ int upload_precision(
     status = refresh_precision_target_stats(matrix, nullptr);
     if (status != GAFIME_STATUS_OK) return status;
     matrix->feature_generation = next_precision_generation();
-    matrix->target_generation = next_precision_generation();
     matrix->features_are_finite = features_finite;
-    matrix->target_is_finite = target_magnitude.all_finite;
     matrix->feature_abs_exponents.swap(exponents);
-    matrix->target_abs_exponent = target_magnitude.exponent();
-    if constexpr (std::is_same_v<Storage, float>) {
-        matrix->target_host_f32.assign(target_host, target_host + rows);
-        matrix->target_host_f64.clear();
-    } else {
-        matrix->target_host_f64.assign(target_host, target_host + rows);
-        matrix->target_host_f32.clear();
-    }
-    matrix->content_valid = true;
+    publish_precision_target(matrix, saved);
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {
     return GAFIME_STATUS_OUT_OF_MEMORY;
@@ -1316,25 +1353,13 @@ int update_precision_target(PrecisionCudaMatrix* matrix, const Storage* target_h
     ScopedCudaDevice device(matrix->device_id);
     int status = cuda_status(device.status());
     if (status != GAFIME_STATUS_OK) return status;
-    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(target_host, rows);
-    begin_precision_target_mutation(matrix);
-    destroy_precision_graph(matrix);
-    invalidate_precision_descriptors(matrix);
-    matrix->spearman_target_ranks_ready = false;
+    const auto& saved = stage_precision_target(matrix, target_host);
     status = cuda_status(cudaMemcpy(
-        matrix->target, target_host, static_cast<size_t>(rows) * sizeof(Storage), cudaMemcpyHostToDevice));
+        matrix->target, saved.data(), static_cast<size_t>(rows) * sizeof(Storage), cudaMemcpyHostToDevice));
     if (status != GAFIME_STATUS_OK) return status;
     status = refresh_precision_target_stats(matrix, nullptr);
     if (status != GAFIME_STATUS_OK) return status;
-    matrix->target_generation = next_precision_generation();
-    matrix->target_is_finite = target_magnitude.all_finite;
-    matrix->target_abs_exponent = target_magnitude.exponent();
-    if constexpr (std::is_same_v<Storage, float>) {
-        matrix->target_host_f32.assign(target_host, target_host + rows);
-    } else {
-        matrix->target_host_f64.assign(target_host, target_host + rows);
-    }
-    matrix->content_valid = true;
+    publish_precision_target(matrix, saved);
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {
     return GAFIME_STATUS_OUT_OF_MEMORY;
@@ -1577,15 +1602,6 @@ uint64_t mix_permutation_seed(
     }
     return base_seed ^ permutation_index * 0xD1B54A32D192ED03ull ^
         0xA5A5A5A59E3779B9ull;
-}
-
-template <typename Storage>
-const std::vector<Storage>& precision_target_host(const PrecisionCudaMatrix* matrix) {
-    if constexpr (std::is_same_v<Storage, float>) {
-        return matrix->target_host_f32;
-    } else {
-        return matrix->target_host_f64;
-    }
 }
 
 template <typename Storage>
