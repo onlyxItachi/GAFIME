@@ -2787,7 +2787,12 @@ mod tests {
             // alone put the larger matrix just above the 1 MiB budget.
             preflight_screened_continuous_execution(&config, 4_096, cols - 1).unwrap();
             let err = preflight_screened_continuous_execution(&config, 4_096, cols).unwrap_err();
-            assert!(err.to_string().contains("budget.vram_budget_mb"));
+            assert_eq!(
+                err,
+                gafime_orchestrator::OrchestratorError::Unsupported(
+                    "continuous plan device footprint exceeds budget.vram_budget_mb"
+                )
+            );
         }
     }
 
