@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -2197,34 +2196,6 @@ int finish_precision_transfer(PrecisionHipMatrix* matrix) {
     return GAFIME_STATUS_OK;
 }
 
-// The target belongs to the matrix in its storage precision. A rounded
-// mean, moment or host floating comparison (e.g. DAZ) cannot prove equality.
-// Probe for cheap rejection, then require every storage word to match.
-// Only the two signs of zero are equivalent.
-template <typename StorageT>
-bool constant_finite_mi_target(const std::vector<StorageT>& target) {
-    static_assert(std::numeric_limits<StorageT>::is_iec559);
-    using Word = std::conditional_t<std::is_same_v<StorageT, float>, uint32_t, uint64_t>;
-    constexpr Word magnitude_mask = std::numeric_limits<Word>::max() >> 1;
-    if (target.empty()) return false;
-    const auto first = std::bit_cast<Word>(target.front());
-    const auto magnitude = first & magnitude_mask;
-    if (magnitude >= std::bit_cast<Word>(std::numeric_limits<StorageT>::infinity())) {
-        return false;
-    }
-    if (target.size() == 1) return true;
-    const Word mask = magnitude == 0 ? magnitude_mask : std::numeric_limits<Word>::max();
-    const auto same = [first, mask](const StorageT& value) {
-        return ((std::bit_cast<Word>(value) ^ first) & mask) == 0;
-    };
-    if (!same(target.back()) || !same(target[target.size() / 2])) return false;
-    if (magnitude == 0) {
-        return std::all_of(target.begin() + 1, target.end(), same);
-    }
-    return std::memcmp(
-        target.data(), target.data() + 1, (target.size() - 1) * sizeof(StorageT)) == 0;
-}
-
 template <typename StorageT, typename AccumT, typename ResultT>
 int precision_upload_typed(
     PrecisionHipMatrix* matrix,
@@ -2266,7 +2237,8 @@ int precision_upload_typed(
         resident_features.resize(static_cast<size_t>(feature_count));
     }
     resident_target.assign(typed_target, typed_target + rows);
-    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
+    const auto target_facts = gafime_gpu_abi::precision_target_facts(
+        resident_target.data(), resident_target.size(), matrix->legacy_abi10);
     auto* features_out = matrix->unified_memory ? static_cast<StorageT*>(matrix->features)
                                                 : resident_features.data();
     auto* means_out = matrix->unified_memory ? static_cast<AccumT*>(matrix->column_means)
@@ -2312,11 +2284,10 @@ int precision_upload_typed(
         return status;
     }
     matrix->features_are_finite = features_are_finite;
-    matrix->target_is_finite = target_magnitude.all_finite;
-    matrix->constant_mi_target =
-        !matrix->legacy_abi10 && matrix->target_is_finite && constant_finite_mi_target(resident_target);
+    matrix->target_is_finite = target_facts.magnitude.all_finite;
+    matrix->constant_mi_target = matrix->target_is_finite && target_facts.constant_mi_target;
     matrix->feature_abs_exponents.swap(feature_abs_exponents);
-    matrix->target_abs_exponent = target_magnitude.exponent();
+    matrix->target_abs_exponent = target_facts.magnitude.exponent();
     matrix->content_valid = true;
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {
@@ -2347,7 +2318,8 @@ int precision_update_target_typed(
     }
     auto& resident_target = precision_target_host<StorageT>(matrix);
     resident_target.assign(typed_target, typed_target + rows);
-    const auto target_magnitude = gafime_gpu_abi::finite_magnitude(typed_target, rows);
+    const auto target_facts = gafime_gpu_abi::precision_target_facts(
+        resident_target.data(), resident_target.size(), matrix->legacy_abi10);
     matrix->content_valid = false;
     matrix->constant_mi_target = false;
     precision_destroy_graph_cache(matrix);
@@ -2364,10 +2336,9 @@ int precision_update_target_typed(
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    matrix->target_is_finite = target_magnitude.all_finite;
-    matrix->constant_mi_target =
-        !matrix->legacy_abi10 && matrix->target_is_finite && constant_finite_mi_target(resident_target);
-    matrix->target_abs_exponent = target_magnitude.exponent();
+    matrix->target_is_finite = target_facts.magnitude.all_finite;
+    matrix->constant_mi_target = matrix->target_is_finite && target_facts.constant_mi_target;
+    matrix->target_abs_exponent = target_facts.magnitude.exponent();
     matrix->content_valid = true;
     return GAFIME_STATUS_OK;
 } catch (const std::bad_alloc&) {

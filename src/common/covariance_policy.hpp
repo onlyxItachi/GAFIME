@@ -2,8 +2,11 @@
 #define GAFIME_COVARIANCE_POLICY_HPP
 
 #include <algorithm>
+#include <bit>
+#include <cstddef>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <type_traits>
 
@@ -72,6 +75,65 @@ inline FiniteMagnitude<T> finite_magnitude(const T* values, uint64_t count) {
         result.observe(values[i]);
     }
     return result;
+}
+
+template <typename StorageT>
+struct PrecisionTargetFacts {
+    FiniteMagnitude<StorageT> magnitude;
+    bool constant_mi_target;
+};
+
+// Inspect the owned storage words. Neither rounded moments nor floating
+// comparisons under DAZ can prove equality. Only the signs of zero may differ.
+template <typename StorageT>
+inline PrecisionTargetFacts<StorageT> precision_target_facts(
+    const StorageT* target, std::size_t rows, bool legacy_abi10
+) {
+    static_assert(std::numeric_limits<StorageT>::is_iec559);
+    using Word = std::conditional_t<std::is_same_v<StorageT, float>, uint32_t, uint64_t>;
+    constexpr Word magnitude_mask = std::numeric_limits<Word>::max() >> 1;
+    const auto full_scan = [&]() -> PrecisionTargetFacts<StorageT> {
+        return {finite_magnitude(target, rows), false};
+    };
+    if (legacy_abi10 || rows == 0) return full_scan();
+    const auto first = std::bit_cast<Word>(target[0]);
+    const auto magnitude = first & magnitude_mask;
+    if (magnitude >= std::bit_cast<Word>(std::numeric_limits<StorageT>::infinity())) {
+        return full_scan();
+    }
+    const Word mask = magnitude == 0 ? magnitude_mask : std::numeric_limits<Word>::max();
+    const auto same = [first, mask](const StorageT& value) {
+        return ((std::bit_cast<Word>(value) ^ first) & mask) == 0;
+    };
+    if (rows > 4 && (!same(target[1]) || !same(target[rows / 2]))) {
+        return full_scan();
+    }
+
+    // Compare adjacent ranges, including the link to the previous block.
+    // Bound duplicate inspection to one failed block even for a late outlier.
+    constexpr std::size_t block_rows = 4096 / sizeof(StorageT);
+    std::size_t prefix = 1;
+    while (prefix < rows) {
+        const std::size_t count = std::min(block_rows, rows - prefix);
+        const auto* block = target + prefix;
+        if (magnitude == 0) {
+            Word bits = 0;
+            for (std::size_t i = 0; i < count; ++i) {
+                bits |= std::bit_cast<Word>(block[i]);
+            }
+            if ((bits & magnitude_mask) != 0) break;
+        } else if (std::memcmp(block - 1, block, count * sizeof(StorageT)) != 0) {
+            break;
+        }
+        prefix += count;
+    }
+
+    // Observing the same finite absolute value repeatedly is idempotent.
+    // Retain one prefix member, then observe the entire unproven suffix in
+    // order, including any nonfinite values and any later finite maximum.
+    const std::size_t start = prefix - 1;
+    return {finite_magnitude(target + start, rows - start),
+            prefix == rows};
 }
 
 inline int ceil_log2(uint64_t value) {
