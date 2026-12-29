@@ -125,11 +125,16 @@ fn diagnose_precision_combo_f32(
     let combo = precision_combo_arity(matrix, padded_combo)?;
     // The raw column can be entirely finite while its sum overflows. Use
     // the mean stored by this profile, including mixed's wider sum.
-    let bad_feature = combo.iter().any(|&feature| {
+    let mut bad_feature = false;
+    for &feature in combo {
         let col = feature as usize;
-        matrix.column_has_nonfinite(col)
-            || matrix.column_mean_f32(col).is_some_and(|m| !m.is_finite())
-    });
+        let mean = matrix
+            .column_mean_f32(col)
+            .ok_or(OrchestratorError::InvalidPlan(
+                "f32 interaction diagnostics received fp64 resident means",
+            ))?;
+        bad_feature |= matrix.column_has_nonfinite(col) || !mean.is_finite();
+    }
     let source_nonfinite = matrix.target_has_nonfinite() || bad_feature;
     if combo.len() == 1 || bad_feature || prefix_product_is_precision_f32_bounded(matrix, combo)? {
         return Ok(InteractionDiagnostic {
@@ -170,11 +175,16 @@ fn diagnose_precision_combo_f64(
     padded_combo: &[u32],
 ) -> OrchestratorResult<InteractionDiagnostic> {
     let combo = precision_combo_arity(matrix, padded_combo)?;
-    let bad_feature = combo.iter().any(|&feature| {
+    let mut bad_feature = false;
+    for &feature in combo {
         let col = feature as usize;
-        matrix.column_has_nonfinite(col)
-            || matrix.column_mean_f64(col).is_some_and(|m| !m.is_finite())
-    });
+        let mean = matrix
+            .column_mean_f64(col)
+            .ok_or(OrchestratorError::InvalidPlan(
+                "fp64 interaction diagnostics received f32 resident means",
+            ))?;
+        bad_feature |= matrix.column_has_nonfinite(col) || !mean.is_finite();
+    }
     let source_nonfinite = matrix.target_has_nonfinite() || bad_feature;
     if combo.len() == 1 || bad_feature || prefix_product_is_precision_f64_bounded(matrix, combo)? {
         return Ok(InteractionDiagnostic {
@@ -305,10 +315,13 @@ fn diagnose_combo(
 }
 
 fn prefix_product_is_f32_bounded(matrix: &CpuMatrix, combo: &[u32]) -> bool {
-    let mut bound = 1.0f64;
+    // Match each rounding in the pointwise recurrence. For nonnegative
+    // magnitudes the same-lane multiply is monotone. A wider bound can miss
+    // an upward-rounded intermediate followed by overflow.
+    let mut bound = 1.0f32;
     for &feature in combo {
-        bound *= f64::from(matrix.column_centered_abs_max(feature as usize));
-        if !bound.is_finite() || bound > f64::from(f32::MAX) {
+        bound *= matrix.column_centered_abs_max(feature as usize);
+        if !bound.is_finite() {
             return false;
         }
     }
@@ -450,6 +463,62 @@ mod tests {
             interaction_diagnostics_precision(&fp64, &combo, 2, 1).unwrap()[0].overflow_row_count,
             0
         );
+    }
+
+    #[test]
+    fn prefix_bound_includes_pointwise_rounding() {
+        let [a, b, c] = [0x5480_0800, 0x5480_0801, 0x557f_e000].map(f32::from_bits);
+        assert!(f64::from(a) * f64::from(b) * f64::from(c) < f64::from(f32::MAX));
+        assert!((a * b).is_finite() && (a * b * c).is_infinite());
+        let features = vec![a, b, c, -a, -b, -c];
+        let legacy = CpuMatrix::from_row_major(2, 3, features.clone(), vec![0., 1.]).unwrap();
+        let expected = [InteractionDiagnostic {
+            source_nonfinite: false,
+            overflow_row_count: 2,
+        }];
+        assert_eq!(
+            interaction_diagnostics(&legacy, &[0, 1, 2], 3, 1).unwrap(),
+            expected
+        );
+        for profile in [PrecisionProfile::Fp32, PrecisionProfile::Mixed] {
+            let matrix = CpuPrecisionMatrix::from_row_major_f32(
+                profile,
+                2,
+                3,
+                features.clone(),
+                vec![0., 1.],
+            )
+            .unwrap();
+            assert_eq!(
+                interaction_diagnostics_precision(&matrix, &[0, 1, 2], 3, 1).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn empty_batches_keep_the_descriptor_width_contract() {
+        let legacy = matrix_from_columns(&[vec![1., 2.]], vec![0., 1.]);
+        let typed = CpuPrecisionMatrix::from_row_major_f64(
+            PrecisionProfile::Fp64,
+            2,
+            1,
+            vec![1., 2.],
+            vec![0., 1.],
+        )
+        .unwrap();
+        assert!(interaction_diagnostics(&legacy, &[], 1, 0)
+            .unwrap()
+            .is_empty());
+        assert!(interaction_diagnostics_precision(&typed, &[], 1, 0)
+            .unwrap()
+            .is_empty());
+        for width in [0, MAX_INTERACTION_ARITY + 1] {
+            assert!(interaction_diagnostics(&legacy, &[], width, 0).is_err());
+            assert!(interaction_diagnostics_precision(&typed, &[], width, 0).is_err());
+        }
+        assert!(interaction_diagnostics(&legacy, &[0], 1, 0).is_err());
+        assert!(interaction_diagnostics_precision(&typed, &[0], 1, 0).is_err());
     }
 
     #[test]
