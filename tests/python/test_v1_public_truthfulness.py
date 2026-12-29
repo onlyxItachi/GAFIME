@@ -743,6 +743,43 @@ def test_stability_only_zero_effect_does_not_detect_signal(observed, mean):
     assert "non-zero observed/mean effects" in decision.message
 
 
+def test_lazy_views_and_significance_share_one_isolated_name_snapshot():
+    class Label(str):
+        def __str__(self):
+            conversions.append(self)
+            return super().__str__()
+
+    conversions = []
+    native = _NativeReport(significance=True)
+    native.combo = lambda index: [0, 2]
+    config = EngineConfig(
+        metric_names=("pearson",),
+        permutation_tests=3,
+        num_repeats=2,
+        enable_time_series_functions=True,
+    )
+    source = [Label("base"), Label("unused"), Label("base")]
+    report = v1_adapter._diagnostic_from_native_report(
+        config, native, source, [], generated_feature_start=2
+    )
+    assert conversions == source
+    source[0] = "changed"
+    assert report.feature_names[0] == "base"
+    report.feature_names.clear()
+    view = report.interactions
+    ranked = view.top_k(1)
+    assert ranked._feature_names is view._feature_names
+    for row in (view[0], ranked[0], report.stability[0], report.permutations[0]):
+        assert row.expression == "base*base"
+        assert row.candidate_id == "time_series:7"
+    assert len(conversions) == 3
+    refreshed = v1_adapter._diagnostic_from_native_report(
+        config, native, source, [], generated_feature_start=2
+    )
+    assert refreshed.interactions[0].expression == "changed*base"
+    assert view[0].expression == "base*base"
+
+
 def test_significance_identity_matches_generated_interaction_family():
     native = _NativeReport(significance=True, pvalue=0.01, std=0.01)
     native.combo = lambda index: [1]

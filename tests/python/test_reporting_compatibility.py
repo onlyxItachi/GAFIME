@@ -68,6 +68,27 @@ def test_ranking_native_view_stays_within_existing_indices() -> None:
     assert reranked[0].combo == (2,)
 
 
+@pytest.mark.parametrize("family", ["time_series", "decision_path"])
+@pytest.mark.parametrize(("start", "generated"), [(0, True), (2, True), (3, False)])
+def test_generated_suffix_uses_resolved_sequence_indices(family, start, generated):
+    class SuffixReport(_FakeNativeReport):
+        def interaction_components(self, index):
+            return [0, -1], [0.25], index
+
+    names = [0, 1, 2]
+    view = NativeContinuousInteractions(
+        SuffixReport(),
+        names,
+        ("pearson",),
+        indices=(0,),
+        generated_feature_start=start,
+        generated_family=family,
+    )
+    names.clear()
+    assert view[0].feature_names == ("0", "2")
+    assert view.top_k(1)[0].family == (family if generated else "interaction")
+
+
 def test_native_family_uses_generated_column_boundary_not_feature_spelling() -> None:
     view = NativeContinuousInteractions(
         _FakeNativeReport(),

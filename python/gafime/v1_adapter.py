@@ -28,6 +28,7 @@ from .reporting import (
     PermutationResult,
     StabilityResult,
 )
+from .reporting.report import _ReportFeatureNames
 
 
 _BOUNDARY_MODULE_ENV = "GAFIME_V1_BOUNDARY_MODULE"
@@ -1004,15 +1005,18 @@ def _diagnostic_from_native_report(
     generated_feature_start: int | None = None,
 ) -> DiagnosticReport:
     names = list(feature_names)
+    # Keep the public list mutable and isolated from lazy rows and
+    # significance. Snapshot the same names only once per native result.
+    snapshot = _ReportFeatureNames(names)
     interactions = _native_interactions(
         config,
         native_report,
-        names,
+        snapshot,
         generated_feature_start=generated_feature_start,
     )
     stability, permutations, decision = _significance_from_native(
         native_report,
-        names,
+        snapshot,
         config,
         generated_feature_start=generated_feature_start,
     )
@@ -2427,7 +2431,7 @@ def _significance_from_native(
         )
 
     metric_names = tuple(str(name) for name in config.metric_names)
-    names = tuple(str(name) for name in feature_names)
+    names = _ReportFeatureNames(feature_names)
     rows = _native_significance_rows(native_report)
     pvalues = (
         _native_significance_matrix(

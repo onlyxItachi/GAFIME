@@ -314,6 +314,17 @@ class _PythonResultSequence(SequenceABC):
         return f"{type(self).__name__}(kind={self.kind!r}, len={len(self)}, backing=python)"
 
 
+class _ReportFeatureNames(tuple):
+    """One normalized immutable snapshot shared by a report's lazy readers."""
+
+    __slots__ = ()
+
+    def __new__(cls, names):
+        if type(names) is cls:
+            return names
+        return super().__new__(cls, map(str, names))
+
+
 class NativeContinuousInteractions(SequenceABC):
     """Lazy sequence view over a native compact interaction report.
 
@@ -339,7 +350,7 @@ class NativeContinuousInteractions(SequenceABC):
     ) -> None:
         self.kind = "interaction"
         self._native_report = native_report
-        self._feature_names = tuple(str(name) for name in feature_names)
+        self._feature_names = _ReportFeatureNames(feature_names)
         if generated_family not in (None, "time_series", "decision_path"):
             raise ValueError("generated_family must be time_series or decision_path.")
         if (generated_feature_start is None) != (generated_family is None):
@@ -352,12 +363,6 @@ class NativeContinuousInteractions(SequenceABC):
             raise ValueError("generated_feature_start is outside feature_names.")
         self._generated_feature_start = generated_feature_start
         self._generated_family = generated_family
-        self._feature_families = tuple(
-            generated_family
-            if generated_feature_start is not None and index >= generated_feature_start
-            else "interaction"
-            for index in range(len(self._feature_names))
-        )
         self._metric_names = tuple(str(name) for name in metric_names)
         self._indices = indices
         self._precision = normalize_precision(
@@ -467,13 +472,15 @@ class NativeContinuousInteractions(SequenceABC):
             metrics = dict(zip(self._metric_names, metric_values))
         feature_names = tuple(self._feature_names[idx] for idx in combo)
         family = "interaction"
-        for feature_index in combo:
-            feature_family = self._feature_families[feature_index]
-            if feature_family == "decision_path":
-                family = feature_family
-                break
-            if feature_family == "time_series":
-                family = feature_family
+        # There is at most one generated suffix. The lookup above already
+        # bounds-checked the indices, including any negative sequence index.
+        if self._generated_feature_start is not None:
+            for index in combo:
+                if index < 0:
+                    index += len(self._feature_names)
+                if index >= self._generated_feature_start:
+                    family = self._generated_family
+                    break
         overflow_rows = 0
         source_nonfinite = False
         if self._precision_diagnostics_available:
