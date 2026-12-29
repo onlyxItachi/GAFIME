@@ -6117,10 +6117,22 @@ mod tests {
 
     #[test]
     fn only_an_unreported_pair_hits_on_draw_thirty_three() {
+        use gafime_types::{GAFIME_METRIC_MUTUAL_INFO as MI, GAFIME_METRIC_SPEARMAN as RANK};
+        // Retain the order-only case. Also force the typed product on
+        // every draw, with standalone ranks and with joint adaptive MI.
+        check_hidden_pair(&[RANK], true);
+        check_hidden_pair(&[RANK, GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2], true);
+        check_hidden_pair(&[RANK, MI, GAFIME_METRIC_PEARSON], false);
+    }
+
+    fn check_hidden_pair(metric_ids: &[gafime_types::MetricId], mi_approximate: bool) {
         // Balanced binary columns. Absolute Spearman reaches 1 exactly
         // for equal or opposite sign vectors. Independent Fisher-Yates
         // replay (time_draw_axes.py, shuffled(a, i, 381)) selects AB
         // on the singleton after a 32-draw window without any hits.
+        // The same partitions alone attain perfect |Pearson| and R².
+        // Binary adaptive MI reaches the observed maximum exactly when
+        // both occupied target bins are determined by the feature.
         let a = [1., -1., 1., -1., 1., -1., 1., -1.];
         let b = [1., 1., -1., -1., 1., 1., -1., -1.];
         let ab = [1., -1., -1., 1., 1., -1., -1., 1.];
@@ -6131,7 +6143,10 @@ mod tests {
                 assert_eq!(dot.abs() == 8., index == 32 && x == ab);
             }
         }
-        let metrics = [MetricKernel::Spearman];
+        let metrics: Vec<_> = metric_ids
+            .iter()
+            .map(|&id| MetricKernel::try_from(id).unwrap())
+            .collect();
         let search = AdaptiveSearchSpec {
             unary_features: &[1, 0],
             candidate_feature_count: 2,
@@ -6158,30 +6173,39 @@ mod tests {
                     n_features: 2,
                     max_arity: 2,
                     max_combinations_per_arity: 2,
-                    metric_ids: vec![gafime_types::GAFIME_METRIC_SPEARMAN],
+                    metric_ids: metric_ids.to_vec(),
                     mi_bins: 4,
                     rank: GafimeRankSpec::default(),
                 })
                 .unwrap()
             };
-            let observed =
-                [
-                    precision::score_precision_continuous_combo(&matrix, &[0], &metrics, 4, true)
-                        .unwrap(),
-                ];
+            let observed = [precision::score_precision_continuous_combo(
+                &matrix,
+                &[0],
+                &metrics,
+                4,
+                mi_approximate,
+            )
+            .unwrap()];
             for (permutation_tests, hits) in [(32, 0), (33, 1)] {
                 let params = SignificanceParams {
                     permutation_tests,
                     num_repeats: 1,
                     random_seed: 381,
+                    mi_approximate,
                     ..precision_parity_params()
                 };
                 let expected = match precision {
                     PrecisionProfile::Fp32 => CpuPrecisionValues::F32(vec![
-                        (hits + 1) as f32 / (permutation_tests + 1) as f32,
+                        (hits + 1) as f32
+                            / (permutation_tests + 1)
+                                as f32;
+                        metrics.len()
                     ]),
                     _ => CpuPrecisionValues::F64(vec![
-                        (hits + 1) as f64 / (permutation_tests + 1) as f64,
+                        (hits + 1) as f64
+                            / (permutation_tests + 1) as f64;
+                        metrics.len()
                     ]),
                 };
                 for pool in [&one, &four] {

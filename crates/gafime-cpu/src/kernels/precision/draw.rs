@@ -843,8 +843,8 @@ impl<'a> PermutationTarget<'a> {
         }
     }
 
-    // The kernel has already filtered the pairs in row order. Only a full
-    // population can use the column order across different target shuffles.
+    // The kernel has filtered the pairs in row order or proved the filter
+    // would be the identity. Only a full population can share one order.
     // OnceLock runs one serial sort per slot with no calls into Rayon.
     pub(super) fn signal_axis<T: PartialOrd, R: Reduction>(
         &self,
