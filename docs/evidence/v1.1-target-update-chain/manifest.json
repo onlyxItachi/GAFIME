@@ -1,0 +1,238 @@
+{
+  "archive": {
+    "bytes": 7204,
+    "raw_bytes": 1466859,
+    "sha256": "9f27c03ed880c07a7645cbb83d0024d93fb1e66731ba1cb311b078df13114dd8"
+  },
+  "capture": "2026-12-29",
+  "cross": {
+    "fp32": {
+      "distinct_score_words": 90,
+      "max_score_gap": 2.682209014892578e-07,
+      "score_terms": 1864,
+      "tails_equal": 3464
+    },
+    "fp64": {
+      "distinct_score_words": 67,
+      "max_score_gap": 1.1102230246251565e-15,
+      "score_terms": 1864,
+      "tails_equal": 3464
+    },
+    "mixed": {
+      "distinct_score_words": 67,
+      "max_score_gap": 1.1102230246251565e-15,
+      "score_terms": 1864,
+      "tails_equal": 3464
+    }
+  },
+  "input_hashes": {
+    "chain.cpp": "1148a6dd766b28b507db054b827fbeaab5c3ed8f2d8985259413f2a4ee8ef7ba",
+    "draws.py": "44fee05125fedac89c54bc86abb5c0d95139d251438f687648cc5db4550b3d72",
+    "pins.tsv": "01cf2de55e38272455fe34de0459845599930f63d0da90518d3480421c32ea3a",
+    "read.py": "3c10ba21b594c8dcdab88c005f8e5e8228f16de14001784f3078874af56b916d",
+    "run.sh": "491ca657bf9ba235e1bcef24bc4b969f7bc72821709713ed6f549a74a13f24d9"
+  },
+  "payloads": {
+    "cuda": {
+      "arms": [
+        {
+          "arm": "main",
+          "build_files": {
+            "CMakeCache.txt": "f8c2a0b9ce98a127999e5772fb42c1ce527e7b86efc0b5b83d8f368358281d2d",
+            "args": "e60d83be40419947771ea36a40c44fb904d7a54dee4abe0a73769e53a75cd9dc",
+            "build.ninja": "fb23f3208b9dac5d5b90f6fce68cbc38769f7199b98628b13292c8bbf21b0af6",
+            "inspection-version": "dfda833a73fb9f2179431a7e3e9adcdce1d290ed0425f55c7a9972e513211ea6",
+            "libgafime_cuda_v1.so": "45fc45ec8b5d72f04cfff9367deb87eacb86c8d5801c2af8015d9533448854ac",
+            "resources": "964eba75df49a70738b7ce674bb22dcb11a9a6f821c375aae3e21fce26f77957",
+            "source": "e9fe9334dc149e0152e1c688b17b7c5901ebca7811d4d05f22bcb7b97b1e9028",
+            "symbols": "4a5ed0776ab8010064a360567f045ccd9a7656da3227c60d636f7f3ac0b36012"
+          },
+          "commit": "4749185335e6c4c42d72e940a3028f11a61ddccd",
+          "ident_sha256": "475378cee7caa4525766e7abaffd6f8b1e4938878d0c97c978e70214ddd4c2c7",
+          "raw_bytes": 266715,
+          "raw_sha256": "8a6c439d4b67932940844fb037a804aaa737e3b62b8faab91c18485c69786fc7",
+          "source_archive": "bc17c65971f18b7042a1f97dc9bd76c062349863989e564ab31a8f8aad47004e",
+          "tree": "ccd610602379f5d57150b4e68170fce4ff5ae95a"
+        },
+        {
+          "arm": "CM2",
+          "build_files": {
+            "CMakeCache.txt": "cdc378a8019ddf0b93bb83b1d482e20abedfb9bf3142339cd96271044c24fcb7",
+            "args": "343edcf3ac77d0f4843466a9b8dc50c8c12023bf95c08cb7f936fce044aa967e",
+            "build.ninja": "eadbd4136951d0a1bb84d54c4cbda6ef6ca73f1a169e93a79ff91a409d419073",
+            "inspection-version": "dfda833a73fb9f2179431a7e3e9adcdce1d290ed0425f55c7a9972e513211ea6",
+            "libgafime_cuda_v1.so": "c07ce71f0a8d8c84fcd788cde30021e519467a739a4b0ae4167952fc90532cac",
+            "resources": "38d3aa8ee49d254422e565268477746df2297a1eb2cb22aeb2725b72c7e79b8b",
+            "source": "45f534c61bfbd22c7c5037f79e74472b5bca1b49ace5aa35f74791120cecb20b",
+            "symbols": "8b7855324b30f3c641d5e9b361a3de1590d837020d907af645c8a08fe147dd38"
+          },
+          "commit": "8741c80b615238910a020ecff42185e94037f9ef",
+          "ident_sha256": "ec0538d0a48208bd1aa2e290ea68c3a6b1c3f014aa5e17e7aa11eec210ae00aa",
+          "raw_bytes": 266715,
+          "raw_sha256": "8a6c439d4b67932940844fb037a804aaa737e3b62b8faab91c18485c69786fc7",
+          "source_archive": "a17dd2abb152dfddfea16c0789a4ef0f507c5351a494dec0da6e3442723dd999",
+          "tree": "fba4894682021b0f95231f75b62336fdc4c5a816"
+        },
+        {
+          "arm": "SW1",
+          "build_files": {
+            "CMakeCache.txt": "94c5fe60e618e13ae1a2dd0d3abd056769d107b631d5a71430c7da9b46659482",
+            "args": "858dea0912c39341ae414d79177327bf84cf5e4fc0d615ce5a6cc97777163186",
+            "build.ninja": "393362573edd8fff5726af2415d8d42defb5939c6f0bf69b3b3b3144dcfe0650",
+            "inspection-version": "dfda833a73fb9f2179431a7e3e9adcdce1d290ed0425f55c7a9972e513211ea6",
+            "libgafime_cuda_v1.so": "bd7af007200cc0f2607e79c99f915fcdc6509b963d5e18d0216155fc8b4ada68",
+            "resources": "38d3aa8ee49d254422e565268477746df2297a1eb2cb22aeb2725b72c7e79b8b",
+            "source": "1a20e4afebb3d1db2cef1a70b6672f3027d6438051f47c583365c3828b9d628c",
+            "symbols": "8b7855324b30f3c641d5e9b361a3de1590d837020d907af645c8a08fe147dd38"
+          },
+          "commit": "2d0980bd50dbde79e4856b442b68fc79566ec832",
+          "ident_sha256": "bdae9bed61fae5c4295f1d5e91cedd6f39f7d5f267f5689eba9cc13feaab6fad",
+          "raw_bytes": 266715,
+          "raw_sha256": "8a6c439d4b67932940844fb037a804aaa737e3b62b8faab91c18485c69786fc7",
+          "source_archive": "b0eac40b9ec4799dbc52f5aae37e5ef886f11e80996270b0ec5c35733b0ed6d6",
+          "tree": "879ccf8f404a4c42d27dfa84d3e2103ed9fcef21"
+        }
+      ],
+      "client": {
+        "chain.cpp": "1148a6dd766b28b507db054b827fbeaab5c3ed8f2d8985259413f2a4ee8ef7ba",
+        "client": "1e15dce3b9b145c54ce514a30093f69563cdf758851d95b7a511c604cfc7fbe7",
+        "command": "3e630c40ce243d00f0c815b80fa113b3abe278f1542d9f0e00f7f6a554a0ff69",
+        "draws.hpp": "62b2a00452c8dde8d5360b2f6c8a8b62abee3e771bd908b5fb840bc24d760221",
+        "gafime_gpu_abi.hpp": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+        "gafime_gpu_internal_abi.hpp": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d",
+        "precision_abi_smoke_adapter.hpp": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4"
+      },
+      "proof": "231118ad35e842bbb8319a9fefd24082f5823c8f3a786e602cf3a957eebd111d",
+      "returncode": 0,
+      "summary": {
+        "arms": [
+          "main",
+          "CM2",
+          "SW1"
+        ],
+        "backend": "cuda",
+        "device": "device=NVIDIA GeForce RTX 4060 Laptop GPU backend=2 arch=89 driver=13050 runtime=13050 graph=1 routes=3",
+        "legacy_significance": true,
+        "per_arm": {
+          "counts": {
+            "BADLEN": 36,
+            "END": 36,
+            "SOLO": 36,
+            "bad_offsets": 72,
+            "chain_states": 36,
+            "hidden_witnesses": 4,
+            "oracle_words": 7456,
+            "prefix_calls": 976,
+            "tail_words": 13856
+          },
+          "max_abs_error": [
+            4.768371575369912e-08,
+            4.768371575369912e-08,
+            1.3877787807814457e-17,
+            1.3877787807814457e-17
+          ],
+          "records": 1548
+        },
+        "sha256": "8a6c439d4b67932940844fb037a804aaa737e3b62b8faab91c18485c69786fc7"
+      }
+    },
+    "rocm": {
+      "arms": [
+        {
+          "arm": "main",
+          "build_files": {
+            "CMakeCache.txt": "59c30b2cf244e893540d26946b1bcba07c089b7c055ac243ab4518252d29dbed",
+            "args": "92c8b151da937b982a0aa3ab56521141234043c2910b15afb67499f753c3cd91",
+            "build.ninja": "080d631f33814629f24b450c0712a3b4e785720d9edd935f289c5f2a9ed47a77",
+            "libgafime_rocm_v1.so": "aefdafe7f564e3f41a0d6efe00333d767ac0339fb6f1f7d462a8ec0d43c2da86",
+            "source": "269d59b4009f288f2d8fa298feceee4a4bc2c1a8619f70c833295e0701e3062f",
+            "symbols": "1e833f9ba01b17b29b7639dc400d9ea4e6eea99e2b243622618e94c414ee27b1"
+          },
+          "commit": "4749185335e6c4c42d72e940a3028f11a61ddccd",
+          "ident_sha256": "4dd70610aaf4de6c59a7e2e7b20de5076f12a6b996cf624338e34f4994b4efd6",
+          "raw_bytes": 222238,
+          "raw_sha256": "a52b5a36a363ccd863ec63fd18c1a1d025cd1b520df615d82ece530fc5be2286",
+          "source_archive": "bc17c65971f18b7042a1f97dc9bd76c062349863989e564ab31a8f8aad47004e",
+          "tree": "ccd610602379f5d57150b4e68170fce4ff5ae95a"
+        },
+        {
+          "arm": "HM3",
+          "build_files": {
+            "CMakeCache.txt": "5939c418d7db19896a8f8437b8026e06d971114366aa3ffe48350df1151aab87",
+            "args": "41aa147a7ee06ec28e8f4a3b17db95b2ab35ca0c3965880e3604776a5485e2c9",
+            "build.ninja": "3870cf151f5278fe08717d0c6d715cf6bb26f81cd3b54257b87f13beee7af683",
+            "libgafime_rocm_v1.so": "bf7d1cedeb1125c8ed18ace47c38f40a17d4f9e0db778d284d8ba3409c3e1663",
+            "source": "bfbb94f7bcf917194a0f02394513bdfd945f2e2f5df3665e658601503ac60a3a",
+            "symbols": "707e79d1b6b76d793c9a56baf941641c67509627b7cb0646f7ee7c1c27e2fd02"
+          },
+          "commit": "7f7c178c25e5236e092402dedf4e8697669f9d46",
+          "ident_sha256": "13276f29c87ee8d2ed7d54ad3a6e6fe9beba03acd19e9601b488c6cd68ce9356",
+          "raw_bytes": 222238,
+          "raw_sha256": "a52b5a36a363ccd863ec63fd18c1a1d025cd1b520df615d82ece530fc5be2286",
+          "source_archive": "e1c0e309134dc143f6e30acd1424e1196ab630e5812372d5f61f12fded70c7cb",
+          "tree": "90ff5d6b9670750d8942350ebd291631569c7526"
+        },
+        {
+          "arm": "SW1",
+          "build_files": {
+            "CMakeCache.txt": "b40afe498c5af467a345f0dfb4685c766d726e89a1284461a49c3cb71dd09405",
+            "args": "a6715189766ca0ffb0ccb1daec7785a39fc7a83469f5053a7171bf687b3a7c5d",
+            "build.ninja": "9681bd8d8d590078b3bf44286a74c01b0b5db138644a6a37b836d50b89e9e156",
+            "libgafime_rocm_v1.so": "d99ea1d2a378fee2413c80cd5c4dcfae925f4ca035ba5d7d0a533f47ae03f709",
+            "source": "75ffc89f752ad1d0f65ea6d85e16a17bd4ae36c5d4a3ddf9bcbef9c847784057",
+            "symbols": "5ae2ef165ed12eb83ce044c22231d3f8de56a0f54039272b0adefff35f1b217f"
+          },
+          "commit": "2d0980bd50dbde79e4856b442b68fc79566ec832",
+          "ident_sha256": "dfe4f21e5437c36c3ec6ba4db1763a172b75e2f2bf8feab8506941a7fe9fcec9",
+          "raw_bytes": 222238,
+          "raw_sha256": "a52b5a36a363ccd863ec63fd18c1a1d025cd1b520df615d82ece530fc5be2286",
+          "source_archive": "b0eac40b9ec4799dbc52f5aae37e5ef886f11e80996270b0ec5c35733b0ed6d6",
+          "tree": "879ccf8f404a4c42d27dfa84d3e2103ed9fcef21"
+        }
+      ],
+      "client": {
+        "chain.cpp": "1148a6dd766b28b507db054b827fbeaab5c3ed8f2d8985259413f2a4ee8ef7ba",
+        "client": "b728a3b6af04c76e9014bb33a2b21dde1eb312d9ce4ebbeb6127a91dcd20def3",
+        "command": "2d7b962bca14c10f270d79885e228725f5e3932f1eff3a4e790e8030cda784c5",
+        "draws.hpp": "62b2a00452c8dde8d5360b2f6c8a8b62abee3e771bd908b5fb840bc24d760221",
+        "gafime_gpu_abi.hpp": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+        "gafime_gpu_internal_abi.hpp": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d",
+        "precision_abi_smoke_adapter.hpp": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4"
+      },
+      "proof": "3398342d01749687764f50a6f74861e3c135c99a37b52c72d6413534e04da1d0",
+      "returncode": 0,
+      "summary": {
+        "arms": [
+          "main",
+          "HM3",
+          "SW1"
+        ],
+        "backend": "rocm",
+        "device": "device=AMD Radeon 890M Graphics backend=3 arch=1150 driver=71726434 runtime=71726434 graph=1 routes=3",
+        "legacy_significance": false,
+        "per_arm": {
+          "counts": {
+            "BADLEN": 36,
+            "END": 36,
+            "SOLO": 36,
+            "bad_offsets": 54,
+            "chain_states": 36,
+            "hidden_witnesses": 3,
+            "oracle_words": 5772,
+            "prefix_calls": 732,
+            "tail_words": 10392
+          },
+          "max_abs_error": [
+            4.768371575369912e-08,
+            2.6131557492869995e-07,
+            1.1102230246251565e-15,
+            1.1102230246251565e-15
+          ],
+          "records": 1197
+        },
+        "sha256": "a52b5a36a363ccd863ec63fd18c1a1d025cd1b520df615d82ece530fc5be2286"
+      }
+    }
+  },
+  "schema": "target-update-chain.1"
+}

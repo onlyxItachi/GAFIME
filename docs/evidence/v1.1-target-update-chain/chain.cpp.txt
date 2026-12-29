@@ -1,0 +1,427 @@
+// Public native ABI only. Compiled once per backend, one DSO per process.
+#include "precision_abi_smoke_adapter.hpp"
+#if defined(CHAIN_CUDA) && defined(CHAIN_ROCM)
+#error Select a single accelerator
+#elif defined(CHAIN_CUDA)
+#include <cuda_runtime_api.h>
+#elif defined(CHAIN_ROCM)
+#include <hip/hip_runtime_api.h>
+#else
+#error Select a single accelerator
+#endif
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <limits>
+#include <type_traits>
+#include "draws.hpp"
+
+namespace {
+using namespace gafime_precision_smoke;
+using U = uint64_t;
+using I = uint32_t;
+template<class T,size_t N> using A = std::array<T,N>;
+#if defined(CHAIN_CUDA)
+constexpr I backend = GAFIME_BACKEND_CUDA;
+#else
+constexpr I backend = GAFIME_BACKEND_ROCM;
+#endif
+constexpr I MI=GAFIME_METRIC_MUTUAL_INFO, SP=GAFIME_METRIC_SPEARMAN,
+            PE=GAFIME_METRIC_PEARSON, R2=GAFIME_METRIC_R2;
+constexpr I GRAPH=GAFIME_LAUNCH_FLAG_GRAPH, IMM=GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
+constexpr I N=128, C=4, M=5, K=3;
+constexpr I T=129, W=8, D=7;
+static_assert(std::endian::native==std::endian::little && sizeof(double)==8 && sizeof(float)==4);
+static_assert(std::size(draws::index128[0])==3*N && std::size(draws::index129[0])==D*T);
+constexpr I fp32=GAFIME_PRECISION_FP32, mixed=GAFIME_PRECISION_MIXED, fp64=GAFIME_PRECISION_FP64;
+I profile=0, stage=0, trial=0;
+void need(bool ok,const char* label) {
+    if(!ok) {
+        std::fprintf(stderr,"FAIL profile=%u stage=%u trial=%u %s\n",profile,stage,trial,label);
+        std::exit(2);
+    }
+}
+void abi(int rc,const char* label,int expected=GAFIME_STATUS_OK) {
+    if(rc!=expected) std::fprintf(stderr,"rc=%d expected=%d\n",rc,expected);
+    need(rc==expected,label);
+}
+template<class T> auto bits(T a) {
+    return std::bit_cast<std::conditional_t<sizeof(T)==4,I,U>>(a);
+}
+template<class T,size_t L> void equal_words(const A<T,L>& a,const A<T,L>& b,const char* label) {
+    for(size_t i=0;i<L;++i) if(bits(a[i])!=bits(b[i])) {
+        std::fprintf(stderr,"slot=%zu got=%.17g want=%.17g\n",i,double(a[i]),double(b[i]));
+        need(false,label);
+    }
+}
+template<class T,size_t L> void emit(const char* label,const A<T,L>& a) {
+    std::printf("%s %u %u %u",label,profile,stage,trial);
+    for(auto v:a) std::printf(" %llx",static_cast<unsigned long long>(bits(v)));
+    std::puts("");
+}
+
+void* pinned(size_t count) {
+    void* p=nullptr;
+#if defined(CHAIN_CUDA)
+    abi(cudaMallocHost(&p,count),"cudaMallocHost");
+    cudaPointerAttributes a{};
+    abi(cudaPointerGetAttributes(&a,p),"cudaPointerGetAttributes");
+    need(p && a.type==cudaMemoryTypeHost && a.hostPointer==p,"CUDA pinned source");
+#else
+    abi(hipHostMalloc(&p,count,hipHostMallocDefault),"hipHostMalloc");
+    hipPointerAttribute_t a{};
+    abi(hipPointerGetAttributes(&a,p),"hipPointerGetAttributes");
+    need(p && a.type==hipMemoryTypeHost && a.hostPointer==p,"HIP pinned source");
+#endif
+    return p;
+}
+void dispose(void* p) {
+#if defined(CHAIN_CUDA)
+    abi(cudaFreeHost(p),"cudaFreeHost");
+#else
+    abi(hipHostFree(p),"hipHostFree");
+#endif
+}
+
+template<I P> struct Owner {
+    static constexpr bool legacy=P==0;
+    using S=std::conditional_t<P==fp64,double,float>;
+    using R=std::conditional_t<P==mixed || P==fp64,double,float>;
+    using Table=std::conditional_t<sizeof(R)==4,GafimeResultTable,GafimeResultTableF64>;
+    using Sig=std::conditional_t<sizeof(R)==4,GafimePermutationSignificanceTable,GafimePermutationSignificanceTableF64>;
+    static constexpr I storage=sizeof(S)==4 ? GAFIME_DTYPE_F32:GAFIME_DTYPE_F64;
+    static constexpr I result=sizeof(R)==4 ? GAFIME_DTYPE_F32:GAFIME_DTYPE_F64;
+    static constexpr I version=sizeof(R)==4 ? GAFIME_ABI_VERSION:GAFIME_PRECISION_ABI_VERSION;
+    GafimeGpuMatrix h{};
+    GafimeArityChunk chunk{};
+    GafimeLaunchProtocol b{};
+    GafimePrecisionLaunchProtocol v{};
+    I rows,cols;
+    Owner(I n,I w,const I* descriptors,I count,const I* metrics,I width):rows(n),cols(w) {
+        std::conditional_t<legacy,GafimeMatrixDesc,GafimePrecisionMatrixDesc> d{};
+        d.abi_version=legacy ? GAFIME_ABI_VERSION:GAFIME_PRECISION_ABI_VERSION;
+        d.layout=GAFIME_MATRIX_ROW_MAJOR; d.dtype=storage;
+        d.rows=n; d.cols=d.row_stride=w; d.bytes=U(n)*w*sizeof(S);
+        if constexpr(legacy) abi(gafime_gpu_matrix_alloc(0,&d,&h),"legacy alloc");
+        else {d.profile=P;abi(matrix_alloc(0,&d,&h),"alloc");}
+        need(h!=nullptr,"handle");
+        chunk.arity=1;chunk.family=GAFIME_FAMILY_CONTINUOUS;
+        chunk.combo_count=chunk.descriptor_count=count;
+        b.abi_version=GAFIME_ABI_VERSION;b.backend_kind=backend;
+        b.max_arity=b.family_count=b.chunk_count=1;
+        b.n_samples=n;b.n_features=w;b.chunks=&chunk;
+        b.combo_indices={descriptors,count};b.metric_ids={metrics,width};
+        b.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT]=0xf1234567ULL;
+        v.abi_version=GAFIME_PRECISION_ABI_VERSION;v.profile=P;v.base=&b;
+    }
+    Owner(const Owner&)=delete;
+    Owner& operator=(const Owner&)=delete;
+    ~Owner() {
+        if constexpr(legacy) gafime_gpu_matrix_free(h);
+        else abi(matrix_free(h),"free");
+    }
+    void upload(const S* x,const S* y) {
+        if constexpr(legacy) abi(gafime_gpu_matrix_upload(h,x,y,rows,cols),"legacy upload");
+        else abi(matrix_upload(h,storage,x,y,rows,cols),"upload");
+    }
+    int update(const S* y,I n) {
+        if constexpr(legacy) return gafime_gpu_matrix_update_target(h,y,n);
+        else return matrix_update_target(h,storage,y,n);
+    }
+    void request(bool graph,I draws=0,const U* offsets=nullptr) {
+        b.flags=IMM | (graph ? GRAPH:0u) | (b.metric_ids.len==M ? GAFIME_LAUNCH_FLAG_MI_APPROX:0u);
+        b.permutations={};
+        if(draws) {
+            b.permutations.seed=draws::seed[legacy];
+            b.permutations.permutation_count=draws;
+            if(offsets) b.permutations.target_offsets={offsets,U(rows)*draws};
+        }
+    }
+    int significance(const U* ids,I count,const R* observed,R* tails) {
+        Sig sig{};
+        sig.abi_version=version;sig.metric_count=I(b.metric_ids.len);sig.row_count=count;
+        sig.candidate_ids=ids;sig.observed_metric_values=observed;sig.p_values=tails;
+        static_assert(!legacy || backend==GAFIME_BACKEND_CUDA);
+        if constexpr(legacy) return gafime_gpu_permutation_pvalues(h,&b,&sig);
+        else return permutation_pvalues(h,&v,&sig,result);
+    }
+    template<I L, I Width=M> A<R,L*Width> score(bool graph) {
+        request(graph);
+        need(b.metric_ids.len==Width && b.combo_indices.len==L,"score shape");
+        A<I,L> comb,ranks,fam,flags;A<U,L> ids;
+        comb.fill(~I(0));ranks=fam=flags=comb;ids.fill(~U(0));
+        A<R,L*Width> values;values.fill(std::numeric_limits<R>::quiet_NaN());
+        Table t{}; t.abi_version=version;t.max_arity=1;t.metric_count=Width;t.capacity=L;
+        t.combo_indices=comb.data();t.candidate_ids=ids.data();t.ranks=ranks.data();
+        t.families=fam.data();t.row_flags=flags.data();t.metric_values=values.data();
+        if constexpr(legacy) abi(gafime_gpu_execute(h,&b,&t),"legacy score");
+        else abi(execute(h,&v,&t,result),"score");
+        need(t.row_count==L && t.flags==(graph ? GAFIME_RESULT_FLAG_GRAPH_REPLAYED:0u),"score flags");
+        for(I i=0;i<L;i++) need(comb[i]==b.combo_indices.ptr[i] && ids[i]==i && ranks[i]==i &&
+            fam[i]==chunk.family && flags[i]==0,"row identity");
+        for(auto v:values) need(std::isfinite(v),"unwritten or non-finite result");
+        return values;
+    }
+};
+
+// A volatile store forces a real overwrite before any further runtime call.
+// The source allocation is reused at the same address until the end of the run.
+template<class S, size_t L> void poison(S* p) {
+    volatile S* q=p;
+    for(size_t i=0;i<L;++i) q[i]=std::numeric_limits<S>::quiet_NaN();
+}
+template<class S, size_t L> void poisoned(const S* p) {
+    for(size_t i=0;i<L;++i) need(std::isnan(p[i]),"caller overwrite");
+}
+
+template<I P, I L, I Width, I Selected>
+void prefixes(Owner<P>& o,const A<typename Owner<P>::R,L*Width>& grid,
+              const U* order,I count,const char* eager,const char* graph) {
+    using R=typename Owner<P>::R;
+    A<U,Selected> ids{};
+    A<R,Selected*Width> obs;
+    for(I c=0;c<Selected;++c) ids[c]=c;
+    std::copy_n(grid.data(),obs.size(),obs.begin());
+    for(bool g:{false,true}) for(trial=1;trial<=count;++trial) {
+        o.request(g,trial,order);
+        A<R,Selected*Width> tails;
+        tails.fill(R(-99));
+        abi(o.significance(ids.data(),Selected,obs.data(),tails.data()),"significance");
+        for(R v:tails) need(v>0 && v<=1,"unwritten tail");
+        emit(g ? graph:eager,tails);
+        equal_words(o.template score<L,Width>(g),grid,"resident restoration");
+    }
+}
+
+template<class S> A<S,N> target(I s) {
+    A<S,N> y{};
+    for(I i=0;i<N;++i) {
+        const S zero=(i&2) ? -S(0):S(0);
+        switch(s) {
+        case 0: case 6: case 8: y[i]=(i&1) ? S(1):zero; break;
+        case 1: case 7: y[i]=zero; break;
+        case 2: y[i]=(i&2) ? -S(1):S(1); break;
+        case 3: y[i]=S(7); break;
+        case 4: y[i]=(i+1==N) ? S(1):zero; break;
+        case 5: y[i]=S((i&1 ? 2:-2)+(i&2 ? 1:-1)); break;
+        default: need(false,"stage");
+        }
+    }
+    return y;
+}
+
+template<I P> void chain() {
+    using O=Owner<P>;
+    using R=typename O::R;
+    using S=typename O::S;
+    constexpr I columns[]{0,1,2,3};
+    constexpr I metrics[]{MI,SP,PE,MI,R2};
+    A<S,N*C> x;
+    for(I i=0;i<N;++i) {
+        x[i*C]=(i&1) ? 1:-1;
+        x[i*C+1]=(i&2) ? 1:-1;
+        x[i*C+2]=(i==N-1) ? S(1):((i&1) ? S(0):-S(0));
+        x[i*C+3]=(i&4) ? 1:-1;
+    }
+    profile=P;stage=0;trial=0;
+    S* p=static_cast<S*>(pinned(N*sizeof(S)));
+    O o(N,C,columns,C,metrics,M);
+    A<R,C*M> initial{};
+    for(stage=0;stage<9;++stage) {
+        trial=0;
+        const auto y=target<S>(stage);
+        std::memcpy(p,y.data(),sizeof(S)*N);
+        if(stage==0 || stage>=7) o.upload(x.data(),p);
+        else abi(o.update(p,N),"target replacement");
+        poison<S,N>(p);
+        const auto grid=o.template score<C>(false);
+        emit("OBS",grid);
+        if(!stage) initial=grid;
+        if(stage==6 || stage==8) equal_words(grid,initial,"A to B to A");
+        for(I j=0;j<C;++j) {
+            need(bits(grid[j*M])==bits(grid[j*M+3]),"duplicate MI slots");
+            if(stage==1 || stage==3 || stage==7)
+                for(I k=0;k<M;++k) need(bits(grid[j*M+k])==0,"flat target +0");
+        }
+        for(I r=0;r<2;++r) equal_words(o.template score<C>(true),grid,"graph");
+
+        // A new one-candidate handle cannot use the rank cache. Its descriptor
+        // and target are independent of the resident state under test.
+        A<R,C*M> solo;
+        for(I j=0;j<C;++j) {
+            O one(N,C,columns+j,1,metrics,M);
+            one.upload(x.data(),y.data());
+            const auto direct=one.template score<1>(false);
+            std::copy(direct.begin(),direct.end(),solo.begin()+j*M);
+        }
+        equal_words(solo,grid,"single candidate vs warm batch");
+        emit("SOLO",solo);
+        abi(o.update(p,N-1),"bad update",GAFIME_STATUS_INVALID_ARGUMENT);
+        equal_words(o.template score<C>(true),grid,"bad update restoration");
+        emit("BADLEN",grid);
+        if constexpr(P!=0 || backend==GAFIME_BACKEND_CUDA) {
+            const U lo=std::min_element(y.begin(),y.end())-y.begin();
+            const U hi=std::max_element(y.begin(),y.end())-y.begin();
+            // Constant, independent, hidden negative winner, identity, axis
+            // reversal, constant. Four complete gathers repeat row indices.
+            A<U,6*N> gather;
+            for(I i=0;i<N;++i) {
+                gather[i]=lo;
+                gather[N+i]=(i&8) ? hi:lo;
+                gather[2*N+i]=(i&4) ? lo:hi;
+                gather[3*N+i]=i;
+                gather[4*N+i]=i^1u;
+                gather[5*N+i]=hi;
+            }
+            const auto* schedule=draws::index128[P==0];
+            auto independent=[&](const U* indices,I draws,const char* tag) {
+                for(trial=1;trial<=draws;++trial) {
+                    A<S,N> null_y;
+                    for(I i=0;i<N;++i) null_y[i]=y[indices[(trial-1)*N+i]];
+                    O fresh(N,C,columns,C,metrics,M);
+                    fresh.upload(x.data(),null_y.data());
+                    emit(tag,fresh.template score<C>(false));
+                }
+            };
+            independent(gather.data(),6,"GATHER");
+            independent(schedule,3,"SHUFFLE");
+            prefixes<P,C,M,K>(o,grid,gather.data(),6,"GE","GG");
+            auto bad=gather;
+            bad[2*N-1]=N;
+            for(trial=0;trial<2;++trial) {
+                o.request(trial!=0,2,bad.data());
+                constexpr U selected[]{0,1,2};
+                A<R,K*M> tails;
+                tails.fill(R(-99));
+                abi(o.significance(selected,K,grid.data(),tails.data()),"bad final offset",
+                    GAFIME_STATUS_INVALID_ARGUMENT);
+                for(R v:tails) need(v==R(-99),"partial output after rejection");
+                equal_words(o.template score<C>(true),grid,"bad offset restoration");
+                emit("BADIDX",tails);
+            }
+            prefixes<P,C,M,K>(o,grid,nullptr,3,"IE","IG");
+            prefixes<P,C,M,K>(o,grid,schedule,3,"XE","XG");
+        }
+        trial=0;
+        const auto final=o.template score<C>(true);
+        equal_words(final,grid,"final graph");
+        poisoned<S,N>(p);
+        emit("END",final);
+    }
+    dispose(p);
+}
+
+template<I P> void threshold() {
+    using O=Owner<P>;
+    using S=typename O::S;
+    constexpr I columns[]{0,1,2,3,4,5,6,7};
+    constexpr I metrics[]{PE};
+    constexpr I multipliers[]{1,2,4,5,8,10,11,13};
+    A<S,T*W> x;
+    A<S,T> y;
+    for(I i=0;i<T;++i) {
+        y[i]=i<63 ? S(1):i<126 ? -S(1):i==127 ? -S(0):S(0);
+        for(I j=0;j<W;++j) {
+            const int displacement=(2+int(j))*(j%2 ? -1:1)*(i<63 ? 1:-1);
+            const I cutoff=I(31+displacement);
+            const bool plus=i>=126 ? i<128:(i*multipliers[j]+17*j)%63<cutoff;
+            x[i*W+j]=plus ? S(1):-S(1);
+        }
+    }
+    stage=9;trial=0;
+    const auto* schedule=draws::index129[P==0];
+    S* p=static_cast<S*>(pinned(T*sizeof(S)));
+    O o(T,W,columns,W,metrics,1);
+    std::memcpy(p,y.data(),T*sizeof(S));
+    o.upload(x.data(),p);
+    poison<S,T>(p);
+    const auto grid=o.template score<W,1>(false);
+    equal_words(o.template score<W,1>(true),grid,"threshold graph");
+    emit("DOT",grid);
+    for(trial=1;trial<=D;++trial) {
+        A<S,T> shuffled;
+        for(I i=0;i<T;++i) shuffled[i]=y[schedule[(trial-1)*T+i]];
+        O fresh(T,W,columns,W,metrics,1);
+        fresh.upload(x.data(),shuffled.data());
+        emit("NULL",fresh.template score<W,1>(false));
+    }
+    prefixes<P,W,1,W>(o,grid,nullptr,D,"PIE","PIG");
+    prefixes<P,W,1,W>(o,grid,schedule,D,"PXE","PXG");
+    poisoned<S,T>(p);
+    dispose(p);
+}
+
+template<class F> void origin(F symbol,const char* path) {
+    Dl_info d{};
+    need(dladdr(reinterpret_cast<void*>(symbol),&d) && d.dli_fname &&
+         !std::strcmp(d.dli_fname,path),"DSO identity");
+}
+
+void preflight(const char* path) {
+    origin(gafime_gpu_device_info,path);
+    origin(gafime_gpu_graph_capability,path);
+    origin(gafime_gpu_matrix_alloc,path);
+    origin(gafime_gpu_matrix_upload,path);
+    origin(gafime_gpu_matrix_update_target,path);
+    origin(gafime_gpu_execute,path);
+    origin(gafime_gpu_matrix_free,path);
+    origin(gafime_gpu_numeric_routes_v2,path);
+    origin(gafime_gpu_matrix_alloc_v2,path);
+    origin(gafime_gpu_matrix_upload_v2,path);
+    origin(gafime_gpu_matrix_update_target_v2,path);
+    origin(gafime_gpu_execute_v2,path);
+    origin(gafime_gpu_permutation_pvalues_v2,path);
+    origin(gafime_gpu_matrix_free_v2,path);
+#if defined(CHAIN_CUDA)
+    origin(gafime_gpu_permutation_pvalues,path);
+#else
+    need(!dlsym(RTLD_DEFAULT,"gafime_gpu_permutation_pvalues"),"unexpected HIP legacy significance");
+#endif
+    GafimeGpuDeviceInfo d{};
+    GafimeGpuGraphCapability g{};
+    abi(gafime_gpu_device_info(0,&d),"device");
+    abi(gafime_gpu_graph_capability(0,&g),"graph support");
+    need(d.abi_version==GAFIME_ABI_VERSION && d.device_id==0 &&
+         g.abi_version==d.abi_version && d.backend_kind==backend && g.backend_kind==backend &&
+         (d.flags&GAFIME_GPU_DEVICE_FLAG_DESCRIPTOR_GENERATION) &&
+         g.graph_mode==GAFIME_GRAPH_STREAM_CAPTURE,"capabilities");
+    const auto arch=backend==GAFIME_BACKEND_CUDA ? d.compute_major*10+d.compute_minor:d.reserved[1];
+    need(arch==(backend==GAFIME_BACKEND_CUDA ? 89:1150),"device arch");
+    A<GafimeNumericRoute,3> routes{};
+    I count=0;
+    abi(gafime_gpu_numeric_routes_v2(0,GAFIME_PRECISION_ABI_VERSION,sizeof(GafimeNumericRoute),
+                                   routes.data(),routes.size(),&count),"routes");
+    need(count==routes.size(),"route count");
+    for(I p:{fp32,mixed,fp64}) {
+        const auto q=route_for_profile(p);
+        need(std::count_if(routes.begin(),routes.end(),[&](const auto& r) {
+            return r.abi_version==q.abi_version && r.struct_size==sizeof(q) &&
+                   r.profile==p && r.route_id==q.route_id && r.storage_dtype==q.storage_dtype &&
+                   r.pointwise_dtype==q.pointwise_dtype && r.reduction_dtype==q.reduction_dtype &&
+                   r.result_dtype==q.result_dtype && r.overflow_policy==q.overflow_policy;
+        })==1,"numeric route");
+    }
+    std::fprintf(stderr,"DSO %s\n",path);
+    std::fprintf(stderr,"device=%s backend=%u arch=%llu driver=%u runtime=%u graph=%u routes=%u\n",
+                 d.name,backend,static_cast<unsigned long long>(arch),d.driver_version,d.runtime_version,
+                 g.graph_mode,count);
+}
+} // namespace
+
+int main(int argc,char** argv) {
+    need(argc==2 && argv[1][0]=='/',"absolute DSO path");
+    preflight(argv[1]);
+    chain<0>();
+#if defined(CHAIN_CUDA)
+    threshold<0>();
+#endif
+    chain<fp32>();threshold<fp32>();
+    chain<mixed>();threshold<mixed>();
+    chain<fp64>();threshold<fp64>();
+    need(std::fflush(stdout)==0,"stdout");
+}
