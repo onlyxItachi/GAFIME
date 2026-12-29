@@ -301,7 +301,7 @@ detected the positive control with zero hits.
 
 When Spearman needs ranks without adaptive MI labels, the matrix may
 have no observed order. If every column in the chosen layout fits and there is
-room for another header and a full target order, the final slot can
+room for another header and a full target order, a slot after the columns can
 hold the original finite target's ranks. The first complete draw with
 capacity sorts that target once. Each admitted draw copies the ranks
 and applies the same Fisher–Yates swaps as its values, using the
@@ -325,6 +325,29 @@ fits, the first complete candidate needing an order tries to claim a
 slot. A draw that cannot get one continues with local target ordering
 throughout. Each holder drops its vectors before returning its slot,
 including on early exit. Nested work cannot exceed the limit.
+
+Fixed and adaptively screened maxT families that can generate pairs
+may spend residual capacity on full-width orders for centered products.
+The physical table must already cover every column at full width and
+reserve every target in the largest draw window. A sparse index, a
+compact column or a reduced window disables this extension. No pair
+can displace a column, an original target order or a draw reservation.
+The same 16 MiB and 4,096-slot limits apply, including the extra count
+and each slot header. If the larger reservation fails, Core retries the
+original table.
+
+Keys follow physical column order, with the first feature varying
+slowest and the diagonal omitted. Only the longest prefix that fits
+is eligible. Reversing a pair changes the key. Each draw still builds
+the typed product in descriptor order. Only a complete finite
+population from the same immutable matrix can share ranks or adaptive
+MI labels. Missing pairs, other arities, arbitrary supplied signals and
+unreserved keys keep their usual scoring rules. No result, statistic,
+screening decision or target value is cached under a pair key. These
+orders expire at the end of the permutation phase.
+See the [full-table comparison](evidence/v1.1-pair-orders-installed/README.md)
+and [capacity boundary measurements](evidence/v1.1-pair-orders-installed/PREFIX.md)
+for the time and memory trade-offs.
 
 This limit excludes resident matrix caches, shuffled values, transient
 scoring scratch and independent requests. The [installed comparison
