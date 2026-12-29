@@ -1,0 +1,2 @@
+*.json.xz binary
+oracle.py text eol=lf

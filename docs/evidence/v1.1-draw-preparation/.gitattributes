@@ -1,0 +1,5 @@
+*.inc text eol=lf
+*.cpp text eol=lf
+*.py text eol=lf
+*.json.xz binary
+host.inc.xz binary
