@@ -1,0 +1,87 @@
+{
+  "baselines": {
+    "cuda": "8741c80b615238910a020ecff42185e94037f9ef",
+    "rocm": "7f7c178c25e5236e092402dedf4e8697669f9d46"
+  },
+  "candidate": "2d0980bd50dbde79e4856b442b68fc79566ec832",
+  "followup": "a3b1e1ff9b12b77b215f98017e6b3498fc79379ff4ee2a705e76fdd5e1602acd",
+  "hardware": {
+    "cuda": {
+      "arch": 89,
+      "backend": 2,
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "driver": 13050,
+      "graph_mode": 1,
+      "routes": 3,
+      "runtime": 13050,
+      "units": 24,
+      "warp": 32
+    },
+    "rocm": {
+      "arch": 1150,
+      "backend": 3,
+      "device": "AMD Radeon 890M Graphics",
+      "driver": 71726434,
+      "graph_mode": 1,
+      "routes": 3,
+      "runtime": 71726434,
+      "units": 8,
+      "warp": 32
+    }
+  },
+  "headers": {
+    "gafime_gpu_abi.hpp": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+    "gafime_gpu_internal_abi.hpp": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d",
+    "precision_abi_smoke_adapter.hpp": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4"
+  },
+  "native": {
+    "cuda": {
+      "2d0980bd50dbde79e4856b442b68fc79566ec832": [
+        "879ccf8f404a4c42d27dfa84d3e2103ed9fcef21",
+        "b0eac40b9ec4799dbc52f5aae37e5ef886f11e80996270b0ec5c35733b0ed6d6",
+        "d6e75f96cd6c20d34475cfbbdc4afd67cffca1d8182eae0a5c77a365ec87d960",
+        "bd7af007200cc0f2607e79c99f915fcdc6509b963d5e18d0216155fc8b4ada68"
+      ],
+      "8741c80b615238910a020ecff42185e94037f9ef": [
+        "fba4894682021b0f95231f75b62336fdc4c5a816",
+        "a17dd2abb152dfddfea16c0789a4ef0f507c5351a494dec0da6e3442723dd999",
+        "0b72549acf3cce38a10af3065866667c4ccd98dadb5119d10ec9b4425be0b3f2",
+        "c07ce71f0a8d8c84fcd788cde30021e519467a739a4b0ae4167952fc90532cac"
+      ]
+    },
+    "rocm": {
+      "2d0980bd50dbde79e4856b442b68fc79566ec832": [
+        "879ccf8f404a4c42d27dfa84d3e2103ed9fcef21",
+        "b0eac40b9ec4799dbc52f5aae37e5ef886f11e80996270b0ec5c35733b0ed6d6",
+        "aea0c748c2214e430051160760274d0d1818933f8951d40195cdb1334b45ce78",
+        "d99ea1d2a378fee2413c80cd5c4dcfae925f4ca035ba5d7d0a533f47ae03f709"
+      ],
+      "7f7c178c25e5236e092402dedf4e8697669f9d46": [
+        "90ff5d6b9670750d8942350ebd291631569c7526",
+        "e1c0e309134dc143f6e30acd1424e1196ab630e5812372d5f61f12fded70c7cb",
+        "d10223a8fd01573c0ecb73f164997a63ffd7d08229718b6ea450604abf3bc6ee",
+        "bf7d1cedeb1125c8ed18ace47c38f40a17d4f9e0db778d284d8ba3409c3e1663"
+      ]
+    }
+  },
+  "probe_build": "329058120d154829a6a2c4f56d9a65bd75a2d41816020195d365baa7173b72cd",
+  "probe_source": "0e1af1249cda90efc52db48ee57d944378fe63267a8c8db6706a2e62b547e17c",
+  "protocol": "89486e86267a795115f1d6ed6f977308adab073f7b51df241f7228d7ef84d908",
+  "schema": "implicit-draws.1",
+  "studies": {
+    "sw29a": {
+      "archive": "4791aa46129896a1a5e883b00012e2bccb3cc1e6db94ad68dd294064405f9d90",
+      "bytes": 106332,
+      "checksums": "49405c04808ad2f364592266d84bc817c71f8a0781dfaf75ad18b46dbca342f2",
+      "n": 14,
+      "raw_bytes": 100086
+    },
+    "sw29b": {
+      "archive": "b7eae7c7cc48847f4b99597054d63c931fdb9511b458f97cda8f3ec277d973b8",
+      "bytes": 88896,
+      "checksums": "e92c12da0d791b932613480962053fe8cd6f5215503808c179d501edce0f9194",
+      "n": 12,
+      "raw_bytes": 83546
+    }
+  }
+}
