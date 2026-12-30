@@ -11,6 +11,11 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
+
+#if defined(__FAST_MATH__)
+#error "requires strict host floating point"
+#endif
 #include <string>
 #include <type_traits>
 
@@ -26,28 +31,39 @@ void ok(cudaError_t rc) {
     if (rc != cudaSuccess) throw std::runtime_error(cudaGetErrorString(rc));
 }
 
+// Launches, copies and releases all run on the single harness thread.
+// Preserve a release failure without throwing from a destructor.
+cudaError_t release_error = cudaSuccess;
+struct Release {
+    void operator()(void* p) const noexcept {
+        cudaError_t rc = cudaFree(p);
+        if (release_error == cudaSuccess) release_error = rc;
+    }
+};
+
 template<class T>
 class Buffer {
-    T* p_ = nullptr;
+    std::unique_ptr<T, Release> p_;
     std::size_t n_;
 public:
     explicit Buffer(std::size_t n) : n_(n) {
         check(n > 0 && n <= (1u << 22), "buffer size");
-        ok(cudaMalloc(&p_, n_ * sizeof(T)));
-        ok(cudaMemset(p_, 0xff, n_ * sizeof(T)));
+        T* raw = nullptr;
+        ok(cudaMalloc(&raw, n_ * sizeof(T)));
+        p_.reset(raw);
+        ok(cudaMemset(get(), 0xff, n_ * sizeof(T)));
     }
     explicit Buffer(const std::vector<T>& src) : Buffer(src.size()) { send(src); }
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
-    ~Buffer() { cudaFree(p_); }
-    T* get() const { return p_; }
+    T* get() const { return p_.get(); }
     void send(const std::vector<T>& src) {
         check(src.size() == n_, "upload size");
-        ok(cudaMemcpy(p_, src.data(), n_ * sizeof(T), cudaMemcpyHostToDevice));
+        ok(cudaMemcpy(get(), src.data(), n_ * sizeof(T), cudaMemcpyHostToDevice));
     }
     std::vector<T> fetch() const {
         std::vector<T> out(n_);
-        ok(cudaMemcpy(out.data(), p_, n_ * sizeof(T), cudaMemcpyDeviceToHost));
+        ok(cudaMemcpy(out.data(), get(), n_ * sizeof(T), cudaMemcpyDeviceToHost));
         return out;
     }
 };
@@ -361,6 +377,10 @@ int run() {
     const Word one = 1;
     check(*reinterpret_cast<const unsigned char*>(&one) == 1 &&
           std::fegetround() == FE_TONEAREST, "requires little endian, round to nearest");
+    volatile double input = std::numeric_limits<double>::denorm_min();
+    volatile double minimum = std::numeric_limits<double>::min();
+    volatile double output = minimum * 0.5;
+    check(input > 0 && output > 0, "requires gradual underflow");
     auto count = dimension(1, 48);
     int device, driver, runtime;
     ok(cudaGetDevice(&device));
@@ -375,7 +395,10 @@ int run() {
     std::cout << std::boolalpha << std::scientific << std::setprecision(17)
               << "{\"sm\":" << sm << ",\"threads\":" << launch.threads_per_block
               << ",\"driver\":" << driver << ",\"runtime\":" << runtime << "}\n";
-    while (count--) verify(read_trial(), launch);
+    while (count--) {
+        verify(read_trial(), launch);
+        ok(release_error);
+    }
     check(std::cin.peek() == std::char_traits<char>::eof() && !std::cin.bad(), "trailing input");
     ok(cudaDeviceSynchronize());
     check(bool(std::cout.flush()), "stdout");
