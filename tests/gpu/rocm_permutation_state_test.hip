@@ -208,6 +208,16 @@ int main() {
         else check_invalid();
     }
     reload();
+    // A partial second copy already invalidated the target. Even a healthy
+    // device cannot restore it through a target-only update. Keep the first
+    // error and require a complete upload before reuse.
+    p.partial_update = true;
+    p.restore_status = ok;
+    p.updates = p.scores = 0;
+    CHECK(call() == score_error && p.updates == 2 && p.scores == 1 && value == -1);
+    check_invalid();
+    reload();
+    p.partial_update = false;
     p.reject_draw = 0;
     constexpr uint64_t bad_tail[]{1, 0, 1, 2};
     base.permutations.target_offsets = {bad_tail, 4};
