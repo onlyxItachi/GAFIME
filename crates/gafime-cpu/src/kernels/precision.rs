@@ -1186,8 +1186,8 @@ fn mutual_info_fixed_f32_with_scratch(
     unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f32 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
+    let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col));
     if wide_counts(x.len()) {
-        let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col));
         return fixed_mi_stripes::wide_f32(x, y, bins, scratch, ranges, u32::MAX)
             .map_or(0.0, |joint| corrected_mi_f32(&joint, bins, bins, true));
     }
@@ -1197,9 +1197,18 @@ fn mutual_info_fixed_f32_with_scratch(
         bins,
         scratch,
         fixed_mi_stripes::for_rows(x.len()),
-        unary,
+        ranges,
     ) {
         return 0.0;
+    }
+    if fixed_mi_stripes::dense_unary_f32(x.len(), bins, ranges.is_some()) {
+        return corrected_mi_f32_with_marginals_and_total(
+            &scratch.joint,
+            &scratch.hist_x,
+            &scratch.hist_y,
+            scratch.hist_x.iter().sum(),
+            true,
+        );
     }
     corrected_mi_f32_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
 }
@@ -1210,9 +1219,8 @@ fn fill_fixed_histogram_f32(
     bins: usize,
     scratch: &mut FixedMiScratch,
     stripe_rows: Option<usize>,
-    unary: Option<(&CpuPrecisionMatrix, usize)>,
+    ranges: Option<[(f32, f32); 2]>,
 ) -> bool {
-    let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col));
     // A known complete population also needs no pair copies below the
     // stripe threshold. Use a single stripe over the original slices.
     if let Some(stripe_rows) = stripe_rows.or_else(|| ranges.map(|_| x.len())) {
@@ -1262,8 +1270,8 @@ fn mutual_info_fixed_mixed_with_scratch(
     unary: Option<(&CpuPrecisionMatrix, usize)>,
 ) -> f64 {
     let bins = sanitize_mi_bins_for_backend(GAFIME_BACKEND_CPU, bins) as usize;
+    let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col));
     if wide_counts(x.len()) {
-        let ranges = unary.and_then(|(matrix, col)| matrix.finite_unary_ranges_f32(col));
         return fixed_mi_stripes::wide_f32(x, y, bins, scratch, ranges, u32::MAX)
             .map_or(0.0, |joint| corrected_mi_f64(&joint, bins, bins, true));
     }
@@ -1273,9 +1281,18 @@ fn mutual_info_fixed_mixed_with_scratch(
         bins,
         scratch,
         fixed_mi_stripes::for_rows(x.len()),
-        unary,
+        ranges,
     ) {
         return 0.0;
+    }
+    if fixed_mi_stripes::dense_unary_f32(x.len(), bins, ranges.is_some()) {
+        return corrected_mi_f64_with_marginals_and_total(
+            &scratch.joint,
+            &scratch.hist_x,
+            &scratch.hist_y,
+            scratch.hist_x.iter().sum(),
+            true,
+        );
     }
     corrected_mi_f64_with_marginals(&scratch.joint, &scratch.hist_x, &scratch.hist_y, true)
 }

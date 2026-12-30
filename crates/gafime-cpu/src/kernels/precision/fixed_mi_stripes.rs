@@ -12,6 +12,16 @@ pub(super) fn for_rows(rows: usize) -> Option<usize> {
     (rows > STRIPE_ROWS && !super::wide_counts(rows)).then_some(STRIPE_ROWS)
 }
 
+// Only verified unary ranges establish completeness without a paired scan.
+// Require a narrow striped population at the actual template density.
+// Each pair contributes to one cell, so either marginal sums to the exact
+// u32 total even if a finite input overflowed during bin scaling.
+pub(super) fn dense_unary_f32(rows: usize, bins: usize, known: bool) -> bool {
+    known
+        && for_rows(rows).is_some()
+        && rows >= super::MI_SAMPLES_PER_JOINT_BIN as usize * bins * bins
+}
+
 struct PairBounds<T> {
     x: (T, T),
     y: (T, T),
