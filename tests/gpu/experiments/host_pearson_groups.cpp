@@ -168,16 +168,25 @@ void prefix_votes(Dataset& data, const Supports& s) {
                 c.draws = j + 1;
                 c.observed = word(q);
                 unsigned expected[2]{};
-                for (unsigned d = 0; d <= j; ++d)
-                    for (unsigned i = 0; i < n; ++i)
-                        if (std::abs(real(kScores[d * kWidth + i])) >= q)
+                unsigned count = 0;
+                for (unsigned d = 0; d <= j; ++d) {
+                    double maximum = 0;
+                    for (unsigned i = 0; i < n; ++i) {
+                        const double v = std::abs(real(kScores[d * kWidth + i]));
+                        if (v >= q)
                             expected[i % 2] |= 1u << d;
+                        maximum = std::max(maximum, v);
+                    }
+                    count += maximum >= q;
+                }
                 for (unsigned a = 0; a < 4; ++a) {
                     Result result;
                     std::memset(&result, 0xff, sizeof(result));
                     const auto p = prepare(a == 0 ? Cell : Cut, s, c);
                     routines[a](data, p, c.draws, result);
                     const auto value = answer(c, result);
+                    require(value.count == count &&
+                            value.p == word((count + 1.) / (c.draws + 1.)), "prefix maxT");
                     for (unsigned g = 0; g < 2; ++g)
                         require(value.masks[g] == expected[g], "prefix vote");
                 }
@@ -205,6 +214,9 @@ void request(const Dataset& data, const Supports& s, unsigned id, unsigned arm, 
     const auto value = answer(c, out);
     const auto end = Clock::now();
     compare(c, mode, plan, value);
+    if (id == 0) require(value.count == 0 && value.p == 0x3fa8618618618618ULL, "narrow tie");
+    if (id == 1) require(value.count == 6 && value.p == 0x3fd5555555555555ULL, "wide tie");
+    if (id == 4) require(value.count == 1 && value.p == 0x3ff0000000000000ULL, "overlap");
     if (sweep >= 0) {
         std::printf("{\"case\":%u,\"arm\":\"%s\",\"round\":%d,\"masks\":[%u,%u],"
                     "\"p\":\"%016llx\",\"plan_ns\":%lld,\"request_ns\":%lld}\n",
