@@ -423,7 +423,7 @@ def tables(files):
                 layout = ("2d17", "2d26", "2d2b")
                 sites = [("4172", "418f", "4194", "41c7", "41d5", "41da")]
                 target, div, ret = "45e0", "469f", "46af"
-                for pc in ("2ee9", "2f05", "2f35", "2f4e", "2f6a", "2f80"):
+                for pc in ("2ed0", "2ee9", "2f05", "2f35", "2f4e", "2f6a", "2f80"):
                     at(caller, pc, r"call\s+40d0 .*::request\(")
             at(caller, layout[0], clock)
             at(caller, layout[1], r"call.*::stripe\(")
