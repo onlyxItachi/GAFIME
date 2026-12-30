@@ -19,8 +19,9 @@ revision includes an ordinary control.
 | 74 | `b9fd8b988457cd5d0dc2d22cc6b95e32736768e4` | 4 first key per lane, 5 one warp election, 6 one election with staging, 7 partial marginal recovery |
 | 78 | `02c795fe0021d28f63f424e4656c93588470cb1e` | 8 retained majority with staging, 9 retained majority with packed cold slots |
 
-The CSV logs are unchanged probe stdout. Identical copies share one
-file. The wrappers and executable binaries are outside this evidence
+The archived probe CSVs retain the original output streams. The host
+sweep wrote `worst.csv` to standard error and `epochs.csv` to standard
+output. Identical copies share one file. The wrappers and executable binaries are outside this evidence
 packet. The index preserves original hashes as identifiers. The reader
 checks each archived data file and reconstructs the small run manifests.
 It cannot authenticate absent binaries or rerun their original comparisons.
@@ -31,6 +32,12 @@ The [host fixtures](../../../tests/gpu/experiments/mi_carry/HOST.md)
 regenerate the scalar predictions. The [CUDA fixtures](../../../tests/gpu/experiments/mi_carry/DEVICE.md)
 reconstruct revisions 74 and 78 from pinned sources. Use the source
 checkout containing this study if later kernels no longer match the pins.
+
+The acquisition digests identify the original host sweep. Its
+`epoch77.cpp` included the entire `hot73.cpp` with the earlier entry
+point renamed. The published kit extracts the relevant helpers into
+`epoch77_model.hpp` and updates the include in `epoch77.cpp`. Both GCC
+and Clang reproduced the archived output streams from this version.
 
 A separate build from this kit on 30 December 2026 used the same SM89
 device and toolchain. The small and full carry probes and the small,
