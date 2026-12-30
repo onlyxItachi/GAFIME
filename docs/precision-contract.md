@@ -473,6 +473,8 @@ These payload bounds exclude allocation overhead, interactions, samples
 and results. Neither route retains a separate sampled index vector.
 Selection, candidate-based seeds, repeat order, observed scores and null
 score definitions are unchanged.
+The [sampled rank study](evidence/v1.1-bootstrap-groups/README.md)
+reports sort counts, allocation trade-offs and installed comparisons.
 The [ordering measurements](evidence/v1.1-core-order.md) and
 [resampling measurements](evidence/v1.1-core-resampling.md) predate this
 paired draw implementation.

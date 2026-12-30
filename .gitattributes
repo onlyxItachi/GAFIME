@@ -65,3 +65,6 @@ tests/gpu/experiments/signed_cuts.cpp text eol=lf
 # Preserve both signed maximum panels and the offline comparison.
 docs/evidence/v1.1-signed-maxima/* text eol=lf
 docs/evidence/v1.1-signed-maxima/*.json.xz binary !eol
+# Preserve paired rank and heap diagnostics byte for byte.
+docs/evidence/v1.1-bootstrap-groups/* text eol=lf
+docs/evidence/v1.1-bootstrap-groups/*.json.xz binary !eol
