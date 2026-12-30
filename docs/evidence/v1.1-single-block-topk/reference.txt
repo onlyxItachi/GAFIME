@@ -1,0 +1,3 @@
+fp32 observed reference scratch evidence=2386
+mixed observed reference scratch evidence=2386
+fp64 observed reference scratch evidence=2386

@@ -335,13 +335,20 @@ hipError_t launch_topk_static(
     hipStream_t stream
 ) {
     if (!gafime_gpu_abi::hip_grid_x_fits(partial_blocks, kTopKThreadsPerBlock)) return hipErrorInvalidValue;
+#ifdef GAFIME_ROCM_HAS_DIRECT_TOPK
+    const bool final_block = partial_blocks == 1;
+#else
+    constexpr bool final_block = false;
+#endif
+    uint32_t* const block_indices = final_block ? selected_indices : partial_indices;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::select_topk_partials_kernel_static<
             ResultT, Descending>)),
         dim3(partial_blocks), dim3(kTopKThreadsPerBlock), 0, stream,
-        metric_values, candidates, 1, 0, top_k, partial_scores, partial_indices);
+        metric_values, candidates, 1, 0, top_k, partial_scores, block_indices);
     const hipError_t status = hipGetLastError();
     if (status != hipSuccess) return status;
+    if (final_block) return hipSuccess;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::merge_topk_partials_kernel_static<
             ResultT, Descending>)),
@@ -516,6 +523,16 @@ hipError_t metric(
             rows, candidates, metric_values, stream);
     default: return hipErrorInvalidValue;
     }
+}
+
+uint32_t topk_blocks(uint32_t candidates, uint32_t top_k) {
+#ifdef GAFIME_ROCM_HAS_DIRECT_TOPK
+    return gafime_rocm_v1::topk_partial_block_count(candidates, top_k);
+#else
+    // Preserve the historical direct lane for earlier product headers.
+    (void)top_k;
+    return candidates == 0 ? 1u : 1u + (candidates - 1u) / 256u;
+#endif
 }
 
 hipError_t ranking_topk(
