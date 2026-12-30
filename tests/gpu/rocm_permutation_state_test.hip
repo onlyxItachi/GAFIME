@@ -129,6 +129,24 @@ int main() {
     out.observed_metric_values = &observed;
     out.p_values = &value;
     const auto call = [&] { return permutation_pvalues_f32(matrix, &typed, &out); };
+    const auto check_invalid = [&] {
+        CHECK(require_valid_matrix_content(matrix) == GAFIME_STATUS_INVALID_ARGUMENT);
+        const auto before = p.updates;
+        auto valid = base;
+        valid.permutations.permutation_count = 1;
+        valid.permutations.target_offsets = {offsets, 2};
+        auto check_protocol = typed;
+        check_protocol.base = &valid;
+        uint64_t peak = 123;
+        CHECK(permutation_memory_peak(matrix, &check_protocol, 1, &peak) ==
+              GAFIME_STATUS_INVALID_ARGUMENT);
+        CHECK(peak == 0);
+        CHECK(gafime_gpu_matrix_update_target_v2(matrix, &route, &target, 2) ==
+              GAFIME_STATUS_INVALID_ARGUMENT);
+        CHECK(permutation_pvalues_f32(matrix, &check_protocol, &out) ==
+              GAFIME_STATUS_INVALID_ARGUMENT);
+        CHECK(p.updates == before && value == -1);
+    };
     const auto run = [&](int scoring, int restoring, int expected) {
         p.updates = p.scores = 0;
         p.score_status = scoring;
@@ -140,12 +158,13 @@ int main() {
             CHECK(require_valid_matrix_content(matrix) == ok);
             CHECK(p.target_host_f32[0] == 2 && p.target_host_f32[1] == 7);
         } else {
-            CHECK(require_valid_matrix_content(matrix) == GAFIME_STATUS_INVALID_ARGUMENT);
-            CHECK(call() == GAFIME_STATUS_INVALID_ARGUMENT);
+            check_invalid();
             CHECK(p.updates == 2 && p.scores == 1 && value == -1);
         }
     };
     reload();
+    uint64_t peak = 0;
+    CHECK(permutation_memory_peak(matrix, &typed, 1, &peak) == ok && peak != 0);
     run(score_error, ok, score_error);
     run(ok, restore_error, restore_error);
     reload();
@@ -170,6 +189,7 @@ int main() {
         p.partial_update = partial;
         CHECK(call() == score_error && p.updates == 1 && p.scores == 0 && value == -1);
         CHECK(p.content_valid == !partial);
+        if (partial) check_invalid();
         CHECK(p.target_host_f32[0] == 2 && p.target_host_f32[1] == 7);
     }
     reload();
@@ -185,6 +205,7 @@ int main() {
         CHECK(call() == score_error && p.updates == 3 && p.scores == 1 && value == -1);
         CHECK(p.content_valid == (restoring == ok));
         if (restoring == ok) CHECK(p.target_host_f32[0] == 2 && p.target_host_f32[1] == 7);
+        else check_invalid();
     }
     reload();
     p.reject_draw = 0;
