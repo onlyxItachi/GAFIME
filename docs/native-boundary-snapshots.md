@@ -48,6 +48,12 @@ out of nonzero generations, subsequent requests for new identities also
 use zero and clear the immutable flag. Older payloads without generation
 support continue to receive uncached descriptors.
 
+The [signed projection replay](evidence/v1.1-signed-projection-staging/README.md)
+checks winner identity and requested copy counts. The
+[combined replay](evidence/v1.1-signed-projection-staging/combined/README.md)
+repeats the negative-winner case on the integrated host. Both include
+offline checks. Neither measures transfer time or bus traffic.
+
 CUDA and ROCm compare each chunk's arity, descriptor offset and candidate
 count before reusing host covariance modes. A changed chunk count or split
 refreshes those modes without re-uploading the same device arrays. Graph

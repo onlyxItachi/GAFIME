@@ -1,0 +1,260 @@
+{
+  "arms": {
+    "A": {
+      "native": "3f1ed05af68cba04ecc0b3d7e022267bd46ad9617d780979ab21917d0db2a0fa",
+      "receipt": "3151759db8c271567059d7ec529f6cd3b0591cee5d94eecf5a6f002c62ce28aa",
+      "source": [
+        "3eb01c68099dfe05b42f2d9979f40df0884cd055",
+        "26d3502e70b42a11ddb484ec64883a82fefe7e67"
+      ],
+      "wheel": "6d730e6153e3bda1e1206090e6f424e9a8459c39520e2cca7210ac4e59b79dcc"
+    },
+    "B": {
+      "native": "d88e0ce9a3c9374158f4e835ecfba73cda5c6e30b21d2cf6faa1c516bfb5322d",
+      "receipt": "f749b247233a593b8ab30b2c5cc589bbd79480fdf9fbd0bb29d25eb9d242c3b6",
+      "source": [
+        "1b9e925aaad764a068b2d66fa73bc5ce99c95fb8",
+        "fe286204a37479451b3ce2490c95e6e7a0a7ce02"
+      ],
+      "wheel": "6414337af867ac61c0321e324b3745603ea51801dd54f6a0363ccc059def3302"
+    }
+  },
+  "guards": {
+    "s48cuda-fp32-A-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "82d5384c4564861dbe572dcd74463c6b3a482fc1b17a994f4491e2c4d23bd817",
+      "sha256": "d30142968aaa6e9b7cd619c070be0bf7ff5af490528d929fbae504df9e146c2a"
+    },
+    "s48cuda-fp32-B-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "22bd053170568c0007a2326c5ca02787252d6dfd0896e01d3cec28b56a933561",
+      "sha256": "dbab9dd59aba80cf81bf005d47417dd0de11a966b1951e63ee6f38790ef589b0"
+    },
+    "s48cuda-fp32-compare-v1": {
+      "output": "5273eed9e3ada98e72b2c76022058868b8a8f719ad75853449122c6bffc00aca",
+      "sha256": "64c7715a6ad7bbae6715dd26bac0a2125a811aa71ee16bf51c3c70c137775de8"
+    },
+    "s48cuda-fp32-compare-v1-verify": {
+      "output": "002dbd07c2737cb1ce2cd87c0e9a98d7560a115ae9cda88dfe8b12fac65d1d1b",
+      "sha256": "37f89366a287f996f4196bd8164d3094b04e9528db616cb80553604b14615409"
+    },
+    "s48cuda-fp64-A-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "57bf5f0f45a22d16628386bf08503e6a3b39a51030d83e31e2af308b69a0e677",
+      "sha256": "a97c6010fbf690753804fc82f56efc2ccddf8213535f464f7a73eadba3bd2b66"
+    },
+    "s48cuda-fp64-B-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "d7cc0e5fb84f067dd711e5d3ce5137eb1774f5591a2646cf14f9307fce43a8aa",
+      "sha256": "f4cac30a90c9c18b58aaae103b3011a282b716c120fa890cbed75fd05505f21f"
+    },
+    "s48cuda-fp64-compare-v1": {
+      "output": "cfc67b41beb97a8356c06087ab342192281621bb490bf1f23b2cee2f95fc1d0c",
+      "sha256": "ce8807b3f594a50f1d1f4636e8f811363e66051085979a7d2bd528e5811ff2a4"
+    },
+    "s48cuda-fp64-compare-v1-verify": {
+      "output": "470ffc695fd095ef2422201857df034dc59f6731fbdf8ee5e76b44370e5cc6b8",
+      "sha256": "c2a98b54f4813d6fff71f7cd1c66cbdadf8b89470f7fc6e03e47c596c45f0f23"
+    },
+    "s48cuda-mixed-A-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "9272c1c79b41bbe2a8e026aaeeb73bf73fb09f5b71174dd1262690e853352e70",
+      "sha256": "94987cac609b5de61cd8908317f02baa0c300ec850e28b3be657a1383e582327"
+    },
+    "s48cuda-mixed-B-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "566d3531952b46de21926689691c0484d1e89159194214d5934957e89c44ffbf",
+      "sha256": "a8157cb89911a44127d0c8c433191e205b786a15a945c106f162c257b27b22a0"
+    },
+    "s48cuda-mixed-compare-v1": {
+      "output": "a9e339da821c6abcb0dddd037a72e2daf041d84486a1710b35c3799ee884f744",
+      "sha256": "27cdb93f39235d1fc094ee7b4f5cfbf25e9f53b56dd5224f9049b637ac715ef5"
+    },
+    "s48cuda-mixed-compare-v1-verify": {
+      "output": "78fa9281d5cee8b2e5be74daa7e252dbaace5e3056493d4f2ee88e8a65780f2f",
+      "sha256": "19ddab1cf11c6b9f524971f2b69d6648942c9491c40d0161ba035d6d026ba18c"
+    },
+    "s48proof1": {
+      "output": "52c8528859f6762cd79af589079360d21f615256b7a57cdd0be1090d53f90bef",
+      "sha256": "7b952ac50d34de1fb0ce7bd3fe64949ebf86b3db43f223d10959bc55149eafe8"
+    },
+    "s48rocm-fp32-A-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "5c9e79762308aed9902c0998edad6c497e505005b1a278b817f3f94b682e245c",
+      "sha256": "a154858b7f5ad1a68052296da1fe9e61a063bb9ffe3ed2e0e061da2decfdb53c"
+    },
+    "s48rocm-fp32-B-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "6c56c85158e47ea0d0e313a6d6c02e607eba52590da71355f9ccd45a29cc6e49",
+      "sha256": "c9da59712cd62e42b2de9445cb1bea6a5babbd75ef1f6998119af9b05c3bd908"
+    },
+    "s48rocm-fp32-compare-v1": {
+      "output": "95fd846c458d3182e1c5b444f136df24bc4df7b2a9e213369a5e8697f36716e5",
+      "sha256": "9908fa582c39b309fd86c62064680592fb7a8e8d6f983546f3a5e0b57744ea68"
+    },
+    "s48rocm-fp32-compare-v1-verify": {
+      "output": "561ba626e9f1111d40cc26492a1fc025f7930326c1537b23543121813e70eea0",
+      "sha256": "270814afa895d9c8ae500f4bc0d12392d8a89253c6bbf209bb746f906f10d104"
+    },
+    "s48rocm-fp64-A-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "95d0f0a6cf109f6cd9cc363808d4f69fac423293a67907c4d2144ec447094f65",
+      "sha256": "da2d4b4d5bc06b81c168418e727b87004890150c646164feafd1c62537359776"
+    },
+    "s48rocm-fp64-B-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "c087d0f48af94dcf02a3965f4ef7db19e907f2ced63c9c8e6f0fbf66d485ed16",
+      "sha256": "b5f695d7f16de3b04da9f982566e80e3afbc8a1bcf7f54b0cc7e0a842b231851"
+    },
+    "s48rocm-fp64-compare-v1": {
+      "output": "4b58037c955d8c5c17b2ba34c6bb85ce15c6e3f3de2653464dddbd0500ad30a8",
+      "sha256": "22d03c8a883d202591dc624323b744b6b2690ae554da7ae2af50f7e0a885e4cb"
+    },
+    "s48rocm-fp64-compare-v1-verify": {
+      "output": "5a3625c4317044e9b2ae182dd83a2af63d31ff31833f95ea04c3d3e340a94644",
+      "sha256": "0fbef2816dbed997f8c78ac19c7932773fdcbf71c10d8c08addf16db8e77e1ae"
+    },
+    "s48rocm-mixed-A-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "359a03b42e384b6d2638ad826d0f36a96ab207d7df846129eb63544c0daded66",
+      "sha256": "4053c5b9f3803ade72059777f0e1908a227b3db21893d663c5e1c03fb3188d57"
+    },
+    "s48rocm-mixed-B-v1": {
+      "compute_present": [
+        true,
+        true
+      ],
+      "output": "95f017981b9aec508c6a144cdac006c1793fd28d7399a250810432ea78c50727",
+      "sha256": "d7d7615eef50c3caa8a502da047da5f51bc2676ca93e5ede384afc71055d16e4"
+    },
+    "s48rocm-mixed-compare-v1": {
+      "output": "cc74784b0c81936f64b7e67b9d833a2c5edb7538e79be1b71385e291b30161fe",
+      "sha256": "88060fffaf6cf10501cd12b82c5b95ccc54b0ae7e834aae82875cc6e603cf544"
+    },
+    "s48rocm-mixed-compare-v1-verify": {
+      "output": "ed1c5fa24d6348a4eee3eec2c95765b272a9eb0acadb772b44ed8f2471d1a8bb",
+      "sha256": "5c38860e1f7ad48e7b87c275f1c46c453473f8f631e7dd6fdd7feade467fe440"
+    }
+  },
+  "harness": "5a5e3fa730e92225e327ccbcf8003802e77e932c3d43a9e532f4d7c0be9f032d",
+  "harness_intro": "# Integrated negative-winner crosscheck\n\nA is J43A 3eb01c68099dfe05b42f2d9979f40df0884cd055 on the unchanged runtime of J46A e4b87a83aec339d4b6e616f35d5c68f7e7e62b60. The intervening commits change tests and documentation only.\nB is S48A 1b9e925aaad764a068b2d66fa73bc5ce99c95fb8 with J46A first parent. Same pinned GPU payloads as S46. Only the pinned host revisions change in stage.py.\n\n",
+  "records": {
+    "cuda-fp32-A-v1": {
+      "minimum_sampled_free": 7547019264,
+      "plain": "af81b8ceb74e06af1bfb771fba03b7e4b349e3924b02bc3af9bc282dbbe15877",
+      "record": "6d5d96a05247384ff8ae6820da867234884093074fd0994317e48bcc581a04d7",
+      "trace": "0b2f17e18a15acceb35bea0ee0c0c383de2da88aa2ee776c02f76f60b685d88b",
+      "trace_log": "e21d0c42e3ff4ecb84610db5b5a9731ece270ced9b9fce979b0b78a8ff53af67"
+    },
+    "cuda-fp32-B-v1": {
+      "minimum_sampled_free": 7547445248,
+      "plain": "ba8a026e3785919ea2a5cc18fe8155dfe8d5b44548ae1ca13bbd786d4bda0a12",
+      "record": "5233c15affad1aee81c43a7c07e103f4e829fe5b4f8c4da39beaf0f7f08fa526",
+      "trace": "d9ff2749113a803dc64b67a6bb91da94a6ca3588bbde0f6c842022b0b9df315b",
+      "trace_log": "4d65db6ba5a66a1bff5f08a3b8e10000a50de92e6c208341bff05f763c721832"
+    },
+    "cuda-fp64-A-v1": {
+      "minimum_sampled_free": 7546540032,
+      "plain": "ccc749d96bdb43ff57766f7cc6474d7bd6de41f57f2e40321552bd377296db72",
+      "record": "b6d2c6259c836e4e7298f5ecced38e3299ada4956ffe5f7946c82160fca78610",
+      "trace": "27b0aaf24495a6930dc9ba00ca6b4953f2feea68268050473830f60c5ec91a5a",
+      "trace_log": "8e334e91802ca92b7efada7e9a6dd52f899702cd4daa0d08624744f6377ee07d"
+    },
+    "cuda-fp64-B-v1": {
+      "minimum_sampled_free": 7546073088,
+      "plain": "833eeb854087daa350a5c422ee5c563ccc0d9398a9eaed06bb1ff6ddbcbd2ec3",
+      "record": "161dbff38e36929e3da6f1c5e94ca2591094cbef8e19eafc7edba987b589d4cd",
+      "trace": "45773cc2fd961621f6e958c1ad9b69928349dea46455d0165ec09f79a6e8a172",
+      "trace_log": "99956e7aaff1c518515715538fc1522bbbde0c1690dd6c8a9e66287d929ac842"
+    },
+    "cuda-mixed-A-v1": {
+      "minimum_sampled_free": 7548420096,
+      "plain": "1c6e05956489208cbff047197f641dbaaa6db850a56e20cdd78a1dd27c73f90b",
+      "record": "fb0b61a078808e3da5efe53e60277502e8cdf751cf8a50498e236e7a145b1fd6",
+      "trace": "76055ddf249c80d11e240a896214897039c86d8dd8be8d79d7edc0ee3f3203a7",
+      "trace_log": "8e9a82ceb88e655b0ce8699edd343b2d87004c60b48fae1b13bfda1105cc90b4"
+    },
+    "cuda-mixed-B-v1": {
+      "minimum_sampled_free": 7547858944,
+      "plain": "4c054bbef3f46573247bacb9a346d55e9e9bf5bceeab3aa2b6b39a866c887a0b",
+      "record": "11446d3d8254e79148cfcc9067d14528c7a85bcf66885d0598fb26750fb5e4cb",
+      "trace": "d0a6f56e043a4cddea7e22d963b945f3ecfe6fe9f4f13024af998e4ef596fcae",
+      "trace_log": "7a5535c70a553e356a54360d67f3758c09bbcf00318f6bcec19456069a6ae46c"
+    },
+    "rocm-fp32-A-v1": {
+      "minimum_sampled_free": 7543787520,
+      "plain": "925962745dc65dd058c1ee807ab9b37221841feed040b6027587efd175a9294b",
+      "record": "4b156fce6c85a583d26c68c31bca0309b7a16f538189bf74c44584bd8dadcbc6",
+      "trace": "5f073e85eb4186004dcfd77edfc3aa93f3f1e98711648d676ba406aa47e29b34",
+      "trace_log": "40847821a4c87c2c647fbbcfb052a5253a2a5736cb83e2859945dbc4ef8b14b8"
+    },
+    "rocm-fp32-B-v1": {
+      "minimum_sampled_free": 7542358016,
+      "plain": "5a2dd32d96aadcdffdb67a081145c773c8150773e3fc7b74b622b66007959ba2",
+      "record": "8a937670d358fee2d368c57d07727783428314c71234e7032fd0a6f571fcd870",
+      "trace": "b9683d4274edb3d45ac7c6809cd28fba2a751523b043e8e83a7ce2d0dc9cb996",
+      "trace_log": "7ce77eeb9d354139f05ce3e8305d7716e3f4bd7ec2bba64d9cc9fe0b8d16f82d"
+    },
+    "rocm-fp64-A-v1": {
+      "minimum_sampled_free": 7540756480,
+      "plain": "26f2ac522d8af2463bb24c0d0c8dd5d77efbaa44ad9ee4a09870fa2bf4554a97",
+      "record": "1567f499e41f0b02aa032fa1700a9d8f253dacc6e005ee16533f14d49d692f57",
+      "trace": "498fd6603630fcf6b45d39a5109bb23d2e6d6e876ad15807dcb34a8a3dc3e049",
+      "trace_log": "5dc5b5754c9c8b3fec6d780b72e5e5bd07c60cc3880170e23a5e560ddcfaf657"
+    },
+    "rocm-fp64-B-v1": {
+      "minimum_sampled_free": 7541567488,
+      "plain": "9d8dc0130999de17fb4a983d73dc806de05b6823b0d80b9bc3ed3a8cbbbece5e",
+      "record": "e2f3e4ba82d1ac53c3571a30e7b6844c2805099d5f2870a2c42f0c63365006e8",
+      "trace": "2cad8b5a3daf9d9eadc9f42394eae16514fc7f78e3cebaab5882c656818d2def",
+      "trace_log": "64a4d470fcf9dec9a6baa9064ca2869cd967c16c44b5ce45d72b086d2942a0ad"
+    },
+    "rocm-mixed-A-v1": {
+      "minimum_sampled_free": 7544545280,
+      "plain": "ac653901926e09b732b6551ec43fc4e112150301b62319fbd9b3de62076b59eb",
+      "record": "438bf0eefcb5e3ecdbda0cdedb2ae385dc804476586cf222f2fcc099cb9798a7",
+      "trace": "1d7d91f0793b698e3f1d225f15e9f5d3290e9cc456caf9f142fd5b1ae41cf6c4",
+      "trace_log": "f08176ab0c159b5d47ddbea1c8f134ce824cec34e53d429c4f83ffb4756c070b"
+    },
+    "rocm-mixed-B-v1": {
+      "minimum_sampled_free": 7545319424,
+      "plain": "b518b32769e46e9035e443b748bb90c8bbbac41f6fd9e9363e35f237eaf59fa7",
+      "record": "fa5ec9d0605c7b9324f6d1e44973293195a2327184c13e2d358ccf7570820f57",
+      "trace": "b1d5b24747e3d0f09a0f84131e4456b78d45be36d22521958e5a1243614890c8",
+      "trace_log": "c2d55feb959a3c1f69b7deb2e6d363a394ab3624fb6e050d948837e1b857c1b2"
+    }
+  }
+}

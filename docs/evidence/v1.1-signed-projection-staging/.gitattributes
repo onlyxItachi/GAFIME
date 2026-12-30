@@ -1,0 +1,7 @@
+.gitattributes text eol=lf
+README.md text eol=lf
+RECEIPTS.sha256 text eol=lf
+SHA256SUMS text eol=lf
+replay.py text eol=lf
+records.jsonl.gz binary
+guards.json text eol=lf
