@@ -2685,7 +2685,7 @@ mod allocation_tests {
             let mut compiled = pool.install(|| {
                 CompiledRecipes::new_with_parallel_groups(
                     matrix,
-                    recipes.to_vec(),
+                    Vec::from(recipes),
                     metrics.to_vec(),
                     8,
                     4,
@@ -2705,7 +2705,8 @@ mod allocation_tests {
                             .unwrap();
                     }
                 }
-                let expected: Vec<_> = recipes
+                let expected: Vec<_> = compiled
+                    .recipes
                     .iter()
                     .map(|recipe| {
                         score(&compiled.matrix, std::slice::from_ref(recipe), &metrics, 8)
