@@ -221,7 +221,8 @@ def test_selected_storage_preserves_words_without_range_masks(
     limit = np.finfo(dtype).max
     y = np.array([0, -0.0, limit, -limit, np.inf, -np.inf, np.nan], dtype=dtype)
     # Include a quiet NaN payload distinct from NumPy's default.
-    y.view(f"<u{dtype.itemsize}")[-1] |= 17
+    words = y.view(f"<u{dtype.itemsize}")
+    words[-1] |= words.dtype.type(17)
     y = y[::-1]
     y.flags.writeable = False
     x = np.asfortranarray(np.column_stack((y, y[::-1])), dtype=dtype)
