@@ -149,6 +149,14 @@ constexpr const char* strategies[] = {"cell", "cut", "direct", "stripe"};
 constexpr Kernel routines[] = {scalar<true>, scalar<false>, direct, blocked};
 using Ns = std::chrono::nanoseconds;
 
+// The host compiler can defer even the final p-value division until printf
+// after the end clock. Require every field to be available at the boundary.
+// This is a compiler barrier on the x86 GNU/Clang control, not a CPU fence.
+template <class T>
+void materialize(const T& value) {
+    __asm__ __volatile__("" : : "m"(value) : "memory");
+}
+
 // A correct intersection alone does not prove that the last active lane
 // contributed to the group vote. Drive every prefix with its final column's
 // represented score and its successor. Oracle scores come from the fixture.
@@ -209,9 +217,11 @@ void request(const Dataset& data, const Supports& s, unsigned id, unsigned arm, 
     auto fn = routines[arm];
     const auto begin = Clock::now();
     const auto plan = prepare(mode, s, c);
+    materialize(plan);
     const auto ready = Clock::now();
     fn(data, plan, c.draws, out);
     const auto value = answer(c, out);
+    materialize(value);
     const auto end = Clock::now();
     compare(c, mode, plan, value);
     if (id == 0) require(value.count == 0 && value.p == 0x3fa8618618618618ULL, "narrow tie");
@@ -253,6 +263,7 @@ void study(bool bench, unsigned launch) {
             std::memset(data.tiles, 0xff, sizeof(data.tiles));
             const auto a = Clock::now();
             stripe(data, width);
+            materialize(data.tiles);
             const auto b = Clock::now();
             for (unsigned i = 0; i < width; ++i)
                 for (unsigned w = 0; w < words; ++w)
