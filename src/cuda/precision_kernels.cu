@@ -1802,17 +1802,21 @@ cudaError_t launch_select_topk_erased(
     if (top_k == 0 || partial_blocks == 0) return cudaSuccess;
     if (!gafime_gpu_abi::cuda_grid_x_fits(partial_blocks)) return cudaErrorInvalidConfiguration;
     using Result = ResultFor<Profile>;
+    // One block visits the entire table and already emits the global order,
+    // including the invalid suffix. Keep scratch reservations unchanged.
+    uint32_t* const block_indices = partial_blocks == 1 ? selected_indices : partial_indices;
     if (descending != 0u) {
         select_topk_partials_kernel<Result, true><<<partial_blocks, policy.threads_per_block, 0, stream>>>(
             static_cast<const Result*>(metric_values), row_count, metric_count, primary_metric_index,
-            top_k, static_cast<Result*>(partial_scores), partial_indices);
+            top_k, static_cast<Result*>(partial_scores), block_indices);
     } else {
         select_topk_partials_kernel<Result, false><<<partial_blocks, policy.threads_per_block, 0, stream>>>(
             static_cast<const Result*>(metric_values), row_count, metric_count, primary_metric_index,
-            top_k, static_cast<Result*>(partial_scores), partial_indices);
+            top_k, static_cast<Result*>(partial_scores), block_indices);
     }
     cudaError_t status = cudaGetLastError();
     if (status != cudaSuccess) return status;
+    if (partial_blocks == 1) return cudaSuccess;
     const uint64_t partial_count = static_cast<uint64_t>(partial_blocks) * top_k;
     if (descending != 0u) {
         merge_topk_partials_kernel<Result, true><<<1, policy.threads_per_block, 0, stream>>>(

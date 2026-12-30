@@ -315,6 +315,24 @@ class ExecutionGateSourceTest(unittest.TestCase):
             "copy_from_hip_storage(",
         )
 
+    def test_single_block_topk_checks_the_launch_before_returning(self):
+        source = (ROOT / "src/cuda/precision_kernels.cu").read_text()
+        topk = scoped_native_function(source, "cudaError_t launch_select_topk_erased(")
+        self.assert_source_order(
+            topk,
+            "partial_blocks == 1 ? selected_indices : partial_indices",
+            "select_topk_partials_kernel<Result, true>",
+            "block_indices);",
+            "select_topk_partials_kernel<Result, false>",
+            "block_indices);",
+            "cudaError_t status = cudaGetLastError();",
+            "if (status != cudaSuccess) return status;",
+            "if (partial_blocks == 1) return cudaSuccess;",
+            "merge_topk_partials_kernel<Result, true>",
+            "merge_topk_partials_kernel<Result, false>",
+            "return cudaGetLastError();",
+        )
+
     def test_hip_topk_does_not_clear_the_first_error_twice(self):
         source = (ROOT / "src/rocm/launcher.hip").read_text()
         topk = scoped_native_function(
@@ -324,9 +342,12 @@ class ExecutionGateSourceTest(unittest.TestCase):
             with self.subTest(descending=order):
                 self.assert_source_order(
                     topk,
+                    "partial_blocks == 1 ? selected_indices : partial_indices",
                     f"select_topk_partials_kernel_static<ResultT, {order}>",
+                    "top_k, partial_scores, block_indices",
                     "const hipError_t status = hipGetLastError();",
                     "if (status != hipSuccess) return status;",
+                    "if (partial_blocks == 1) return hipSuccess;",
                     f"merge_topk_partials_kernel_static<ResultT, {order}>",
                 )
         self.assertEqual(topk.count("hipGetLastError()"), 3)

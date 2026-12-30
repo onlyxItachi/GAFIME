@@ -314,6 +314,51 @@ fn assert_legacy_extremum(backend: &mut GpuBackend) {
     }
 }
 
+// k = COLS forces one grid-stride list. On the same resident matrix
+// smaller k uses several lists, exercising both directions of scratch reuse.
+fn assert_topk_block_transitions(backend: &mut GpuBackend) {
+    const COLS: u32 = 513;
+    let matrix = backend.alloc_matrix(4, COLS).unwrap();
+    let target = [-1.0, 1.0, -1.0, 1.0];
+    let features: Vec<_> = target
+        .iter()
+        .flat_map(|&y| (0..COLS).map(move |col| if col % 2 == 0 { y } else { -y }))
+        .collect();
+    matrix.upload(&features, &target).unwrap();
+    for (top_k, descending) in [(3, 1), (COLS, 0), (COLS - 1, 1), (COLS, 1), (1, 0)] {
+        let plan = CompiledPlan::single_chunk(
+            backend.backend_kind(),
+            4,
+            COLS,
+            GAFIME_FAMILY_CONTINUOUS,
+            1,
+            (0..COLS).rev().collect(),
+            vec![GAFIME_METRIC_R2, GAFIME_METRIC_PEARSON],
+        )
+        .with_rank(GafimeRankSpec {
+            top_k,
+            primary_metric: GAFIME_METRIC_PEARSON,
+            descending,
+            ..Default::default()
+        });
+        let mut result = TestResultTable::new(u64::from(top_k), 1, 2);
+        execute_plan!(backend, matrix.handle(), &plan, result.raw_mut()).unwrap();
+        assert_eq!(result.raw.row_count, u64::from(top_k));
+        // Odd source columns have Pearson -1, even +1. R2 ties throughout.
+        // Ties use row order, which here is the reverse of feature order.
+        let mut rows: Vec<_> = (0..COLS).collect();
+        rows.sort_by_key(|&row| (COLS - 1 - row) % 2 == descending);
+        for (rank, &row) in rows.iter().take(top_k as usize).enumerate() {
+            assert_eq!(result.ranks()[rank], rank as u32);
+            assert_eq!(result.candidate_ids()[rank], u64::from(row));
+            assert_eq!(result.combo_indices()[rank], COLS - 1 - row);
+            assert!(result.metric_values()[2 * rank] > 0.999);
+            let sign = if row % 2 == 0 { 1.0 } else { -1.0 };
+            assert!(sign * result.metric_values()[2 * rank + 1] > 0.999);
+        }
+    }
+}
+
 fn check_payload(backend: Option<GpuBackend>, variable: &str) {
     let Some(mut backend) = backend else {
         eprintln!("SKIP device extrema because {variable} is unset");
@@ -322,6 +367,7 @@ fn check_payload(backend: Option<GpuBackend>, variable: &str) {
     assert_extrema(&mut backend, PrecisionProfile::Fp32);
     if backend.backend_kind() != GAFIME_BACKEND_METAL {
         assert_legacy_extremum(&mut backend);
+        assert_topk_block_transitions(&mut backend);
         assert_extrema(&mut backend, PrecisionProfile::Mixed);
         assert_extrema(&mut backend, PrecisionProfile::Fp64);
     }

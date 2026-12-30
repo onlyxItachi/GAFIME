@@ -335,13 +335,15 @@ hipError_t launch_topk_static(
     hipStream_t stream
 ) {
     if (!gafime_gpu_abi::hip_grid_x_fits(partial_blocks, kTopKThreadsPerBlock)) return hipErrorInvalidValue;
+    uint32_t* const block_indices = partial_blocks == 1 ? selected_indices : partial_indices;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::select_topk_partials_kernel_static<
             ResultT, Descending>)),
         dim3(partial_blocks), dim3(kTopKThreadsPerBlock), 0, stream,
-        metric_values, candidates, 1, 0, top_k, partial_scores, partial_indices);
+        metric_values, candidates, 1, 0, top_k, partial_scores, block_indices);
     const hipError_t status = hipGetLastError();
     if (status != hipSuccess) return status;
+    if (partial_blocks == 1) return hipSuccess;
     hipLaunchKernelGGL(
         HIP_KERNEL_NAME((kernel::precision_kernel::merge_topk_partials_kernel_static<
             ResultT, Descending>)),

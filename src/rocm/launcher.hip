@@ -415,14 +415,18 @@ hipError_t launch_precision_select_topk(
     if (!gafime_gpu_abi::hip_grid_x_fits(partial_blocks, kTopKThreadsPerBlock)) return hipErrorInvalidValue;
     const dim3 grid(partial_blocks);
     const dim3 block(kTopKThreadsPerBlock);
+    // One block visits the entire table and already emits the global order,
+    // including the invalid suffix. Keep scratch reservations unchanged.
+    uint32_t* const block_indices = partial_blocks == 1 ? selected_indices : partial_indices;
     if (descending != 0u) {
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::select_topk_partials_kernel_static<ResultT, true>)),
             grid, block, 0, stream, metric_values, row_count, metric_count,
-            primary_metric_index, top_k, partial_scores, partial_indices
+            primary_metric_index, top_k, partial_scores, block_indices
         );
         const hipError_t status = hipGetLastError();
         if (status != hipSuccess) return status;
+        if (partial_blocks == 1) return hipSuccess;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::merge_topk_partials_kernel_static<ResultT, true>)),
             dim3(1), block, 0, stream, partial_scores, partial_indices,
@@ -432,10 +436,11 @@ hipError_t launch_precision_select_topk(
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::select_topk_partials_kernel_static<ResultT, false>)),
             grid, block, 0, stream, metric_values, row_count, metric_count,
-            primary_metric_index, top_k, partial_scores, partial_indices
+            primary_metric_index, top_k, partial_scores, block_indices
         );
         const hipError_t status = hipGetLastError();
         if (status != hipSuccess) return status;
+        if (partial_blocks == 1) return hipSuccess;
         hipLaunchKernelGGL(
             HIP_KERNEL_NAME((kernel::precision_kernel::merge_topk_partials_kernel_static<ResultT, false>)),
             dim3(1), block, 0, stream, partial_scores, partial_indices,
