@@ -335,15 +335,14 @@ class _ReportFeatureNames(tuple):
 
     def combo(self, values) -> Tuple[int, ...]:
         """Resolve external sequence indices once for every native reader."""
-        # Native components carry lists of nonnegative built-in integers.
-        # Freeze first so validation and lookup see the same sequence.
-        if type(values) is list or type(values) is tuple:
-            values = tuple(values)
-            for index in values:
-                if type(index) is not int or index < 0:
-                    break
-            else:
-                return values
+        # Freeze every iterable before the first index conversion. A custom
+        # __index__ can edit the remaining entries of a mutable sequence.
+        values = tuple(values)
+        for index in values:
+            if type(index) is not int or index < 0:
+                break
+        else:
+            return values
         combo = tuple(map(_sequence_index, values))
         for index in combo:
             if index < 0:
