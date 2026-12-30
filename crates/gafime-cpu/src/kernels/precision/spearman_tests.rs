@@ -358,10 +358,24 @@ fn observed_order_respects_payload_and_resident_ownership() {
     for metrics in [&[MutualInfo][..], &[Spearman, MutualInfo]] {
         let warm = matrix.clone();
         score_precision_continuous_combo(&warm, &[0], metrics, 2, false).unwrap();
-        assert!(warm.adaptive_target().get().is_some());
-        assert!(ObservedScorer::new(&warm, &[Spearman], false, true)
-            .ranks
-            .is_none());
+        let resident = warm.adaptive_target().get().unwrap();
+        let scorer = ObservedScorer::new(&warm, &[Spearman], false, true);
+        let mut scratch = PrecisionScoreScratch::new(warm.profile());
+        let CpuPrecisionSlice::F64(scores) = scorer.score(&[0], 2, &mut scratch).unwrap() else {
+            panic!("expected fp64 scores");
+        };
+        assert_eq!(scores[0], 1.0);
+        // Prefer reusable ranks. If only labels were retained, share
+        // temporary ranks without replacing or extending the resident order.
+        assert_eq!(
+            scorer.ranks.as_ref().unwrap().get().is_some(),
+            !metrics.contains(&Spearman)
+        );
+        let AdaptiveTarget::F64(axis) = resident else {
+            panic!("expected fp64 target order");
+        };
+        assert_eq!(axis.ranks.is_empty(), !metrics.contains(&Spearman));
+        assert_eq!(axis.labels.len(), 4);
     }
     matrix
         .replace_target_f64(vec![0.0, f64::NAN, 2.0, 3.0])

@@ -181,7 +181,6 @@ impl<'a> ObservedScorer<'a> {
             && metrics.contains(&MetricKernel::Spearman)
             && (mi_approximate || !metrics.contains(&MetricKernel::MutualInfo))
             && !matrix.target_has_nonfinite()
-            && matrix.adaptive_target().get().is_none()
             && fits_observed_ranks(matrix.profile(), matrix.rows());
         Self {
             matrix,
@@ -924,8 +923,9 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
     let mut order = Vec::with_capacity(x.len());
     let x_ranks = rank_axis::<_, R>(x, &mut order);
     // Sort X before joining another worker's initialization. The first
-    // complete candidate reuses its index buffer to order Y. A filtered
-    // candidate must recompute both axes on its own surviving rows.
+    // complete candidate reuses its index buffer to order Y unless a
+    // resident order already supplies ranks. A labels-only order remains
+    // intact. Filtered candidates rerank both axes on surviving rows.
     let cached = cached.or_else(|| match owner {
         Some(TargetOwner::Resident(_, Some(slot))) if complete => {
             let axis = slot.get_or_init(|| R::store_axis(ranks_only(y, &mut order)));
