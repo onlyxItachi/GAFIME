@@ -42,7 +42,7 @@ inline Case balanced(const std::string& name, unsigned width, unsigned draws, bo
     const unsigned n = tie ? 8192 : 81923;
     const Shape g{n, width, 1, width, draws + 1};
     tag_cases::check_shape(g);
-    if (tie && width != 3) throw std::logic_error("hidden width");
+    if (tie && width != 3 && width != 1) throw std::logic_error("hidden width");
     Case data{name, g, {}, {}, {}, {}};
     data.x.resize(n * width);
     data.targets.resize(n * g.draws);
@@ -60,7 +60,7 @@ inline Case balanced(const std::string& name, unsigned width, unsigned draws, bo
         for (unsigned c = 0; c < width; ++c)
             data.x[c * n + i] = float(tag_cases::step(rng) >> 57);
         data.x[i] = data.targets[i];
-        if (tie) {
+        if (tie && width == 3) {
             data.x[n + i] = data.targets[n + i];
             data.x[2 * n + i] = 0;
         }
@@ -75,6 +75,9 @@ constexpr std::array<const char*, 8> panels{
 
 inline Case fixture(const std::string& name) {
     if (name == "tie") return balanced(name, 3, 3, true);
+    if (name == "alone") return balanced(name, 1, 20, true);
+    if (name == "hidden") return balanced(name, 3, 20, true);
+    if (name == "large20") return balanced(name, 8, 20, false);
     if (name == "short") return balanced(name, 8, 3, false);
     if (name == "balanced") return balanced(name, 48, 15, false);
     for (auto spec : tag_cases::timings()) {

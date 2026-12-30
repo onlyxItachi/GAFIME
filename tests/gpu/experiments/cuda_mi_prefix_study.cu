@@ -45,6 +45,14 @@ void identify(const Case& data, const Resident& r, const Workspace& w) {
 
 void gate(const Case& data, Resident& r, Workspace& w) {
     r.gate();  // two public paths, every prefix, all members of the fixed family
+    if (data.name == "alone" || data.name == "hidden" || data.name == "large20") {
+        const unsigned hits = data.name == "hidden" ? 1 : 0;
+        check(r.hits[0] == hits && r.p[0] == double(hits+1)/21., "alpha control");
+        if (data.name == "hidden") {
+            check(r.scores[0] < r.thresholds[0] && r.scores[1] == r.thresholds[0] &&
+                  r.maxima[0] == r.thresholds[0], "omitted competitor must tie");
+        }
+    }
     if (data.name == "tie") {
         std::vector<std::uint64_t> offsets(std::size_t(data.shape.rows)*3, 0);
         bool rejected = false;
@@ -100,7 +108,7 @@ void bench(const Case& data, Resident& r, Workspace& w, unsigned launch) {
 
 void study(Library& lib, Policy policy, const std::string& name, int launch) {
     const auto data = fixture(name);
-    const auto ids = name == "tie" ? detail::Ids{0} : detail::Ids{};
+    const auto ids = (name == "tie" || name == "hidden") ? detail::Ids{0} : detail::Ids{};
     Resident r(lib, data, seed, ids);
     Workspace w(data, r, policy);
     if (launch < 0) gate(data, r, w);
@@ -125,6 +133,7 @@ int driver(int argc, char** argv) {
     std::cout << "{\"dso\":" << std::quoted(lib.sha) << ",\"mode\":" << std::quoted(mode) << "}\n";
     if (mode == "check") {
         study(lib, policy, "tie", -1);
+        for (auto* name : {"alone", "hidden", "large20"}) study(lib, policy, name, -1);
         for (const auto* key : panels) study(lib, policy, key, -1);
     } else {
         const std::string number(argv[4]), name(argv[5]);
