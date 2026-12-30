@@ -103,3 +103,77 @@ nice -n 12 taskset -c 2 python3 -IB "$work/proof/study.py" run \
 Compare the reported counts and outcomes. Build fingerprints can vary
 with paths and environments. Installed wheels, statistical decisions and
 hardware execution require separate checks.
+
+## Refusing an oversized family before allocating chunks
+
+The final preflight at [a0e15a81](https://github.com/onlyxItachi/GAFIME/commit/a0e15a8155d0128827a2fe36db2d8bbf1477d262) keeps the same admission policy.
+After validating both full orders, it first tests an upper bound using the
+per-arity cap. If that bound is too high, it computes the exact capped totals.
+For width *n*, once the coefficient at *k* reaches the cap, symmetry and
+unimodality put every coefficient from *k* through *n − k* at or above it.
+The planner sums that interval at once. It counts the two tails separately.
+Even the largest u64 cap is smaller than C(68,34). Width and arity fit u32,
+so triangular word sums times a u64 cap fit u128. Descriptor overflow
+still takes precedence over an unranked host-budget rejection.
+
+A [second run](preflight.json.xz) replaced C with this source and kept
+A and B. The new C matched the counts, rejections and batches above,
+including the 13 cases outside A's measurement scope.
+
+A separate [allocation probe](trace.rs) compares the prefix planner with
+and without this check. It supplies one ascending order for both pools,
+includes unary candidates and sets width, maximum arity and per-arity cap
+to **65,536** each. Core mixed Pearson, 64 samples and a 96-bin setting
+are fixed. Each cell uses a fresh Linux x86-64 process. The unranked
+request fails the same 512 MiB limit on both versions.
+
+| Explicit-order construction | Allocator events | Bytes requested | Peak live requested bytes |
+| --- | ---: | ---: | ---: |
+| [7da8a646](https://github.com/onlyxItachi/GAFIME/commit/7da8a646ede6f37ca8b084670feca10f1a37ba39), unranked | 34 | 15,728,164 | 7,864,324 |
+| `a0e15a81`, unranked | 2 | 4 | 4 |
+| Both versions, top 1 | 38 | 16,514,668 | 8,650,772 |
+
+The [raw traces](receipt.json) count successful allocation, zeroed allocation,
+resize and free calls. A resize contributes the full new request and replaces
+the old size in the live sum. The interval begins with the four-byte metric
+vector clone and ends at return from construction. It excludes caller input,
+allocator bookkeeping, later validation and drop. It measures neither process
+RSS nor latency. The implicit-order entry point still constructs its input.
+
+Both ranked traces are identical. Both validated plans have 65,536 chunks,
+4,294,901,761 logical rows and 140,735,340,937,216 logical descriptor words,
+with 65,536 order entries retained and zero materialized words. The probe
+checks every chunk offset. It does **not** enumerate or score those rows.
+
+### Replay the two checks
+
+Run from the repository root. Inspect the exported tools before running
+them. The offline trace check reconstructs allocation totals from the
+recorded event stream. The second command group replays the descriptor
+study using the same two tools as the original.
+
+```bash
+packet="$PWD/docs/evidence/v1.1-planner-prefixes"
+python3 -IB "$packet/trace.py" "$packet/receipt.json" \
+  --expect 5e4560fe6d9075a038ae1d70fc2262b6761f1a4cbbddee06ba62914ba1f16620
+work=$(mktemp -d)
+python3 -IB "$packet/inspect_record.py" --preflight --export "$work/proof"
+arm=(
+  --future a0e15a8155d0128827a2fe36db2d8bbf1477d262
+  fdc6fc29caa427ea0fda53ce2b89f7d91e558040
+  1507818f329cab185091957113e741ef588660c747351fab0030737ffb0bf012
+  --policy prefix
+)
+python3 -IB "$work/proof/study.py" replay --file "$packet/preflight.json.xz" \
+  --sha256 5f6c01e1200408c68a25f637665009ec064aecb8c798f8a59c40229fc4692182 "${arm[@]}"
+```
+
+To recapture the allocations, keep the exported directory, use the Rust
+environment above and include both source commits in the checkout. Each
+probe process has a 256 MiB address-space limit. Inspect the new digest
+and totals independently of the original receipt.
+
+```bash
+nice -n 12 taskset -c 2 python3 -IB "$packet/trace.py" "$work/fresh.json" \
+  --capture "$PWD" "$work/proof/study.py"
+```

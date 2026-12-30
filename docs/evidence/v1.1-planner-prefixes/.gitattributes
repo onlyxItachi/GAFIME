@@ -1,2 +1,4 @@
 *.json.xz binary
 *.py text eol=lf
+trace.rs text eol=lf
+receipt.json text eol=lf
