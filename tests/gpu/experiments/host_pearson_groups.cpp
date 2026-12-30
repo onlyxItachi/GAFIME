@@ -149,6 +149,49 @@ constexpr const char* strategies[] = {"cell", "cut", "direct", "stripe"};
 constexpr Kernel routines[] = {scalar<true>, scalar<false>, direct, blocked};
 using Ns = std::chrono::nanoseconds;
 
+// A correct intersection alone does not prove that the last active lane
+// contributed to the group vote. Drive every prefix with its final column's
+// represented score and its successor. Oracle scores come from the fixture.
+void prefix_votes(Dataset& data, const Supports& s) {
+    unsigned sole = 0;
+    for (unsigned n = 2; n <= kWidth; ++n) {
+        std::memset(data.tiles, 0xff, sizeof(data.tiles));
+        stripe(data, n);
+        for (unsigned j = 0; j < kDraws; ++j) {
+            const auto score = [j](unsigned i) {
+                return std::abs(real(kScores[j * kWidth + i]));
+            };
+            const double last = score(n - 1);
+            for (double q : {last, std::nextafter(last, 2.)}) {
+                Case c{};
+                c.width = n;
+                c.draws = j + 1;
+                c.observed = word(q);
+                unsigned expected[2]{};
+                for (unsigned d = 0; d <= j; ++d)
+                    for (unsigned i = 0; i < n; ++i)
+                        if (std::abs(real(kScores[d * kWidth + i])) >= q)
+                            expected[i % 2] |= 1u << d;
+                for (unsigned a = 0; a < 4; ++a) {
+                    Result result;
+                    std::memset(&result, 0xff, sizeof(result));
+                    const auto p = prepare(a == 0 ? Cell : Cut, s, c);
+                    routines[a](data, p, c.draws, result);
+                    const auto value = answer(c, result);
+                    for (unsigned g = 0; g < 2; ++g)
+                        require(value.masks[g] == expected[g], "prefix vote");
+                }
+            }
+            if (n == 9 && j == 1) {
+                for (unsigned i = 0; i + 1 < n; i += 2)
+                    require(score(i) < last, "last lane no longer decisive");
+                ++sole;
+            }
+        }
+    }
+    require(sole == 1, "missing last-lane witness");
+}
+
 void request(const Dataset& data, const Supports& s, unsigned id, unsigned arm, int sweep) {
     const Case& c = kCases[id];
     Result out;
@@ -183,7 +226,8 @@ void study(bool bench, unsigned launch) {
         for (unsigned arm = 0; arm < 4; ++arm) request(data, s, i, arm, -1);
     }
     if (!bench) {
-        std::puts("PASS 640 joint counts and signed scores, 52 decisions");
+        prefix_votes(data, s);
+        std::puts("PASS 640 joint counts and signed scores, 52 decisions, 4960 prefix comparisons");
         return;
     }
     for (unsigned offset = 0; offset < 2; ++offset) {
