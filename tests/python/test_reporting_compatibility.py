@@ -124,6 +124,43 @@ def test_native_rows_freeze_aliased_indices_and_names() -> None:
         next(iter(view))
 
 
+def test_native_index_callbacks_cannot_retarget_another_component() -> None:
+    class Components(list):
+        pass
+
+    class MutatingIndex:
+        def __init__(self, source):
+            self.source = source
+
+        def __index__(self):
+            self.source[1] = 0
+            return 0
+
+    class Report(_FakeNativeReport):
+        def interaction_components(self, index):
+            indices = Components([None, 1])
+            indices[0] = MutatingIndex(indices)
+            return indices, [0.5], index
+
+        def interaction_components_batch(self, start, count):
+            return [
+                self.interaction_components(i)
+                for i in range(start, min(len(self), start + count))
+            ]
+
+    view = NativeContinuousInteractions(
+        Report(),
+        ["raw", "generated"],
+        ("pearson",),
+        generated_feature_start=1,
+        generated_family="time_series",
+    )
+    for result in (view[0], next(iter(view))):
+        assert result.combo == (0, 1)
+        assert result.expression == "raw*generated"
+        assert result.family == "time_series"
+
+
 def test_generated_batch_honors_the_sequence_index_protocol() -> None:
     class Last:
         def __index__(self):
