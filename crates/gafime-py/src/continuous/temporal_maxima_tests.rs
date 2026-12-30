@@ -399,7 +399,11 @@ mod screened_device {
                 }
                 compare(&draw, &cfg, |v| v.as_f64());
                 let maxima = generated_draw_maxima(&draw, &cfg, |v| v.as_f64()).unwrap();
-                assert_eq!(precision_values_slice(&maxima).as_f64().unwrap(), &[1., 1.]);
+                let expected = if empty { f64::NEG_INFINITY } else { 1. };
+                assert_eq!(
+                    precision_values_slice(&maxima).as_f64().unwrap(),
+                    &[expected; 2]
+                );
             }
         }
         eprintln!("screened {backend_kind} {precision:?} higher-only {witness:?} passed");
