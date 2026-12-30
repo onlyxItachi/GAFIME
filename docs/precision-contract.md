@@ -454,16 +454,21 @@ still consumes its random index. A draw with fewer than two survivors
 gives +0. For each occupied group, twice the zero-based midrank equals
 twice the preceding sample count plus the group count minus one.
 
-The worker stores the surviving rows' dense group numbers in draw order,
-then replaces each number with its draw-specific midrank in place. The
-group numbers and half ranks are exact in both reduction types at this
-bound. Only the resulting midranks enter the existing typed correlation
-reducer. Original midranks would give incorrect weights when rows repeat.
+The worker stages surviving group IDs in draw order in the low bits of
+the two output rank buffers. The IDs remain integer data. Each slot has
+a normal exponent tag, enough bits for every admitted ID and no numerical
+use until the worker replaces it with its draw-specific midrank. The half
+ranks are exact in both reduction types at this bound. Only these midranks
+enter the existing typed correlation reducer. Reusing original midranks
+would give incorrect weights when rows repeat.
 
 Each live group scratch requests at most two u32 label maps, two u32
 order/count vectors and two rank vectors (fp32 or binary64 for mixed and
 fp64), each bounded by the row count. That is at most 12 MiB for fp32 or
-16 MiB otherwise. A shared target map adds at most 2 MiB once per call.
+16 MiB otherwise. Fresh rank buffers initially request at most twice
+the paired source population, capped at the full draw length. They can
+grow to the full length when sampling with replacement. A shared target
+map adds at most 2 MiB once per call.
 These payload bounds exclude allocation overhead, interactions, samples
 and results. Neither route retains a separate sampled index vector.
 Selection, candidate-based seeds, repeat order, observed scores and null

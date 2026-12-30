@@ -62,26 +62,66 @@ impl Labels {
     }
 }
 
+// The two rank vectors double as draw-order buffers. While counting,
+// each slot carries an integer group ID in its low bits. A fixed normal
+// exponent keeps these bit patterns away from subnormals and NaNs. There
+// is no numeric conversion or arithmetic on an ID. finish() replaces
+// every slot with its actual midrank before the reducer can see it.
+const _: () = assert!(MAX_ROWS <= 1 << (f32::MANTISSA_DIGITS - 1));
+
+pub(super) trait RankSlot: Midrank {
+    fn store_group(group: u32) -> Self;
+    fn load_group(self) -> usize;
+}
+
+impl RankSlot for f32 {
+    fn store_group(group: u32) -> Self {
+        Self::from_bits(1.0_f32.to_bits() | group)
+    }
+
+    fn load_group(self) -> usize {
+        (self.to_bits() ^ 1.0_f32.to_bits()) as usize
+    }
+}
+
+impl RankSlot for f64 {
+    fn store_group(group: u32) -> Self {
+        Self::from_bits(1.0_f64.to_bits() | u64::from(group))
+    }
+
+    fn load_group(self) -> usize {
+        (self.to_bits() ^ 1.0_f64.to_bits()) as usize
+    }
+}
+
 #[derive(Default)]
 struct Axis<R> {
     counts: Vec<u32>,
     ranks: Vec<R>,
 }
 
-impl<R: Midrank + Into<f64>> Axis<R> {
+impl<R: RankSlot> Axis<R> {
     fn reset(&mut self, labels: &Labels) -> OrchestratorResult<()> {
         prepare_bootstrap_buffer(&mut self.counts, labels.groups)?;
         self.counts.resize(labels.groups, 0);
-        prepare_bootstrap_buffer(&mut self.ranks, labels.by_row.len())
+        self.ranks.clear();
+        Ok(())
     }
 
     #[inline]
-    fn sample(&mut self, group: u32) {
+    fn sample(&mut self, group: u32, rows: usize) -> OrchestratorResult<()> {
+        if self.ranks.len() == self.ranks.capacity() {
+            // A sparse population may be sampled many times. Double
+            // fallibly on demand without requesting more than rows.
+            let used = self.ranks.len();
+            let more = used.max(1).min(rows - used);
+            self.ranks.try_reserve_exact(more).map_err(|_| {
+                OrchestratorError::InvalidPlan("bootstrap scratch capacity is invalid")
+            })?;
+        }
         self.counts[group as usize] += 1;
-        // Stage the source dense rank in the same buffer that will hold
-        // the draw's midrank. All integers through MAX_ROWS are exact in
-        // both reduction types, including the doubling below.
-        self.ranks.push(R::from_twice_rank(2 * u64::from(group)));
+        self.ranks.push(R::store_group(group));
+        Ok(())
     }
 
     fn finish(&mut self) {
@@ -96,9 +136,9 @@ impl<R: Midrank + Into<f64>> Axis<R> {
             }
         }
         debug_assert_eq!(begin as usize, self.ranks.len());
-        for dense in &mut self.ranks {
-            let group = (*dense).into() as u32;
-            *dense = R::from_twice_rank(u64::from(self.counts[group as usize]));
+        for slot in &mut self.ranks {
+            let group = slot.load_group();
+            *slot = R::from_twice_rank(u64::from(self.counts[group]));
         }
     }
 }
@@ -110,7 +150,7 @@ struct Draw<R> {
     right: Axis<R>,
 }
 
-impl<R: Midrank + Into<f64>> Draw<R> {
+impl<R: RankSlot> Draw<R> {
     fn prepare<'a, T: Copy + PartialOrd>(
         &mut self,
         signal: &[T],
@@ -154,6 +194,12 @@ impl<R: Midrank + Into<f64>> Draw<R> {
         if constant(signal) || constant(target) {
             return Ok(None);
         }
+        // The expected survivor count equals the number of finite pairs.
+        // Reserve up to twice that, capped at the full draw length. This
+        // is only a capacity hint, never a limit on multiplicity.
+        let hint = (2 * rows.len()).min(signal.len());
+        prepare_bootstrap_buffer(&mut self.left.ranks, hint)?;
+        prepare_bootstrap_buffer(&mut self.right.ranks, hint)?;
         self.x.build(signal, rows)?;
         // Reuse X's permutation of exactly the surviving source indices.
         // Only share Y when every finite target row participated.
@@ -181,8 +227,8 @@ impl<R: Midrank + Into<f64>> Draw<R> {
             if a != MISSING {
                 let b = y.by_row[i];
                 debug_assert_ne!(b, MISSING);
-                left.sample(a);
-                right.sample(b);
+                left.sample(a, x.by_row.len())?;
+                right.sample(b, x.by_row.len())?;
             }
         }
         if left.ranks.len() <= 1 {
@@ -208,7 +254,7 @@ pub(super) fn ordered<T, R, S>(
 ) -> OrchestratorResult<Vec<Summary<R>>>
 where
     T: Copy + PartialOrd + Send + Sync,
-    R: Midrank + Into<f64> + Send,
+    R: RankSlot + Send,
     S: BootstrapSignals<T> + ?Sized,
 {
     let shared = SharedTarget::new();
@@ -247,6 +293,33 @@ mod tests {
     use super::*;
     use crate::kernels::precision::{spearman_f32, spearman_f64, spearman_mixed};
     use crate::significance::bootstrap_indices;
+
+    #[test]
+    fn every_admitted_group_survives_both_scratch_encodings() {
+        for group in 0..MAX_ROWS as u32 {
+            let small = f32::store_group(group);
+            let wide = f64::store_group(group);
+            assert!(small.is_normal() && wide.is_normal());
+            assert_eq!(small.load_group(), group as usize);
+            assert_eq!(wide.load_group(), group as usize);
+        }
+    }
+
+    #[test]
+    fn high_groups_and_repeated_sparse_growth_reweight_in_place() {
+        let mut small = Axis::<f32>::default();
+        let mut wide = Axis::<f64>::default();
+        small.counts.resize(MAX_ROWS, 0);
+        wide.counts.resize(MAX_ROWS, 0);
+        for group in [MAX_ROWS as u32 - 1, 0, MAX_ROWS as u32 - 1, 65_536, 65_535] {
+            small.sample(group, MAX_ROWS).unwrap();
+            wide.sample(group, MAX_ROWS).unwrap();
+        }
+        small.finish();
+        wide.finish();
+        assert_eq!(small.ranks, [3.5, 0.0, 3.5, 2.0, 1.0]);
+        assert_eq!(wide.ranks, [3.5, 0.0, 3.5, 2.0, 1.0]);
+    }
 
     #[test]
     fn a_repeated_row_changes_both_tie_masses() {

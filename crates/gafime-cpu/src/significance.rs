@@ -7651,7 +7651,13 @@ mod tests {
         let mut signals64 = signals
             .each_ref()
             .map(|s| s.iter().copied().map(f64::from).collect::<Vec<_>>());
-        signals64[0][4] += f64::EPSILON;
+        if M == 1 {
+            signals64[0][4] = signals64[0][3].next_down();
+            assert_ne!(signals64[0][3], signals64[0][4]);
+            assert_eq!(signals64[0][3] as f32, signals64[0][4] as f32);
+        } else {
+            signals64[0][4] += f64::EPSILON;
+        }
         for (num_repeats, mi_approximate) in [(1, false), (2, true), (3, true), (5, false)] {
             let params = SignificanceParams {
                 num_repeats,

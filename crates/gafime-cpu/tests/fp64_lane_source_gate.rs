@@ -163,7 +163,26 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
     let midrank = precision_item("impl Midrank for f64 {");
     assert!(midrank.contains("crate::simd::midrank_corr_f64(x, y)"));
     assert!(include_str!("../src/kernels/precision.rs").contains("trait Reduction: Midrank {"));
-    let bootstrap = include_str!("../src/significance/bootstrap_order.rs")
+    let order = include_str!("../src/significance/bootstrap_order.rs");
+    let slots = order
+        .split_once("impl RankSlot for f64 {")
+        .expect("binary64 scratch slots")
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(slots.contains("Self::from_bits(") && slots.contains("self.to_bits()"));
+    let axis_scratch = order
+        .split_once("impl<R: RankSlot> Axis<R> {")
+        .expect("rank scratch")
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(axis_scratch.contains("self.ranks.push(R::store_group(group))"));
+    assert!(axis_scratch.contains("let group = slot.load_group()"));
+    assert!(axis_scratch.contains("*slot = R::from_twice_rank(u64::from(self.counts[group]))"));
+    let bootstrap = order
         .split_once("fn score(&mut self, y: &Labels, seed: u64)")
         .expect("multiplicity-based bootstrap scorer")
         .1
@@ -216,6 +235,8 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
         column,
         conversion,
         midrank,
+        slots,
+        axis_scratch,
         bootstrap,
         reduction,
         guard,
