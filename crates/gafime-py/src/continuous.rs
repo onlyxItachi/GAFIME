@@ -948,7 +948,7 @@ fn prepare_screened_in_order(
     if config.effective_feature_candidate_count(cols) == 0 {
         return Ok(PreparedContinuousRun::empty(config.metric_ids.len()));
     }
-    let unary_features = order.unary_features();
+    let (unary_features, selection) = order.begin_generated();
     let needs_screening = config.budget.max_comb_size >= 2
         && config.budget.top_features_for_higher_k >= 2
         && unary_features.len() >= 2;
@@ -984,8 +984,8 @@ fn prepare_screened_in_order(
         unary_strengths.sort_by_feature();
     }
     let higher_features = match &mut unary_strengths {
-        PrecisionUnaryStrengths::F32(values) => order.select(values),
-        PrecisionUnaryStrengths::F64(values) => order.select(values),
+        PrecisionUnaryStrengths::F32(values) => selection.select(values),
+        PrecisionUnaryStrengths::F64(values) => selection.select(values),
     };
     if config.graph_requested {
         let prepared = prepare_continuous_execution_for_feature_orders(
