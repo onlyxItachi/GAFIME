@@ -91,7 +91,9 @@ fn negative_unary_pair_and_triple_winners_survive_screening_and_complete_draws()
         config.budget.max_combinations_per_k = 8;
         for k in 1..=3 {
             let target = features
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|row| -row[..k].iter().product::<f64>())
                 .collect::<Vec<_>>();
             let mut draw = state(&config, &features, &target);
