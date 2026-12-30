@@ -3351,6 +3351,12 @@ fn for_each_combination_limited(
     if arity == 0 || arity > features.len() || limit == 0 {
         return;
     }
+    // The only descriptor is the prefix in the original screened order.
+    // Borrow it for this call without allocating two per-draw vectors.
+    if limit == 1 || arity == features.len() {
+        visit(&features[..arity]);
+        return;
+    }
     let mut positions = (0..arity).collect::<Vec<_>>();
     let mut descriptor = vec![0u32; arity];
     let mut generated = 0u64;
@@ -8898,6 +8904,36 @@ mod tests {
                 precision_permutation_target_f64(&y.map(f64::from), 7, draw),
                 rows.map(f64::from)
             );
+        }
+    }
+
+    #[test]
+    fn single_screened_combination_borrows_the_ordered_prefix() {
+        let order = [5, 1, 7];
+        for (arity, cap, expected) in [
+            (0, 1, 0),
+            (2, 0, 0),
+            (2, 1, 1),
+            (2, 2, 2),
+            (3, 1, 1),
+            (3, 2, 1),
+            (3, u64::MAX, 1),
+            (4, 1, 0),
+        ] {
+            let mut seen = Vec::new();
+            for_each_combination_limited(&order, arity, cap, |combo| {
+                if expected == 1 {
+                    assert_eq!(combo.as_ptr(), order.as_ptr());
+                }
+                seen.push(combo.to_vec());
+            });
+            assert_eq!(seen.len(), expected);
+            if expected > 0 {
+                assert_eq!(seen[0], order[..arity]);
+            }
+            if expected == 2 {
+                assert_eq!(seen[1], [5, 7]);
+            }
         }
     }
 

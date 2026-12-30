@@ -542,6 +542,10 @@ fn generate_combinations_from_features_limited(
     if arity == 0 || arity > features.len() || limit == 0 {
         return 0;
     }
+    if limit == 1 || arity == features.len() {
+        out.extend_from_slice(&features[..arity]);
+        return 1;
+    }
     let mut combo: Vec<usize> = (0..arity).collect();
     let mut generated = 0u64;
     loop {
@@ -581,6 +585,25 @@ mod tests {
         assert_eq!(binomial_saturating_u128(5, 2), 10);
         assert_eq!(binomial_saturating_u128(1_000_000, 0), 1);
         assert_eq!(saturating_u64_offset(u128::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn single_combination_appends_the_ordered_prefix() {
+        for (arity, cap, expected) in [
+            (0, 1, &[][..]),
+            (2, 0, &[]),
+            (2, 1, &[5, 1]),
+            (2, 2, &[5, 1, 5, 7]),
+            (3, 1, &[5, 1, 7]),
+            (3, u64::MAX, &[5, 1, 7]),
+            (4, 1, &[]),
+        ] {
+            let mut out = vec![9];
+            let n = generate_combinations_from_features_limited(&[5, 1, 7], arity, cap, &mut out);
+            assert_eq!(out[0], 9);
+            assert_eq!(&out[1..], expected);
+            assert_eq!(n as usize * arity, expected.len());
+        }
     }
 
     #[test]
