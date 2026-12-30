@@ -485,8 +485,13 @@ ROCm and Metal use Rust-orchestrated target replacement and exact same-backend
 device ranking. This path must repeat all target-dependent screening for each
 permutation, reduce the complete family with bounded device `top_k=1` queries,
 and restore the observed target or fail the compiled artifact closed.
-Each extremum consumes only its selected metric. Transient single-metric
-descriptors must not alias the prepared immutable descriptor generation.
+Each extremum consumes only its selected metric. A projection must never
+reuse the full plan's immutable descriptor generation. For materialized
+multi-metric CUDA and ROCm plans, the two ranking directions for Pearson
+share one [projection generation](native-boundary-snapshots.md#chunk-derived-state-on-cuda-rocm-and-metal)
+and the two for Spearman share a separate one. Each direction still performs
+its own device ranking and checks the current launch peak when budgeted.
+Streamed batches always submit fresh descriptors.
 Materialized Metal can retain the full immutable query when transient
 descriptor overlap cannot be admitted. Both routes enforce the original
 budget, including the actual launch peak. The host must probe

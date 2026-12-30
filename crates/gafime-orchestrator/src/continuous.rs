@@ -3,9 +3,11 @@ use gafime_types::{
     GafimeRankSpec, GafimeResultTable, GafimeResultTableF64, GafimeSliceU32, PrecisionProfile,
     GAFIME_ABI_VERSION, GAFIME_BACKEND_CPU, GAFIME_BACKEND_CUDA, GAFIME_BACKEND_METAL,
     GAFIME_BACKEND_ROCM, GAFIME_LAUNCH_FLAG_GRAPH, GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL,
-    GAFIME_LAUNCH_FLAG_MI_APPROX, GAFIME_PRECISION_ABI_VERSION, GAFIME_RESULT_FLAG_GRAPH_REPLAYED,
+    GAFIME_LAUNCH_FLAG_MI_APPROX, GAFIME_METRIC_PEARSON, GAFIME_METRIC_SPEARMAN,
+    GAFIME_PRECISION_ABI_VERSION, GAFIME_RESULT_FLAG_GRAPH_REPLAYED,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use crate::{
     backend::{BackendExecutionStats, ComputeBackend, MatrixHandle, PrecisionComputeBackend},
@@ -27,6 +29,8 @@ pub struct PreparedContinuousExecution {
     schedule: ContinuousSchedule,
     precision: PrecisionProfile,
     descriptor_generation: u64,
+    pearson_generation: OnceLock<u64>,
+    spearman_generation: OnceLock<u64>,
     rows: u64,
     cols: u32,
     device_budget_bytes: Option<u64>,
@@ -39,13 +43,60 @@ static NEXT_DESCRIPTOR_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 // This process-local token identifies one immutable descriptor set; it does not
 // publish or synchronize descriptor memory, whose lifetime is owned by the
-// prepared plan. Relaxed ordering is therefore sufficient. Zero is skipped
-// because ABI payloads interpret it as "not cacheable; upload every call".
+// prepared plan. Relaxed ordering is therefore sufficient. Exhaustion leaves
+// the counter at zero permanently: upload every call instead of reusing IDs.
 fn next_descriptor_generation() -> u64 {
-    loop {
-        let generation = NEXT_DESCRIPTOR_GENERATION.fetch_add(1, Ordering::Relaxed);
-        if generation != 0 {
-            return generation;
+    take_generation(&NEXT_DESCRIPTOR_GENERATION)
+}
+
+fn take_generation(next: &AtomicU64) -> u64 {
+    let mut current = next.load(Ordering::Relaxed);
+    while current != 0 {
+        match next.compare_exchange_weak(
+            current,
+            current.wrapping_add(1),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(id) => return id,
+            Err(actual) => current = actual,
+        }
+    }
+    0
+}
+
+#[derive(Clone, Copy)]
+enum LaunchDescriptors<'a> {
+    Plan(Option<u64>),
+    Signed { metric: &'a u32, generation: u64 },
+}
+
+impl LaunchDescriptors<'_> {
+    fn bind(self, protocol: &mut GafimeLaunchProtocol) {
+        let generation = match self {
+            Self::Plan(None) => return,
+            Self::Plan(Some(id)) => id,
+            Self::Signed { metric, generation } => {
+                protocol.flags &= !GAFIME_LAUNCH_FLAG_GRAPH;
+                protocol.metric_ids = GafimeSliceU32 {
+                    ptr: metric,
+                    len: 1,
+                };
+                generation
+            }
+        };
+        protocol.reserved[DESCRIPTOR_GENERATION_RESERVED_SLOT] = generation;
+        if generation == 0 {
+            protocol.flags &= !GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
+        } else {
+            protocol.flags |= GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
+        }
+    }
+
+    fn metric_ids<'a>(&'a self, plan: &'a CompiledPlan) -> &'a [u32] {
+        match *self {
+            Self::Plan(_) => plan.metric_ids(),
+            Self::Signed { metric, .. } => std::slice::from_ref(metric),
         }
     }
 }
@@ -85,8 +136,7 @@ impl PreparedContinuousExecution {
         let mut protocol = self
             .plan
             .try_materialized_protocol(MAX_COMPATIBILITY_PROTOCOL_DESCRIPTOR_WORDS)?;
-        protocol.flags |= GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
-        protocol.reserved[DESCRIPTOR_GENERATION_RESERVED_SLOT] = self.descriptor_generation;
+        LaunchDescriptors::Plan(Some(self.descriptor_generation)).bind(&mut protocol);
         Ok(protocol)
     }
 
@@ -178,7 +228,7 @@ impl PreparedContinuousExecution {
         }
         execute_compiled_plan_f64_with_protocol(
             &self.plan,
-            Some(self.descriptor_generation),
+            LaunchDescriptors::Plan(Some(self.descriptor_generation)),
             self.plan.rank(),
             self.plan.permutations(),
             DEFAULT_DESCRIPTOR_BATCH_WORDS,
@@ -210,7 +260,7 @@ impl PreparedContinuousExecution {
         self.validate_rank_device_budget(rank)?;
         execute_compiled_plan_with_protocol(
             &self.plan,
-            Some(self.descriptor_generation),
+            LaunchDescriptors::Plan(Some(self.descriptor_generation)),
             rank,
             GafimePermutationSchedule::default(),
             DEFAULT_DESCRIPTOR_BATCH_WORDS,
@@ -244,7 +294,7 @@ impl PreparedContinuousExecution {
         let mut adapter = PrecisionFp32BackendAdapter { backend };
         execute_compiled_plan_with_protocol(
             &self.plan,
-            Some(self.descriptor_generation),
+            LaunchDescriptors::Plan(Some(self.descriptor_generation)),
             rank,
             GafimePermutationSchedule::default(),
             DEFAULT_DESCRIPTOR_BATCH_WORDS,
@@ -277,7 +327,7 @@ impl PreparedContinuousExecution {
         self.validate_rank_device_budget(rank)?;
         execute_compiled_plan_f64_with_protocol(
             &self.plan,
-            Some(self.descriptor_generation),
+            LaunchDescriptors::Plan(Some(self.descriptor_generation)),
             rank,
             GafimePermutationSchedule::default(),
             DEFAULT_DESCRIPTOR_BATCH_WORDS,
@@ -295,7 +345,7 @@ impl PreparedContinuousExecution {
         rank: GafimeRankSpec,
         backend: &mut B,
         matrix: &MatrixHandle,
-    ) -> OrchestratorResult<Option<CompiledPlan>> {
+    ) -> OrchestratorResult<(Option<CompiledPlan>, LaunchDescriptors<'_>)> {
         validate_rank_override(&self.plan, rank)?;
         if rank.top_k != 1 {
             return Err(OrchestratorError::InvalidPlan(
@@ -328,8 +378,12 @@ impl PreparedContinuousExecution {
         // Keep the original full-width admission limit. Execution separately
         // checks actual resident growth for every submitted descriptor batch.
         self.validate_rank_device_budget(rank)?;
+        let full = LaunchDescriptors::Plan(Some(self.descriptor_generation));
         if self.plan.metric_count() == 1 || self.plan.backend_kind() == GAFIME_BACKEND_CPU {
-            return Ok(None);
+            return Ok((None, full));
+        }
+        if let Some(signed) = self.signed_projection(rank.primary_metric) {
+            return Ok((None, signed));
         }
         let projected = self.plan.extremum_projection(rank);
         if self.plan.backend_kind() == GAFIME_BACKEND_METAL
@@ -352,11 +406,37 @@ impl PreparedContinuousExecution {
                 let peak =
                     unsafe { backend.execution_device_memory_peak_bytes_v2(matrix, &typed) }?;
                 if peak.is_none_or(|bytes| bytes > budget) {
-                    return Ok(None);
+                    return Ok((None, full));
                 }
             }
         }
-        Ok(Some(projected))
+        Ok((Some(projected), LaunchDescriptors::Plan(None)))
+    }
+
+    // Both directions of a signed extremum use the same immutable combination
+    // words and one metric ID. The direction is launch state. Give each such
+    // descriptor set its own identity, distinct from the full plan and from
+    // other preparations. Only the payload can establish actual residency.
+    fn signed_projection(&self, primary: u32) -> Option<LaunchDescriptors<'_>> {
+        if self.plan.uses_generated_descriptors()
+            || !matches!(
+                self.plan.backend_kind(),
+                GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM
+            )
+        {
+            return None;
+        }
+        let token = match primary {
+            GAFIME_METRIC_PEARSON => &self.pearson_generation,
+            GAFIME_METRIC_SPEARMAN => &self.spearman_generation,
+            _ => return None,
+        };
+        // Borrow the first matching slot directly from the prepared owner.
+        let metric = self.plan.metric_ids().iter().find(|&&id| id == primary)?;
+        Some(LaunchDescriptors::Signed {
+            metric,
+            generation: *token.get_or_init(next_descriptor_generation),
+        })
     }
 
     /// Score a single fp32 maxT extremum. The returned index identifies the
@@ -382,11 +462,11 @@ impl PreparedContinuousExecution {
             ));
         }
         validate_ranked_result_table(&self.plan, rank, result)?;
-        let projected = self.extremum_projection(rank, backend, matrix)?;
-        let plan = projected.as_ref().unwrap_or(&self.plan);
+        let (transient, descriptors) = self.extremum_projection(rank, backend, matrix)?;
+        let plan = transient.as_ref().unwrap_or(&self.plan);
         let stats = execute_compiled_plan_with_protocol(
             plan,
-            projected.is_none().then_some(self.descriptor_generation),
+            descriptors,
             rank,
             GafimePermutationSchedule::default(),
             DEFAULT_DESCRIPTOR_BATCH_WORDS,
@@ -395,7 +475,7 @@ impl PreparedContinuousExecution {
             matrix,
             result,
         )?;
-        extremum_column(plan, rank, stats, result.row_count)
+        extremum_column(descriptors.metric_ids(plan), rank, stats, result.row_count)
     }
 
     /// Score a single mixed/fp64 maxT extremum. The returned index identifies
@@ -421,11 +501,11 @@ impl PreparedContinuousExecution {
             ));
         }
         validate_ranked_result_table_f64(&self.plan, rank, result)?;
-        let projected = self.extremum_projection(rank, backend, matrix)?;
-        let plan = projected.as_ref().unwrap_or(&self.plan);
+        let (transient, descriptors) = self.extremum_projection(rank, backend, matrix)?;
+        let plan = transient.as_ref().unwrap_or(&self.plan);
         let stats = execute_compiled_plan_f64_with_protocol(
             plan,
-            projected.is_none().then_some(self.descriptor_generation),
+            descriptors,
             rank,
             GafimePermutationSchedule::default(),
             DEFAULT_DESCRIPTOR_BATCH_WORDS,
@@ -434,7 +514,7 @@ impl PreparedContinuousExecution {
             matrix,
             result,
         )?;
-        extremum_column(plan, rank, stats, result.row_count)
+        extremum_column(descriptors.metric_ids(plan), rank, stats, result.row_count)
     }
 
     fn validate_rank_device_budget(&self, rank: GafimeRankSpec) -> OrchestratorResult<()> {
@@ -458,7 +538,7 @@ impl PreparedContinuousExecution {
 }
 
 fn extremum_column(
-    plan: &CompiledPlan,
+    metric_ids: &[u32],
     rank: GafimeRankSpec,
     stats: BackendExecutionStats,
     rows: u64,
@@ -468,7 +548,7 @@ fn extremum_column(
             "backend returned an invalid metric extremum count",
         ));
     }
-    plan.metric_ids()
+    metric_ids
         .iter()
         .position(|&id| id == rank.primary_metric)
         .ok_or(OrchestratorError::InvalidPlan(
@@ -552,7 +632,7 @@ fn execute_compiled_plan_with_device_budget<B: ComputeBackend>(
 ) -> OrchestratorResult<BackendExecutionStats> {
     execute_compiled_plan_with_protocol(
         plan,
-        descriptor_generation,
+        LaunchDescriptors::Plan(descriptor_generation),
         plan.rank(),
         plan.permutations(),
         DEFAULT_DESCRIPTOR_BATCH_WORDS,
@@ -574,7 +654,7 @@ fn execute_compiled_plan_with_batch_words<B: ComputeBackend>(
 ) -> OrchestratorResult<BackendExecutionStats> {
     execute_compiled_plan_with_protocol(
         plan,
-        descriptor_generation,
+        LaunchDescriptors::Plan(descriptor_generation),
         plan.rank(),
         plan.permutations(),
         max_descriptor_words,
@@ -588,7 +668,7 @@ fn execute_compiled_plan_with_batch_words<B: ComputeBackend>(
 #[allow(clippy::too_many_arguments)]
 fn execute_compiled_plan_with_protocol<B: ComputeBackend>(
     plan: &CompiledPlan,
-    descriptor_generation: Option<u64>,
+    descriptors: LaunchDescriptors<'_>,
     rank: GafimeRankSpec,
     permutations: GafimePermutationSchedule,
     max_descriptor_words: usize,
@@ -601,10 +681,7 @@ fn execute_compiled_plan_with_protocol<B: ComputeBackend>(
         let mut protocol = plan.materialized_protocol();
         protocol.rank = rank;
         protocol.permutations = permutations;
-        if let Some(generation) = descriptor_generation {
-            protocol.flags |= GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
-            protocol.reserved[DESCRIPTOR_GENERATION_RESERVED_SLOT] = generation;
-        }
+        descriptors.bind(&mut protocol);
         validate_execution_device_budget(backend, matrix, &protocol, device_budget_bytes)?;
         // SAFETY: `protocol` is rebound exclusively to storage owned by `plan`
         // for this synchronous call. The public raw execution entry point makes
@@ -753,7 +830,7 @@ fn execute_streamed_ranked_plan<B: ComputeBackend>(
 #[allow(clippy::too_many_arguments)]
 fn execute_compiled_plan_f64_with_protocol<B: PrecisionComputeBackend>(
     plan: &CompiledPlan,
-    descriptor_generation: Option<u64>,
+    descriptors: LaunchDescriptors<'_>,
     rank: GafimeRankSpec,
     permutations: GafimePermutationSchedule,
     max_descriptor_words: usize,
@@ -766,10 +843,7 @@ fn execute_compiled_plan_f64_with_protocol<B: PrecisionComputeBackend>(
         let mut base = plan.materialized_protocol();
         base.rank = rank;
         base.permutations = permutations;
-        if let Some(generation) = descriptor_generation {
-            base.flags |= GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL;
-            base.reserved[DESCRIPTOR_GENERATION_RESERVED_SLOT] = generation;
-        }
+        descriptors.bind(&mut base);
         let protocol = GafimePrecisionLaunchProtocol {
             abi_version: GAFIME_PRECISION_ABI_VERSION,
             profile: matrix.precision() as u32,
@@ -1643,6 +1717,8 @@ fn prepare_continuous_plan(
         schedule,
         precision: config.precision,
         descriptor_generation: next_descriptor_generation(),
+        pearson_generation: OnceLock::new(),
+        spearman_generation: OnceLock::new(),
         rows,
         cols,
         device_budget_bytes,

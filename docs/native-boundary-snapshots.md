@@ -30,6 +30,24 @@ interpret those arrays. Changing combo or metric contents at one generation
 within a content epoch violates the caller contract. Matrix upload and target
 update end that epoch and invalidate descriptors and derived state.
 
+For materialized multi-metric CUDA and ROCm plans, a signed maxT query
+borrows the prepared combination words, chunks, shape hints and first
+matching metric ID. Its private launch header selects that one ID, disables
+graph capture and clears permutations. Each preparation has two lazy
+generation slots, one for Pearson and one for Spearman. The full plan
+keeps its own generation. Changing the ranking direction leaves the
+combination and metric arrays unchanged, so the payload can reuse those
+arrays while scoring and ranking again. A generation identifies content.
+Only the payload knows whether the corresponding upload is still resident.
+
+Memory preflight and execution receive the same descriptor view. The
+full-width admission check still precedes projection. Single-metric plans
+keep their original identity. Streamed batches, projected R² and MI queries
+and transient Metal projections use generation zero. If the process runs
+out of nonzero generations, subsequent requests for new identities also
+use zero and clear the immutable flag. Older payloads without generation
+support continue to receive uncached descriptors.
+
 CUDA and ROCm compare each chunk's arity, descriptor offset and candidate
 count before reusing host covariance modes. A changed chunk count or split
 refreshes those modes without re-uploading the same device arrays. Graph
