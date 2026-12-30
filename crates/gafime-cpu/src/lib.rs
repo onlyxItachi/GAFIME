@@ -33,7 +33,7 @@ use gafime_types::{
 use rayon::prelude::*;
 
 use crate::kernels::{
-    precision::{score_precision_continuous_combo_into, PrecisionScoreScratch},
+    precision::{ObservedScorer, PrecisionScoreScratch},
     score_continuous_combo_into, ContinuousScoreScratch, MetricKernel,
 };
 use crate::matrix::CpuMatrix;
@@ -231,6 +231,13 @@ fn precision_base_protocol<'a>(
     Ok(base)
 }
 
+fn multiple_precision_candidates(chunks: &[GafimeArityChunk]) -> bool {
+    let mut nonempty = chunks.iter().filter(|chunk| chunk.combo_count != 0);
+    nonempty
+        .next()
+        .is_some_and(|first| first.combo_count > 1 || nonempty.next().is_some())
+}
+
 fn execute_precision_fp32(
     matrix: &CpuPrecisionMatrix,
     protocol: &GafimeLaunchProtocol,
@@ -259,16 +266,20 @@ fn execute_precision_fp32(
         ));
     }
 
+    let scorer = ObservedScorer::new(
+        matrix,
+        &metric_kernels,
+        mi_approximate,
+        multiple_precision_candidates(chunks),
+    );
     let rows_written = if protocol.rank.top_k == 0 {
         let mut output_row = 0usize;
         for chunk in chunks {
             output_row += execute_precision_chunk_fp32(
-                matrix,
+                &scorer,
                 protocol,
                 chunk,
                 combo_indices,
-                &metric_kernels,
-                mi_approximate,
                 result,
                 output_row,
             )?;
@@ -276,15 +287,7 @@ fn execute_precision_fp32(
         result.row_count = output_row as u64;
         result.row_count
     } else {
-        execute_precision_ranked_fp32(
-            matrix,
-            protocol,
-            chunks,
-            combo_indices,
-            &metric_kernels,
-            mi_approximate,
-            result,
-        )?
+        execute_precision_ranked_fp32(&scorer, protocol, chunks, combo_indices, result)?
     };
     Ok(BackendExecutionStats {
         launched_chunks: chunks.len() as u64,
@@ -321,16 +324,20 @@ fn execute_precision_f64(
         ));
     }
 
+    let scorer = ObservedScorer::new(
+        matrix,
+        &metric_kernels,
+        mi_approximate,
+        multiple_precision_candidates(chunks),
+    );
     let rows_written = if protocol.rank.top_k == 0 {
         let mut output_row = 0usize;
         for chunk in chunks {
             output_row += execute_precision_chunk_f64(
-                matrix,
+                &scorer,
                 protocol,
                 chunk,
                 combo_indices,
-                &metric_kernels,
-                mi_approximate,
                 result,
                 output_row,
             )?;
@@ -338,15 +345,7 @@ fn execute_precision_f64(
         result.row_count = output_row as u64;
         result.row_count
     } else {
-        execute_precision_ranked_f64(
-            matrix,
-            protocol,
-            chunks,
-            combo_indices,
-            &metric_kernels,
-            mi_approximate,
-            result,
-        )?
+        execute_precision_ranked_f64(&scorer, protocol, chunks, combo_indices, result)?
     };
     Ok(BackendExecutionStats {
         launched_chunks: chunks.len() as u64,
@@ -355,20 +354,17 @@ fn execute_precision_f64(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_precision_chunk_fp32(
-    matrix: &CpuPrecisionMatrix,
+    scorer: &ObservedScorer<'_>,
     protocol: &GafimeLaunchProtocol,
     chunk: &GafimeArityChunk,
     combo_indices: &[u32],
-    metric_kernels: &[MetricKernel],
-    mi_approximate: bool,
     result: &mut GafimeResultTable,
     output_offset: usize,
 ) -> OrchestratorResult<usize> {
     let (arity, row_count, combo_start) = validated_precision_chunk(chunk, combo_indices)?;
     let mi_bins = mi_bins_for_chunk(protocol, chunk);
-    let metric_count = precision_metric_count(metric_kernels)?;
+    let metric_count = scorer.metric_count()?;
     let score_count = row_count
         .checked_mul(metric_count)
         .ok_or(OrchestratorError::InvalidPlan(
@@ -386,15 +382,7 @@ fn execute_precision_chunk_fp32(
             |scratch, (row, destination)| {
                 let combo =
                     &combo_indices[combo_start + row * arity..combo_start + (row + 1) * arity];
-                let CpuPrecisionSlice::F32(scores) = score_precision_continuous_combo_into(
-                    matrix,
-                    combo,
-                    metric_kernels,
-                    mi_bins,
-                    mi_approximate,
-                    scratch,
-                )?
-                else {
+                let CpuPrecisionSlice::F32(scores) = scorer.score(combo, mi_bins, scratch)? else {
                     return Err(OrchestratorError::InvalidPlan(
                         "fp32 Core profile produced a non-f32 score row",
                     ));
@@ -434,20 +422,17 @@ fn execute_precision_chunk_fp32(
     Ok(row_count)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_precision_chunk_f64(
-    matrix: &CpuPrecisionMatrix,
+    scorer: &ObservedScorer<'_>,
     protocol: &GafimeLaunchProtocol,
     chunk: &GafimeArityChunk,
     combo_indices: &[u32],
-    metric_kernels: &[MetricKernel],
-    mi_approximate: bool,
     result: &mut GafimeResultTableF64,
     output_offset: usize,
 ) -> OrchestratorResult<usize> {
     let (arity, row_count, combo_start) = validated_precision_chunk(chunk, combo_indices)?;
     let mi_bins = mi_bins_for_chunk(protocol, chunk);
-    let metric_count = precision_metric_count(metric_kernels)?;
+    let metric_count = scorer.metric_count()?;
     let score_count = row_count
         .checked_mul(metric_count)
         .ok_or(OrchestratorError::InvalidPlan(
@@ -460,19 +445,11 @@ fn execute_precision_chunk_f64(
         .par_chunks_mut(metric_count)
         .enumerate()
         .try_for_each_init(
-            || PrecisionScoreScratch::new(matrix.profile()),
+            || PrecisionScoreScratch::new(scorer.profile()),
             |scratch, (row, destination)| {
                 let combo =
                     &combo_indices[combo_start + row * arity..combo_start + (row + 1) * arity];
-                let CpuPrecisionSlice::F64(scores) = score_precision_continuous_combo_into(
-                    matrix,
-                    combo,
-                    metric_kernels,
-                    mi_bins,
-                    mi_approximate,
-                    scratch,
-                )?
-                else {
+                let CpuPrecisionSlice::F64(scores) = scorer.score(combo, mi_bins, scratch)? else {
                     return Err(OrchestratorError::InvalidPlan(
                         "mixed/fp64 Core profile produced a non-f64 score row",
                     ));
@@ -510,15 +487,6 @@ fn execute_precision_chunk_f64(
         }
     }
     Ok(row_count)
-}
-
-fn precision_metric_count(metric_kernels: &[MetricKernel]) -> OrchestratorResult<usize> {
-    if metric_kernels.is_empty() {
-        return Err(OrchestratorError::InvalidPlan(
-            "precision execution requires at least one metric",
-        ));
-    }
-    Ok(metric_kernels.len())
 }
 
 fn validated_precision_chunk(
@@ -592,14 +560,11 @@ fn precision_ranked_work(
     Ok(work)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_precision_ranked_fp32(
-    matrix: &CpuPrecisionMatrix,
+    scorer: &ObservedScorer<'_>,
     protocol: &GafimeLaunchProtocol,
     chunks: &[GafimeArityChunk],
     combo_indices: &[u32],
-    metric_kernels: &[MetricKernel],
-    mi_approximate: bool,
     result: &mut GafimeResultTable,
 ) -> OrchestratorResult<u64> {
     // SAFETY: the prepared plan keeps its metric-id slice live and immutable
@@ -611,7 +576,7 @@ fn execute_precision_ranked_fp32(
         .ok_or(OrchestratorError::InvalidPlan(
             "rank primary metric is not in the metric set",
         ))?;
-    let metric_count = precision_metric_count(metric_kernels)?;
+    let metric_count = scorer.metric_count()?;
     let work = precision_ranked_work(protocol, chunks, combo_indices)?;
     let score_count =
         work.len()
@@ -627,14 +592,8 @@ fn execute_precision_ranked_fp32(
             |scratch, (candidate, destination)| {
                 let combo = &combo_indices
                     [candidate.combo_offset..candidate.combo_offset + candidate.arity];
-                let CpuPrecisionSlice::F32(scores) = score_precision_continuous_combo_into(
-                    matrix,
-                    combo,
-                    metric_kernels,
-                    candidate.mi_bins,
-                    mi_approximate,
-                    scratch,
-                )?
+                let CpuPrecisionSlice::F32(scores) =
+                    scorer.score(combo, candidate.mi_bins, scratch)?
                 else {
                     return Err(OrchestratorError::InvalidPlan(
                         "fp32 Core profile produced a non-f32 ranking score row",
@@ -693,14 +652,11 @@ fn execute_precision_ranked_fp32(
     Ok(result.row_count)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_precision_ranked_f64(
-    matrix: &CpuPrecisionMatrix,
+    scorer: &ObservedScorer<'_>,
     protocol: &GafimeLaunchProtocol,
     chunks: &[GafimeArityChunk],
     combo_indices: &[u32],
-    metric_kernels: &[MetricKernel],
-    mi_approximate: bool,
     result: &mut GafimeResultTableF64,
 ) -> OrchestratorResult<u64> {
     // SAFETY: the prepared plan keeps its metric-id slice live and immutable
@@ -712,7 +668,7 @@ fn execute_precision_ranked_f64(
         .ok_or(OrchestratorError::InvalidPlan(
             "rank primary metric is not in the metric set",
         ))?;
-    let metric_count = precision_metric_count(metric_kernels)?;
+    let metric_count = scorer.metric_count()?;
     let work = precision_ranked_work(protocol, chunks, combo_indices)?;
     let score_count =
         work.len()
@@ -724,18 +680,12 @@ fn execute_precision_ranked_f64(
     work.par_iter()
         .zip(scored.par_chunks_mut(metric_count))
         .try_for_each_init(
-            || PrecisionScoreScratch::new(matrix.profile()),
+            || PrecisionScoreScratch::new(scorer.profile()),
             |scratch, (candidate, destination)| {
                 let combo = &combo_indices
                     [candidate.combo_offset..candidate.combo_offset + candidate.arity];
-                let CpuPrecisionSlice::F64(scores) = score_precision_continuous_combo_into(
-                    matrix,
-                    combo,
-                    metric_kernels,
-                    candidate.mi_bins,
-                    mi_approximate,
-                    scratch,
-                )?
+                let CpuPrecisionSlice::F64(scores) =
+                    scorer.score(combo, candidate.mi_bins, scratch)?
                 else {
                     return Err(OrchestratorError::InvalidPlan(
                         "mixed/fp64 Core profile produced a non-f64 ranking score row",
