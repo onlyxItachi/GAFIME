@@ -336,6 +336,14 @@ pub fn build_continuous_plan_for_feature_orders(
     let mut shape_hints = Vec::new();
 
     for arity in 1..=requested_max_arity {
+        // Both input orders have already passed validation. Only the
+        // higher orders share a pool, so an empty unary order cannot
+        // rule out pairs. A zero cap, however, rules out all chunks.
+        if request.max_combinations_per_arity == 0
+            || (arity > 1 && arity as usize > higher_features.len())
+        {
+            break;
+        }
         if arity == 1 && !include_unary {
             continue;
         }
@@ -350,11 +358,6 @@ pub fn build_continuous_plan_for_feature_orders(
             request.max_combinations_per_arity,
         );
         if limit == 0 {
-            // Only unaries have a separate feature order. Once a higher
-            // arity is impossible, all larger ones are impossible too.
-            if arity > 1 {
-                break;
-            }
             continue;
         }
         let descriptor_offset = total_descriptor_words;

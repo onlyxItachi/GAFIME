@@ -7,6 +7,7 @@ from dataclasses import KW_ONLY, dataclass, field, replace
 import hashlib
 import importlib
 import math
+import operator
 import os
 import sys
 import threading
@@ -534,7 +535,9 @@ def _append_numeric(values: array, value: object, label: str, precision: str) ->
 
 def _continuous_cap_warnings(config: EngineConfig, cols: int) -> List[str]:
     budget = config.budget
-    candidate_cols = _feature_candidate_count(cols, budget)
+    # Keep the recurrence in unbounded Python integers even if the shape
+    # came from a fixed-width integer scalar.
+    candidate_cols = operator.index(_feature_candidate_count(cols, budget))
     max_per_arity = int(budget.max_combinations_per_k)
     warnings: List[str] = []
     if (

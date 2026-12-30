@@ -228,6 +228,51 @@ def test_cap_warning_interval_matches_independent_combination_counts():
                     ]
 
 
+def test_cap_warning_interval_preserves_other_messages_and_their_order():
+    def messages(cols, *, limit, cap, top):
+        budget = ComputeBudget(
+            max_comb_size=limit,
+            max_feature_candidate=None,
+            max_combinations_per_k=cap,
+            top_features_for_higher_k=top,
+        )
+        return v1_adapter._continuous_cap_warnings(EngineConfig(budget=budget), cols)
+
+    def capped(k):
+        return f"k={k} combinations capped by max_combinations_per_k."
+
+    assert messages(2, limit=2, cap=2, top=2) == []
+    assert messages(3, limit=3, cap=3, top=3) == [capped(2)]
+    assert messages(6, limit=6, cap=20, top=6) == [capped(3)]
+    assert messages(9, limit=6, cap=36, top=9) == [capped(k) for k in range(2, 7)]
+    assert messages(3, limit=4, cap=0, top=0) == [
+        "top_features_for_higher_k < 1; higher-order combos will be empty.",
+        "max_comb_size exceeds feature count; will cap to n_features.",
+        "Unary combinations capped by max_combinations_per_k.",
+    ]
+    defaults = EngineConfig(budget=ComputeBudget(max_feature_candidate=-1))
+    assert v1_adapter._continuous_cap_warnings(defaults, 2048) == [
+        "max_feature_candidate=-1 without explicit limits; "
+        "applying practical safety cap of 1024 features."
+    ]
+
+
+def test_cap_warning_counts_use_python_integers_for_typed_widths():
+    np = pytest.importorskip("numpy")
+    budget = ComputeBudget(
+        max_comb_size=3,
+        max_feature_candidate=None,
+        max_combinations_per_k=5_000_000_000,
+        top_features_for_higher_k=100_000,
+    )
+    # C(100000, 2) just misses the cap, and C(100000, 3) exceeds it.
+    with np.errstate(over="raise"):
+        actual = v1_adapter._continuous_cap_warnings(
+            EngineConfig(budget=budget), np.uint32(100_000)
+        )
+    assert actual == ["k=3 combinations capped by max_combinations_per_k."]
+
+
 def test_compute_budget_preserves_first_six_positional_fields():
     budget = ComputeBudget(
         3,
