@@ -780,8 +780,8 @@ fn preflight_screened_continuous_execution(
         .len()
         .min(config.budget.top_features_for_higher_k as usize);
     let higher_features = &unary_features[..higher_feature_count];
-    if config.graph_requested {
-        let _combined = prepare_continuous_execution_for_feature_orders(
+    let prepare_combined = || {
+        prepare_continuous_execution_for_feature_orders(
             config,
             rows,
             cols,
@@ -789,8 +789,17 @@ fn preflight_screened_continuous_execution(
             higher_features,
             true,
             true,
-        )?;
-        return Ok(());
+        )
+    };
+    // Screening leaves buffers on the resident matrix. Replacing them
+    // can exceed the budget even when both launches fit in isolation.
+    let check_combined = || -> Result<(), PyBoundaryError> {
+        let combined = prepare_combined()?;
+        let peak = continuous_staged_device_footprint_bytes(&[&unary, &combined]);
+        check_footprint(peak)
+    };
+    if config.graph_requested {
+        return check_combined();
     }
 
     let higher = prepare_continuous_execution_for_feature_orders(
@@ -802,8 +811,6 @@ fn preflight_screened_continuous_execution(
         false,
         false,
     )?;
-    let staged_footprint = continuous_staged_device_footprint_bytes(&[&unary, &higher]);
-    check_footprint(staged_footprint)?;
     let result_capacity = unary
         .result_capacity()
         .saturating_add(higher.result_capacity());
@@ -828,16 +835,16 @@ fn preflight_screened_continuous_execution(
         result_metric_count,
         retained_complete_descriptor_words,
     );
-    if needs_complete_family || screened_storage > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES {
-        let _combined = prepare_continuous_execution_for_feature_orders(
-            config,
-            rows,
-            cols,
-            &unary_features,
-            higher_features,
-            true,
-            true,
-        )?;
+    if screened_storage > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES {
+        // The higher-only plan is discarded before it can launch.
+        drop(higher);
+        return check_combined();
+    }
+    check_footprint(continuous_staged_device_footprint_bytes(&[&unary, &higher]))?;
+    if needs_complete_family {
+        // Retain the standalone admission check for the null family.
+        // It is not a third observed launch.
+        let _complete = prepare_combined()?;
     }
     Ok(())
 }
@@ -2914,6 +2921,132 @@ mod tests {
             eprintln!("checking {name} {profile:?} split and complete draw extrema");
             check_split_and_complete_draws(backend, profile);
         }
+    }
+
+    fn screened_gpu_config(backend_kind: u32, top: u32, budget_mb: u64) -> EngineConfig {
+        let mut cfg = EngineConfig {
+            backend_kind,
+            precision: PrecisionProfile::Fp32,
+            metric_ids: vec![GAFIME_METRIC_PEARSON],
+            permutation_tests: 0,
+            num_repeats: 1,
+            ..EngineConfig::default()
+        };
+        cfg.budget.max_feature_candidate = -1;
+        cfg.budget.max_comb_size = 2;
+        cfg.budget.max_combinations_per_k = 5_000;
+        cfg.budget.top_features_for_higher_k = top;
+        cfg.budget.vram_budget_mb = budget_mb;
+        cfg
+    }
+
+    fn assert_device_budget_error(result: Result<(), PyBoundaryError>) {
+        assert!(matches!(
+            result,
+            Err(PyBoundaryError::Orchestrator(
+                OrchestratorError::Unsupported(
+                    "continuous plan device footprint exceeds budget.vram_budget_mb"
+                )
+            ))
+        ));
+    }
+
+    #[test]
+    fn screened_preflight_charges_the_observed_replacement() {
+        // Host accounting only. Both standalone plans fit 1 MiB in every case.
+        for (backend, graph, rows, cols, peak) in [
+            (GAFIME_BACKEND_CUDA, true, 244, 1_024, 1_051_532),
+            (GAFIME_BACKEND_ROCM, true, 246, 1_024, 1_050_564),
+            (GAFIME_BACKEND_METAL, true, 256, 1_010, 1_048_592),
+            (GAFIME_BACKEND_CUDA, false, 245, 1_024, 1_051_544),
+            (GAFIME_BACKEND_ROCM, false, 247, 1_024, 1_050_572),
+            (GAFIME_BACKEND_METAL, false, 246, 1_047, 1_048_648),
+        ] {
+            let top = if graph { 2 } else { 45 };
+            let mut cfg = screened_gpu_config(backend, top, 1);
+            cfg.graph_requested = graph;
+            let ids = (0..cols).rev().collect::<Vec<_>>();
+            let prepare = |u: &[u32], h: &[u32]| {
+                prepare_continuous_execution_for_feature_orders(
+                    &cfg,
+                    rows,
+                    cols,
+                    u,
+                    h,
+                    !u.is_empty(),
+                    graph && !h.is_empty(),
+                )
+                .unwrap()
+            };
+            let unary = prepare(&ids, &[]);
+            let next = prepare(if graph { &ids } else { &[] }, &ids[..top as usize]);
+            assert_eq!(
+                continuous_staged_device_footprint_bytes(&[&unary, &next]),
+                peak
+            );
+            assert_device_budget_error(preflight_screened_continuous_execution(&cfg, rows, cols));
+            preflight_screened_continuous_execution(&cfg, rows - 1, cols).unwrap();
+        }
+    }
+
+    #[test]
+    fn screened_preflight_checks_combined_growth_only_on_host_fallback() {
+        // Repeated metric IDs model wide results without allocating a table.
+        // With one pair, the split charge is 4m(2n+1) + 52n + 36 bytes.
+        // The combined launch grows the retained metric buffer, the pair alone does not.
+        for (cols, metrics, plain) in [(8_192, 8_185, 536_870_920), (8_193, 8_184, 536_870_904)] {
+            let mut cfg = screened_gpu_config(GAFIME_BACKEND_CUDA, 2, 300);
+            cfg.budget.max_combinations_per_k = u64::MAX;
+            cfg.metric_ids = vec![GAFIME_METRIC_PEARSON; metrics];
+            let n = u64::from(cols);
+            assert_eq!(
+                screened_candidate_storage_bytes(cfg.precision, n, 2, n + 1, 2, metrics as u32, 0),
+                plain
+            );
+            for (permutations, repeats) in [(0, 1), (2, 1), (0, 2)] {
+                cfg.permutation_tests = permutations;
+                cfg.num_repeats = repeats;
+                let result = preflight_screened_continuous_execution(&cfg, 64, cols);
+                if plain < DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES
+                    && permutations == 0
+                    && repeats == 1
+                {
+                    result.unwrap();
+                } else {
+                    assert_device_budget_error(result);
+                }
+            }
+            cfg.budget.vram_budget_mb = 1_024;
+            preflight_screened_continuous_execution(&cfg, 64, cols).unwrap();
+        }
+    }
+
+    #[test]
+    fn screened_preflight_does_not_charge_a_discarded_transition_before_admission() {
+        // As above, use a synthetic wide metric list. The two standalone
+        // stages fit. The combined host charge is 539,527,424 bytes.
+        // A premature unary-to-higher check would mask this host error.
+        let mut cfg = screened_gpu_config(GAFIME_BACKEND_CUDA, 129, 300);
+        cfg.budget.max_combinations_per_k = u64::MAX;
+        cfg.metric_ids = vec![GAFIME_METRIC_PEARSON; 8_192];
+        assert!(matches!(
+            preflight_screened_continuous_execution(&cfg, 64, 8_192),
+            Err(PyBoundaryError::Orchestrator(
+                OrchestratorError::Unsupported(
+                    "unranked continuous candidate storage exceeds the host-memory budget"
+                )
+            ))
+        ));
+    }
+
+    #[test]
+    fn screened_preflight_does_not_launch_the_retained_family() {
+        // Metal unary-to-higher peaks at 1,756,092 bytes. The retained
+        // complete plan fits alone but would exceed 2 MiB as a third launch.
+        let mut cfg = screened_gpu_config(GAFIME_BACKEND_METAL, 500, 2);
+        cfg.budget.max_combinations_per_k = 124_750;
+        cfg.num_repeats = 2;
+        preflight_screened_continuous_execution(&cfg, 128, 500).unwrap();
     }
 
     #[test]
