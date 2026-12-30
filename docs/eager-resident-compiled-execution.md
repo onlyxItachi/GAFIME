@@ -214,8 +214,11 @@ All three paths use the same Rust candidate planner:
   GPU draws can also share their target-independent unary order. The
   optional schedule retains at most 16,384 32-bit indices (64 KiB)
   per request, counting rank positions and any sampled unary IDs together.
-  Generating a capped unary pool can temporarily allocate one index per
-  candidate feature before truncation. Larger schedules use the same
+  The Core caller owns a separate unary pool. Truncating its length
+  after sampling can leave capacity for one index per candidate feature
+  throughout significance evaluation. Generating a capped GPU host
+  schedule also requires full-width temporary storage before boxing
+  its retained prefix. Larger schedules use the same
   CPython draws directly, including rejection sampling for a capped unary
   shuffle. Every draw scores and ranks its own features. A variable-width
   expanded decision-path family gets its own schedule;

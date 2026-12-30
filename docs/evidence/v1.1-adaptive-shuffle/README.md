@@ -24,9 +24,12 @@ B builds a [shuffle of rank positions](../../../crates/gafime-orchestrator/src/p
 once per eligible repeated search. [Core](../../../crates/gafime-cpu/src/significance.rs)
 uses the supplied pool length. The [GPU host path](../../../crates/gafime-py/src/continuous.rs)
 can also keep the sampled unary IDs. This takes 10 or 42 retained 32-bit
-words respectively on these cases. The optional index budget is 64 KiB
-per request. Building the GPU unary order can still need width-sized
-temporary storage. Excessive schedules use direct planning, and a changed
+words respectively on these cases. The 64 KiB budget covers the optional
+schedule. Core already receives a separate unary pool. At width 32,768
+that vector can retain 128 KiB of capacity across draws even after its
+length falls to 32. The ten extra positions cost 40 bytes. Building the
+GPU unary order can still need width-sized temporary storage. These are
+source-level sizes. Excessive schedules use direct planning, and a changed
 shortlist length requires a fresh shuffle. RNG advancement includes every
 rejection draw even without a materialized vector. An expanded family
 with changing width has its own schedule.

@@ -224,8 +224,10 @@ them. A changed target uses its own facts. See the [installed unary
 comparisons](evidence/v1.1-unary-facts/README.md).
 
 Core budgets 16 MiB per request for retained feature and target orders
-used in numerical scoring. A separate 64 KiB limit applies to retained
-[adaptive screening indices](eager-resident-compiled-execution.md).
+used in numerical scoring. A separate 64 KiB limit covers the optional
+[adaptive screening schedule](eager-resident-compiled-execution.md).
+The caller's existing unary feature pool and its spare capacity are
+outside that schedule.
 
 A target order costs one byte per row for an adaptive MI label if needed,
 plus four bytes in `fp32` or eight in `mixed` and `fp64` for a requested
