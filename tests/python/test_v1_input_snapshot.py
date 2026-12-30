@@ -209,3 +209,57 @@ def test_resident_snapshot_validates_owned_source_range(precision):
             precision=precision,
             include_digests=True,
         )
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+@pytest.mark.parametrize("resident", [False, True])
+def test_selected_storage_preserves_words_without_range_masks(
+    monkeypatch, precision, resident
+):
+    np = pytest.importorskip("numpy")
+    dtype = np.dtype("<f8" if precision == "fp64" else "<f4")
+    limit = np.finfo(dtype).max
+    y = np.array([0, -0.0, limit, -limit, np.inf, -np.inf, np.nan], dtype=dtype)
+    # Include a quiet NaN payload distinct from NumPy's default.
+    words = y.view(f"<u{dtype.itemsize}")
+    words[-1] |= words.dtype.type(17)
+    y = y[::-1]
+    y.flags.writeable = False
+    x = np.asfortranarray(np.column_stack((y, y[::-1])), dtype=dtype)
+
+    def unexpected_mask(*args, **kwargs):
+        raise AssertionError("repacking selected storage needs no finiteness masks")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(np, "isfinite", unexpected_mask)
+        pair = v1_adapter._coerce_row_major_f32_for_cache(
+            x, y, None, precision=precision, include_digests=resident
+        )
+        replacement = v1_adapter._coerce_target_storage(y, precision=precision)
+    assert pair.feature_bytes() == x.tobytes(order="C")
+    assert pair.target_bytes() == y.tobytes()
+    assert replacement.dtype == dtype and replacement.flags.c_contiguous
+    assert (
+        v1_adapter._numeric_storage_to_le_bytes(replacement, precision) == y.tobytes()
+    )
+    assert x.flags.writeable and not y.flags.writeable
+    if resident:
+        assert not np.shares_memory(pair.features, x)
+        assert not np.shares_memory(pair.target, y)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+@pytest.mark.parametrize("resident", [False, True])
+def test_wider_numpy_input_still_checked_before_narrowing(precision, resident):
+    np = pytest.importorskip("numpy")
+    # This finite value would round back to the largest finite binary32.
+    above = np.nextafter(float(np.finfo(np.float32).max), np.inf)
+    narrow = np.array([np.inf, -np.inf], dtype="<f4")
+    wide = np.array([above, -above], dtype="<f8")
+    for x, y, label in ((narrow, wide, "y"), (wide, narrow, "X"), (wide, wide, "X")):
+        with pytest.raises(ValueError, match=f"{label} contains a value outside fp32"):
+            v1_adapter._coerce_row_major_f32_for_cache(
+                x[:, None], y, None, precision=precision, include_digests=resident
+            )
+    with pytest.raises(ValueError, match="y contains a value outside fp32"):
+        v1_adapter._coerce_target_storage(wide[::-1], precision=precision)
