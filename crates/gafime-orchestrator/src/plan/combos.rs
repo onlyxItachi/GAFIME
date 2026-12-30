@@ -11,71 +11,138 @@ use super::{cpython_mt19937::PythonRandom, shapes, CompiledPlan, DEFAULT_DESCRIP
 pub const MI_TEMPLATE_BIN_LEVELS: &[u32] = &[2, 4, 8, 12, 16, 24, 32, 48, 64, 96];
 pub const MI_SAMPLES_PER_JOINT_BIN: u64 = 8;
 pub const DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+const DESCRIPTOR_OVERFLOW: OrchestratorError =
+    OrchestratorError::InvalidPlan("continuous descriptor count overflows");
+const UNRANKED_STORAGE: OrchestratorError = OrchestratorError::Unsupported(
+    "unranked continuous candidate storage exceeds the host-memory budget",
+);
 
 #[derive(Clone, Debug)]
-pub(crate) struct CombinationDescriptorSource {
-    unary_features: Arc<[u32]>,
-    higher_features: Arc<[u32]>,
+pub(crate) struct CombinationDescriptorSource(FeatureOrders);
+
+#[derive(Clone, Debug)]
+enum FeatureOrders {
+    Shared {
+        order: Arc<[u32]>,
+        unary_len: usize,
+        higher_len: usize,
+    },
+    Distinct {
+        unary: Arc<[u32]>,
+        higher: Arc<[u32]>,
+    },
 }
 
 impl CombinationDescriptorSource {
-    pub(crate) fn new(unary_features: &[u32], higher_features: &[u32]) -> Self {
-        let unary_features: Arc<[u32]> = unary_features.into();
-        let higher_features = if unary_features.as_ref() == higher_features {
-            Arc::clone(&unary_features)
+    pub(crate) fn new(unary: &[u32], higher: &[u32]) -> Self {
+        let (short, long) = if unary.len() <= higher.len() {
+            (unary, higher)
         } else {
-            Arc::from(higher_features)
+            (higher, unary)
         };
-        Self {
-            unary_features,
-            higher_features,
+        if short.as_ptr() == long.as_ptr() || long.starts_with(short) {
+            // Share storage even when one family consumes fewer IDs. Do not
+            // expose the longer order as extra members of the shorter family.
+            Self(FeatureOrders::Shared {
+                order: Arc::from(long),
+                unary_len: unary.len(),
+                higher_len: higher.len(),
+            })
+        } else {
+            Self(FeatureOrders::Distinct {
+                unary: Arc::from(unary),
+                higher: Arc::from(higher),
+            })
+        }
+    }
+
+    fn for_chunks(unary: &[u32], higher: &[u32], chunks: &[GafimeArityChunk]) -> Self {
+        // The first n-k+1 lexicographic k-tuples fix their first k-1
+        // positions and advance only the final position. Thus c>0 rows
+        // touch exactly min(n, k-1+c) positions, in a contiguous prefix.
+        // Beyond that first run we already need the entire supplied order.
+        let mut unary_len = 0;
+        let mut higher_len = 0;
+        for chunk in chunks {
+            debug_assert!(chunk.arity > 0 && chunk.combo_count > 0);
+            if chunk.arity == 1 {
+                unary_len = chunk.combo_count as usize;
+            } else {
+                let stop = chunk.combo_count.saturating_add(u64::from(chunk.arity - 1));
+                higher_len = higher_len.max(stop.min(higher.len() as u64) as usize);
+            }
+        }
+        Self::new(&unary[..unary_len], &higher[..higher_len])
+    }
+
+    fn orders(&self) -> (&[u32], &[u32]) {
+        match &self.0 {
+            FeatureOrders::Shared {
+                order,
+                unary_len,
+                higher_len,
+            } => (&order[..*unary_len], &order[..*higher_len]),
+            FeatureOrders::Distinct { unary, higher } => (unary, higher),
         }
     }
 
     pub(super) fn features_for_arity(&self, arity: u32) -> &[u32] {
+        let (unary, higher) = self.orders();
         if arity == 1 {
-            &self.unary_features
+            unary
         } else {
-            &self.higher_features
+            higher
         }
     }
 
     pub(super) fn retained_word_count(&self) -> usize {
-        if Arc::ptr_eq(&self.unary_features, &self.higher_features) {
-            self.unary_features.len()
-        } else {
-            self.unary_features
-                .len()
-                .saturating_add(self.higher_features.len())
+        match &self.0 {
+            FeatureOrders::Shared { order, .. } => order.len(),
+            FeatureOrders::Distinct { unary, higher } => unary.len().saturating_add(higher.len()),
         }
     }
 
     pub(super) fn validate(&self, n_features: u32) -> OrchestratorResult<()> {
-        validate_feature_order(&self.unary_features, n_features)?;
-        if !Arc::ptr_eq(&self.unary_features, &self.higher_features) {
-            validate_feature_order(&self.higher_features, n_features)?;
+        match &self.0 {
+            FeatureOrders::Shared { order, .. } => validate_feature_order(order, n_features),
+            FeatureOrders::Distinct { unary, higher } => {
+                validate_feature_order(unary, n_features)?;
+                validate_feature_order(higher, n_features)
+            }
         }
-        Ok(())
     }
 
     pub(super) fn materialize(&self, chunks: &[GafimeArityChunk]) -> Vec<u32> {
-        let descriptor_words = chunks.iter().fold(0u64, |total, chunk| {
-            total.saturating_add(chunk.combo_count.saturating_mul(u64::from(chunk.arity)))
-        });
-        let capacity = usize::try_from(descriptor_words)
-            .expect("materialized descriptor buffer exceeds the host address space");
-        let mut descriptors = Vec::with_capacity(capacity);
-        for chunk in chunks {
-            generate_combinations_from_features_limited(
-                self.features_for_arity(chunk.arity),
-                chunk.arity as usize,
-                chunk.combo_count,
-                &mut descriptors,
-            );
-        }
-        debug_assert_eq!(descriptors.len(), capacity);
-        descriptors
+        let (unary, higher) = self.orders();
+        materialize_orders(unary, higher, chunks)
     }
+}
+
+fn materialize_orders(
+    unary_features: &[u32],
+    higher_features: &[u32],
+    chunks: &[GafimeArityChunk],
+) -> Vec<u32> {
+    let descriptor_words = chunks.iter().fold(0u64, |total, chunk| {
+        total.saturating_add(chunk.combo_count.saturating_mul(u64::from(chunk.arity)))
+    });
+    let capacity = usize::try_from(descriptor_words)
+        .expect("materialized descriptor buffer exceeds the host address space");
+    let mut descriptors = Vec::with_capacity(capacity);
+    for chunk in chunks {
+        generate_combinations_from_features_limited(
+            if chunk.arity == 1 {
+                unary_features
+            } else {
+                higher_features
+            },
+            chunk.arity as usize,
+            chunk.combo_count,
+            &mut descriptors,
+        );
+    }
+    debug_assert_eq!(descriptors.len(), capacity);
+    descriptors
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,6 +367,77 @@ pub fn build_continuous_plan(request: ContinuousPlanRequest) -> OrchestratorResu
     build_continuous_plan_for_feature_orders(request, &features, &features, true)
 }
 
+fn triangle(k: u64) -> u128 {
+    u128::from(k) * u128::from(k + 1) / 2
+}
+
+/// Rows and descriptor words for arities 2..=last, after capping each
+/// independently. The validated, distinct IDs limit width to u32::MAX.
+/// Even triangle(u32::MAX) * u64::MAX fits u128.
+fn higher_totals(width: u64, last: u64, cap: u64) -> (u128, u128) {
+    debug_assert!(last <= width && width <= u64::from(u32::MAX));
+    let (mut rows, mut words) = (0, 0);
+    let mut k = 2;
+    while k <= last {
+        let count = capped_binomial(width, k, cap);
+        // By symmetry and unimodality all counts from k through width-k
+        // hit this same cap. Skip that interval. C(68,34) exceeds u64::MAX,
+        // so even an unlimited request visits only the two short tails.
+        let end = if count == cap {
+            last.min(width - k).max(k)
+        } else {
+            k
+        };
+        rows += u128::from(count) * u128::from(end - k + 1);
+        words += u128::from(count) * (triangle(end) - triangle(k - 1));
+        k = end + 1;
+    }
+    (rows, words)
+}
+
+/// Avoid building two arity-sized vectors just to report an impossible
+/// request. Leave ordinary plans to the existing checked construction.
+fn preflight_arity_storage(
+    request: &ContinuousPlanRequest,
+    unary_width: usize,
+    higher_width: usize,
+) -> OrchestratorResult<()> {
+    let cap = request.max_combinations_per_arity;
+    let width = higher_width as u64;
+    let last = width.min(u64::from(request.max_arity));
+    if last < 2 || cap == 0 {
+        return Ok(());
+    }
+    let unary = u128::from(cap.min(unary_width as u64));
+    let fits = |rows: u128, words: u128| {
+        // Each row needs at least one word. The original loop checks
+        // descriptor overflow first, before both rows and the host budget.
+        if words > u128::from(u64::MAX) {
+            return Err(DESCRIPTOR_OVERFLOW);
+        }
+        if request.rank.top_k == 0
+            && unranked_candidate_storage_bytes(
+                rows as u64,
+                words as u64,
+                last as u32,
+                request.metric_ids.len() as u32,
+                request.precision,
+            ) > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES
+        {
+            return Err(UNRANKED_STORAGE);
+        }
+        Ok(())
+    };
+    let max_rows = unary + u128::from(cap) * u128::from(last - 1);
+    let max_words = unary + u128::from(cap) * (triangle(last) - 1);
+    // A failed upper bound proves nothing about the actual family.
+    if fits(max_rows, max_words).is_ok() {
+        return Ok(());
+    }
+    let (rows, words) = higher_totals(width, last, cap);
+    fits(rows + unary, words + unary)
+}
+
 pub fn build_continuous_plan_for_feature_orders(
     request: ContinuousPlanRequest,
     unary_features: &[u32],
@@ -327,7 +465,18 @@ pub fn build_continuous_plan_for_feature_orders(
         ));
     }
     validate_feature_order(unary_features, request.n_features)?;
-    validate_feature_order(higher_features, request.n_features)?;
+    if !std::ptr::eq(unary_features, higher_features) {
+        validate_feature_order(higher_features, request.n_features)?;
+    }
+    preflight_arity_storage(
+        &request,
+        if include_unary {
+            unary_features.len()
+        } else {
+            0
+        },
+        higher_features.len(),
+    )?;
 
     let requested_max_arity = request.max_arity.min(request.n_features);
     let mut chunks = Vec::new();
@@ -336,6 +485,14 @@ pub fn build_continuous_plan_for_feature_orders(
     let mut shape_hints = Vec::new();
 
     for arity in 1..=requested_max_arity {
+        // Both input orders have already passed validation. Only the
+        // higher orders share a pool, so an empty unary order cannot
+        // rule out pairs. A zero cap, however, rules out all chunks.
+        if request.max_combinations_per_arity == 0
+            || (arity > 1 && arity as usize > higher_features.len())
+        {
+            break;
+        }
         if arity == 1 && !include_unary {
             continue;
         }
@@ -344,21 +501,21 @@ pub fn build_continuous_plan_for_feature_orders(
         } else {
             higher_features
         };
-        let planned_count = binomial_saturating_u128(feature_order.len() as u64, arity as u64);
-        let limit = saturating_u64_offset(planned_count).min(request.max_combinations_per_arity);
+        let limit = capped_binomial(
+            feature_order.len() as u64,
+            u64::from(arity),
+            request.max_combinations_per_arity,
+        );
         if limit == 0 {
             continue;
         }
         let descriptor_offset = total_descriptor_words;
-        let descriptor_words =
-            limit
-                .checked_mul(u64::from(arity))
-                .ok_or(OrchestratorError::InvalidPlan(
-                    "continuous descriptor count overflows",
-                ))?;
-        total_descriptor_words = total_descriptor_words.checked_add(descriptor_words).ok_or(
-            OrchestratorError::InvalidPlan("continuous descriptor count overflows"),
-        )?;
+        let descriptor_words = limit
+            .checked_mul(u64::from(arity))
+            .ok_or(DESCRIPTOR_OVERFLOW)?;
+        total_descriptor_words = total_descriptor_words
+            .checked_add(descriptor_words)
+            .ok_or(DESCRIPTOR_OVERFLOW)?;
         let shape_hint_index = shape_hints.len() as u32;
         let mut shape_hint = shapes::default_shape_hint(request.backend_kind, arity);
         // The sample-size-selected MI template travels in vendor_hint.
@@ -395,7 +552,6 @@ pub fn build_continuous_plan_for_feature_orders(
 
     let max_arity = chunks.iter().map(|chunk| chunk.arity).max().unwrap_or(1);
 
-    let descriptor_source = CombinationDescriptorSource::new(unary_features, higher_features);
     let bounded_rank = request.rank.top_k > 0;
     if !bounded_rank
         && unranked_candidate_storage_bytes(
@@ -406,12 +562,12 @@ pub fn build_continuous_plan_for_feature_orders(
             request.precision,
         ) > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES
     {
-        return Err(OrchestratorError::Unsupported(
-            "unranked continuous candidate storage exceeds the host-memory budget",
-        ));
+        return Err(UNRANKED_STORAGE);
     }
     if !bounded_rank || total_descriptor_words <= DEFAULT_DESCRIPTOR_BATCH_WORDS as u64 {
-        let combo_indices = descriptor_source.materialize(&chunks);
+        // Eager descriptors own the selected IDs. Borrow the input orders
+        // while assembling them, even for a much larger original pool.
+        let combo_indices = materialize_orders(unary_features, higher_features, &chunks);
         Ok(CompiledPlan::from_parts(
             request.backend_kind,
             request.n_samples,
@@ -430,7 +586,7 @@ pub fn build_continuous_plan_for_feature_orders(
             request.n_samples,
             request.n_features,
             max_arity,
-            descriptor_source,
+            CombinationDescriptorSource::for_chunks(unary_features, higher_features, &chunks),
             request.metric_ids,
             chunks,
             shape_hints,
@@ -466,13 +622,35 @@ pub fn unranked_candidate_storage_bytes(
 }
 
 fn validate_feature_order(features: &[u32], n_features: u32) -> OrchestratorResult<()> {
+    // Keep out-of-range diagnostics ahead of duplicates even if the first
+    // duplicate is earlier in the stream.
     if features.iter().any(|&feature| feature >= n_features) {
         return Err(OrchestratorError::InvalidPlan(
             "continuous feature order references an unknown feature",
         ));
     }
-    let mut seen = std::collections::BTreeSet::new();
-    if features.iter().any(|feature| !seen.insert(*feature)) {
+    // The standard all-column order requires no duplicate scratch.
+    if features.windows(2).all(|p| p[0] < p[1]) {
+        return Ok(());
+    }
+    let words = (n_features as usize).div_ceil(u32::BITS as usize);
+    let mut bits = Vec::<u32>::new();
+    // Only allocate the dense bitmap if it fits in the supplied order's
+    // byte length. A tiny shortlist must not allocate for the matrix width.
+    let duplicate = if words <= features.len() && bits.try_reserve_exact(words).is_ok() {
+        bits.resize(words, 0);
+        features.iter().any(|&feature| {
+            let word = &mut bits[(feature / u32::BITS) as usize];
+            let mask = 1u32 << (feature % u32::BITS);
+            let seen = *word & mask != 0;
+            *word |= mask;
+            seen
+        })
+    } else {
+        let mut seen = std::collections::BTreeSet::new();
+        features.iter().any(|feature| !seen.insert(*feature))
+    };
+    if duplicate {
         return Err(OrchestratorError::InvalidPlan(
             "continuous feature order contains a duplicate feature",
         ));
@@ -480,17 +658,45 @@ fn validate_feature_order(features: &[u32], n_features: u32) -> OrchestratorResu
     Ok(())
 }
 
+pub(super) fn capped_binomial(n: u64, k: u64, cap: u64) -> u64 {
+    binomial_to_limit(n, k, u128::from(cap)) as u64
+}
+
+/// Exact combination count, saturated at the result width.
 pub fn binomial_saturating_u128(n: u64, k: u64) -> u128 {
+    binomial_to_limit(n, k, u128::MAX)
+}
+
+// After symmetry, n - k >= k. At step i the prefix C(n - k + i, i)
+// is at least C(2i, i). Even a u64::MAX limit stops within 34 steps,
+// and its intermediate products fit u128. Every prefix at least doubles.
+fn binomial_to_limit(n: u64, k: u64, cap: u128) -> u128 {
     if k > n {
         return 0;
     }
-    let k = k.min(n - k);
-    let mut result = 1u128;
-    for i in 1..=k {
-        let numerator = (n - k + i) as u128;
-        result = result.saturating_mul(numerator) / i as u128;
+    if cap <= 1 {
+        return cap;
     }
-    result
+    let k = k.min(n - k);
+    let mut count = 1u128;
+    for i in 1..=k {
+        let numerator = u128::from(n - k + i);
+        let divisor = u128::from(i);
+        count = if let Some(product) = count.checked_mul(numerator) {
+            product / divisor
+        } else {
+            // For the full-width API, saturating before division can
+            // undercount even an exactly representable coefficient.
+            // Split count = q*i + r. Both r and numerator fit u64.
+            let whole = count / divisor;
+            let tail = (count % divisor) * numerator / divisor;
+            whole.saturating_mul(numerator).saturating_add(tail)
+        };
+        if count >= cap {
+            return cap;
+        }
+    }
+    count
 }
 
 pub fn saturating_u64_offset(value: u128) -> u64 {
@@ -505,6 +711,15 @@ fn generate_combinations_from_features_limited(
 ) -> u64 {
     if arity == 0 || arity > features.len() || limit == 0 {
         return 0;
+    }
+    if arity == 1 {
+        let count = limit.min(features.len() as u64);
+        out.extend_from_slice(&features[..count as usize]);
+        return count;
+    }
+    if limit == 1 || arity == features.len() {
+        out.extend_from_slice(&features[..arity]);
+        return 1;
     }
     let mut combo: Vec<usize> = (0..arity).collect();
     let mut generated = 0u64;
@@ -541,10 +756,363 @@ mod tests {
     };
 
     #[test]
+    fn feature_order_checks_preserve_ids_and_error_priority() {
+        for n in [1u32, 31, 32, 33, 63, 64, 65, 1025] {
+            let mut features = (0..n).collect::<Vec<_>>();
+            validate_feature_order(&features, n).unwrap();
+            features.reverse();
+            validate_feature_order(&features, n).unwrap();
+            features.push(n - 1);
+            assert!(matches!(
+                validate_feature_order(&features, n),
+                Err(OrchestratorError::InvalidPlan(
+                    "continuous feature order contains a duplicate feature"
+                ))
+            ));
+            features.push(n);
+            assert!(matches!(
+                validate_feature_order(&features, n),
+                Err(OrchestratorError::InvalidPlan(
+                    "continuous feature order references an unknown feature"
+                ))
+            ));
+        }
+        // A pair straddling a bitmap word and an extremely sparse order.
+        for width in [64, 65, u32::MAX] {
+            validate_feature_order(&[32, 31], width).unwrap();
+            assert!(validate_feature_order(&[32, 31, 32], width).is_err());
+        }
+    }
+
+    #[test]
     fn counts_without_materializing() {
         assert_eq!(binomial_saturating_u128(5, 2), 10);
         assert_eq!(binomial_saturating_u128(1_000_000, 0), 1);
         assert_eq!(saturating_u64_offset(u128::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn single_combination_appends_the_ordered_prefix() {
+        for (arity, cap, expected) in [
+            (0, 1, &[][..]),
+            (2, 0, &[]),
+            (2, 1, &[5, 1]),
+            (2, 2, &[5, 1, 5, 7]),
+            (3, 1, &[5, 1, 7]),
+            (3, u64::MAX, &[5, 1, 7]),
+            (4, 1, &[]),
+        ] {
+            let mut out = vec![9];
+            let n = generate_combinations_from_features_limited(&[5, 1, 7], arity, cap, &mut out);
+            assert_eq!(out[0], 9);
+            assert_eq!(&out[1..], expected);
+            assert_eq!(n as usize * arity, expected.len());
+        }
+    }
+
+    #[test]
+    fn capped_counts_match_pascal_across_both_widths() {
+        // Independent addition recurrence, including intermediate
+        // product overflow, final saturation and the far edge of each row.
+        let mut row = [0u128; 142];
+        row[0] = 1;
+        for n in 0..=140 {
+            for (k, &exact) in row[..=n + 1].iter().enumerate() {
+                assert_eq!(binomial_saturating_u128(n as u64, k as u64), exact);
+                let boundary = saturating_u64_offset(exact);
+                for cap in [
+                    0,
+                    1,
+                    13,
+                    boundary.saturating_sub(1),
+                    boundary,
+                    boundary.saturating_add(1),
+                    u64::MAX,
+                ] {
+                    let count = capped_binomial(n as u64, k as u64, cap);
+                    assert_eq!(u128::from(count), exact.min(u128::from(cap)));
+                }
+            }
+            for k in (1..=n + 1).rev() {
+                let previous = row[k - 1];
+                row[k] = row[k].saturating_add(previous);
+            }
+        }
+        assert_eq!(capped_binomial(u64::MAX, 2, u64::MAX), u64::MAX);
+        assert_eq!(capped_binomial(u64::MAX, u64::MAX, u64::MAX), 1);
+        assert_eq!(binomial_saturating_u128(u64::MAX, u64::MAX / 2), u128::MAX);
+    }
+
+    fn extreme_request(cap: u64) -> ContinuousPlanRequest {
+        ContinuousPlanRequest {
+            precision: PrecisionProfile::Mixed,
+            backend_kind: GAFIME_BACKEND_CPU,
+            n_samples: 8,
+            n_features: u32::MAX,
+            max_arity: u32::MAX,
+            max_combinations_per_arity: cap,
+            metric_ids: vec![GAFIME_METRIC_PEARSON],
+            mi_bins: 4,
+            rank: GafimeRankSpec::default(),
+        }
+    }
+
+    #[test]
+    fn compressed_totals_match_pascal_prefixes_and_full_width_edges() {
+        let mut row = [0u64; 132];
+        row[0] = 1;
+        for n in 0..=130usize {
+            for cap in [0, 1, 3, 33, 1 << 33, u64::MAX] {
+                let (mut rows, mut words) = (0, 0);
+                for (k, &value) in row.iter().enumerate().take(n + 1) {
+                    if k >= 2 {
+                        let count = u128::from(value.min(cap));
+                        rows += count;
+                        words += count * k as u128;
+                    }
+                    assert_eq!(
+                        higher_totals(n as u64, k as u64, cap),
+                        (rows, words),
+                        "width={n}, last={k}, cap={cap}"
+                    );
+                }
+            }
+            for i in (1..=n + 1).rev() {
+                row[i] = row[i].saturating_add(row[i - 1]);
+            }
+        }
+        let n = u128::from(u32::MAX);
+        let total = n * (n + 1) / 2;
+        // Full width ends with only one tuple, even with a wider cap.
+        for cap in [1u128, 2, 3, n] {
+            assert_eq!(
+                higher_totals(n as u64, n as u64, cap as u64),
+                ((n - 2) * cap + 1, (total - n - 1) * cap + n)
+            );
+        }
+    }
+
+    #[test]
+    fn unranked_preflight_allows_exactly_the_budget() {
+        // Four unary rows at 40 bytes apiece plus capped pairs at 44 bytes.
+        // Exercise the inclusive edge without allocating the half-GiB result.
+        let mut request = extreme_request(12_201_608);
+        request.max_arity = 2;
+        assert_eq!(preflight_arity_storage(&request, 4, 5_000), Ok(()));
+        assert_eq!(
+            preflight_arity_storage(&request, 5, 5_000),
+            Err(UNRANKED_STORAGE)
+        );
+        request.precision = PrecisionProfile::Fp32;
+        assert_eq!(preflight_arity_storage(&request, 5, 5_000), Ok(()));
+        request.precision = PrecisionProfile::Mixed;
+        request.rank.top_k = 1;
+        assert_eq!(preflight_arity_storage(&request, 5, 5_000), Ok(()));
+    }
+
+    #[test]
+    fn arity_preflight_distinguishes_real_overflow_from_a_large_bound() {
+        let n = 65_536;
+        let order = (0..n).collect::<Vec<_>>();
+        let build = |cap, top_k, features: &[u32]| {
+            let mut request = extreme_request(cap);
+            request.n_features = n;
+            request.rank.top_k = top_k;
+            request.rank.primary_metric = GAFIME_METRIC_PEARSON;
+            build_continuous_plan_for_feature_orders(request, &order, features, true)
+        };
+        let cap = 1 << 33;
+        assert!(triangle(u64::from(n)) * u128::from(cap) > u128::from(u64::MAX));
+        assert_eq!(build(cap, 0, &order).unwrap_err(), UNRANKED_STORAGE);
+        for rank in [0, 1] {
+            assert_eq!(
+                build(u64::MAX, rank, &order).unwrap_err(),
+                DESCRIPTOR_OVERFLOW
+            );
+        }
+        // A loose upper bound must not refuse small fully enumerable orders.
+        let plan = build(u64::MAX, 0, &order[..4]).unwrap();
+        assert_eq!(plan.logical_descriptor_words(), u64::from(n) + 28);
+        let mut bad = order.clone();
+        bad[n as usize - 1] = n;
+        assert_eq!(
+            build(u64::MAX, 0, &bad).unwrap_err(),
+            OrchestratorError::InvalidPlan(
+                "continuous feature order references an unknown feature"
+            )
+        );
+        let mut request = extreme_request(u64::from(n));
+        let size = n as usize;
+        assert_eq!(
+            preflight_arity_storage(&request, size, size),
+            Err(UNRANKED_STORAGE)
+        );
+        request.rank.top_k = 1;
+        assert_eq!(preflight_arity_storage(&request, size, size), Ok(()));
+    }
+
+    #[test]
+    fn extreme_arity_keeps_each_feature_order_and_validates_before_stopping() {
+        let build = |cap, unary: &[u32], higher: &[u32]| {
+            build_continuous_plan_for_feature_orders(extreme_request(cap), unary, higher, true)
+        };
+        let plan = build(2, &[], &[5, 1, 7]).unwrap();
+        plan.validate().unwrap();
+        assert_eq!(plan.combo_indices(), &[5, 1, 5, 7, 5, 1, 7]);
+        assert_eq!(plan.max_arity(), 3);
+        assert_eq!(build(2, &[7], &[]).unwrap().combo_indices(), &[7]);
+        assert_eq!(
+            build(0, &[7], &[5, 1, 7]).unwrap_err(),
+            OrchestratorError::InvalidPlan("continuous plan generated no chunks")
+        );
+        assert_eq!(
+            build(0, &[7], &[5, u32::MAX]).unwrap_err(),
+            OrchestratorError::InvalidPlan(
+                "continuous feature order references an unknown feature"
+            )
+        );
+    }
+
+    #[test]
+    fn retained_prefixes_follow_lexicographic_rows_including_the_first_carry() {
+        // Exhaust every legal cap for small families, crossing the point
+        // where the varying last position first reaches the end of the pool.
+        let ordered = [4, 0, 6, 3, 2, 1, 5];
+        for width in 1..=ordered.len() {
+            let pool = &ordered[..width];
+            for k in 1..=width {
+                let mut expected = Vec::new();
+                let rows =
+                    generate_combinations_from_features_limited(pool, k, u64::MAX, &mut expected);
+                for count in 1..=rows {
+                    let chunks = [GafimeArityChunk {
+                        arity: k as u32,
+                        combo_count: count,
+                        ..Default::default()
+                    }];
+                    let source = CombinationDescriptorSource::for_chunks(pool, pool, &chunks);
+                    let words = &expected[..count as usize * k];
+                    assert_eq!(source.materialize(&chunks), words);
+                    assert_eq!(
+                        source.retained_word_count(),
+                        words
+                            .iter()
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                    );
+                    assert!(source
+                        .features_for_arity(if k == 1 { 2 } else { 1 })
+                        .is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_orders_keep_their_own_family_bounds() {
+        for (unary, higher) in [(&[8, 7, 3][..], &[8, 7][..]), (&[8, 7][..], &[8, 7, 3][..])] {
+            let source = CombinationDescriptorSource::new(unary, higher);
+            assert_eq!(source.retained_word_count(), 3);
+            assert_eq!(source.features_for_arity(1), unary);
+            assert_eq!(source.features_for_arity(2), higher);
+        }
+    }
+
+    #[test]
+    fn generated_caps_share_only_matching_ids_and_still_validate_unused_suffixes() {
+        let mut request = extreme_request(512);
+        request.n_features = 4_096;
+        request.max_arity = 64;
+        request.rank.top_k = 8;
+        request.rank.primary_metric = GAFIME_METRIC_PEARSON;
+        let unary: Vec<_> = (0..request.n_features).collect();
+        let build = |order: &[u32]| {
+            build_continuous_plan_for_feature_orders(request.clone(), &unary, order, true)
+        };
+        let mut higher = unary.clone();
+        // The first 512 selected unary IDs still match, including the last.
+        higher.swap(512, 3_999);
+        let plan = build(&higher).unwrap();
+        assert!(plan.uses_generated_descriptors());
+        assert_eq!(plan.retained_descriptor_metadata_words(), 575);
+        let detached = plan.descriptor_batch_source().unwrap();
+        drop(plan);
+        higher.swap(511, 3_998);
+        let separate = build(&higher).unwrap();
+        assert_eq!(separate.retained_descriptor_metadata_words(), 512 + 575);
+        assert_eq!(separate.materialized_descriptor_words(), 0);
+        higher[4_095] = higher[0];
+        assert_eq!(
+            build(&higher).unwrap_err(),
+            OrchestratorError::InvalidPlan("continuous feature order contains a duplicate feature")
+        );
+        higher[4_095] = 4_096;
+        assert_eq!(
+            build(&higher).unwrap_err(),
+            OrchestratorError::InvalidPlan(
+                "continuous feature order references an unknown feature"
+            )
+        );
+        drop(higher);
+        let mut batches = detached.descriptor_batches(512).unwrap();
+        assert_eq!(batches.next().unwrap().combo_indices(), &unary[..512]);
+        // The second 256-pair batch ends at higher[512] from the first plan.
+        let second = batches.nth(1).unwrap();
+        assert_eq!(&second.combo_indices()[510..], &[0, 3_999]);
+    }
+
+    #[test]
+    fn one_row_per_arity_still_validates_the_last_generated_chunk() {
+        let mut request = extreme_request(1);
+        request.rank.top_k = 1;
+        request.rank.primary_metric = GAFIME_METRIC_PEARSON;
+        let order = (0..1_500).collect::<Vec<_>>();
+        let mut plan =
+            build_continuous_plan_for_feature_orders(request, &order, &order, true).unwrap();
+        assert!(plan.uses_generated_descriptors());
+        assert_eq!(plan.planned_row_count(), 1_500);
+        assert_eq!(plan.logical_descriptor_words(), 1_125_750);
+        plan.validate().unwrap();
+        let mut batches = plan.descriptor_batches(order.len()).unwrap();
+        for arity in 1..=order.len() {
+            let batch = batches.next().unwrap();
+            assert_eq!(batch.logical_row_offset(), arity as u64 - 1);
+            assert_eq!(batch.combo_indices(), &order[..arity]);
+        }
+        assert!(batches.next().is_none());
+        assert_eq!(batches.positions.capacity(), 0);
+        let last = plan.chunks.last_mut().unwrap();
+        last.combo_count = 2;
+        last.descriptor_count = 2;
+        assert_eq!(
+            plan.validate().unwrap_err(),
+            OrchestratorError::InvalidPlan("generated chunk exceeds its combination family")
+        );
+        assert_eq!(plan.materialized_descriptor_words(), 0);
+    }
+
+    #[test]
+    fn generated_unaries_use_their_offset_and_single_row_batches_advance() {
+        let mut request = extreme_request(1_200_000);
+        request.max_arity = 2;
+        request.rank.top_k = 1;
+        request.rank.primary_metric = GAFIME_METRIC_PEARSON;
+        let order = (0..2_000).rev().collect::<Vec<_>>();
+        let plan =
+            build_continuous_plan_for_feature_orders(request, &[5, 1, 7], &order, true).unwrap();
+        assert!(plan.uses_generated_descriptors());
+        let mut batches = plan.descriptor_batches(2).unwrap();
+        drop(plan);
+        for (offset, expected) in [
+            (0, &[5, 1][..]),
+            (2, &[7]),
+            (3, &[1_999, 1_998]),
+            (4, &[1_999, 1_997]),
+        ] {
+            let batch = batches.next().unwrap();
+            assert_eq!(batch.logical_row_offset(), offset);
+            assert_eq!(batch.combo_indices(), expected);
+        }
     }
 
     #[test]

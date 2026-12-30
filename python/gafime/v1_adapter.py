@@ -7,6 +7,7 @@ from dataclasses import KW_ONLY, dataclass, field, replace
 import hashlib
 import importlib
 import math
+import operator
 import os
 import sys
 import threading
@@ -534,7 +535,9 @@ def _append_numeric(values: array, value: object, label: str, precision: str) ->
 
 def _continuous_cap_warnings(config: EngineConfig, cols: int) -> List[str]:
     budget = config.budget
-    candidate_cols = _feature_candidate_count(cols, budget)
+    # Keep the recurrence in unbounded Python integers even if the shape
+    # came from a fixed-width integer scalar.
+    candidate_cols = operator.index(_feature_candidate_count(cols, budget))
     max_per_arity = int(budget.max_combinations_per_k)
     warnings: List[str] = []
     if (
@@ -561,10 +564,19 @@ def _continuous_cap_warnings(config: EngineConfig, cols: int) -> List[str]:
     if max_arity < 2 or max_per_arity < 1 or top_features < 2:
         return warnings
 
-    screened_features = min(candidate_cols, max_per_arity, top_features)
-    for arity in range(2, min(max_arity, screened_features) + 1):
-        if math.comb(screened_features, arity) >= max_per_arity:
-            warnings.append(f"k={arity} combinations capped by max_combinations_per_k.")
+    # Binomial coefficients rise to the middle, then mirror. Once k
+    # reaches the inclusive warning threshold, so does every arity up to
+    # n - k. Stop before constructing enormous middle coefficients.
+    n = min(candidate_cols, max_per_arity, top_features)
+    count = 1
+    for k in range(1, min(max_arity, n // 2) + 1):
+        count = count * (n - k + 1) // k
+        if count >= max_per_arity:
+            for arity in range(max(2, k), min(max_arity, n - k) + 1):
+                warnings.append(
+                    f"k={arity} combinations capped by max_combinations_per_k."
+                )
+            break
     return warnings
 
 

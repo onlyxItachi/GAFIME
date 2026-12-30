@@ -693,8 +693,9 @@ impl CompiledPlan {
                 }
             } else if let DescriptorStorage::Generated { source, .. } = &self.descriptors {
                 let feature_count = source.features_for_arity(chunk.arity).len() as u64;
-                let available = combos::binomial_saturating_u128(feature_count, chunk.arity as u64);
-                if u128::from(chunk.combo_count) > available {
+                let k = u64::from(chunk.arity);
+                let available = combos::capped_binomial(feature_count, k, chunk.combo_count);
+                if chunk.combo_count > available {
                     return Err(OrchestratorError::InvalidPlan(
                         "generated chunk exceeds its combination family",
                     ));
@@ -787,6 +788,17 @@ impl Iterator for DescriptorBatchIter {
                         .expect("validated descriptor batch range overflows");
                     combo_indices
                         .extend_from_slice(&all_combo_indices[descriptor_start..descriptor_end]);
+                }
+                DescriptorBatchSourceStorage::Generated(source)
+                    if arity == 1 || source_chunk.combo_count == 1 =>
+                {
+                    // Unary batches are contiguous slices of the unary order.
+                    // A singleton chunk starts at zero. A one-row batch in
+                    // any other higher-order chunk can start mid-enumeration.
+                    let features = source.features_for_arity(source_chunk.arity);
+                    let start = usize::try_from(self.chunk_rows_emitted)
+                        .expect("validated generated offset exceeds the host address space");
+                    combo_indices.extend_from_slice(&features[start..start + batch_word_count]);
                 }
                 DescriptorBatchSourceStorage::Generated(source) => {
                     let features = source.features_for_arity(source_chunk.arity);
