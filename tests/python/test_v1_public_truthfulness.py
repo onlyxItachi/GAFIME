@@ -743,6 +743,137 @@ def test_stability_only_zero_effect_does_not_detect_signal(observed, mean):
     assert "non-zero observed/mean effects" in decision.message
 
 
+def test_lazy_views_and_significance_share_one_isolated_name_snapshot():
+    class Label(str):
+        def __str__(self):
+            conversions.append(self)
+            return super().__str__()
+
+    conversions = []
+    native = _NativeReport(significance=True)
+    native.combo = lambda index: [0, 2]
+    config = EngineConfig(
+        metric_names=("pearson",),
+        permutation_tests=3,
+        num_repeats=2,
+        enable_time_series_functions=True,
+    )
+    source = [Label("base"), Label("unused"), Label("base")]
+    report = v1_adapter._diagnostic_from_native_report(
+        config, native, source, [], generated_feature_start=2
+    )
+    assert conversions == source
+    source[0] = "changed"
+    assert report.feature_names[0] == "base"
+    report.feature_names.clear()
+    view = report.interactions
+    ranked = view.top_k(1)
+    assert ranked._feature_names is view._feature_names
+    for row in (view[0], ranked[0], report.stability[0], report.permutations[0]):
+        assert row.expression == "base*base"
+        assert row.candidate_id == "time_series:7"
+    assert len(conversions) == 3
+    refreshed = v1_adapter._diagnostic_from_native_report(
+        config, native, source, [], generated_feature_start=2
+    )
+    assert refreshed.interactions[0].expression == "changed*base"
+    assert view[0].expression == "base*base"
+
+
+@pytest.mark.parametrize("replacement", [[], ["replaced"]])
+def test_compiled_report_freezes_column_references_before_formatting(replacement):
+    class Alias(str):
+        def __str__(self):
+            names[1:] = replacement
+            return super().__str__()
+
+    names = [Alias("first"), "original"]
+    native = _NativeReport(significance=True)
+    native.combo = lambda index: [1]
+    config = EngineConfig(metric_names=("pearson",), permutation_tests=3, num_repeats=2)
+    handle = _NativeArtifact({"backend": "core"})
+    handle.analyze = lambda: native
+    compiled = v1_adapter.NativeCompiledGafime(config, names, handle, "custom")
+    report = compiled.analyze()
+    compiled.close()
+    assert names[1:] == replacement
+    assert report.feature_names == ["first", "original"]
+    view = report.interactions
+    for row in (view[0], view.top_k(1)[0], report.stability[0], report.permutations[0]):
+        assert row.expression == "original"
+
+
+def test_generated_start_is_resolved_once_for_rows_and_significance():
+    class Boundary:
+        reads = 0
+
+        def __index__(self):
+            self.reads += 1
+            if self.reads > 1:
+                raise AssertionError("re-read caller boundary")
+            return 2
+
+    start = Boundary()
+    native = _NativeReport(significance=True)
+    native.combo = lambda index: [0, 2]
+    config = EngineConfig(
+        metric_names=("pearson",),
+        permutation_tests=3,
+        num_repeats=2,
+        enable_time_series_functions=True,
+    )
+    report = v1_adapter._diagnostic_from_native_report(
+        config, native, ["a", "b", "lag"], [], generated_feature_start=start
+    )
+    view = report.interactions
+    for row in (view[0], view.top_k(1)[0], report.stability[0], report.permutations[0]):
+        assert row.candidate_id == "time_series:7"
+    assert start.reads == 1
+
+
+def test_snapshot_resolves_generated_aliases_in_every_report_reader():
+    class MutableName:
+        text = "path"
+
+        def __str__(self):
+            return self.text
+
+    class Label(str):
+        def __str__(self):
+            return self
+
+    native = _NativeReport(significance=True)
+    native.combo = lambda index: [-1]
+    native.decision_path_params = lambda feature: {"column": feature}
+    config = EngineConfig(
+        metric_names=("pearson",),
+        permutation_tests=3,
+        num_repeats=2,
+        enable_decision_path_functions=True,
+    )
+    name = MutableName()
+    report = v1_adapter._diagnostic_from_native_report(
+        config, native, [0, Label("raw"), name], [], generated_feature_start=2
+    )
+    name.text = "changed"
+    assert report.feature_names == ["0", "raw", "path"]
+    assert all(type(value) is str for value in report.feature_names)
+    for row in (report.interactions[0], report.stability[0], report.permutations[0]):
+        assert row.combo == (2,)
+        assert row.candidate_id == "decision_path:7"
+        assert row.params["column"] == 2
+        assert row.expression == "path"
+
+
+@pytest.mark.parametrize("bad", [1, -2, 0.25])
+def test_native_significance_rejects_invalid_feature_indices(bad):
+    native = _NativeReport(significance=True)
+    native.combo = lambda index: [0, bad]
+    config = EngineConfig(metric_names=("pearson",), permutation_tests=3)
+    with pytest.raises((TypeError, IndexError)):
+        v1_adapter._diagnostic_from_native_report(config, native, ["x"], [])
+
+
 def test_significance_identity_matches_generated_interaction_family():
     native = _NativeReport(significance=True, pvalue=0.01, std=0.01)
     native.combo = lambda index: [1]

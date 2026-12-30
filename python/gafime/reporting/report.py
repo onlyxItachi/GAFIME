@@ -4,6 +4,7 @@ from array import array
 from collections.abc import Iterator, Sequence as SequenceABC
 from dataclasses import asdict, dataclass, field, is_dataclass
 from numbers import Integral, Real
+from operator import index as _sequence_index
 from typing import Any, Dict, List, Tuple
 import warnings as _warnings
 
@@ -314,6 +315,42 @@ class _PythonResultSequence(SequenceABC):
         return f"{type(self).__name__}(kind={self.kind!r}, len={len(self)}, backing=python)"
 
 
+class _ReportFeatureNames(tuple):
+    """One normalized immutable snapshot shared by a report's lazy readers."""
+
+    __slots__ = ()
+
+    def __new__(cls, names):
+        if type(names) is cls:
+            return names
+        # Freeze column references before invoking any user __str__. It can
+        # edit the source list or return a subclass carrying mutable state.
+        return super().__new__(
+            cls,
+            [
+                name if type(name) is str else str.__str__(str(name))
+                for name in tuple(names)
+            ],
+        )
+
+    def combo(self, values) -> Tuple[int, ...]:
+        """Resolve external sequence indices once for every native reader."""
+        # Freeze every iterable before the first index conversion. A custom
+        # __index__ can edit the remaining entries of a mutable sequence.
+        values = tuple(values)
+        for index in values:
+            if type(index) is not int or index < 0:
+                break
+        else:
+            return values
+        combo = tuple(map(_sequence_index, values))
+        for index in combo:
+            if index < 0:
+                columns = range(len(self))
+                return tuple(columns[position] for position in combo)
+        return combo
+
+
 class NativeContinuousInteractions(SequenceABC):
     """Lazy sequence view over a native compact interaction report.
 
@@ -339,25 +376,26 @@ class NativeContinuousInteractions(SequenceABC):
     ) -> None:
         self.kind = "interaction"
         self._native_report = native_report
-        self._feature_names = tuple(str(name) for name in feature_names)
-        if generated_family not in (None, "time_series", "decision_path"):
+        self._feature_names = _ReportFeatureNames(feature_names)
+        # Lazy row reads and significance must use one immutable boundary,
+        # even when adapters supply subclasses with mutable comparison state.
+        if isinstance(generated_family, str):
+            generated_family = str.__str__(generated_family)
+        if generated_family is not None and (
+            type(generated_family) is not str
+            or generated_family not in ("time_series", "decision_path")
+        ):
             raise ValueError("generated_family must be time_series or decision_path.")
         if (generated_feature_start is None) != (generated_family is None):
             raise ValueError(
                 "generated_feature_start and generated_family must be provided together."
             )
-        if generated_feature_start is not None and not (
-            0 <= generated_feature_start <= len(self._feature_names)
-        ):
-            raise ValueError("generated_feature_start is outside feature_names.")
+        if generated_feature_start is not None:
+            generated_feature_start = _sequence_index(generated_feature_start)
+            if not 0 <= generated_feature_start <= len(self._feature_names):
+                raise ValueError("generated_feature_start is outside feature_names.")
         self._generated_feature_start = generated_feature_start
         self._generated_family = generated_family
-        self._feature_families = tuple(
-            generated_family
-            if generated_feature_start is not None and index >= generated_feature_start
-            else "interaction"
-            for index in range(len(self._feature_names))
-        )
         self._metric_names = tuple(str(name) for name in metric_names)
         self._indices = indices
         self._precision = normalize_precision(
@@ -429,6 +467,7 @@ class NativeContinuousInteractions(SequenceABC):
     def __getitem__(self, index):
         if isinstance(index, slice):
             return [self[i] for i in range(*index.indices(len(self)))]
+        index = _sequence_index(index)
         if index < 0:
             index += len(self)
         if index < 0 or index >= len(self):
@@ -446,7 +485,6 @@ class NativeContinuousInteractions(SequenceABC):
             metric_values,
             native_candidate_id,
             source_index=source_index,
-            coerce=True,
         )
 
     def _result_from_components(
@@ -456,24 +494,18 @@ class NativeContinuousInteractions(SequenceABC):
         native_candidate_id,
         *,
         source_index: int,
-        coerce: bool,
         diagnostic=None,
     ):
-        if coerce:
-            combo = tuple(int(value) for value in combo_values)
-            metrics = dict(zip(self._metric_names, metric_values))
-        else:
-            combo = tuple(combo_values)
-            metrics = dict(zip(self._metric_names, metric_values))
-        feature_names = tuple(self._feature_names[idx] for idx in combo)
+        combo = self._feature_names.combo(combo_values)
+        metrics = dict(zip(self._metric_names, metric_values))
+        feature_names = tuple(map(self._feature_names.__getitem__, combo))
         family = "interaction"
-        for feature_index in combo:
-            feature_family = self._feature_families[feature_index]
-            if feature_family == "decision_path":
-                family = feature_family
-                break
-            if feature_family == "time_series":
-                family = feature_family
+        # A native report has at most one generated suffix.
+        if self._generated_feature_start is not None:
+            for index in combo:
+                if index >= self._generated_feature_start:
+                    family = self._generated_family
+                    break
         overflow_rows = 0
         source_nonfinite = False
         if self._precision_diagnostics_available:
@@ -535,7 +567,6 @@ class NativeContinuousInteractions(SequenceABC):
                     metric_values,
                     candidate_id,
                     source_index=start + offset,
-                    coerce=False,
                     diagnostic=None if diagnostics is None else diagnostics[offset],
                 )
 
