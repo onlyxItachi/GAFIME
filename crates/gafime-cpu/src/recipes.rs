@@ -9,10 +9,7 @@ use gafime_types::PrecisionProfile;
 use rayon::prelude::*;
 
 use crate::kernels::{
-    precision::{
-        score_precision_continuous_combo_into, score_precision_signal,
-        score_resident_signal_metrics_into, PrecisionScoreScratch,
-    },
+    precision::{score_precision_signal, ObservedScorer, PrecisionScoreScratch},
     MetricKernel,
 };
 use crate::precision::{
@@ -667,8 +664,11 @@ impl<T: RecipeValue> TypedScoreScratch<T> {
         mi_bins: u32,
     ) -> OrchestratorResult<Vec<CandidateResult>> {
         let shared = self.shared.as_ref();
+        // Direct columns and transformed signals see the same immutable target.
+        // Each analyze call owns a fresh order, including after replacement.
+        let scorer = ObservedScorer::new(matrix, metrics, false, recipes.len() > 1);
         if self.additional.is_empty() {
-            return self.first.score(matrix, recipes, metrics, mi_bins, shared);
+            return self.first.score(&scorer, recipes, mi_bins, shared);
         }
         let chunks = recipes.par_chunks(self.chunk_size);
         let groups = rayon::iter::once(&mut self.first).chain(self.additional.par_iter_mut());
@@ -679,7 +679,7 @@ impl<T: RecipeValue> TypedScoreScratch<T> {
         }
         let results: Vec<_> = chunks
             .zip(groups)
-            .map(|(chunk, group)| group.score(matrix, chunk, metrics, mi_bins, shared))
+            .map(|(chunk, group)| group.score(&scorer, chunk, mi_bins, shared))
             .collect();
         let mut ordered = Vec::with_capacity(recipes.len());
         for result in results {
@@ -717,26 +717,19 @@ impl<T: RecipeValue> RecipeScoreGroup<T> {
 
     fn score(
         &mut self,
-        matrix: &CpuPrecisionMatrix,
+        scorer: &ObservedScorer<'_>,
         recipes: &[Recipe],
-        metrics: &[MetricKernel],
         mi_bins: u32,
         shared: Option<&CachedTerm<T>>,
     ) -> OrchestratorResult<Vec<CandidateResult>> {
+        let matrix = scorer.matrix();
         let mut results = Vec::with_capacity(recipes.len());
         for recipe in recipes {
             // An uncentered, finite identity has no fitted parameters and
             // exactly the resident unary signal. Use the joint metric route
             // so adaptive MI can reuse its facts without splitting the batch.
             let (means, scores) = if let Some(column) = recipe.direct_column(matrix) {
-                let scores = score_precision_continuous_combo_into(
-                    matrix,
-                    &[column as u32],
-                    metrics,
-                    mi_bins,
-                    false,
-                    &mut self.metrics,
-                )?;
+                let scores = scorer.score(&[column as u32], mi_bins, &mut self.metrics)?;
                 (vec![None], scores)
             } else {
                 let signal =
@@ -748,14 +741,8 @@ impl<T: RecipeValue> RecipeScoreGroup<T> {
                             continue;
                         }
                     };
-                let scores = score_resident_signal_metrics_into(
-                    matrix,
-                    T::slice(signal.values),
-                    metrics,
-                    mi_bins,
-                    false,
-                    &mut self.metrics,
-                )?;
+                let scores =
+                    scorer.score_signal(T::slice(signal.values), mi_bins, &mut self.metrics)?;
                 (signal.means, scores)
             };
             let scores = match scores {
@@ -2665,6 +2652,84 @@ mod allocation_tests {
                 assert_eq!(compiled.analyze().unwrap().len(), 7);
                 assert_eq!(scratch_counts(&compiled.scratch), before);
             });
+        }
+    }
+
+    #[test]
+    fn grouped_spearman_uses_the_current_target_for_direct_and_fitted_signals() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let x = [-3.0, -0.0, 0.0, 0.5, 1.0, 1.0, 5.0, 9.0];
+            let matrix =
+                CpuPrecisionMatrix::from_row_major_f64(profile, 8, 1, x.to_vec(), x.to_vec())
+                    .unwrap();
+            let recipes = [
+                Transform::Log,
+                Transform::Identity,
+                Transform::Softplus,
+                Transform::Softplus,
+                Transform::Negate,
+                Transform::Softplus,
+                Transform::Softplus,
+                Transform::Sqrt,
+            ]
+            .map(unary);
+            let metrics = [MetricKernel::Spearman, MetricKernel::Pearson];
+            let mut compiled = pool.install(|| {
+                CompiledRecipes::new_with_parallel_groups(
+                    matrix,
+                    recipes.to_vec(),
+                    metrics.to_vec(),
+                    8,
+                    4,
+                )
+                .unwrap()
+            });
+            let layout = scratch_counts(&compiled.scratch);
+            assert_eq!((layout.0, layout.3), (4, 8));
+            for sign in [1.0, -1.0] {
+                if sign < 0.0 {
+                    let updated = x.map(|v| -v);
+                    if profile == PrecisionProfile::Fp64 {
+                        compiled.replace_target_f64(updated.to_vec()).unwrap();
+                    } else {
+                        compiled
+                            .replace_target_f32(updated.map(|v| v as f32).to_vec())
+                            .unwrap();
+                    }
+                }
+                let expected: Vec<_> = recipes
+                    .iter()
+                    .map(|recipe| {
+                        score(&compiled.matrix, std::slice::from_ref(recipe), &metrics, 8)
+                            .unwrap()
+                            .pop()
+                            .unwrap()
+                    })
+                    .collect();
+                let actual = pool.install(|| compiled.analyze().unwrap());
+                assert_eq!(actual[0], Err(0));
+                assert_eq!(actual[7], Err(0));
+                assert_eq!(actual[1].as_ref().unwrap().1[0], sign);
+                assert_eq!(actual[4].as_ref().unwrap().1[0], -sign);
+                assert_eq!(actual, expected);
+                let invalid = if profile == PrecisionProfile::Fp64 {
+                    compiled.replace_target_f64(vec![f64::NAN; 8])
+                } else {
+                    compiled.replace_target_f32(vec![f32::NAN; 8])
+                };
+                assert!(invalid.is_err());
+                assert_eq!(actual, pool.install(|| compiled.analyze().unwrap()));
+                assert_eq!(scratch_counts(&compiled.scratch), layout);
+                assert!(compiled.matrix.adaptive_target().get().is_none());
+            }
         }
     }
 

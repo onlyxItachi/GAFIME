@@ -190,6 +190,34 @@ impl<'a> ObservedScorer<'a> {
         }
     }
 
+    pub(crate) fn matrix(&self) -> &CpuPrecisionMatrix {
+        self.matrix
+    }
+
+    /// Bind even a transformed signal to this execution's resident target.
+    /// The separate arbitrary-slice API cannot see this order.
+    pub(crate) fn score_signal<'s>(
+        &self,
+        signal: CpuPrecisionSlice<'_>,
+        mi_bins: u32,
+        scratch: &'s mut PrecisionScoreScratch,
+    ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
+        let mi = MiInput {
+            bins: mi_bins,
+            approximate: self.mi_approximate,
+            owner: Some(TargetOwner::Resident(self.matrix, self.ranks.as_ref())),
+            unary_column: None,
+        };
+        score_signal_metrics_into(
+            self.profile(),
+            signal,
+            self.matrix.target(),
+            self.metrics,
+            mi,
+            scratch,
+        )
+    }
+
     pub(crate) fn metric_count(&self) -> OrchestratorResult<usize> {
         if self.metrics.is_empty() {
             return Err(OrchestratorError::InvalidPlan(
@@ -393,32 +421,6 @@ pub(crate) fn score_precision_signal_metrics_into<'a>(
         unary_column: None,
     };
     score_signal_metrics_into(profile, signal, target, metrics, mi, scratch)
-}
-
-/// A transformed signal may still have the unmodified resident target.
-/// Bind the owner and the target here, never on the arbitrary-slice route.
-pub(crate) fn score_resident_signal_metrics_into<'a>(
-    matrix: &CpuPrecisionMatrix,
-    signal: CpuPrecisionSlice<'_>,
-    metrics: &[MetricKernel],
-    mi_bins: u32,
-    mi_approximate: bool,
-    scratch: &'a mut PrecisionScoreScratch,
-) -> OrchestratorResult<CpuPrecisionSlice<'a>> {
-    let mi = MiInput {
-        bins: mi_bins,
-        approximate: mi_approximate,
-        owner: Some(TargetOwner::Resident(matrix, None)),
-        unary_column: None,
-    };
-    score_signal_metrics_into(
-        matrix.profile(),
-        signal,
-        matrix.target(),
-        metrics,
-        mi,
-        scratch,
-    )
 }
 
 fn score_signal_metrics_into<'a>(

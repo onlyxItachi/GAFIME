@@ -224,15 +224,11 @@ fn warm_ranks_do_not_escape_to_a_permuted_or_filtered_population() {
 
     let mut scratch = PrecisionScoreScratch::new(matrix.profile());
     other[2] = f64::INFINITY;
-    let filtered = score_resident_signal_metrics_into(
-        &matrix,
-        CpuPrecisionSlice::F64(&other),
-        &[Spearman],
-        4,
-        false,
-        &mut scratch,
-    )
-    .unwrap();
+    let scorer = ObservedScorer::new(&matrix, &[Spearman], false, true);
+    let filtered = scorer
+        .score_signal(CpuPrecisionSlice::F64(&other), 4, &mut scratch)
+        .unwrap();
+    assert!(scorer.ranks.as_ref().unwrap().get().is_none());
     let CpuPrecisionSlice::F64(scores) = filtered else {
         panic!("wrong rank precision")
     };

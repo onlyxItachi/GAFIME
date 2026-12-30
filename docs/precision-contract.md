@@ -188,6 +188,26 @@ of that template. A clone starts cold. Successful replacement drops the order
 and range together. A rejected target leaves both intact. Permutations and
 bootstrap samples derive their own paired populations.
 
+An observed multi-candidate Core call with Spearman alone or alongside
+other metrics without adaptive MI can share the ranks of its complete,
+finite target. This includes both ranked and unranked continuous scoring
+and bounded explicit recipe scoring. The first complete score supplies
+the order. Native recipe groups share it across direct identities and
+successfully fitted signals. An invalid recipe cannot initialize it.
+A compatible resident rank vector takes precedence. A labels-only
+resident order remains intact.
+
+The optional temporary ranks belong to one backend invocation, including
+a single compiled replay or a single pull of a recipe batch. They
+expire on return. A subsequent pull constructs its own short-lived view
+of the current target. Per invocation the rank
+payload is limited to 16 MiB, independent of any resident order, concurrent
+calls and per-worker sorting scratch. At the limit this is 4,194,304 fp32
+rows or 2,097,152 mixed or fp64 rows. Larger populations and single
+candidates keep the previous calculation. Missing pairs rerank both axes
+on surviving rows, including after a nonfinite interaction. Explicit
+arbitrary-slice scoring has no access to resident or temporary ranks.
+
 In fixed and adaptively screened continuous Core maxT, each permutation
 owns the order of its own shuffled target. The first complete candidate
 needing it can publish ranks for Spearman, labels for adaptive MI, or both.

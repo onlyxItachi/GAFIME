@@ -114,13 +114,9 @@ impl<T: RecipeValue> TypedScoreScratch<T> {
         let count = requested
             .len()
             .min(self.chunk_size - first % self.chunk_size);
-        group.score(
-            matrix,
-            &requested[..count],
-            metrics,
-            mi_bins,
-            self.shared.as_ref(),
-        )
+        // Share only across this pull. A later batch_at may see a new target.
+        let scorer = ObservedScorer::new(matrix, metrics, false, count > 1);
+        group.score(&scorer, &requested[..count], mi_bins, self.shared.as_ref())
     }
 }
 
