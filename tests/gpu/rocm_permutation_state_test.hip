@@ -32,6 +32,8 @@ struct Probe : PrecisionHipMatrix {
     int restore_status;
     unsigned updates;
     unsigned scores;
+    unsigned reject_draw;
+    bool partial_update;
 };
 
 int upload(PrecisionHipMatrix* m, const void*, const void* values, uint64_t rows, uint32_t cols) {
@@ -44,12 +46,17 @@ int upload(PrecisionHipMatrix* m, const void*, const void* values, uint64_t rows
 
 int update(PrecisionHipMatrix* m, const void* values, uint64_t rows) {
     auto& p = *static_cast<Probe*>(m);
-    CHECK(require_valid_matrix_content(m) == ok && rows == 2);
+    if (require_valid_matrix_content(m) != ok) return GAFIME_STATUS_INVALID_ARGUMENT;
+    CHECK(rows == 2);
     const auto* y = static_cast<const float*>(values);
-    if (++p.updates == 1) {
-        CHECK(y[0] == 7 && y[1] == 2);
+    ++p.updates;
+    if (y[0] == 7 && y[1] == 2) {
+        if (p.updates == p.reject_draw) {
+            if (p.partial_update) m->content_valid = false;
+            return score_error;
+        }
     } else {
-        CHECK(p.updates == 2 && y[0] == 2 && y[1] == 7);
+        CHECK(y[0] == 2 && y[1] == 7);
         // Simulate a device-selection failure before any content change.
         if (p.restore_status != ok) return p.restore_status;
     }
@@ -144,6 +151,50 @@ int main() {
     reload();
     run(score_error, restore_error, score_error);
     reload();
+    run(ok, ok, ok);
+
+    // No draw installed. A needless restore could invalidate a healthy
+    // matrix if the device is temporarily unavailable.
+    constexpr uint64_t invalid[]{1, 2};
+    base.permutations.target_offsets = {invalid, 2};
+    p.restore_status = restore_error;
+    p.updates = p.scores = 0;
+    value = -1;
+    CHECK(call() == GAFIME_STATUS_INVALID_ARGUMENT);
+    CHECK(p.updates == 0 && p.scores == 0 && value == -1);
+    CHECK(require_valid_matrix_content(matrix) == ok);
+    base.permutations.target_offsets = {offsets, 2};
+    p.reject_draw = 1;
+    for (bool partial : {false, true}) {
+        p.updates = 0;
+        p.partial_update = partial;
+        CHECK(call() == score_error && p.updates == 1 && p.scores == 0 && value == -1);
+        CHECK(p.content_valid == !partial);
+        CHECK(p.target_host_f32[0] == 2 && p.target_host_f32[1] == 7);
+    }
+    reload();
+    // A later rejected update must still restore the first installed draw.
+    constexpr uint64_t two_draws[]{1, 0, 1, 0};
+    base.permutations.permutation_count = 2;
+    base.permutations.target_offsets = {two_draws, 4};
+    p.reject_draw = 2;
+    p.partial_update = false;
+    for (int restoring : {ok, restore_error}) {
+        p.updates = p.scores = 0;
+        p.restore_status = restoring;
+        CHECK(call() == score_error && p.updates == 3 && p.scores == 1 && value == -1);
+        CHECK(p.content_valid == (restoring == ok));
+        if (restoring == ok) CHECK(p.target_host_f32[0] == 2 && p.target_host_f32[1] == 7);
+    }
+    reload();
+    p.reject_draw = 0;
+    constexpr uint64_t bad_tail[]{1, 0, 1, 2};
+    base.permutations.target_offsets = {bad_tail, 4};
+    run(ok, ok, GAFIME_STATUS_INVALID_ARGUMENT);
+    run(ok, restore_error, GAFIME_STATUS_INVALID_ARGUMENT);
+    reload();
+    base.permutations.permutation_count = 1;
+    base.permutations.target_offsets = {offsets, 2};
     run(ok, ok, ok);
     std::puts("ROCm host permutation restoration controls passed");
 }
