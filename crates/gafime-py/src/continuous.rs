@@ -2657,6 +2657,9 @@ impl ContinuousRunState {
 mod ranked_selection_tests;
 
 #[cfg(test)]
+mod temporal_maxima_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
