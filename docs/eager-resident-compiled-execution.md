@@ -250,8 +250,10 @@ All three paths use the same Rust candidate planner:
 - all Python integer seed words participate in planning, values through `u64`
   preserve the established v1 significance stream, and wider values are
   deterministically reduced for the bounded native significance ABI;
-- `random_seed=None` reseeds every explicit-artifact analysis without rebuilding
-  or reuploading its matrix;
+- `random_seed=None` reseeds every explicit-artifact analysis. Ordinary
+  continuous plans reuse the resident matrix. Active decision-path and
+  time-series discovery rebuild their expansion for the new seed and can
+  upload a replacement matrix;
 - representable NaN and infinity values reach the native math unchanged, while a
   finite value that overflows the selected pointwise dtype is rejected
   consistently on every path;
@@ -263,6 +265,19 @@ target. Resolve the prefix from the caller's budget before restricting the
 screening pass to unary candidates. That internal restriction cannot lift
 a caller's default 1,024-column limit. The time-series source screen uses
 the same prefix rule.
+
+Compiled artifacts with active generated discovery retain the acquired
+host features. A decision-path request with a zero eligible prefix keeps
+only the ordinary plan. On target replacement, active discovery pairs the
+retained features with the staged target and prepares the replacement
+before committing that target. A synchronous
+source screen can borrow both buffers. Core builds its own resident
+columns and target. A GPU screen completes its upload before releasing
+the borrow. Each GPU decision-path permutation owns its shuffled target
+and borrows the original features until expansion. These internal borrows
+do not extend the caller's buffer lifetime or promise zero-copy ingestion.
+See the [allocation studies](evidence/v1.1-generated-source-ownership/README.md)
+for the measured limits.
 
 For decision-path maxT, keep the seeded candidate pool fixed and recompute
 its strengths, ordering, splits, memberships and expanded family on every

@@ -1,0 +1,156 @@
+{
+  "attempts": {
+    "b47ac1": {
+      "excluded": "shuffle length",
+      "finish": "2026-12-30T16:23:53+00:00",
+      "hsa": null,
+      "log": "d7c4b9b3b994ab13b28c3e24188ebab93aa4e8c7bc1af8beaec90e72c119532b",
+      "raw": "0ffbc7d39f6b805a8373c7c4af7162ab61b6bdb1032f1c7b36b6ef0b8173e48f",
+      "rc": 1,
+      "reason": null,
+      "start": "2026-12-30T16:23:49+00:00"
+    },
+    "b48ac1": {
+      "finish": "2026-12-30T16:34:33+00:00",
+      "hsa": null,
+      "log": "84b58f49ebf6a6d22ffc7f9c4d57258e216437e813d1030c4b1ef3eb90060af4",
+      "raw": "b6c5d4390492aeee4c82ed4577660e02301b65c456edededd7ea527054c4015e",
+      "rc": 0,
+      "reason": null,
+      "start": "2026-12-30T16:34:29+00:00",
+      "summary": "5f52530d082e68bf04869aaa05d039eb3118da256e314e3ede10b7a18407115e",
+      "view": "7a627424abedc8c5729e73d7a84aebdc5824c03bdaa9f411aa4f8fbc7a859777"
+    },
+    "b48arh1": {
+      "finish": "2026-12-30T16:42:45+00:00",
+      "hsa": "HSA_OVERRIDE_CPU_AFFINITY_DEBUG=0",
+      "log": "a3c24226f9e8741faeb96d9439e8e7892e965f64d979dc9b77977fab830fd2ff",
+      "raw": "5b8d6a731554fac0cecd7dbac683df64b4e65770dcddd59d40dd83dbe0d7dcce",
+      "rc": 0,
+      "reason": null,
+      "start": "2026-12-30T16:42:40+00:00",
+      "summary": "f3f98dc16dfb40c3f3a6edf98220b7b0839545b04754c2c3f39db194be20eeed",
+      "view": "f4bbbdbba9b024cf99da846f1de05f9f9f84d563fefc9b924b4c99cf2c2ae113"
+    },
+    "b48au1": {
+      "finish": "2026-12-30T16:38:37+00:00",
+      "hsa": null,
+      "log": "2c644b49ff3401de26455fc92483dc9c3c85795e12c1d57e941d26ac24aead78",
+      "raw": "4b65224d9f9d77964519c6d5f101dd4900fc03100ddb5cc93468454e64af4d04",
+      "rc": 0,
+      "reason": null,
+      "start": "2026-12-30T16:38:31+00:00",
+      "summary": "883d2b6633d2ad6566e99802ea5acc35d1e11c1887640f2b7888de5d311f4fd2",
+      "view": "f6e0e7e80a99548693f3f4f5ae73f4e45298121f50afe0d22578a662dbed3c1f"
+    },
+    "b48bc1": {
+      "finish": "2026-12-30T16:38:19+00:00",
+      "hsa": null,
+      "log": "e99e856d6b06e2d7ea9cfb21f86548470aa04a7868dbafb98d1dfd3c4468afce",
+      "raw": "af88fda529e4ffda44a6f2e41a62b3784c3428f42ba9aaee225a7d7258cb27be",
+      "rc": 0,
+      "reason": null,
+      "start": "2026-12-30T16:38:15+00:00",
+      "summary": "07cd5ba42d2e208812d1fd2bc39ca42dcc4c52e72428af009fefeb211fa1dd0e",
+      "view": "c0dfec6cefbd80f38a64914cba5e38c4abd31d16d7ac2cee594cb66336b962bd"
+    },
+    "b48br1": {
+      "excluded": "resource gate",
+      "finish": "2026-12-30T16:38:45+00:00",
+      "hsa": null,
+      "log": "6711030c810fe694cb9aa72a8fffbda2009ed01d636f69adcff969ca9dd912ef",
+      "raw": null,
+      "rc": 1,
+      "reason": null,
+      "start": "2026-12-30T16:38:42+00:00"
+    },
+    "b48br2": {
+      "excluded": "resource gate",
+      "finish": "2026-12-30T16:39:19+00:00",
+      "hsa": null,
+      "log": "3c69491e87e475cf3f2b5b3d5eca960565eb41cca8334014aab9f5e43b0c9254",
+      "raw": null,
+      "rc": 1,
+      "reason": null,
+      "start": "2026-12-30T16:39:16+00:00"
+    },
+    "b48br3": {
+      "excluded": "worker affinity",
+      "finish": "2026-12-30T16:40:33+00:00",
+      "hsa": null,
+      "log": "29ed5761e53742bb7b8a36cbb200cf01cae60ba4e7c334c3679d19ca7701edd3",
+      "raw": "5b9d61a7d8f0936be1a355420788ada2d729cd2f1919cfc6ea5d8f10182c06bc",
+      "rc": 1,
+      "reason": null,
+      "start": "2026-12-30T16:40:28+00:00"
+    },
+    "b48brh1": {
+      "finish": "2026-12-30T16:42:34+00:00",
+      "hsa": "HSA_OVERRIDE_CPU_AFFINITY_DEBUG=0",
+      "log": "251558c636f91c41721081a843071607d43d062bea9355ace05973f8fd72e1ab",
+      "raw": "58fd90a51672f7320c509749107b979aca252d75fa7345e9878d0537261dc69b",
+      "rc": 0,
+      "reason": null,
+      "start": "2026-12-30T16:42:29+00:00",
+      "summary": "dd25030f4570f7737141d8fed56e22da104d720ea091bb6c150048936b878570",
+      "view": "999689384b397061a68e8e27249747897c6e1f60265024a27c643c97666beb02"
+    },
+    "b48bu1": {
+      "finish": "2026-12-30T16:38:42+00:00",
+      "hsa": null,
+      "log": "df8e4f9cb1c6e6ab280504dbbcbe5d5cbc67c290eeba9a0e9a86c93b59811c78",
+      "raw": "69a9595319d8c80f719f92d31e5f52b2452a05ac0ccfd5ea84d0e85b473fc399",
+      "rc": 0,
+      "reason": null,
+      "start": "2026-12-30T16:38:37+00:00",
+      "summary": "6e4400c41f9c87f8b14c229e663fa1bd196873ec96a51e563eb1066355bd315a",
+      "view": "6baa0cddc6c37fa7475f6a1bb5271472398ec04f399af05cee01a8664495495f"
+    },
+    "b48cc1": {
+      "finish": "2026-12-30T16:38:23+00:00",
+      "hsa": null,
+      "log": "8029cdb30c94e1d68b2eb15f5e912e888aa87af72f1f69d45bfab105fc3591da",
+      "raw": "f2cb348b6768ac35e2fef9961dd8b725bcde0e75e9a264525dd59b7faebcacbf",
+      "rc": 0,
+      "reason": null,
+      "start": "2026-12-30T16:38:19+00:00",
+      "summary": "8a843fb850bc840ea0ccf4eb2e087dd2b71da998ac229e711a37b6495c5033b8",
+      "view": "4a60b36d69889af9a49f4ffe9134443451137838b011837788e468debe2433a6"
+    },
+    "b48cmp1": {
+      "finish": "2026-12-30T16:45:15+00:00",
+      "log": "c59dddd9fea1e911cbd48745efcee8c2bf62a569a8e60698927704c15cb499ae",
+      "rc": 0,
+      "reason": null,
+      "start": "2026-12-30T16:45:13+00:00",
+      "summaries": {
+        "core": "87e35c3ede31e0f6008413aa2f67c2d160be469cc368c0a442f424256da8b76a",
+        "cuda": "ffff7524807625242eefcb49281b269d0e2dc5fc1cb7554a6e8680995bcd5ade",
+        "rocm": "62a043296b851922cfecf23ad5cb017c8d7de908a492541626f8b8b9acd4def1"
+      }
+    },
+    "b48crh1": {
+      "finish": "2026-12-30T16:42:39+00:00",
+      "hsa": "HSA_OVERRIDE_CPU_AFFINITY_DEBUG=0",
+      "log": "0936ffdd3dcf364c42fbda2b48f9ab8ae256b34e70df5d05e3bf77e8a02fa87e",
+      "raw": "6ec49960f8851f3c1febd2b2aa0db06abb8d7736219626bef4e6b189f8ea61f9",
+      "rc": 0,
+      "reason": null,
+      "start": "2026-12-30T16:42:34+00:00",
+      "summary": "0f954163daa6cbea415ae248a608aef715923cbc708b87edc2bd5b15ae862d67",
+      "view": "2004ab551ad42027b5a09f567368fb8b537dfe1a8a7d84896786f2e54786f6a5"
+    },
+    "b48cu1": {
+      "finish": "2026-12-30T16:38:29+00:00",
+      "hsa": null,
+      "log": "e2f51edc1cf555e80634bf2ff0af9ca331724a6edb5e57338eb6002a25a2fce1",
+      "raw": "4a1018139af8fefea2bf1407e7345e2ce20da86a7ec8039c0ae5b015004a759d",
+      "rc": 0,
+      "reason": null,
+      "start": "2026-12-30T16:38:23+00:00",
+      "summary": "c2a25ef0eefb361ae92bf76612213c9f839c7d8082aa6a18ca3bf932a5cbf36c",
+      "view": "92a948e098c627fb20e6ef99cd23287a2e2533a052274d81ff72f1b846aedd9c"
+    }
+  },
+  "original_manifest": "d1fb74dbd66c25f53710a54d8794750a07a04e88fc0b84c42290b5baa23ed9f3  counter.c\n5f24b95f31887cc799e250d4a44062ced0d31027abe7c90e2d33eb5d74853d08  worker.py\nfa08ac8219c58084c62d12c1e6ce975d161e318f39856c57d0fd014f5cdcb999  study.py\n084361875485a36fd8aaad9f445f7ce88dcaa3546052d2a883288f2749a121ff  review.py\ne5f2ce423a9c3586ac47d1ae8ae14ca1652fee56a94ffb0fceb106ea0e04adc3  p47.patch\n46ed9dbe7fa634cd1c34f9eadebb57216a5562d4ad5144a8f330c8c830a6051a  README.md\n"
+}

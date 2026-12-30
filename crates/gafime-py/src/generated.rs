@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use gafime_cpu::{
     kernels::MetricKernel,
@@ -17,11 +17,11 @@ use crate::artifact::{
     compile_continuous_input, execute_compiled_artifact, PyCompiledContinuousArtifact,
 };
 use crate::common::{
-    combo_from_table, validate_shape, ContinuousReport, DecisionPathResultParams,
-    OwnedNumericInput, PyBoundaryError, ResultTableView, SignificanceEntry,
+    combo_from_table, validate_shape, ContinuousReport, DecisionPathResultParams, NumericInput,
+    NumericView, OwnedNumericInput, PyBoundaryError, ResultTableView, SignificanceEntry,
 };
 use crate::continuous::{
-    analyze_continuous_input_once, bounded_ranked_indices,
+    analyze_continuous_input_once, analyze_generated_screen_once, bounded_ranked_indices,
     execute_device_decision_path_null_maxima, execute_generated_null_maxima,
     unary_strengths_from_table,
 };
@@ -52,21 +52,119 @@ fn extract_generated_input(
     }
 }
 
-fn input_slices(input: &OwnedNumericInput) -> (CpuPrecisionSlice<'_>, CpuPrecisionSlice<'_>) {
-    match input {
-        OwnedNumericInput::F32 { features, target } => (
-            CpuPrecisionSlice::F32(features),
-            CpuPrecisionSlice::F32(target),
-        ),
-        OwnedNumericInput::F64 { features, target } => (
-            CpuPrecisionSlice::F64(features),
-            CpuPrecisionSlice::F64(target),
-        ),
+type DecisionPathDraw<'a> = NumericInput<Cow<'a, [f32]>, Cow<'a, [f64]>>;
+
+impl OwnedNumericInput {
+    // Unknown-length streams may leave surplus capacity. Keep only the
+    // initialized values when X will survive successive target replacements.
+    fn compact_for_retention(self) -> Self {
+        match self {
+            Self::F32 { features, target } => Self::F32 {
+                features: features.into_boxed_slice().into_vec(),
+                target: target.into_boxed_slice().into_vec(),
+            },
+            Self::F64 { features, target } => Self::F64 {
+                features: features.into_boxed_slice().into_vec(),
+                target: target.into_boxed_slice().into_vec(),
+            },
+        }
+    }
+
+    fn staged_view<'a>(
+        &'a self,
+        staged: Option<&'a CpuPrecisionValues>,
+        mismatch: &'static str,
+    ) -> Result<NumericView<'a>, PyBoundaryError> {
+        match (self, staged) {
+            (_, None) => Ok(self.view()),
+            (Self::F32 { features, .. }, Some(CpuPrecisionValues::F32(target))) => {
+                Ok(NumericView::F32 { features, target })
+            }
+            (Self::F64 { features, .. }, Some(CpuPrecisionValues::F64(target))) => {
+                Ok(NumericView::F64 { features, target })
+            }
+            _ => Err(PyBoundaryError::InvalidInput(mismatch.into())),
+        }
+    }
+
+    // Discovery reads both slices. Expansion consumes the draw's target via
+    // Into<Vec<_>> and only needs the retained source features by reference.
+    fn decision_path_draw(
+        &self,
+        target: CpuPrecisionValues,
+        mismatch: &'static str,
+    ) -> Result<DecisionPathDraw<'_>, PyBoundaryError> {
+        match (self, target) {
+            (Self::F32 { features, .. }, CpuPrecisionValues::F32(target)) => {
+                Ok(DecisionPathDraw::F32 {
+                    features: Cow::Borrowed(features.as_slice()),
+                    target: Cow::Owned(target),
+                })
+            }
+            (Self::F64 { features, .. }, CpuPrecisionValues::F64(target)) => {
+                Ok(DecisionPathDraw::F64 {
+                    features: Cow::Borrowed(features.as_slice()),
+                    target: Cow::Owned(target),
+                })
+            }
+            _ => Err(PyBoundaryError::InvalidInput(mismatch.into())),
+        }
+    }
+
+    // A failed preparation leaves the retained target and its allocation intact.
+    // Reseeding no longer clones (and thereby compacts) decision-path inputs.
+    fn commit_staged_target(
+        &mut self,
+        staged: Option<CpuPrecisionValues>,
+    ) -> Result<(), PyBoundaryError> {
+        match (self, staged) {
+            (_, None) => (),
+            (Self::F32 { target, .. }, Some(CpuPrecisionValues::F32(next))) => {
+                *target = next.into_boxed_slice().into_vec()
+            }
+            (Self::F64 { target, .. }, Some(CpuPrecisionValues::F64(next))) => {
+                *target = next.into_boxed_slice().into_vec()
+            }
+            _ => {
+                return Err(PyBoundaryError::InvalidInput(
+                    "staged target storage changed before commit".into(),
+                ))
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<'a> NumericView<'a> {
+    fn owned_copy(self) -> OwnedNumericInput {
+        match self {
+            Self::F32 { features, target } => OwnedNumericInput::F32 {
+                features: features.to_vec(),
+                target: target.to_vec(),
+            },
+            Self::F64 { features, target } => OwnedNumericInput::F64 {
+                features: features.to_vec(),
+                target: target.to_vec(),
+            },
+        }
+    }
+
+    pub(crate) fn slices(self) -> (CpuPrecisionSlice<'a>, CpuPrecisionSlice<'a>) {
+        match self {
+            Self::F32 { features, target } => (
+                CpuPrecisionSlice::F32(features),
+                CpuPrecisionSlice::F32(target),
+            ),
+            Self::F64 { features, target } => (
+                CpuPrecisionSlice::F64(features),
+                CpuPrecisionSlice::F64(target),
+            ),
+        }
     }
 }
 
 fn column_major_feature_selection_precision(
-    input: &OwnedNumericInput,
+    input: NumericView<'_>,
     rows: usize,
     source_cols: usize,
     selected_features: &[u32],
@@ -85,7 +183,7 @@ fn column_major_feature_selection_precision(
         )
     })?;
     match input {
-        OwnedNumericInput::F32 { features, .. } => {
+        NumericView::F32 { features, .. } => {
             let mut selected = Vec::with_capacity(capacity);
             for &feature in selected_features {
                 let feature = feature as usize;
@@ -95,7 +193,7 @@ fn column_major_feature_selection_precision(
             }
             Ok(CpuPrecisionValues::F32(selected))
         }
-        OwnedNumericInput::F64 { features, .. } => {
+        NumericView::F64 { features, .. } => {
             let mut selected = Vec::with_capacity(capacity);
             for &feature in selected_features {
                 let feature = feature as usize;
@@ -112,18 +210,18 @@ fn select_generated_source_features_precision(
     config: &EngineConfig,
     rows: u64,
     cols: u32,
-    input: &OwnedNumericInput,
+    input: NumericView<'_>,
     top_k: u32,
 ) -> Result<Vec<u32>, PyBoundaryError> {
-    screen_generated_sources(config, rows, cols, top_k, || Ok(input.clone()))
+    screen_generated_sources(config, rows, cols, top_k, || Ok(input))
 }
 
-fn screen_generated_sources(
+fn screen_generated_sources<'a>(
     config: &EngineConfig,
     rows: u64,
     cols: u32,
     top_k: u32,
-    input: impl FnOnce() -> Result<OwnedNumericInput, PyBoundaryError>,
+    input: impl FnOnce() -> Result<NumericView<'a>, PyBoundaryError>,
 ) -> Result<Vec<u32>, PyBoundaryError> {
     let candidate_cols = config.effective_feature_candidate_count(cols);
     if candidate_cols == 0 || top_k == 0 {
@@ -137,15 +235,7 @@ fn screen_generated_sources(
     if unary_features.is_empty() {
         return Ok(Vec::new());
     }
-    let mut screening_config = config.clone();
-    // Resolve the caller's prefix before forcing unary scoring. Arity one
-    // alone counts as an explicit limit that lifts the -1 safety cap.
-    screening_config.budget.max_feature_candidate = i64::from(candidate_cols);
-    screening_config.budget.max_comb_size = 1;
-    screening_config.permutation_tests = 0;
-    screening_config.num_repeats = 1;
-    screening_config.graph_requested = false;
-    let screening = analyze_continuous_input_once(screening_config, rows, cols, input()?)?;
+    let screening = analyze_generated_screen_once(config, rows, cols, candidate_cols, input()?)?;
     let mut strengths =
         unary_strengths_from_table(&screening.table, &unary_features, &config.metric_ids)?;
     if config.backend_kind == GAFIME_BACKEND_CPU {
@@ -256,7 +346,7 @@ fn append_unique_generated_names(
 )]
 fn expand_time_series_precision(
     profile: PrecisionProfile,
-    input: &OwnedNumericInput,
+    input: NumericView<'_>,
     rows: usize,
     source_cols: usize,
     base_candidate_cols: usize,
@@ -326,7 +416,7 @@ fn expand_time_series_precision(
         )
     })?;
     match (input, generated) {
-        (OwnedNumericInput::F32 { features, target }, CpuPrecisionValues::F32(generated)) => {
+        (NumericView::F32 { features, target }, CpuPrecisionValues::F32(generated)) => {
             let mut expanded = vec![0.0f32; capacity];
             for row in 0..rows {
                 let source = row * source_cols;
@@ -341,13 +431,13 @@ fn expand_time_series_precision(
             Ok((
                 OwnedNumericInput::F32 {
                     features: expanded,
-                    target: target.clone(),
+                    target: target.to_vec(),
                 },
                 expanded_cols,
                 descriptors,
             ))
         }
-        (OwnedNumericInput::F64 { features, target }, CpuPrecisionValues::F64(generated)) => {
+        (NumericView::F64 { features, target }, CpuPrecisionValues::F64(generated)) => {
             let mut expanded = vec![0.0f64; capacity];
             for row in 0..rows {
                 let source = row * source_cols;
@@ -362,7 +452,7 @@ fn expand_time_series_precision(
             Ok((
                 OwnedNumericInput::F64 {
                     features: expanded,
-                    target: target.clone(),
+                    target: target.to_vec(),
                 },
                 expanded_cols,
                 descriptors,
@@ -480,7 +570,7 @@ fn materialize_decision_path_expansion(
 
 fn discover_decision_paths_precision(
     profile: PrecisionProfile,
-    input: &OwnedNumericInput,
+    input: NumericView<'_>,
     rows: usize,
     source_cols: usize,
     base_candidate_cols: usize,
@@ -505,7 +595,7 @@ fn discover_decision_paths_precision(
         CpuPrecisionValues::F32(values) => CpuPrecisionSlice::F32(values),
         CpuPrecisionValues::F64(values) => CpuPrecisionSlice::F64(values),
     };
-    let (_, target) = input_slices(input);
+    let (_, target) = input.slices();
     let mut paths = gafime_cpu::decision_path::find_decision_paths_precision(
         profile,
         columns,
@@ -529,14 +619,20 @@ fn discover_decision_paths_precision(
     Ok(paths)
 }
 
-fn materialize_decision_path_expansion_precision(
+// Eager callers move their target into the expansion. Rebuilds borrow X and
+// copy only the target needed by the newly compiled artifact.
+fn materialize_decision_path_expansion_precision<T32, T64>(
     profile: PrecisionProfile,
-    input: OwnedNumericInput,
+    input: NumericInput<T32, T64>,
     rows: usize,
     source_cols: usize,
     base_candidate_cols: usize,
     paths: &[gafime_cpu::decision_path::PrecisionDecisionPath],
-) -> Result<(OwnedNumericInput, usize), PyBoundaryError> {
+) -> Result<(OwnedNumericInput, usize), PyBoundaryError>
+where
+    T32: AsRef<[f32]> + Into<Vec<f32>>,
+    T64: AsRef<[f64]> + Into<Vec<f64>>,
+{
     if base_candidate_cols > source_cols
         || paths
             .iter()
@@ -558,7 +654,7 @@ fn materialize_decision_path_expansion_precision(
         .map(|feature| feature as u32)
         .collect::<Vec<_>>();
     let base_columns =
-        column_major_feature_selection_precision(&input, rows, source_cols, &base_features)?;
+        column_major_feature_selection_precision(input.view(), rows, source_cols, &base_features)?;
     let base_slice = match &base_columns {
         CpuPrecisionValues::F32(values) => CpuPrecisionSlice::F32(values),
         CpuPrecisionValues::F64(values) => CpuPrecisionSlice::F64(values),
@@ -580,7 +676,8 @@ fn materialize_decision_path_expansion_precision(
         )
     })?;
     match input {
-        OwnedNumericInput::F32 { features, target } => {
+        NumericInput::F32 { features, target } => {
+            let features = features.as_ref();
             let mut expanded = vec![0.0f32; capacity];
             for row in 0..rows {
                 let source = row * source_cols;
@@ -599,12 +696,13 @@ fn materialize_decision_path_expansion_precision(
             Ok((
                 OwnedNumericInput::F32 {
                     features: expanded,
-                    target,
+                    target: target.into(),
                 },
                 expanded_cols,
             ))
         }
-        OwnedNumericInput::F64 { features, target } => {
+        NumericInput::F64 { features, target } => {
+            let features = features.as_ref();
             let mut expanded = vec![0.0f64; capacity];
             for row in 0..rows {
                 let source = row * source_cols;
@@ -623,7 +721,7 @@ fn materialize_decision_path_expansion_precision(
             Ok((
                 OwnedNumericInput::F64 {
                     features: expanded,
-                    target,
+                    target: target.into(),
                 },
                 expanded_cols,
             ))
@@ -869,7 +967,7 @@ impl PrecisionDecisionPathCompiledState {
             ));
         }
 
-        let (_, original_target) = input_slices(&self.input);
+        let (_, original_target) = self.input.view().slices();
         let rows = self.input.target_len();
         let mut counts = vec![vec![0u32; metric_ids.len()]; observed.len()];
         let mut null_config = current_config.clone();
@@ -884,37 +982,21 @@ impl PrecisionDecisionPathCompiledState {
                 current_config.random_seed,
                 permutation_index,
             )?;
-            let draw_input = |target| match (&self.input, target) {
-                (OwnedNumericInput::F32 { features, .. }, CpuPrecisionValues::F32(target)) => {
-                    Ok(OwnedNumericInput::F32 {
-                        features: features.clone(),
-                        target,
-                    })
-                }
-                (OwnedNumericInput::F64 { features, .. }, CpuPrecisionValues::F64(target)) => {
-                    Ok(OwnedNumericInput::F64 {
-                        features: features.clone(),
-                        target,
-                    })
-                }
-                _ => Err(PyBoundaryError::InvalidInput(
-                    "decision-path permutation target changed the resident dtype".to_string(),
-                )),
-            };
+            let mismatch = "decision-path permutation target changed the resident dtype";
             // Keep the original prefix and device tie order during screening.
-            // Its temporary matrix and upload copy are released before the
-            // expansion pass, which alone uses the -2 override in null_config.
+            // Its temporary matrix is released before the expansion pass,
+            // which alone uses the -2 override in null_config.
             let discovery_features = screen_generated_sources(
                 requested,
                 rows as u64,
                 self.source_cols,
                 self.top_k_features,
-                || draw_input(target.clone()),
+                || self.input.staged_view(Some(&target), mismatch),
             )?;
-            let permuted_input = draw_input(target)?;
+            let permuted_input = self.input.decision_path_draw(target, mismatch)?;
             let paths = discover_decision_paths_precision(
                 requested.precision,
-                &permuted_input,
+                permuted_input.view(),
                 rows,
                 self.source_cols as usize,
                 self.base_candidate_cols,
@@ -1002,7 +1084,7 @@ impl PrecisionDecisionPathCompiledState {
                 ),
             });
         }
-        let (source_features, target) = input_slices(&self.input);
+        let (source_features, target) = self.input.view().slices();
         let planning_seed_words = requested.effective_planning_seed_words();
         let search = ExpandedDecisionPathSearchSpec {
             base_candidate_cols: self.base_candidate_cols as u32,
@@ -1111,18 +1193,7 @@ impl PrecisionDecisionPathCompiledState {
         current_config: &EngineConfig,
         target: Vec<f32>,
     ) -> Result<PrecisionDecisionPathRebuild, PyBoundaryError> {
-        let OwnedNumericInput::F32 { features, .. } = &self.input else {
-            return Err(PyBoundaryError::InvalidInput(
-                "fp64 decision-path artifact requires an f64 target update".to_string(),
-            ));
-        };
-        self.rebuild(
-            current_config,
-            OwnedNumericInput::F32 {
-                features: features.clone(),
-                target,
-            },
-        )
+        self.rebuild(current_config, Some(CpuPrecisionValues::F32(target)))
     }
 
     pub(crate) fn rebuild_target_f64(
@@ -1130,32 +1201,30 @@ impl PrecisionDecisionPathCompiledState {
         current_config: &EngineConfig,
         target: Vec<f64>,
     ) -> Result<PrecisionDecisionPathRebuild, PyBoundaryError> {
-        let OwnedNumericInput::F64 { features, .. } = &self.input else {
-            return Err(PyBoundaryError::InvalidInput(
-                "fp32/mixed decision-path artifact requires an f32 target update".to_string(),
-            ));
-        };
-        self.rebuild(
-            current_config,
-            OwnedNumericInput::F64 {
-                features: features.clone(),
-                target,
-            },
-        )
+        self.rebuild(current_config, Some(CpuPrecisionValues::F64(target)))
     }
 
     pub(crate) fn rebuild_current(
         &mut self,
         current_config: &EngineConfig,
     ) -> Result<PrecisionDecisionPathRebuild, PyBoundaryError> {
-        self.rebuild(current_config, self.input.clone())
+        self.rebuild(current_config, None)
     }
 
     fn rebuild(
         &mut self,
         current_config: &EngineConfig,
-        input: OwnedNumericInput,
+        replacement: Option<CpuPrecisionValues>,
     ) -> Result<PrecisionDecisionPathRebuild, PyBoundaryError> {
+        let mismatch = match &self.input {
+            OwnedNumericInput::F32 { .. } => {
+                "fp32/mixed decision-path artifact requires an f32 target update"
+            }
+            OwnedNumericInput::F64 { .. } => {
+                "fp64 decision-path artifact requires an f64 target update"
+            }
+        };
+        let input = self.input.staged_view(replacement.as_ref(), mismatch)?;
         let mut selection_config = self.selection_config.clone();
         selection_config.random_seed = current_config.random_seed;
         selection_config.planning_seed_words = current_config.planning_seed_words.clone();
@@ -1174,13 +1243,13 @@ impl PrecisionDecisionPathCompiledState {
                 &selection_config,
                 rows,
                 self.source_cols,
-                &input,
+                input,
                 self.top_k_features,
             )?
         };
         let paths = discover_decision_paths_precision(
             selection_config.precision,
-            &input,
+            input,
             rows as usize,
             self.source_cols as usize,
             self.base_candidate_cols,
@@ -1189,7 +1258,7 @@ impl PrecisionDecisionPathCompiledState {
         )?;
         let (expanded, expanded_cols) = materialize_decision_path_expansion_precision(
             selection_config.precision,
-            input.clone(),
+            input,
             rows as usize,
             self.source_cols as usize,
             self.base_candidate_cols,
@@ -1215,7 +1284,7 @@ impl PrecisionDecisionPathCompiledState {
                 .iter()
                 .map(|path| precision_path_label(&self.base_names, path)),
         );
-        self.input = input;
+        self.input.commit_staged_target(replacement)?;
         self.selection_config = selection_config;
         self.current_discovery_features = source_features;
         self.current_paths.clone_from(&paths);
@@ -1339,7 +1408,7 @@ impl PrecisionTimeSeriesCompiledState {
     fn prepare(
         &self,
         current: &EngineConfig,
-        input: &OwnedNumericInput,
+        input: NumericView<'_>,
     ) -> Result<TimeSeriesExpansion, PyBoundaryError> {
         let rows = input.target_len();
         validate_shape(rows as u64, self.source_cols, input.feature_len(), rows)?;
@@ -1364,7 +1433,7 @@ impl PrecisionTimeSeriesCompiledState {
             )?
         };
         let (expanded, cols, descriptors) = if base_cols == 0 {
-            (input.clone(), self.source_cols as usize, Vec::new())
+            (input.owned_copy(), self.source_cols as usize, Vec::new())
         } else {
             config.budget.max_feature_candidate = -2;
             expand_time_series_precision(
@@ -1413,26 +1482,7 @@ impl PrecisionTimeSeriesCompiledState {
         current: &EngineConfig,
         target: CpuPrecisionValues,
     ) -> Result<PyCompiledContinuousArtifact, PyBoundaryError> {
-        let input = match (&self.input, target) {
-            (OwnedNumericInput::F32 { features, .. }, CpuPrecisionValues::F32(target)) => {
-                OwnedNumericInput::F32 {
-                    features: features.clone(),
-                    target,
-                }
-            }
-            (OwnedNumericInput::F64 { features, .. }, CpuPrecisionValues::F64(target)) => {
-                OwnedNumericInput::F64 {
-                    features: features.clone(),
-                    target,
-                }
-            }
-            _ => {
-                return Err(PyBoundaryError::InvalidInput(
-                    "time-series target replacement changed the resident dtype".to_string(),
-                ))
-            }
-        };
-        self.rebuild(current, Some(input))
+        self.rebuild(current, Some(target))
     }
 
     pub(crate) fn rebuild_current(
@@ -1445,11 +1495,12 @@ impl PrecisionTimeSeriesCompiledState {
     fn rebuild(
         &mut self,
         current: &EngineConfig,
-        replacement: Option<OwnedNumericInput>,
+        replacement: Option<CpuPrecisionValues>,
     ) -> Result<PyCompiledContinuousArtifact, PyBoundaryError> {
-        // Compilation and reseeding already own the original snapshot. Only
-        // target replacement stages a different input for the eventual swap.
-        let input = replacement.as_ref().unwrap_or(&self.input);
+        let input = self.input.staged_view(
+            replacement.as_ref(),
+            "time-series target replacement changed the resident dtype",
+        )?;
         let expanded = self.prepare(current, input)?;
         let mut artifact = compile_continuous_input(
             expanded.config,
@@ -1461,9 +1512,7 @@ impl PrecisionTimeSeriesCompiledState {
         artifact.generated_family = true;
         // Commit retained discovery inputs only after native preparation succeeds.
         // The caller's final artifact/state swap is infallible.
-        if let Some(input) = replacement {
-            self.input = input;
-        }
+        self.input.commit_staged_target(replacement)?;
         self.selection_config.random_seed = current.random_seed;
         self.selection_config
             .planning_seed_words
@@ -1514,7 +1563,7 @@ impl PrecisionTimeSeriesCompiledState {
             })
             .collect::<Vec<_>>();
         let mut counts = vec![vec![0_u32; kernels.len()]; observed.len()];
-        let (_, target) = input_slices(&self.input);
+        let (_, target) = self.input.view().slices();
         let mut null_current = current.clone();
         null_current.graph_requested = false;
         for index in 0..permutations {
@@ -1524,31 +1573,18 @@ impl PrecisionTimeSeriesCompiledState {
                 current.random_seed,
                 index,
             )?;
-            let input = match (&self.input, target) {
-                (OwnedNumericInput::F32 { features, .. }, CpuPrecisionValues::F32(target)) => {
-                    OwnedNumericInput::F32 {
-                        features: features.clone(),
-                        target,
-                    }
-                }
-                (OwnedNumericInput::F64 { features, .. }, CpuPrecisionValues::F64(target)) => {
-                    OwnedNumericInput::F64 {
-                        features: features.clone(),
-                        target,
-                    }
-                }
-                _ => {
-                    return Err(PyBoundaryError::InvalidInput(
-                        "time-series permutation changed the resident dtype".to_string(),
-                    ))
-                }
-            };
+            let input = self.input.staged_view(
+                Some(&target),
+                "time-series permutation changed the resident dtype",
+            )?;
             // Replay source screening, ordered expansion/truncation, and all
             // downstream candidate screening with this permutation's target.
-            let expanded = self.prepare(&null_current, &input)?;
+            let expanded = self.prepare(&null_current, input)?;
+            let rows = input.target_len() as u64;
+            drop(target);
             let maxima = execute_generated_null_maxima(
                 &expanded.config,
-                input.target_len() as u64,
+                rows,
                 expanded.cols,
                 expanded.input,
             )?;
@@ -1609,7 +1645,7 @@ pub(crate) fn compile_time_series_input(
 ) -> Result<PyCompiledContinuousArtifact, PyBoundaryError> {
     validate_shape(rows, cols, input.feature_len(), input.target_len())?;
     let mut state = PrecisionTimeSeriesCompiledState {
-        input,
+        input: input.compact_for_retention(),
         selection_config: config.clone(),
         source_cols: cols,
         base_names,
@@ -1689,6 +1725,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generated_source_screen_keeps_the_original_seeded_ids_diagnostics_and_core_ties() {
+        // CPython Random(7) shuffles the six eligible IDs to [4, 0, 5, ...].
+        // IDs 0 and 4 have equal absolute Pearson scores. Only ID 5 has a gap.
+        let y = [1.0, -1.0, 1.0, -1.0];
+        let x: Vec<_> = y
+            .iter()
+            .enumerate()
+            .flat_map(|(row, &v)| {
+                let gapped = if row == 0 { f64::NAN } else { row as f64 };
+                [-v, 0.0, 0.0, 0.0, v, gapped, v]
+            })
+            .collect();
+        let xf = x.iter().map(|&v| v as f32).collect::<Vec<_>>();
+        let yf = y.map(|v| v as f32);
+        for precision in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let input = if precision == PrecisionProfile::Fp64 {
+                NumericView::F64 {
+                    features: &x,
+                    target: &y,
+                }
+            } else {
+                NumericView::F32 {
+                    features: &xf,
+                    target: &yf,
+                }
+            };
+            let mut config = EngineConfig {
+                precision,
+                backend_kind: GAFIME_BACKEND_CPU,
+                random_seed: 7,
+                metric_ids: vec![gafime_types::GAFIME_METRIC_PEARSON],
+                permutation_tests: 3,
+                num_repeats: 2,
+                graph_requested: true,
+                ..Default::default()
+            };
+            config.budget.max_feature_candidate = 6;
+            config.budget.max_comb_size = 2;
+            config.budget.max_combinations_per_k = 3;
+            let screen = analyze_generated_screen_once(&config, 4, 7, 6, input).unwrap();
+            assert_eq!((screen.rows, screen.cols, screen.max_arity), (4, 7, 1));
+            assert_eq!(screen.precision, precision);
+            assert!(screen.significance.is_empty());
+            assert!(!screen.graph_replayed);
+            assert_eq!(
+                select_generated_source_features_precision(&config, 4, 7, input, 3).unwrap(),
+                [0, 4, 5]
+            );
+
+            config.budget.max_comb_size = 1;
+            config.permutation_tests = 0;
+            config.num_repeats = 1;
+            config.graph_requested = false;
+            let owned = analyze_continuous_input_once(config, 4, 7, input.owned_copy()).unwrap();
+            assert_eq!(screen.len(), 3);
+            assert_eq!(
+                screen.interaction_diagnostics,
+                owned.interaction_diagnostics
+            );
+            let diagnostics = screen.interaction_diagnostics.as_ref().unwrap();
+            for (row, id) in [4, 0, 5].into_iter().enumerate() {
+                assert_eq!(screen.combo(row).unwrap(), [id]);
+                assert_eq!(screen.candidate_id(row), owned.candidate_id(row));
+                assert_eq!(screen.metric_values(row), owned.metric_values(row));
+                assert_eq!(diagnostics[row].source_nonfinite, id == 5);
+                assert_eq!(diagnostics[row].overflow_row_count, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_source_screens_do_not_request_buffers() {
+        for (prefix, cap, top) in [(0, 3, 1), (3, 0, 1), (3, 3, 0)] {
+            let mut config = EngineConfig::default();
+            config.budget.max_feature_candidate = prefix;
+            config.budget.max_combinations_per_k = cap;
+            let selected = screen_generated_sources(&config, 4, 3, top, || {
+                panic!("empty screen tried to acquire an input")
+            })
+            .unwrap();
+            assert!(selected.is_empty());
+        }
+    }
+
+    #[test]
     fn generated_permutation_rows_correct_the_full_u32_count_range_in_metric_order() {
         let counts = vec![u32::MAX - 1, 0, u32::MAX];
         let minimum = 1.0 / 4_294_967_296.0;
@@ -1740,51 +1865,221 @@ mod tests {
     }
 
     #[test]
-    fn time_series_retains_acquired_buffers_through_reseed_and_rejected_update() {
-        fn owners(input: &OwnedNumericInput) -> (*const (), *const ()) {
-            match input {
-                OwnedNumericInput::F32 { features, target } => {
-                    (features.as_ptr().cast(), target.as_ptr().cast())
-                }
-                OwnedNumericInput::F64 { features, target } => {
-                    (features.as_ptr().cast(), target.as_ptr().cast())
-                }
+    fn generated_retention_discards_unknown_length_stream_surplus() {
+        macro_rules! check {
+            ($variant:ident) => {{
+                let mut features = Vec::with_capacity(64);
+                features.extend_from_slice(&[1., -0., 3., 4.]);
+                let mut target = Vec::with_capacity(32);
+                target.extend_from_slice(&[5., 6.]);
+                let mut input =
+                    OwnedNumericInput::$variant { features, target }.compact_for_retention();
+                let OwnedNumericInput::$variant { features, target } = &input else {
+                    panic!("wrong storage lane");
+                };
+                assert_eq!((features.capacity(), target.capacity()), (4, 2));
+                assert_eq!(features.as_slice(), [1., -0., 3., 4.]);
+                assert!(features[1].is_sign_negative());
+                assert_eq!(target.as_slice(), [5., 6.]);
+                let mut next = Vec::with_capacity(32);
+                next.extend_from_slice(&[7., 8.]);
+                input
+                    .commit_staged_target(Some(CpuPrecisionValues::$variant(next)))
+                    .unwrap();
+                let OwnedNumericInput::$variant { target, .. } = input else {
+                    panic!("wrong replacement lane");
+                };
+                assert_eq!(target.capacity(), 2);
+                assert_eq!(target, [7., 8.]);
+            }};
+        }
+        check!(F32);
+        check!(F64);
+    }
+
+    fn owners(input: NumericView<'_>) -> (*const (), *const ()) {
+        match input {
+            NumericView::F32 { features, target } => {
+                (features.as_ptr().cast(), target.as_ptr().cast())
+            }
+            NumericView::F64 { features, target } => {
+                (features.as_ptr().cast(), target.as_ptr().cast())
             }
         }
+    }
 
+    // The first feature matches the original target, the second the replacement.
+    fn rebuild_fixture(
+        precision: PrecisionProfile,
+    ) -> (EngineConfig, OwnedNumericInput, CpuPrecisionValues) {
+        let mut config = EngineConfig {
+            precision,
+            metric_ids: vec![gafime_types::GAFIME_METRIC_PEARSON],
+            permutation_tests: 0,
+            num_repeats: 1,
+            random_seed: 201,
+            ..Default::default()
+        };
+        config.budget.max_comb_size = 1;
+        config.budget.max_time_series_candidates = 1;
+        config.budget.top_k_features_for_time_series = 1;
+        let (input, next) = if precision == PrecisionProfile::Fp64 {
+            (
+                OwnedNumericInput::F64 {
+                    features: vec![1.0, 4.0, 2.0, 8.0, 3.0, 7.0, 4.0, 6.0],
+                    target: vec![1.0, 2.0, 3.0, 4.0],
+                },
+                CpuPrecisionValues::F64(vec![4.0, 8.0, 7.0, 6.0]),
+            )
+        } else {
+            (
+                OwnedNumericInput::F32 {
+                    features: vec![1.0, 4.0, 2.0, 8.0, 3.0, 7.0, 4.0, 6.0],
+                    target: vec![1.0, 2.0, 3.0, 4.0],
+                },
+                CpuPrecisionValues::F32(vec![4.0, 8.0, 7.0, 6.0]),
+            )
+        };
+        (config, input, next)
+    }
+
+    #[test]
+    fn decision_path_draw_borrows_features_and_moves_target_into_expansion() {
         for precision in [
             PrecisionProfile::Fp32,
             PrecisionProfile::Mixed,
             PrecisionProfile::Fp64,
         ] {
-            let mut config = EngineConfig {
+            let (_, input, next) = rebuild_fixture(precision);
+            let original = owners(input.view());
+            let mismatch = "wrong decision-path draw dtype";
+            let staged = input.staged_view(Some(&next), mismatch).unwrap();
+            let draw_owners = owners(staged);
+            // Keep only the first of the two source columns in the expansion.
+            let expected = materialize_decision_path_expansion_precision(
                 precision,
-                metric_ids: vec![gafime_types::GAFIME_METRIC_PEARSON],
-                permutation_tests: 0,
-                num_repeats: 1,
-                random_seed: 201,
-                ..Default::default()
-            };
-            config.budget.max_comb_size = 1;
-            config.budget.max_time_series_candidates = 1;
-            let (input, invalid) = if precision == PrecisionProfile::Fp64 {
-                (
-                    OwnedNumericInput::F64 {
-                        features: vec![1.0, 4.0, 2.0, 8.0, 3.0, 7.0, 4.0, 6.0],
-                        target: vec![1.0, 2.0, 3.0, 4.0],
-                    },
-                    CpuPrecisionValues::F64(vec![0.0; 3]),
-                )
+                staged.owned_copy(),
+                4,
+                2,
+                1,
+                &[],
+            )
+            .unwrap();
+            let draw = input.decision_path_draw(next, mismatch).unwrap();
+            assert_eq!(owners(draw.view()), (original.0, draw_owners.1));
+            let actual =
+                materialize_decision_path_expansion_precision(precision, draw, 4, 2, 1, &[])
+                    .unwrap();
+            assert_eq!(owners(actual.0.view()).1, draw_owners.1);
+            assert_eq!(actual, expected);
+
+            let wrong = if precision == PrecisionProfile::Fp64 {
+                CpuPrecisionValues::F32(vec![0.; 4])
             } else {
-                (
-                    OwnedNumericInput::F32 {
-                        features: vec![1.0, 4.0, 2.0, 8.0, 3.0, 7.0, 4.0, 6.0],
-                        target: vec![1.0, 2.0, 3.0, 4.0],
-                    },
-                    CpuPrecisionValues::F32(vec![0.0; 3]),
-                )
+                CpuPrecisionValues::F64(vec![0.; 4])
             };
-            let original = owners(&input);
+            assert!(matches!(
+                input.decision_path_draw(wrong, mismatch),
+                Err(PyBoundaryError::InvalidInput(message)) if message == mismatch
+            ));
+            assert_eq!(owners(input.view()), original);
+        }
+    }
+
+    fn assert_rejected_expanded_plan<T>(result: Result<T, PyBoundaryError>) {
+        assert!(matches!(
+            result,
+            Err(PyBoundaryError::Orchestrator(
+                gafime_orchestrator::OrchestratorError::InvalidPlan(
+                    "continuous plan requires non-zero max arity"
+                )
+            ))
+        ));
+    }
+
+    #[test]
+    fn decision_path_rebuilds_borrow_features_and_commit_only_after_preparation() {
+        for precision in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let (mut config, input, next) = rebuild_fixture(precision);
+            let original = owners(input.view());
+            let expected = input.clone();
+            let mut state = PrecisionDecisionPathCompiledState::new(
+                input,
+                config.clone(),
+                2,
+                2,
+                vec!["a".into(), "b".into()],
+                1,
+                gafime_cpu::decision_path::DecisionPathParams {
+                    max_depth: 1,
+                    rounds: 1,
+                    max_paths: 1,
+                    max_bins: 4,
+                    min_leaf: 1,
+                    learning_rate: 1.0,
+                },
+                vec![],
+                vec![],
+            );
+            config.random_seed = 202;
+            let rebuilt = state.rebuild_current(&config).unwrap();
+            assert_eq!(owners(state.input.view()), original);
+            assert_eq!(state.current_discovery_features, [0]);
+            assert!(!rebuilt.paths.is_empty());
+
+            config.random_seed = 203;
+            let wrong_dtype = if precision == PrecisionProfile::Fp64 {
+                state.rebuild_target_f32(&config, vec![0.; 4])
+            } else {
+                state.rebuild_target_f64(&config, vec![0.; 4])
+            };
+            assert!(matches!(wrong_dtype, Err(PyBoundaryError::InvalidInput(_))));
+            // Source screening forces arity one. Reject the later expanded plan.
+            state.selection_config.budget.max_comb_size = 0;
+            assert_rejected_expanded_plan(state.rebuild(&config, Some(next.clone())));
+            assert_eq!(owners(state.input.view()), original);
+            assert_eq!(state.input, expected);
+            assert_eq!(state.selection_config.random_seed, 202);
+            assert_eq!(state.current_discovery_features, [0]);
+            assert_eq!(state.current_paths, rebuilt.paths);
+
+            state.selection_config.budget.max_comb_size = 1;
+            let y: *const () = match next {
+                CpuPrecisionValues::F32(values) => {
+                    let ptr = values.as_ptr().cast();
+                    state.rebuild_target_f32(&config, values).unwrap();
+                    ptr
+                }
+                CpuPrecisionValues::F64(values) => {
+                    let ptr = values.as_ptr().cast();
+                    state.rebuild_target_f64(&config, values).unwrap();
+                    ptr
+                }
+            };
+            assert_eq!(owners(state.input.view()), (original.0, y));
+            assert_eq!(state.selection_config.random_seed, 203);
+            assert_eq!(state.current_discovery_features, [1]);
+        }
+    }
+
+    #[test]
+    fn time_series_retains_acquired_buffers_through_reseed_and_rejected_update() {
+        for precision in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let (mut config, input, next) = rebuild_fixture(precision);
+            let invalid = if precision == PrecisionProfile::Fp64 {
+                CpuPrecisionValues::F64(vec![0.0; 3])
+            } else {
+                CpuPrecisionValues::F32(vec![0.0; 3])
+            };
+            let original = owners(input.view());
             let expected = input.clone();
             let mut artifact = compile_time_series_input(
                 config.clone(),
@@ -1799,18 +2094,48 @@ mod tests {
             .unwrap();
             assert_eq!(artifact.feature_names, ["a", "b", "a_lag1"]);
             let state = artifact.time_series_state.as_mut().unwrap();
-            assert_eq!(owners(&state.input), original);
+            assert_eq!(owners(state.input.view()), original);
             config.random_seed = 202;
             let reseeded = state.rebuild_current(&config).unwrap();
             assert_eq!(reseeded.feature_names, artifact.feature_names);
-            assert_eq!(owners(&state.input), original);
+            assert_eq!(owners(state.input.view()), original);
             // Exercise failure after staging a same-width replacement with
             // the wrong row count. No input or planning state may advance.
             config.random_seed = 203;
             assert!(state.rebuild_target(&config, invalid).is_err());
             assert_eq!(state.selection_config.random_seed, 202);
-            assert_eq!(owners(&state.input), original);
+            assert_eq!(owners(state.input.view()), original);
             assert_eq!(state.input, expected);
+
+            let y: *const () = match &next {
+                CpuPrecisionValues::F32(values) => values.as_ptr().cast(),
+                CpuPrecisionValues::F64(values) => values.as_ptr().cast(),
+            };
+            let staged = state
+                .input
+                .staged_view(Some(&next), "unexpected dtype")
+                .unwrap();
+            assert_eq!(owners(staged), (original.0, y));
+            // Draw preparation must see the staged target without installing it.
+            let expanded = state.prepare(&config, staged).unwrap();
+            assert_eq!(expanded.names, ["a", "b", "b_lag1"]);
+            assert_eq!(owners(state.input.view()), original);
+            assert_eq!(state.input, expected);
+
+            state.selection_config.budget.max_comb_size = 0;
+            config.planning_seed_words = vec![203, 5];
+            assert_rejected_expanded_plan(state.rebuild_target(&config, next.clone()));
+            assert_eq!(owners(state.input.view()), original);
+            assert_eq!(state.input, expected);
+            assert_eq!(state.selection_config.random_seed, 202);
+            assert!(state.selection_config.planning_seed_words.is_empty());
+
+            state.selection_config.budget.max_comb_size = 1;
+            let rebuilt = state.rebuild_target(&config, next).unwrap();
+            assert_eq!(rebuilt.feature_names, expanded.names);
+            assert_eq!(owners(state.input.view()), (original.0, y));
+            assert_eq!(state.selection_config.random_seed, 203);
+            assert_eq!(state.selection_config.planning_seed_words, [203, 5]);
         }
     }
 
@@ -1825,7 +2150,7 @@ mod tests {
         };
         let (expanded, cols, descriptors) = expand_time_series_precision(
             PrecisionProfile::Fp32,
-            &input,
+            input.view(),
             4,
             3,
             3,
@@ -1844,7 +2169,7 @@ mod tests {
             panic!("fp32 time-series expansion must retain f32 storage")
         };
 
-        let (_, original) = input_slices(&input);
+        let (_, original) = input.view().slices();
         let original = original.as_f32().unwrap();
         assert_ne!(target.as_ptr(), original.as_ptr());
         assert_eq!(target, original);
@@ -1857,7 +2182,7 @@ mod tests {
 
         let (_, uncapped_base_cols, none) = expand_time_series_precision(
             PrecisionProfile::Fp32,
-            &input,
+            input.view(),
             4,
             3,
             3,
@@ -1883,7 +2208,7 @@ mod tests {
         };
         let (expanded, cols, descriptors) = expand_time_series_precision(
             PrecisionProfile::Fp64,
-            &input,
+            input.view(),
             3,
             1,
             1,
@@ -2068,8 +2393,14 @@ pub(crate) fn analyze_decision_path(
     let discovery_features = if base_candidate_cols == 0 || params.max_paths == 0 {
         Vec::new()
     } else {
-        select_generated_source_features_precision(&parsed, rows, cols, &input, top_k_features)
-            .map_err(PyErr::from)?
+        select_generated_source_features_precision(
+            &parsed,
+            rows,
+            cols,
+            input.view(),
+            top_k_features,
+        )
+        .map_err(PyErr::from)?
     };
     let (paths, native_report) = if base_candidate_cols == 0 {
         (
@@ -2080,7 +2411,7 @@ pub(crate) fn analyze_decision_path(
         parsed.budget.max_feature_candidate = -2;
         let paths = discover_decision_paths_precision(
             parsed.precision,
-            &input,
+            input.view(),
             rows_usize,
             cols_usize,
             base_candidate_cols,
@@ -2247,8 +2578,14 @@ pub(crate) fn compile_decision_path_input(
     let discovery_features = if base_candidate_cols == 0 || params.max_paths == 0 {
         Vec::new()
     } else {
-        select_generated_source_features_precision(&parsed, rows, cols, &input, top_k_features)
-            .map_err(PyErr::from)?
+        select_generated_source_features_precision(
+            &parsed,
+            rows,
+            cols,
+            input.view(),
+            top_k_features,
+        )
+        .map_err(PyErr::from)?
     };
     let (mut artifact, paths) = if base_candidate_cols == 0 {
         (
@@ -2259,7 +2596,7 @@ pub(crate) fn compile_decision_path_input(
         parsed.budget.max_feature_candidate = -2;
         let paths = discover_decision_paths_precision(
             parsed.precision,
-            &input,
+            input.view(),
             rows_usize,
             cols_usize,
             base_candidate_cols,

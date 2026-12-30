@@ -8,7 +8,7 @@
 //! remain integers everywhere in this module.
 
 use core::{ffi::c_void, marker::PhantomData, ops::Deref};
-use std::sync::OnceLock;
+use std::{borrow::Cow, sync::OnceLock};
 
 use gafime_orchestrator::{MatrixHandle, OrchestratorError, OrchestratorResult};
 pub use gafime_types::PrecisionProfile;
@@ -330,6 +330,31 @@ pub(crate) fn contains_nonfinite<T: Copy>(target: &[T], finite: impl Fn(T) -> bo
 }
 
 impl CpuPrecisionMatrix {
+    /// Internal bridge for synchronous generated-source screening. Both slices
+    /// must use the same scalar type, with exactly rows * cols row-major values
+    /// and rows target values. The owning constructors' shape, conversion and
+    /// precision checks apply. No pointer into either slice escapes this call.
+    #[doc(hidden)]
+    pub fn copy_row_major(
+        profile: PrecisionProfile,
+        rows: u64,
+        cols: u32,
+        features: CpuPrecisionSlice<'_>,
+        target: CpuPrecisionSlice<'_>,
+    ) -> OrchestratorResult<Self> {
+        match (features, target) {
+            (CpuPrecisionSlice::F32(x), CpuPrecisionSlice::F32(y)) => {
+                Self::build_f32_rows(profile, rows, cols, Cow::Borrowed(x), Cow::Borrowed(y))
+            }
+            (CpuPrecisionSlice::F64(x), CpuPrecisionSlice::F64(y)) => {
+                Self::build_f64_rows(profile, rows, cols, Cow::Borrowed(x), Cow::Borrowed(y))
+            }
+            _ => Err(OrchestratorError::InvalidPlan(
+                "CPU row-major features and target have different storage types",
+            )),
+        }
+    }
+
     /// Construct an `fp32` or `mixed` matrix from native `f32` input.
     ///
     /// `fp64` rejects this constructor to make the no-intermediate-fp32
@@ -341,23 +366,46 @@ impl CpuPrecisionMatrix {
         features: Vec<f32>,
         target: Vec<f32>,
     ) -> OrchestratorResult<Self> {
+        Self::build_f32_rows(
+            profile,
+            rows,
+            cols,
+            Cow::Owned(features),
+            Cow::Owned(target),
+        )
+    }
+
+    fn build_f32_rows(
+        profile: PrecisionProfile,
+        rows: u64,
+        cols: u32,
+        features: Cow<'_, [f32]>,
+        target: Cow<'_, [f32]>,
+    ) -> OrchestratorResult<Self> {
         if !profile.uses_f32_storage() {
             return Err(OrchestratorError::InvalidPlan(
                 "fp64 CPU matrix requires f64 input; f32 input would lose precision",
             ));
         }
         let (rows_usize, cols_usize) = validate_shape(rows, cols, features.len(), target.len())?;
-        // A single column is already in resident order. Reuse its allocation
-        // only when doing so cannot retain spare input capacity.
-        let adopt = cols_usize == 1 && features.capacity() == rows_usize;
+        // One column is already in resident order. Move a compact owner or
+        // copy the borrowed column exactly once. Do not retain spare capacity.
+        let adopt =
+            cols_usize == 1 && !matches!(&features, Cow::Owned(x) if x.capacity() != rows_usize);
         let layout = match profile {
-            PrecisionProfile::Fp32 if adopt => projected_fp32(rows_usize, features),
-            PrecisionProfile::Mixed if adopt => projected_mixed(rows_usize, features),
+            PrecisionProfile::Fp32 if adopt => projected_fp32(rows_usize, features.into_owned()),
+            PrecisionProfile::Mixed if adopt => projected_mixed(rows_usize, features.into_owned()),
             PrecisionProfile::Fp32 => transpose_f32_fp32(rows_usize, cols_usize, &features),
             PrecisionProfile::Mixed => transpose_f32_mixed(rows_usize, cols_usize, &features),
             PrecisionProfile::Fp64 => unreachable!("fp64 was rejected before storage construction"),
         };
-        Ok(Self::from_f32_layout(profile, rows, cols, layout, target))
+        Ok(Self::from_f32_layout(
+            profile,
+            rows,
+            cols,
+            layout,
+            target.into_owned(),
+        ))
     }
 
     fn from_f32_layout(
@@ -404,19 +452,47 @@ impl CpuPrecisionMatrix {
         features: Vec<f64>,
         target: Vec<f64>,
     ) -> OrchestratorResult<Self> {
+        Self::build_f64_rows(
+            profile,
+            rows,
+            cols,
+            Cow::Owned(features),
+            Cow::Owned(target),
+        )
+    }
+
+    fn build_f64_rows(
+        profile: PrecisionProfile,
+        rows: u64,
+        cols: u32,
+        features: Cow<'_, [f64]>,
+        target: Cow<'_, [f64]>,
+    ) -> OrchestratorResult<Self> {
         let (rows_usize, cols_usize) = validate_shape(rows, cols, features.len(), target.len())?;
         if profile.uses_f32_storage() {
-            let features = features.into_iter().map(|value| value as f32).collect();
-            let target = target.into_iter().map(|value| value as f32).collect();
+            // Preserve the owned conversion's opportunity to reuse its allocation.
+            let narrow = |values: Cow<'_, [f64]>| match values {
+                Cow::Owned(v) => v.into_iter().map(|x| x as f32).collect(),
+                Cow::Borrowed(v) => v.iter().map(|&x| x as f32).collect(),
+            };
+            let features = narrow(features);
+            let target = narrow(target);
             return Self::from_row_major_f32(profile, rows, cols, features, target);
         }
-        let layout = if cols_usize == 1 && features.capacity() == rows_usize {
-            projected_fp64(rows_usize, features)
+        let layout = if cols_usize == 1
+            && !matches!(&features, Cow::Owned(x) if x.capacity() != rows_usize)
+        {
+            projected_fp64(rows_usize, features.into_owned())
         } else {
             wide_layout::transpose_wide(rows_usize, cols_usize, &features)
                 .unwrap_or_else(|| transpose_f64(rows_usize, cols_usize, &features))
         };
-        Ok(Self::from_f64_layout(rows, cols, layout, target))
+        Ok(Self::from_f64_layout(
+            rows,
+            cols,
+            layout,
+            target.into_owned(),
+        ))
     }
 
     fn from_f64_layout(
@@ -1236,6 +1312,97 @@ mod tests {
         check!(f32, F32, Fp32, from_row_major_f32, transpose_f32_fp32);
         check!(f32, F32, Mixed, from_row_major_f32, transpose_f32_mixed);
         check!(f64, F64, Fp64, from_row_major_f64, transpose_f64);
+    }
+
+    #[test]
+    fn copied_rows_own_their_columns_and_target_in_the_requested_lane() {
+        let next = f64::from_bits(1.0f64.to_bits() + 1);
+        let y = [-0.0, next, f64::NEG_INFINITY];
+        let yf = y.map(|x| x as f32);
+        for cols in [1, 2] {
+            let x = if cols == 1 {
+                vec![16_777_216.0, 1.0, -16_777_216.0]
+            } else {
+                vec![16_777_216.0, 1.0, 1.0, next, -16_777_216.0, f64::INFINITY]
+            };
+            let xf = x.iter().map(|&v| v as f32).collect::<Vec<_>>();
+            for profile in [
+                PrecisionProfile::Fp32,
+                PrecisionProfile::Mixed,
+                PrecisionProfile::Fp64,
+            ] {
+                let copy =
+                    |x, y| CpuPrecisionMatrix::copy_row_major(profile, 3, cols, x, y).unwrap();
+                let wide = copy(CpuPrecisionSlice::F64(&x), CpuPrecisionSlice::F64(&y));
+                assert_eq!(
+                    wide,
+                    CpuPrecisionMatrix::from_row_major_f64(profile, 3, cols, x.clone(), y.to_vec())
+                        .unwrap()
+                );
+                assert!(wide.target_has_nonfinite());
+                if profile == PrecisionProfile::Fp64 {
+                    assert_ne!(wide.column_f64(0).unwrap().as_ptr(), x.as_ptr());
+                    let target = wide.target_f64().unwrap();
+                    assert_ne!(target.as_ptr(), y.as_ptr());
+                    assert_eq!(target[0].to_bits(), (-0.0f64).to_bits());
+                    assert_eq!(target[1], next);
+                    assert_eq!(wide.column_mean_f64(0), Some(1.0 / 3.0));
+                    if cols == 2 {
+                        assert_eq!(wide.column_f64(1).unwrap()[1], next);
+                        assert!(wide.column_has_nonfinite(1));
+                    }
+                } else {
+                    let native = copy(CpuPrecisionSlice::F32(&xf), CpuPrecisionSlice::F32(&yf));
+                    assert_eq!(native, wide);
+                    assert_ne!(native.column_f32(0).unwrap().as_ptr(), xf.as_ptr());
+                    let target = native.target_f32().unwrap();
+                    assert_ne!(target.as_ptr(), yf.as_ptr());
+                    assert_eq!(target[0].to_bits(), (-0.0f32).to_bits());
+                    let mean = if profile == PrecisionProfile::Fp32 {
+                        0.0
+                    } else {
+                        1.0 / 3.0
+                    };
+                    assert_eq!(native.column_mean_f32(0), Some(mean));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn copied_rows_preserve_shape_and_precision_rejections() {
+        let values = [0.0; 6];
+        let single = |n| CpuPrecisionSlice::F32(&values[..n]);
+        for (profile, rows, cols, x, y) in [
+            (PrecisionProfile::Fp32, 0, 1, 0, 0),
+            (PrecisionProfile::Mixed, 1, 0, 0, 1),
+            (PrecisionProfile::Mixed, u64::MAX, 2, 1, 1),
+            (PrecisionProfile::Fp32, 2, 3, 5, 2),
+            (PrecisionProfile::Mixed, 2, 3, 6, 1),
+            (PrecisionProfile::Fp64, 2, 3, 6, 2),
+            (PrecisionProfile::Fp64, 0, 1, 0, 0),
+        ] {
+            let expected = CpuPrecisionMatrix::from_row_major_f32(
+                profile,
+                rows,
+                cols,
+                vec![0.0; x],
+                vec![0.0; y],
+            );
+            assert_eq!(
+                CpuPrecisionMatrix::copy_row_major(profile, rows, cols, single(x), single(y))
+                    .unwrap_err(),
+                expected.unwrap_err()
+            );
+        }
+        assert!(CpuPrecisionMatrix::copy_row_major(
+            PrecisionProfile::Mixed,
+            1,
+            1,
+            single(1),
+            CpuPrecisionSlice::F64(&[1.0])
+        )
+        .is_err());
     }
 
     #[test]

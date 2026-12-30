@@ -639,17 +639,16 @@ pub(crate) fn decode_f64_le(bytes: &[u8], label: &str) -> Result<Vec<f64>, PyBou
     Ok(words.iter().copied().map(f64::from_le_bytes).collect())
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum OwnedNumericInput {
-    F32 {
-        features: Vec<f32>,
-        target: Vec<f32>,
-    },
-    F64 {
-        features: Vec<f64>,
-        target: Vec<f64>,
-    },
+// Both lanes have the same storage width and ownership. Generated families
+// can pair resident X with a staged target during synchronous preparation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum NumericInput<T32, T64> {
+    F32 { features: T32, target: T32 },
+    F64 { features: T64, target: T64 },
 }
+
+pub(crate) type OwnedNumericInput = NumericInput<Vec<f32>, Vec<f64>>;
+pub(crate) type NumericView<'a> = NumericInput<&'a [f32], &'a [f64]>;
 
 impl OwnedNumericInput {
     pub(crate) fn from_f32(
@@ -677,18 +676,33 @@ impl OwnedNumericInput {
         }
         Ok(Self::F64 { features, target })
     }
+}
+
+impl<T32: AsRef<[f32]>, T64: AsRef<[f64]>> NumericInput<T32, T64> {
+    pub(crate) fn view(&self) -> NumericView<'_> {
+        match self {
+            Self::F32 { features, target } => NumericView::F32 {
+                features: features.as_ref(),
+                target: target.as_ref(),
+            },
+            Self::F64 { features, target } => NumericView::F64 {
+                features: features.as_ref(),
+                target: target.as_ref(),
+            },
+        }
+    }
 
     pub(crate) fn feature_len(&self) -> usize {
         match self {
-            Self::F32 { features, .. } => features.len(),
-            Self::F64 { features, .. } => features.len(),
+            Self::F32 { features, .. } => features.as_ref().len(),
+            Self::F64 { features, .. } => features.as_ref().len(),
         }
     }
 
     pub(crate) fn target_len(&self) -> usize {
         match self {
-            Self::F32 { target, .. } => target.len(),
-            Self::F64 { target, .. } => target.len(),
+            Self::F32 { target, .. } => target.as_ref().len(),
+            Self::F64 { target, .. } => target.as_ref().len(),
         }
     }
 }
