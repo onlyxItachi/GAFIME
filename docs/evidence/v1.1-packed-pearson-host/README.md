@@ -21,10 +21,22 @@ The experiment does not establish a dispatch threshold.
 **Run A is excluded.** In [the earlier binary](diagnostic-a/TIMINGS.md),
 Clang emitted the p-value division after the stop clock. D requires the
 plan, answer and layout to be available at their measurement boundaries.
-The D disassembly shows the call to `answer`, its division and return, then
-the end clock at `490f → 47e8 → 47fc → 4914` for GCC and
-`41d5 → 469f → 46af → 41da` for Clang (hex addresses). These are compiler
-barriers. No special hardware serialization is implied.
+GCC inlined both measured request paths in `study`. The call to `answer`,
+its division and return, then the end clock occur at these hex addresses
+in the D binaries.
+
+| Path | Call | Division | Return | Stop |
+| --- | --- | --- | --- | --- |
+| GCC first | 512a | 47e8 | 47fc | 512f |
+| GCC second | 53fd | 47e8 | 47fc | 5402 |
+| Clang | 41d5 | 469f | 46af | 41da |
+
+The GCC call at `490f` belongs to verification and warmup. The supplemental
+`caller-*.txt.xz` extracts contain GCC's `study` and Clang's `main`, obtained
+with `objdump -Cd -Mintel` from the binaries identified in `build.sha256`.
+Replay checks both timed paths, the layout boundaries and the Clang calls
+into `request`. The barriers constrain the compiler. They do not imply
+hardware serialization.
 
 ## What the clocks include
 
