@@ -187,6 +187,41 @@ def test_core_spearman_signed_null_tie_changes_decision_on_target_update(precisi
             assert report.decision.signal_detected is (hits == 0)
 
 
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_short_screen_does_not_change_when_requesting_empty_arities(precision):
+    cols = 8192
+    column = np.arange(cols)
+    row = np.arange(17)
+    x = ((row[:, None] * (column % 7 + 1) + column) % 23).astype(np.float64)
+    y = ((row * row + 2) % 11).astype(np.float64)
+
+    def analyze(limit):
+        config = EngineConfig(
+            backend="core",
+            precision=precision,
+            metric_names=("pearson",),
+            permutation_tests=3,
+            num_repeats=1,
+            random_seed=7,
+            significance_top_n=3,
+            budget=ComputeBudget(
+                max_comb_size=limit,
+                max_feature_candidate=None,
+                max_combinations_per_k=2,
+                top_features_for_higher_k=2,
+            ),
+        )
+        report = GafimeEngine(config).analyze(x, y)
+        assert sorted(len(r.combo) for r in report.interactions) == [1, 1, 2]
+        assert len(report.permutations) == 3
+        return (
+            [(r.combo, r.candidate_id, r.metrics) for r in report.interactions],
+            [(r.combo, r.candidate_id, r.p_values) for r in report.permutations],
+        )
+
+    assert analyze(2) == analyze(cols)
+
+
 def test_strong_signal_is_detected_with_low_pvalue_and_stability():
     X, y = _dataset(lambda a, b, c, rng: 3.0 * a + 0.01 * rng.gauss(0.0, 1.0))
     report = GafimeEngine(_config()).analyze(X, y, feature_names=["f0", "f1", "f2"])
