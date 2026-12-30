@@ -21,7 +21,7 @@ use crate::common::{
     NumericView, OwnedNumericInput, PyBoundaryError, ResultTableView, SignificanceEntry,
 };
 use crate::continuous::{
-    analyze_continuous_input_once, bounded_ranked_indices,
+    analyze_continuous_input_once, analyze_generated_screen_once, bounded_ranked_indices,
     execute_device_decision_path_null_maxima, execute_generated_null_maxima,
     unary_strengths_from_table,
 };
@@ -123,7 +123,7 @@ impl<'a> NumericView<'a> {
         }
     }
 
-    fn slices(self) -> (CpuPrecisionSlice<'a>, CpuPrecisionSlice<'a>) {
+    pub(crate) fn slices(self) -> (CpuPrecisionSlice<'a>, CpuPrecisionSlice<'a>) {
         match self {
             Self::F32 { features, target } => (
                 CpuPrecisionSlice::F32(features),
@@ -187,15 +187,15 @@ fn select_generated_source_features_precision(
     input: NumericView<'_>,
     top_k: u32,
 ) -> Result<Vec<u32>, PyBoundaryError> {
-    screen_generated_sources(config, rows, cols, top_k, || Ok(input.owned_copy()))
+    screen_generated_sources(config, rows, cols, top_k, || Ok(input))
 }
 
-fn screen_generated_sources(
+fn screen_generated_sources<'a>(
     config: &EngineConfig,
     rows: u64,
     cols: u32,
     top_k: u32,
-    input: impl FnOnce() -> Result<OwnedNumericInput, PyBoundaryError>,
+    input: impl FnOnce() -> Result<NumericView<'a>, PyBoundaryError>,
 ) -> Result<Vec<u32>, PyBoundaryError> {
     let candidate_cols = config.effective_feature_candidate_count(cols);
     if candidate_cols == 0 || top_k == 0 {
@@ -209,15 +209,7 @@ fn screen_generated_sources(
     if unary_features.is_empty() {
         return Ok(Vec::new());
     }
-    let mut screening_config = config.clone();
-    // Resolve the caller's prefix before forcing unary scoring. Arity one
-    // alone counts as an explicit limit that lifts the -1 safety cap.
-    screening_config.budget.max_feature_candidate = i64::from(candidate_cols);
-    screening_config.budget.max_comb_size = 1;
-    screening_config.permutation_tests = 0;
-    screening_config.num_repeats = 1;
-    screening_config.graph_requested = false;
-    let screening = analyze_continuous_input_once(screening_config, rows, cols, input()?)?;
+    let screening = analyze_generated_screen_once(config, rows, cols, candidate_cols, input()?)?;
     let mut strengths =
         unary_strengths_from_table(&screening.table, &unary_features, &config.metric_ids)?;
     if config.backend_kind == GAFIME_BACKEND_CPU {
@@ -964,6 +956,7 @@ impl PrecisionDecisionPathCompiledState {
                 current_config.random_seed,
                 permutation_index,
             )?;
+            let mismatch = "decision-path permutation target changed the resident dtype";
             let draw_input = |target| match (&self.input, target) {
                 (OwnedNumericInput::F32 { features, .. }, CpuPrecisionValues::F32(target)) => {
                     Ok(OwnedNumericInput::F32 {
@@ -977,19 +970,17 @@ impl PrecisionDecisionPathCompiledState {
                         target,
                     })
                 }
-                _ => Err(PyBoundaryError::InvalidInput(
-                    "decision-path permutation target changed the resident dtype".to_string(),
-                )),
+                _ => Err(PyBoundaryError::InvalidInput(mismatch.to_string())),
             };
             // Keep the original prefix and device tie order during screening.
-            // Its temporary matrix and upload copy are released before the
-            // expansion pass, which alone uses the -2 override in null_config.
+            // Its temporary matrix is released before the expansion pass,
+            // which alone uses the -2 override in null_config.
             let discovery_features = screen_generated_sources(
                 requested,
                 rows as u64,
                 self.source_cols,
                 self.top_k_features,
-                || draw_input(target.clone()),
+                || self.input.staged_view(Some(&target), mismatch),
             )?;
             let permuted_input = draw_input(target)?;
             let paths = discover_decision_paths_precision(
@@ -1721,6 +1712,95 @@ pub(crate) fn compile_time_series(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_source_screen_keeps_the_original_seeded_ids_diagnostics_and_core_ties() {
+        // CPython Random(7) shuffles the six eligible IDs to [4, 0, 5, ...].
+        // IDs 0 and 4 have equal absolute Pearson scores. Only ID 5 has a gap.
+        let y = [1.0, -1.0, 1.0, -1.0];
+        let x: Vec<_> = y
+            .iter()
+            .enumerate()
+            .flat_map(|(row, &v)| {
+                let gapped = if row == 0 { f64::NAN } else { row as f64 };
+                [-v, 0.0, 0.0, 0.0, v, gapped, v]
+            })
+            .collect();
+        let xf = x.iter().map(|&v| v as f32).collect::<Vec<_>>();
+        let yf = y.map(|v| v as f32);
+        for precision in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let input = if precision == PrecisionProfile::Fp64 {
+                NumericView::F64 {
+                    features: &x,
+                    target: &y,
+                }
+            } else {
+                NumericView::F32 {
+                    features: &xf,
+                    target: &yf,
+                }
+            };
+            let mut config = EngineConfig {
+                precision,
+                backend_kind: GAFIME_BACKEND_CPU,
+                random_seed: 7,
+                metric_ids: vec![gafime_types::GAFIME_METRIC_PEARSON],
+                permutation_tests: 3,
+                num_repeats: 2,
+                graph_requested: true,
+                ..Default::default()
+            };
+            config.budget.max_feature_candidate = 6;
+            config.budget.max_comb_size = 2;
+            config.budget.max_combinations_per_k = 3;
+            let screen = analyze_generated_screen_once(&config, 4, 7, 6, input).unwrap();
+            assert_eq!((screen.rows, screen.cols, screen.max_arity), (4, 7, 1));
+            assert_eq!(screen.precision, precision);
+            assert!(screen.significance.is_empty());
+            assert!(!screen.graph_replayed);
+            assert_eq!(
+                select_generated_source_features_precision(&config, 4, 7, input, 3).unwrap(),
+                [0, 4, 5]
+            );
+
+            config.budget.max_comb_size = 1;
+            config.permutation_tests = 0;
+            config.num_repeats = 1;
+            config.graph_requested = false;
+            let owned = analyze_continuous_input_once(config, 4, 7, input.owned_copy()).unwrap();
+            assert_eq!(screen.len(), 3);
+            assert_eq!(
+                screen.interaction_diagnostics,
+                owned.interaction_diagnostics
+            );
+            let diagnostics = screen.interaction_diagnostics.as_ref().unwrap();
+            for (row, id) in [4, 0, 5].into_iter().enumerate() {
+                assert_eq!(screen.combo(row).unwrap(), [id]);
+                assert_eq!(screen.candidate_id(row), owned.candidate_id(row));
+                assert_eq!(screen.metric_values(row), owned.metric_values(row));
+                assert_eq!(diagnostics[row].source_nonfinite, id == 5);
+                assert_eq!(diagnostics[row].overflow_row_count, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_source_screens_do_not_request_buffers() {
+        for (prefix, cap, top) in [(0, 3, 1), (3, 0, 1), (3, 3, 0)] {
+            let mut config = EngineConfig::default();
+            config.budget.max_feature_candidate = prefix;
+            config.budget.max_combinations_per_k = cap;
+            let selected = screen_generated_sources(&config, 4, 3, top, || {
+                panic!("empty screen tried to acquire an input")
+            })
+            .unwrap();
+            assert!(selected.is_empty());
+        }
+    }
 
     #[test]
     fn generated_permutation_rows_correct_the_full_u32_count_range_in_metric_order() {
