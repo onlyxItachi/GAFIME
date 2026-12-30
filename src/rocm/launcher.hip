@@ -1323,19 +1323,6 @@ uint32_t primary_metric_index(const GafimeLaunchProtocol* protocol) {
     return 0;
 }
 
-uint32_t topk_partial_block_count(uint64_t row_count, uint64_t top_k) {
-    if (row_count == 0 || top_k == 0) {
-        return 0;
-    }
-    const uint64_t target_blocks =
-        1 + (row_count - 1) / gafime_rocm_v1::kTopKThreadsPerBlock;
-    const uint64_t storage_blocks = 1 + (row_count - 1) / top_k;
-    return static_cast<uint32_t>(std::min<uint64_t>(
-        std::min(target_blocks, storage_blocks),
-        gafime_rocm_v1::kTopKMaxPartialBlocks
-    ));
-}
-
 int validate_result_table(const GafimeLaunchProtocol* protocol, const GafimeResultTable* result) {
     if (result == nullptr) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
@@ -2982,7 +2969,7 @@ int precision_execute_typed(
     if (status != GAFIME_STATUS_OK) {
         return status;
     }
-    const uint32_t partial_blocks = topk_partial_block_count(total_rows, output_rows);
+    const uint32_t partial_blocks = gafime_rocm_v1::topk_partial_block_count(total_rows, output_rows);
     uint64_t partial_items = 0;
     if (!checked_mul_u64(partial_blocks, output_rows, &partial_items)) {
         return GAFIME_STATUS_OUT_OF_MEMORY;
@@ -3408,7 +3395,7 @@ uint64_t precision_execution_peak_device_bytes(
     const uint64_t output_rows = precision_output_row_count(protocol, total_rows);
     tracker.grow(matrix->selected_index_capacity, output_rows, sizeof(uint32_t));
     const uint64_t partial_items = saturating_mul_u64(
-        topk_partial_block_count(total_rows, output_rows), output_rows);
+        gafime_rocm_v1::topk_partial_block_count(total_rows, output_rows), output_rows);
     tracker.grow(
         matrix->topk_partial_score_capacity, partial_items, matrix->dispatch->result_bytes);
     tracker.grow(matrix->topk_partial_index_capacity, partial_items, sizeof(uint32_t));

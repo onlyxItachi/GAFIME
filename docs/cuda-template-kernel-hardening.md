@@ -165,6 +165,12 @@ score with the lowest original row index breaking ties. Exhausted ranks emit
 in either direction. The launchers check the partial launch before returning
 and keep the same scratch reservations and completion fences.
 
+The supplemental HIP timing wrapper reads the grid and single-block policy
+from the linked product header. Earlier headers keep the historical direct
+lane's thread-count grid and two launches. For those revisions the standalone
+grid may differ from the ABI, especially at large k. Compare installed or ABI
+execution for product claims.
+
 CUDA and HIP trim invalid sentinel indices before selected-row gather. Metal
 guards sentinel/out-of-range indices inside the gather kernel and trims the
 host-visible row list after completion.
