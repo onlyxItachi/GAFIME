@@ -13,55 +13,103 @@ pub const MI_SAMPLES_PER_JOINT_BIN: u64 = 8;
 pub const DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
-pub(crate) struct CombinationDescriptorSource {
-    unary_features: Arc<[u32]>,
-    higher_features: Arc<[u32]>,
+pub(crate) struct CombinationDescriptorSource(FeatureOrders);
+
+#[derive(Clone, Debug)]
+enum FeatureOrders {
+    Shared {
+        order: Arc<[u32]>,
+        unary_len: usize,
+        higher_len: usize,
+    },
+    Distinct {
+        unary: Arc<[u32]>,
+        higher: Arc<[u32]>,
+    },
 }
 
 impl CombinationDescriptorSource {
-    pub(crate) fn new(unary_features: &[u32], higher_features: &[u32]) -> Self {
-        let shared =
-            std::ptr::eq(unary_features, higher_features) || unary_features == higher_features;
-        let unary_features: Arc<[u32]> = unary_features.into();
-        let higher_features = if shared {
-            Arc::clone(&unary_features)
+    pub(crate) fn new(unary: &[u32], higher: &[u32]) -> Self {
+        let (short, long) = if unary.len() <= higher.len() {
+            (unary, higher)
         } else {
-            Arc::from(higher_features)
+            (higher, unary)
         };
-        Self {
-            unary_features,
-            higher_features,
+        if short.as_ptr() == long.as_ptr() || long.starts_with(short) {
+            // Share storage even when one family consumes fewer IDs. Do not
+            // expose the longer order as extra members of the shorter family.
+            Self(FeatureOrders::Shared {
+                order: Arc::from(long),
+                unary_len: unary.len(),
+                higher_len: higher.len(),
+            })
+        } else {
+            Self(FeatureOrders::Distinct {
+                unary: Arc::from(unary),
+                higher: Arc::from(higher),
+            })
+        }
+    }
+
+    fn for_chunks(unary: &[u32], higher: &[u32], chunks: &[GafimeArityChunk]) -> Self {
+        // The first n-k+1 lexicographic k-tuples fix their first k-1
+        // positions and advance only the final position. Thus c>0 rows
+        // touch exactly min(n, k-1+c) positions, in a contiguous prefix.
+        // Beyond that first run we already need the entire supplied order.
+        let mut unary_len = 0;
+        let mut higher_len = 0;
+        for chunk in chunks {
+            debug_assert!(chunk.arity > 0 && chunk.combo_count > 0);
+            if chunk.arity == 1 {
+                unary_len = chunk.combo_count as usize;
+            } else {
+                let stop = chunk.combo_count.saturating_add(u64::from(chunk.arity - 1));
+                higher_len = higher_len.max(stop.min(higher.len() as u64) as usize);
+            }
+        }
+        Self::new(&unary[..unary_len], &higher[..higher_len])
+    }
+
+    fn orders(&self) -> (&[u32], &[u32]) {
+        match &self.0 {
+            FeatureOrders::Shared {
+                order,
+                unary_len,
+                higher_len,
+            } => (&order[..*unary_len], &order[..*higher_len]),
+            FeatureOrders::Distinct { unary, higher } => (unary, higher),
         }
     }
 
     pub(super) fn features_for_arity(&self, arity: u32) -> &[u32] {
+        let (unary, higher) = self.orders();
         if arity == 1 {
-            &self.unary_features
+            unary
         } else {
-            &self.higher_features
+            higher
         }
     }
 
     pub(super) fn retained_word_count(&self) -> usize {
-        if Arc::ptr_eq(&self.unary_features, &self.higher_features) {
-            self.unary_features.len()
-        } else {
-            self.unary_features
-                .len()
-                .saturating_add(self.higher_features.len())
+        match &self.0 {
+            FeatureOrders::Shared { order, .. } => order.len(),
+            FeatureOrders::Distinct { unary, higher } => unary.len().saturating_add(higher.len()),
         }
     }
 
     pub(super) fn validate(&self, n_features: u32) -> OrchestratorResult<()> {
-        validate_feature_order(&self.unary_features, n_features)?;
-        if !Arc::ptr_eq(&self.unary_features, &self.higher_features) {
-            validate_feature_order(&self.higher_features, n_features)?;
+        match &self.0 {
+            FeatureOrders::Shared { order, .. } => validate_feature_order(order, n_features),
+            FeatureOrders::Distinct { unary, higher } => {
+                validate_feature_order(unary, n_features)?;
+                validate_feature_order(higher, n_features)
+            }
         }
-        Ok(())
     }
 
     pub(super) fn materialize(&self, chunks: &[GafimeArityChunk]) -> Vec<u32> {
-        materialize_orders(&self.unary_features, &self.higher_features, chunks)
+        let (unary, higher) = self.orders();
+        materialize_orders(unary, higher, chunks)
     }
 }
 
@@ -458,7 +506,7 @@ pub fn build_continuous_plan_for_feature_orders(
             request.n_samples,
             request.n_features,
             max_arity,
-            CombinationDescriptorSource::new(unary_features, higher_features),
+            CombinationDescriptorSource::for_chunks(unary_features, higher_features, &chunks),
             request.metric_ids,
             chunks,
             shape_hints,
@@ -749,6 +797,94 @@ mod tests {
                 "continuous feature order references an unknown feature"
             )
         );
+    }
+
+    #[test]
+    fn retained_prefixes_follow_lexicographic_rows_including_the_first_carry() {
+        // Exhaust every legal cap for small families, crossing the point
+        // where the varying last position first reaches the end of the pool.
+        let ordered = [4, 0, 6, 3, 2, 1, 5];
+        for width in 1..=ordered.len() {
+            let pool = &ordered[..width];
+            for k in 1..=width {
+                let mut expected = Vec::new();
+                let rows =
+                    generate_combinations_from_features_limited(pool, k, u64::MAX, &mut expected);
+                for count in 1..=rows {
+                    let chunks = [GafimeArityChunk {
+                        arity: k as u32,
+                        combo_count: count,
+                        ..Default::default()
+                    }];
+                    let source = CombinationDescriptorSource::for_chunks(pool, pool, &chunks);
+                    let words = &expected[..count as usize * k];
+                    assert_eq!(source.materialize(&chunks), words);
+                    assert_eq!(
+                        source.retained_word_count(),
+                        words
+                            .iter()
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                    );
+                    assert!(source
+                        .features_for_arity(if k == 1 { 2 } else { 1 })
+                        .is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_orders_keep_their_own_family_bounds() {
+        for (unary, higher) in [(&[8, 7, 3][..], &[8, 7][..]), (&[8, 7][..], &[8, 7, 3][..])] {
+            let source = CombinationDescriptorSource::new(unary, higher);
+            assert_eq!(source.retained_word_count(), 3);
+            assert_eq!(source.features_for_arity(1), unary);
+            assert_eq!(source.features_for_arity(2), higher);
+        }
+    }
+
+    #[test]
+    fn generated_caps_share_only_matching_ids_and_still_validate_unused_suffixes() {
+        let mut request = extreme_request(512);
+        request.n_features = 4_096;
+        request.max_arity = 64;
+        request.rank.top_k = 8;
+        request.rank.primary_metric = GAFIME_METRIC_PEARSON;
+        let unary: Vec<_> = (0..request.n_features).collect();
+        let build = |order: &[u32]| {
+            build_continuous_plan_for_feature_orders(request.clone(), &unary, order, true)
+        };
+        let mut higher = unary.clone();
+        // The first 512 selected unary IDs still match, including the last.
+        higher.swap(512, 3_999);
+        let plan = build(&higher).unwrap();
+        assert!(plan.uses_generated_descriptors());
+        assert_eq!(plan.retained_descriptor_metadata_words(), 575);
+        let detached = plan.descriptor_batch_source().unwrap();
+        drop(plan);
+        higher.swap(511, 3_998);
+        let separate = build(&higher).unwrap();
+        assert_eq!(separate.retained_descriptor_metadata_words(), 512 + 575);
+        assert_eq!(separate.materialized_descriptor_words(), 0);
+        higher[4_095] = higher[0];
+        assert_eq!(
+            build(&higher).unwrap_err(),
+            OrchestratorError::InvalidPlan("continuous feature order contains a duplicate feature")
+        );
+        higher[4_095] = 4_096;
+        assert_eq!(
+            build(&higher).unwrap_err(),
+            OrchestratorError::InvalidPlan(
+                "continuous feature order references an unknown feature"
+            )
+        );
+        drop(higher);
+        let mut batches = detached.descriptor_batches(512).unwrap();
+        assert_eq!(batches.next().unwrap().combo_indices(), &unary[..512]);
+        // The second 256-pair batch ends at higher[512] from the first plan.
+        let second = batches.nth(1).unwrap();
+        assert_eq!(&second.combo_indices()[510..], &[0, 3_999]);
     }
 
     #[test]
