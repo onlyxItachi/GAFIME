@@ -26,8 +26,8 @@ use gafime_types::{
 
 use crate::common::{
     combo_from_table, report_from_table, validate_metric_ids, validate_shape, ContinuousReport,
-    InteractionPrecisionDiagnostic, OwnedNumericInput, PyBoundaryError, ResultTableView,
-    SignificanceEntry,
+    InteractionPrecisionDiagnostic, NumericInput, NumericView, OwnedNumericInput, PyBoundaryError,
+    ResultTableView, SignificanceEntry,
 };
 use crate::runtime::RuntimeCacheCounters;
 
@@ -165,11 +165,55 @@ pub(crate) fn analyze_continuous_input_once(
     cols: u32,
     input: OwnedNumericInput,
 ) -> Result<ContinuousReport, PyBoundaryError> {
-    validate_shape(rows, cols, input.feature_len(), input.target_len())?;
-    let mut state = build_continuous_state(&config, rows, cols, input)?;
+    analyze_once(&config, rows, cols, StateInput::Owned(input))
+}
+
+// A screen needs no host significance mirror. The generated family remains
+// the owner of X and the staged target stays live through the synchronous call.
+pub(crate) fn analyze_generated_screen_once(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    candidate_cols: u32,
+    input: NumericView<'_>,
+) -> Result<ContinuousReport, PyBoundaryError> {
+    let mut screening_config = config.clone();
+    // The caller resolves its prefix before forcing unary scoring. Arity one
+    // alone counts as an explicit limit that lifts the -1 safety cap.
+    screening_config.budget.max_feature_candidate = i64::from(candidate_cols);
+    screening_config.budget.max_comb_size = 1;
+    screening_config.permutation_tests = 0;
+    screening_config.num_repeats = 1;
+    screening_config.graph_requested = false;
+    analyze_once(&screening_config, rows, cols, StateInput::Screen(input))
+}
+
+enum StateInput<'a> {
+    Owned(OwnedNumericInput),
+    Screen(NumericView<'a>),
+}
+
+impl StateInput<'_> {
+    fn view(&self) -> NumericView<'_> {
+        match self {
+            Self::Owned(input) => input.view(),
+            Self::Screen(view) => *view,
+        }
+    }
+}
+
+fn analyze_once(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    input: StateInput<'_>,
+) -> Result<ContinuousReport, PyBoundaryError> {
+    let view = input.view();
+    validate_shape(rows, cols, view.feature_len(), view.target_len())?;
+    let mut state = build_state(config, rows, cols, input)?;
     let counters = RefCell::new(RuntimeCacheCounters::default());
     execute_continuous_state(
-        &config,
+        config,
         rows,
         cols,
         &config.metric_ids,
@@ -185,6 +229,15 @@ pub(crate) fn build_continuous_state(
     cols: u32,
     input: OwnedNumericInput,
 ) -> Result<ContinuousRunState, PyBoundaryError> {
+    build_state(config, rows, cols, StateInput::Owned(input))
+}
+
+fn build_state(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    input: StateInput<'_>,
+) -> Result<ContinuousRunState, PyBoundaryError> {
     let precision = config.precision;
     if config.backend_kind == GAFIME_BACKEND_METAL && precision != PrecisionProfile::Fp32 {
         return Err(PyBoundaryError::UnsupportedFeature(
@@ -195,35 +248,47 @@ pub(crate) fn build_continuous_state(
     if requires_gpu_budget_preflight(config) {
         preflight_screened_continuous_execution(config, rows, cols)?;
     }
-    let (backend, host_significance) =
-        match config.backend_kind {
-            GAFIME_BACKEND_CPU => {
-                let matrix = cpu_matrix_from_input(precision, rows, cols, input)?;
-                (CompiledContinuousBackend::Cpu { matrix }, None)
-            }
-            GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM | GAFIME_BACKEND_METAL => {
-                let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
-                // Upload synchronously borrows both acquired buffers. Only bootstrap
-                // samples X on the host. Host-driven maxT ranks on the GPU.
-                upload_precision_matrix(&matrix, &input)?;
-                let supports_pvalues = config.backend_kind == GAFIME_BACKEND_CUDA
-                    && (config.permutation_tests > 0 || config.num_repeats > 1)
-                    && backend.supports_precision_permutation_pvalues(precision);
-                let host = gpu_host_significance(config, rows, cols, input, supports_pvalues)?;
-                let backend = RefCell::new(backend);
-                let compiled = match config.backend_kind {
-                    GAFIME_BACKEND_CUDA => CompiledContinuousBackend::Cuda { backend, matrix },
-                    GAFIME_BACKEND_ROCM => CompiledContinuousBackend::Rocm { backend, matrix },
-                    GAFIME_BACKEND_METAL => CompiledContinuousBackend::Metal { backend, matrix },
-                    _ => unreachable!("matched a GPU backend"),
-                };
-                (compiled, host)
-            }
-            _ => return Err(PyBoundaryError::UnsupportedFeature(
+    let (backend, host_significance) = match config.backend_kind {
+        GAFIME_BACKEND_CPU => {
+            let matrix = match input {
+                StateInput::Owned(input) => cpu_matrix_from_input(precision, rows, cols, input)?,
+                StateInput::Screen(input) => {
+                    let (features, target) = input.slices();
+                    CpuPrecisionMatrix::copy_row_major(precision, rows, cols, features, target)?
+                }
+            };
+            (CompiledContinuousBackend::Cpu { matrix }, None)
+        }
+        GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM | GAFIME_BACKEND_METAL => {
+            let (backend, matrix) = allocate_gpu_matrix(config, rows, cols)?;
+            // Upload synchronously borrows both acquired buffers. Only bootstrap
+            // samples X on the host. Host-driven maxT ranks on the GPU.
+            upload_precision_matrix(&matrix, &input.view())?;
+            let supports_pvalues = config.backend_kind == GAFIME_BACKEND_CUDA
+                && (config.permutation_tests > 0 || config.num_repeats > 1)
+                && backend.supports_precision_permutation_pvalues(precision);
+            let host = match input {
+                StateInput::Owned(input) => {
+                    gpu_host_significance(config, rows, cols, input, supports_pvalues)?
+                }
+                StateInput::Screen(_) => None,
+            };
+            let backend = RefCell::new(backend);
+            let compiled = match config.backend_kind {
+                GAFIME_BACKEND_CUDA => CompiledContinuousBackend::Cuda { backend, matrix },
+                GAFIME_BACKEND_ROCM => CompiledContinuousBackend::Rocm { backend, matrix },
+                GAFIME_BACKEND_METAL => CompiledContinuousBackend::Metal { backend, matrix },
+                _ => unreachable!("matched a GPU backend"),
+            };
+            (compiled, host)
+        }
+        _ => {
+            return Err(PyBoundaryError::UnsupportedFeature(
                 "continuous v1 execution currently supports CPU, explicit CUDA, ROCm, and Metal"
                     .to_string(),
-            )),
-        };
+            ))
+        }
+    };
     prepare_continuous_state(config, rows, cols, backend, host_significance)
 }
 
@@ -317,15 +382,15 @@ pub(crate) fn allocate_gpu_matrix(
     Ok((backend, matrix))
 }
 
-pub(crate) fn upload_precision_matrix(
+pub(crate) fn upload_precision_matrix<T32: AsRef<[f32]>, T64: AsRef<[f64]>>(
     matrix: &OwnedGpuMatrix,
-    input: &OwnedNumericInput,
+    input: &NumericInput<T32, T64>,
 ) -> Result<(), PyBoundaryError> {
-    match input {
-        OwnedNumericInput::F32 { features, target } => {
+    match input.view() {
+        NumericView::F32 { features, target } => {
             matrix.upload_f32_v2(features, target)?;
         }
-        OwnedNumericInput::F64 { features, target } => {
+        NumericView::F64 { features, target } => {
             matrix.upload_f64_v2(features, target)?;
         }
     }
@@ -3075,6 +3140,39 @@ mod tests {
         cfg.budget.max_combinations_per_k = 124_750;
         cfg.num_repeats = 2;
         preflight_screened_continuous_execution(&cfg, 128, 500).unwrap();
+    }
+
+    #[test]
+    fn generated_screen_validates_shape_then_profile_and_charges_all_source_columns() {
+        let features = vec![0.0f32; 1_024 * 512];
+        let target = [0.0; 1_024];
+        let input = NumericView::F32 {
+            features: &features,
+            target: &target,
+        };
+        // One eligible feature would fit. The original matrix alone exceeds
+        // the budget, so none of these calls needs to load a GPU payload.
+        for backend in [
+            GAFIME_BACKEND_CUDA,
+            GAFIME_BACKEND_ROCM,
+            GAFIME_BACKEND_METAL,
+        ] {
+            let config = screened_gpu_config(backend, 2, 1);
+            assert_device_budget_error(
+                analyze_generated_screen_once(&config, 1_024, 512, 1, input).map(|_| ()),
+            );
+        }
+        let mut config = screened_gpu_config(GAFIME_BACKEND_METAL, 2, 1);
+        config.precision = PrecisionProfile::Mixed;
+        assert!(matches!(
+            analyze_generated_screen_once(&config, 1_024, 511, 1, input),
+            Err(PyBoundaryError::InvalidInput(message))
+                if message == "feature buffer length does not match rows*cols"
+        ));
+        assert!(matches!(
+            analyze_generated_screen_once(&config, 1_024, 512, 1, input),
+            Err(PyBoundaryError::UnsupportedFeature(message)) if message.starts_with("Metal supports")
+        ));
     }
 
     #[test]
