@@ -20,6 +20,8 @@ use crate::precision::{
 };
 
 mod batches;
+#[cfg(test)]
+mod identity_projection;
 pub use batches::{RecipeBatch, RecipeBatches};
 
 pub const MAX_TERMS: usize = 5;
@@ -1021,6 +1023,25 @@ pub fn project_resident_discovery(
     budget: DiscoveryBudget,
 ) -> OrchestratorResult<Option<ResidentDiscovery>> {
     let rows = budget.validate(&matrix, recipes)?;
+    // Only a complete ordered list of finite identities has exactly
+    // these stored columns and summaries. The matrix is already owned.
+    // A finite column can have an infinite mean, but an uncentered
+    // identity never reads that mean.
+    if recipes.len() == matrix.cols() as usize
+        && matrix.can_reuse_projection()
+        && recipes
+            .iter()
+            .enumerate()
+            .all(|(i, recipe)| recipe.direct_column(&matrix) == Some(i))
+    {
+        let mut fits = reserve_signal(recipes.len())?;
+        for _ in recipes {
+            let mut means = reserve_signal(1)?;
+            means.push(None);
+            fits.push(Ok(means));
+        }
+        return Ok(Some(ResidentDiscovery { matrix, fits }));
+    }
     let profile = matrix.profile();
     let (features, fits) = match profile {
         PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {

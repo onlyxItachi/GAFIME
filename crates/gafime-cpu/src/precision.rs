@@ -526,6 +526,30 @@ impl CpuPrecisionMatrix {
         }
     }
 
+    // Only pass through a matrix that could have come from a fresh
+    // projection. A previous projection can retain unused feature space
+    // for rejected declarations. Warm target facts can change the scratch
+    // plan. Neither should be inherited by an identity projection.
+    pub(crate) fn can_reuse_projection(&self) -> bool {
+        fn compact_and_cold<T>(columns: &Vec<T>, facts: &TargetFacts<T>) -> bool {
+            columns.capacity() == columns.len()
+                && facts.range.get().is_none()
+                && facts.adaptive.get().is_none()
+        }
+        match &self.storage {
+            CpuMatrixStorage::F32 {
+                columns,
+                target_facts,
+                ..
+            } => compact_and_cold(columns, target_facts),
+            CpuMatrixStorage::F64 {
+                columns,
+                target_facts,
+                ..
+            } => compact_and_cold(columns, target_facts),
+        }
+    }
+
     /// Adopt a compact, column-major projection and its target without
     /// converting either buffer. The projection has already been quantized.
     pub(crate) fn from_projected_columns(
