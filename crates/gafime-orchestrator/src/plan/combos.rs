@@ -893,6 +893,24 @@ mod tests {
     }
 
     #[test]
+    fn unranked_preflight_allows_exactly_the_budget() {
+        // Four unary rows at 40 bytes apiece plus capped pairs at 44 bytes.
+        // Exercise the inclusive edge without allocating the half-GiB result.
+        let mut request = extreme_request(12_201_608);
+        request.max_arity = 2;
+        assert_eq!(preflight_arity_storage(&request, 4, 5_000), Ok(()));
+        assert_eq!(
+            preflight_arity_storage(&request, 5, 5_000),
+            Err(UNRANKED_STORAGE)
+        );
+        request.precision = PrecisionProfile::Fp32;
+        assert_eq!(preflight_arity_storage(&request, 5, 5_000), Ok(()));
+        request.precision = PrecisionProfile::Mixed;
+        request.rank.top_k = 1;
+        assert_eq!(preflight_arity_storage(&request, 5, 5_000), Ok(()));
+    }
+
+    #[test]
     fn arity_preflight_distinguishes_real_overflow_from_a_large_bound() {
         let n = 65_536;
         let order = (0..n).collect::<Vec<_>>();
