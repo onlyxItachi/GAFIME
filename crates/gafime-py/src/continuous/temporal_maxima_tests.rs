@@ -272,12 +272,17 @@ mod screened_device {
         }
     }
 
-    // Two feature-only sentinels keep the column means zero and set
-    // both feature magnitude bounds to one. The 64 paired rows have
-    // independent signs. The first unary has r = -1. The pair has zero
-    // covariance but a positive denominator product that underflows in
-    // the selected lane. An empty ranking must preserve that unary.
-    fn higher_only_empty_rank(backend_kind: u32, precision: PrecisionProfile, poison: bool) {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Witness {
+        UnaryWinner,
+        PoisonedMeans,
+        EmptyFamily,
+    }
+
+    // Two feature-only sentinels keep both magnitude bounds at one.
+    // The 64 paired rows have independent signs. The first unary has
+    // exact r = -1 when its denominator survives the selected lane.
+    fn check_rank_presence(backend_kind: u32, precision: PrecisionProfile, witness: Witness) {
         let mut cfg = EngineConfig {
             backend_kind,
             precision,
@@ -290,7 +295,7 @@ mod screened_device {
         cfg.budget.top_features_for_higher_k = 2;
         let mut x = vec![1., 1., -1., -1.];
         let mut y = vec![f64::NAN, f64::NAN];
-        if poison {
+        if witness == Witness::PoisonedMeans {
             // A nonfinite feature enters its resident mean even if the
             // corresponding row is absent from the paired population.
             // This makes every product invalid. With no paired samples
@@ -298,15 +303,37 @@ mod screened_device {
             x.extend([f64::NAN; 4]);
             y.extend([1., -1.]);
         }
-        // Target sum of squares = 2^-80. The product with the interaction
-        // sum of squares is 2^-154 for FP32 storage (retained by mixed),
-        // or 2^-1094 for FP64. All individual sums are normal.
-        let sx = 2.0_f64.powi(if precision == PrecisionProfile::Fp64 {
-            -255
+        let empty = witness == Witness::EmptyFamily;
+        let (ex, ey) = if empty {
+            // Keep the individual sums normal. With FP32 both the
+            // unary and pair denominator products round to zero (2^-164
+            // and 2^-220), so a bogus zero winner cannot hide.
+            if precision == PrecisionProfile::Fp32 {
+                (-28, -60)
+            } else {
+                // Give column 0 a nonzero resident mean without changing
+                // any paired row. Products are then dominated by the
+                // centered offset times column 1. Both unary products
+                // (2^-1096) and the smaller pair product underflow.
+                assert_eq!(precision, PrecisionProfile::Fp64);
+                x[2] = 1.;
+                (-494, -60)
+            }
         } else {
-            -20
-        });
-        let sy = 2.0_f64.powi(-43);
+            // With zero means, target SS = 2^-80. The product with
+            // interaction SS is 2^-154 for FP32 storage (retained by
+            // mixed), or 2^-1094 for FP64.
+            (
+                if precision == PrecisionProfile::Fp64 {
+                    -255
+                } else {
+                    -20
+                },
+                -43,
+            )
+        };
+        let sx = 2.0_f64.powi(ex);
+        let sy = 2.0_f64.powi(ey);
         for i in 0..64 {
             let a = if i & 1 == 0 { -1. } else { 1. };
             let b = if i & 2 == 0 { -1. } else { 1. };
@@ -317,16 +344,29 @@ mod screened_device {
         let full = draw.complete_family().unwrap();
         let split = reusable_generated_screen(&draw, full, &cfg.metric_ids).unwrap();
         assert_eq!(split.higher.plan().planned_row_count(), 1);
-        let rank = extremum_rank(GAFIME_METRIC_PEARSON, true);
-        let mut result = PrecisionOwnedResultTable::new(
-            precision,
-            split.higher.ranked_result_capacity(rank).unwrap(),
-            split.higher.result_max_arity(),
-            split.higher.result_metric_count(),
-        );
-        execute_extremum_into(&draw.backend, &split.higher, rank, &mut result).unwrap();
-        let finite = poison || precision == PrecisionProfile::Mixed;
-        assert_eq!(result.row_count(), usize::from(finite));
+        let finite = witness == Witness::PoisonedMeans || precision == PrecisionProfile::Mixed;
+        for rank in [
+            extremum_rank(GAFIME_METRIC_PEARSON, true),
+            extremum_rank(GAFIME_METRIC_PEARSON, false),
+            extremum_rank(GAFIME_METRIC_R2, true),
+        ] {
+            let mut result = PrecisionOwnedResultTable::new(
+                precision,
+                split.higher.ranked_result_capacity(rank).unwrap(),
+                split.higher.result_max_arity(),
+                split.higher.result_metric_count(),
+            );
+            let index =
+                execute_extremum_into(&draw.backend, &split.higher, rank, &mut result).unwrap();
+            assert_eq!(result.row_count(), usize::from(finite));
+            let value = match precision {
+                PrecisionProfile::Fp32 => {
+                    f64::from(ranked_metric_value::<f32>(&result, index).unwrap())
+                }
+                _ => ranked_metric_value::<f64>(&result, index).unwrap(),
+            };
+            assert_eq!(value, if finite { 0. } else { f64::NEG_INFINITY });
+        }
         let table = execute_prepared_continuous(&draw.backend, &split.higher).unwrap();
         assert_eq!(table.row_count(), 1);
         let check_score = |value: f64| {
@@ -345,7 +385,11 @@ mod screened_device {
                 }
                 compare(&draw, &cfg, |v| v.as_f32());
                 let maxima = generated_draw_maxima(&draw, &cfg, |v| v.as_f32()).unwrap();
-                assert_eq!(precision_values_slice(&maxima).as_f32().unwrap(), &[1., 1.]);
+                let expected = if empty { f32::NEG_INFINITY } else { 1. };
+                assert_eq!(
+                    precision_values_slice(&maxima).as_f32().unwrap(),
+                    &[expected; 2]
+                );
             }
             _ => {
                 let raw = f64::metric_values(&table).unwrap();
@@ -358,7 +402,7 @@ mod screened_device {
                 assert_eq!(precision_values_slice(&maxima).as_f64().unwrap(), &[1., 1.]);
             }
         }
-        eprintln!("screened {backend_kind} {precision:?} higher-only poison={poison} passed");
+        eprintln!("screened {backend_kind} {precision:?} higher-only {witness:?} passed");
     }
 
     #[test]
@@ -370,8 +414,11 @@ mod screened_device {
             _ => panic!("expected cuda or rocm"),
         };
         for precision in PROFILES {
-            for poison in [false, true] {
-                higher_only_empty_rank(backend_kind, precision, poison);
+            for witness in [Witness::UnaryWinner, Witness::PoisonedMeans] {
+                check_rank_presence(backend_kind, precision, witness);
+            }
+            if precision != PrecisionProfile::Mixed {
+                check_rank_presence(backend_kind, precision, Witness::EmptyFamily);
             }
             for (rows, missing, bins, cap) in [
                 (32, false, 2, 8),
