@@ -12,6 +12,22 @@ pub(super) fn for_rows(rows: usize) -> Option<usize> {
     (rows > STRIPE_ROWS && !super::wide_counts(rows)).then_some(STRIPE_ROWS)
 }
 
+// Only verified unary ranges establish completeness without a paired scan.
+// Require a narrow striped population at the actual template density
+// and the AVX2 mapper. Joint-only scatter regressed on the scalar path
+// for binary inputs, even in populations much larger than one stripe.
+// Each pair contributes to one cell, so either marginal sums to the exact
+// u32 total even if a finite input overflowed during bin scaling.
+pub(super) fn dense_unary_f32(rows: usize, bins: usize, known: bool) -> bool {
+    dense_shape(rows, bins, known) && crate::simd::fixed_bins_use_avx2(bins as u32)
+}
+
+fn dense_shape(rows: usize, bins: usize, known: bool) -> bool {
+    known
+        && for_rows(rows).is_some()
+        && rows >= super::MI_SAMPLES_PER_JOINT_BIN as usize * bins * bins
+}
+
 struct PairBounds<T> {
     x: (T, T),
     y: (T, T),
@@ -74,8 +90,66 @@ pub(super) fn fill_f32(
     let Some(bounds) = bounds_f32(x, y, known) else {
         return false;
     };
-    count_f32(x, y, bins, scratch, stripe_rows, &bounds);
+    if dense_unary_f32(x.len(), bins, known.is_some()) {
+        count_dense_f32(x, y, bins, scratch, stripe_rows, &bounds);
+    } else {
+        count_f32(x, y, bins, scratch, stripe_rows, &bounds);
+    }
     true
+}
+
+// The full unary and its verified target permutation have the same bounds.
+// Rebuild the joint table for each call, then recover both axes just once.
+fn count_dense_f32(
+    x: &[f32],
+    y: &[f32],
+    bins: usize,
+    scratch: &mut FixedMiScratch,
+    stripe_rows: usize,
+    bounds: &PairBounds<f32>,
+) {
+    let (min_x, max_x) = bounds.x;
+    let (min_y, max_y) = bounds.y;
+    let inv_x = bins as f32 / (max_x - min_x);
+    let inv_y = bins as f32 / (max_y - min_y);
+    let FixedMiScratch {
+        hist_x,
+        hist_y,
+        joint,
+        ..
+    } = scratch;
+    resize_fixed_histograms(hist_x, hist_y, joint, bins);
+    joint.fill(0);
+    for (x, y) in x.chunks(stripe_rows).zip(y.chunks(stripe_rows)) {
+        crate::simd::accumulate_fixed_bin_histogram2d(
+            x,
+            y,
+            bounds.all_finite,
+            min_x,
+            inv_x,
+            min_y,
+            inv_y,
+            bins as u32,
+            None,
+            joint,
+        );
+    }
+    recover_marginals(joint, hist_x, hist_y);
+}
+
+// Each partial sum is bounded by the narrow population. Replace the
+// scratch contents even for empty rows and columns.
+fn recover_marginals(joint: &[u32], x: &mut [u32], y: &mut [u32]) {
+    debug_assert_eq!(joint.len(), x.len() * y.len());
+    y.fill(0);
+    for (row, cells) in x.iter_mut().zip(joint.chunks_exact(y.len())) {
+        let mut sum = 0;
+        for (&cell, col) in cells.iter().zip(y.iter_mut()) {
+            sum += cell;
+            *col += cell;
+        }
+        *row = sum;
+    }
 }
 
 fn count_f32(
@@ -108,8 +182,7 @@ fn count_f32(
             min_y,
             inv_y,
             bins as u32,
-            hist_x,
-            hist_y,
+            Some((hist_x.as_mut_slice(), hist_y.as_mut_slice())),
             joint,
         );
     }

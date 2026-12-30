@@ -12,6 +12,6 @@ pub(crate) use covariance_common::{finalize_correlation_f64, finalize_r2_f64};
 pub use covariance_f32::pearson_corr_f32;
 pub use covariance_f64::pearson_corr_f64;
 pub(crate) use covariance_f64::{compact_midrank_corr_f64, midrank_corr_f64};
-pub(crate) use histogram::accumulate_fixed_bin_histogram2d;
+pub(crate) use histogram::{accumulate_fixed_bin_histogram2d, fixed_bins_use_avx2};
 pub use histogram::{fixed_bin_histogram2d, fixed_bin_indices, fixed_bin_indices_into};
 pub use isa::{detect_isa, finite_dispatch_isa, IsaLevel};

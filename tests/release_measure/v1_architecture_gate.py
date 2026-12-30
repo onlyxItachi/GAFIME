@@ -1294,6 +1294,41 @@ def _check_fixed_mi_stripes(source: str) -> None:
         "joint.iter_mut().zip(group)",
         ".checked_add(u64::from(partial))",
     )
+    # Dense unary f32 uses the same bounds and bin mapper, but accumulates
+    # only the joint table. Both marginals must see every stripe.
+    ordered(
+        "dense_unary_f32",
+        "dense_shape(rows, bins, known) && crate::simd::fixed_bins_use_avx2(bins as u32)",
+    )
+    ordered(
+        "fill_f32",
+        "bounds_f32(x, y, known)",
+        "if dense_unary_f32(x.len(), bins, known.is_some())",
+        "count_dense_f32(x, y, bins, scratch, stripe_rows, &bounds);",
+    )
+    loop = "for (x, y) in x.chunks(stripe_rows).zip(y.chunks(stripe_rows)) {"
+    dense = ordered(
+        "count_dense_f32",
+        "resize_fixed_histograms(hist_x, hist_y, joint, bins);",
+        "joint.fill(0);",
+        loop,
+        "crate::simd::accumulate_fixed_bin_histogram2d(x, y, bounds.all_finite,"
+        " min_x, inv_x, min_y, inv_y, bins as u32, None, joint);",
+        "recover_marginals(joint, hist_x, hist_y);",
+    )
+    start = dense.index(loop) + len(loop) - 1
+    end = _matching_rust_delimiter(dense, start, "{", "}")
+    assert dense.count("joint.fill(") == dense.count("recover_marginals(") == 1
+    assert dense.index("recover_marginals(") > end
+    ordered(
+        "recover_marginals",
+        "y.fill(0);",
+        "x.iter_mut().zip(joint.chunks_exact(y.len()))",
+        "cells.iter().zip(y.iter_mut())",
+        "sum += cell;",
+        "*col += cell;",
+        "*row = sum;",
+    )
     for dtype in ("f32", "f64"):
         # Both callers compute one set of paired bounds before counting.
         # Wide groups share the bounds even when a group has no finite pairs.
@@ -1315,7 +1350,6 @@ def _check_fixed_mi_stripes(source: str) -> None:
         assert wide.count(f"bounds_{dtype}(") == 1
 
         # Scratch is cleared once per group, outside the paired stripe loop.
-        loop = "for (x, y) in x.chunks(stripe_rows).zip(y.chunks(stripe_rows)) {"
         body = ordered(
             f"count_{dtype}",
             "let (min_x, max_x) = bounds.x;",

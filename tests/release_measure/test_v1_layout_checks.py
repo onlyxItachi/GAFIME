@@ -58,6 +58,17 @@ def test_fixed_mi_follows_bounds_and_count_across_helpers():
     reject("count_f32", "accumulate_fixed_bin_histogram2d(", "fixed_bin_histogram2d(")
     reject("count_f64", "joint[i * bins + j] += 1;", "joint[j * bins + i] += 1;")
     reject("count_f64", "hist_y[j] += 1;", "hist_y[i] += 1;")
+    reject("dense_unary_f32", "fixed_bins_use_avx2", "other_mapper")
+    reject("fill_f32", "known.is_some()", "true")
+    reject("fill_f32", "count_dense_f32(", "count_f32(")
+    reject("count_dense_f32", "None,", "Some((hist_x, hist_y)),")
+    reject("count_dense_f32", "joint.fill(0);", "")
+    reject("count_dense_f32", "y.chunks(stripe_rows)", "y.chunks(1)")
+    recover = "recover_marginals(joint, hist_x, hist_y);"
+    reject("count_dense_f32", "}\n    " + recover, recover + "\n    }")
+    reject("count_dense_f32", recover, f"{recover} {recover}")
+    for operation in ("y.fill(0);", "*col += cell;", "*row = sum;"):
+        reject("recover_marginals", operation, "")
 
 
 def test_metal_checks_storage_and_refreshes_the_current_partition():
