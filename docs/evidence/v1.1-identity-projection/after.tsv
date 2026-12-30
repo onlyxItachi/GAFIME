@@ -1,0 +1,16 @@
+profile	rows	cols	reversed	bytes	requests	reused
+Fp32	2049	1	false	8196	0	true
+Fp32	4097	11	false	180268	0	true
+Fp32	4097	11	true	180268	1	false
+Fp32	16385	257	false	16843780	0	true
+Fp32	16385	257	true	16843780	1	false
+Mixed	2049	1	false	8196	0	true
+Mixed	4097	11	false	180268	0	true
+Mixed	4097	11	true	180268	1	false
+Mixed	16385	257	false	16843780	0	true
+Mixed	16385	257	true	16843780	1	false
+Fp64	2049	1	false	16392	0	true
+Fp64	4097	11	false	360536	0	true
+Fp64	4097	11	true	360536	1	false
+Fp64	16385	257	false	33687560	0	true
+Fp64	16385	257	true	33687560	1	false
