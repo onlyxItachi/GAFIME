@@ -3433,6 +3433,14 @@ ResultT precision_metric_extremeness_host(uint32_t metric_id, ResultT value) {
         : value;
 }
 
+// A restore can fail before update_target invalidates the last draw
+// (for example, during device selection). Never expose that draw as the
+// observed target, even when preserving an earlier error for the caller.
+constexpr int precision_finish_permutation(int status, int restore_status, bool& content_valid) {
+    if (restore_status != GAFIME_STATUS_OK) content_valid = false;
+    return status == GAFIME_STATUS_OK ? restore_status : status;
+}
+
 template <typename StorageT, typename ResultT>
 int precision_permutation_pvalues_host(
     PrecisionHipMatrix* matrix,
@@ -3563,8 +3571,8 @@ int precision_permutation_pvalues_host(
     }
     const int restore_status =
         matrix->dispatch->update_target(matrix, original_target.data(), matrix->rows);
+    status = precision_finish_permutation(status, restore_status, matrix->content_valid);
     if (status != GAFIME_STATUS_OK) return status;
-    if (restore_status != GAFIME_STATUS_OK) return restore_status;
     const uint32_t permutations = protocol->permutations.permutation_count;
     for (uint64_t index = 0; index < selected_values; ++index) {
         p_values[index] =

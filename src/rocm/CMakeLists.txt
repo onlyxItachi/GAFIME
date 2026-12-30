@@ -156,6 +156,21 @@ if(GAFIME_ROCM_BUILD_TESTS)
                 COMMAND gafime_rocm_resident_recipe_apply_test $<TARGET_FILE:gafime_rocm_v1>)
         endif()
     endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Call the real host permutation driver with a stub dispatch table.
+        # Discard unused launcher entry points and their kernel references.
+        add_executable(gafime_rocm_permutation_state
+            "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/rocm_permutation_state_test.hip")
+        target_compile_options(gafime_rocm_permutation_state PRIVATE
+            --std=c++23 -ffunction-sections -fdata-sections)
+        target_link_options(gafime_rocm_permutation_state PRIVATE "LINKER:--gc-sections")
+        target_link_libraries(gafime_rocm_permutation_state PRIVATE Threads::Threads)
+        if(GAFIME_AMDHIP64)
+            target_link_libraries(gafime_rocm_permutation_state PRIVATE ${GAFIME_AMDHIP64})
+        endif()
+        add_test(NAME gafime_rocm_permutation_state COMMAND gafime_rocm_permutation_state)
+    endif()
+
     add_executable(
         gafime_rocm_v1_abi_smoke
         "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/rocm_v1_abi_smoke.cpp"
