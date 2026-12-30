@@ -31,6 +31,8 @@ use crate::common::{
 };
 use crate::runtime::RuntimeCacheCounters;
 
+mod temporal_maxima;
+
 /// Typed resident values for the additive profile-aware Core convenience API.
 ///
 /// The variant must match the requested profile: `Fp32` and `Mixed` consume
@@ -1683,6 +1685,16 @@ fn ranked_metric_value<T: HostSignificanceScalar>(
     })
 }
 
+fn extremum_rank(metric_id: u32, descending: bool) -> GafimeRankSpec {
+    GafimeRankSpec {
+        top_k: 1,
+        primary_metric: metric_id,
+        descending: u32::from(descending),
+        include_ties: 0,
+        reserved: [0; 4],
+    }
+}
+
 fn execute_ranked_metric_extremum<T: HostSignificanceScalar>(
     backend: &CompiledContinuousBackend,
     prepared: &PreparedContinuousExecution,
@@ -1694,13 +1706,7 @@ fn execute_ranked_metric_extremum<T: HostSignificanceScalar>(
             "ranked significance metric is missing from the prepared plan".to_string(),
         ));
     }
-    let rank = GafimeRankSpec {
-        top_k: 1,
-        primary_metric: metric_id,
-        descending: u32::from(descending),
-        include_ties: 0,
-        reserved: [0; 4],
-    };
+    let rank = extremum_rank(metric_id, descending);
     let capacity = prepared.ranked_result_capacity(rank)?;
     let mut result = PrecisionOwnedResultTable::new(
         backend.precision(),
@@ -1857,11 +1863,11 @@ pub(crate) fn execute_device_decision_path_null_maxima(
 /// Build one permutation-specific expanded generated family on the requested
 /// backend and return its lane-typed maxT extrema.
 ///
-/// Generated-family selection and materialization remain host-owned,
-/// but every score contributing to a GPU null-family maximum is evaluated and
-/// ranked through the device's bounded `top_k=1` execution surface. Retaining
-/// the complete screened plan is deliberate: the unary screening result may
-/// select a different higher-order family for every permuted target.
+/// The host selects and materializes the generated family for this target.
+/// Core folds each admitted materialized row once, reusing the unary scores
+/// from screening when available. Devices rank the complete family through
+/// bounded `top_k=1` queries. Both routes retain complete-family admission
+/// because the selected higher-order descriptors can change on every draw.
 pub(crate) fn execute_generated_null_maxima(
     config: &EngineConfig,
     rows: u64,
@@ -1874,33 +1880,57 @@ pub(crate) fn execute_generated_null_maxima(
     null_config.permutation_tests = 1;
     null_config.num_repeats = 1;
     null_config.graph_requested = false;
-    let metric_ids = null_config.metric_ids.clone();
     let state = build_continuous_state(&null_config, rows, cols, input)?;
     if !matches!(&state.backend, CompiledContinuousBackend::Cpu { .. }) {
         require_device_ranking(&state.backend)?;
     }
-    let complete_family = state.complete_family()?;
-
     match null_config.precision {
-        PrecisionProfile::Fp32 => {
-            let mut maxima = vec![f32::NEG_INFINITY; metric_ids.len()];
-            update_ranked_plan_maxima::<f32>(
-                &state.backend,
-                complete_family,
-                &metric_ids,
-                &mut maxima,
-            )?;
-            Ok(CpuPrecisionValues::F32(maxima))
-        }
+        PrecisionProfile::Fp32 => generated_draw_maxima(&state, &null_config, |s| s.as_f32()),
         PrecisionProfile::Mixed | PrecisionProfile::Fp64 => {
-            let mut maxima = vec![f64::NEG_INFINITY; metric_ids.len()];
-            update_ranked_plan_maxima::<f64>(
-                &state.backend,
-                complete_family,
-                &metric_ids,
-                &mut maxima,
-            )?;
-            Ok(CpuPrecisionValues::F64(maxima))
+            generated_draw_maxima(&state, &null_config, |s| s.as_f64())
+        }
+    }
+}
+
+fn generated_draw_maxima<T: HostSignificanceScalar + Send + Sync>(
+    state: &ContinuousRunState,
+    config: &EngineConfig,
+    scores: impl for<'a> Fn(CpuPrecisionSlice<'a>) -> Option<&'a [T]> + Sync,
+) -> Result<CpuPrecisionValues, PyBoundaryError> {
+    let metric_ids = config.metric_ids.as_slice();
+    let complete = state.complete_family()?;
+    let mut maxima = vec![T::NEG_INFINITY; metric_ids.len()];
+    if let CompiledContinuousBackend::Cpu { matrix } = &state.backend {
+        let screened = state.screened.as_ref();
+        let remaining = screened.map_or(complete, |s| &s.higher);
+        // Never materialize a streamed family to take this shortcut.
+        if [complete, remaining]
+            .iter()
+            .all(|p| p.plan().rank().top_k == 0 && !p.plan().uses_generated_descriptors())
+        {
+            for &metric in metric_ids {
+                complete.ranked_result_capacity(extremum_rank(metric, true))?;
+            }
+            if let Some(screened) = screened {
+                update_table_maxima(&screened.unary_table, metric_ids, &mut maxima)?;
+            }
+            temporal_maxima::reduce(matrix, remaining, config, &mut maxima, scores)?;
+            return Ok(T::into_precision_values(maxima));
+        }
+    }
+    update_ranked_plan_maxima(&state.backend, complete, metric_ids, &mut maxima)?;
+    Ok(T::into_precision_values(maxima))
+}
+
+fn update_row_maxima<T: HostSignificanceScalar>(
+    values: &[T],
+    metric_ids: &[u32],
+    maxima: &mut [T],
+) {
+    for (metric_index, &metric_id) in metric_ids.iter().enumerate() {
+        let value = T::metric_extremeness(metric_id, values[metric_index]);
+        if value > maxima[metric_index] {
+            maxima[metric_index] = value;
         }
     }
 }
@@ -1920,12 +1950,7 @@ fn update_table_maxima<T: HostSignificanceScalar>(
             .ok_or_else(|| {
                 PyBoundaryError::InvalidInput("GPU significance metric row is missing".to_string())
             })?;
-        for (metric_index, &metric_id) in metric_ids.iter().enumerate() {
-            let value = T::metric_extremeness(metric_id, values[metric_index]);
-            if value > maxima[metric_index] {
-                maxima[metric_index] = value;
-            }
-        }
+        update_row_maxima(values, metric_ids, maxima);
     }
     Ok(())
 }
@@ -2630,6 +2655,9 @@ impl ContinuousRunState {
 
 #[cfg(test)]
 mod ranked_selection_tests;
+
+#[cfg(test)]
+mod temporal_maxima_tests;
 
 #[cfg(test)]
 mod tests {
