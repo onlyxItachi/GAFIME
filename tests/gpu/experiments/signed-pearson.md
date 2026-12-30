@@ -108,9 +108,10 @@ the combined score and threshold errors satisfy
 The third term accounts for rounding the division, the fourth for both
 threshold multiplies. The second inequality uses γ ≤ (d+1)u. Thus
 K − G ≥ t suffices for a hit, and K + G < t for a miss. Integral K and G
-give the signed cuts above. Since 2G < n for all eligible n, at most
-one H on each sign branch of nH − AB is unresolved per descriptor and
-threshold. Many competitors or draws can still land on those H values.
+give the signed cuts above. For these guarded cuts (positive D and
+2⁻⁵⁰⁰ ≤ q ≤ 1), 2G < n leaves at most one unresolved H on each sign
+branch of nH − AB per descriptor and threshold. Many competitors or
+draws can still land on those H values.
 
 ## Exact reconstruction for dyadic centered dots
 
@@ -139,7 +140,30 @@ binary64 after scaling by 1/(Lx·Ly). Neither a split multiply/add nor FMA
 can change this dot. Each axis's own rounded variance is still taken
 from the native computation.
 
-Consequently the absolute governing numerator is exactly K/n. Given a
+### A second check for a single draw
+
+If both axes qualify as dyadic but their product bound is too large,
+let s = log₂(Lx·Ly) and J = K·2^s/n. In scaled integer units, let P be
+the sum of positive products and N the magnitude of the negative sum.
+Then |P − N| = J and Cauchy–Schwarz gives P + N ≤ √(2^s·Wx·Wy).
+Every individual product, lane prefix and tree partial belongs to
+[−N, P]. Thus max(P, N) ≤ (√(2^s·Wx·Wy) + J)/2. Requiring this upper
+bound to be at most 2⁵³ certifies exact arithmetic for this draw.
+
+~~~text
+J ≤ 2^53    and    Wx · Wy ≤ floor((2^54 − J)² / 2^s).
+~~~
+
+Form nH − AB in signed INT64 and take its magnitude before widening and
+shifting. Use checked unsigned 128-bit intermediates for K·2^s ≤ 2⁸⁷,
+Wx·Wy ≤ 2¹⁰⁰ and the squared right-hand numerator ≤ 2¹⁰⁸. Require exact
+division by n and check J before subtraction. A right shift implements
+the floor without materializing 2^s·Wx·Wy, which can exceed 128 bits.
+The model caches (s, Wx·Wy) per pair and checks an unresolved descriptor
+at most once per draw. A declined check proves nothing about rounding
+in any particular reduction order.
+
+Under either certificate the absolute governing numerator is exactly K/n. Given a
 still-undecided threshold the checker computes `min(1, RN((K/n)/D))`
 once per eligible competitor and draw. Keep the shown evaluation order.
 Replacing D with the ideal norm can change ties even in this subset.
@@ -179,7 +203,10 @@ arithmetic. The ideal comparator is diagnostic only.
 Each JSONL case counts unresolved threshold/descriptor pairs, draws that
 need replay, and distinct replayed cells summed over draws. Trace mode
 retains raw H, K, all signed modeled scores, per-threshold decision strings
-in descriptor order (0, 1 or ?), refined flags, exact and replayed IDs and final hits. Full audit
+in descriptor order (0, 1 or ?), refined flags, exact and replayed IDs and final hits.
+The `eligible` flags describe the all-draw bound. `draw_exact` and
+`draw_exact_scores` identify the subset of exact reconstructions that
+required the second check. Full audit
 also scores all competitors independently of this accounting. The input budget
 bounds n × family width × draws at 2²² with at most eight columns and
 25 draws. Original scores, replay and independent audit add work.
@@ -198,6 +225,32 @@ bounds n × family width × draws at 2²² with at most eight columns and
   are synthetic bijections. The 32-row control reuses the historical
   ideal_tie support from a8814286. The 521-row controls exercise signed
   nonbinary inputs under both tree widths and both contraction models.
+
+### Synthetic wide controls
+
+* At n = 16384, X has 8193 zeros then 8191 copies of 127. Rotate by 4096
+  to obtain Y. The identity draw has 4095 overlapping highs and nH − AB
+  equals −127². Each squared integer norm is 127²·2¹⁴·(2²⁶ − 1) > 2⁵³.
+  Adding J to that bound gives 127²·2⁴⁰ < 2⁵⁴, so the draw qualifies.
+  Realigning Y makes J itself exceed 2⁵³. At the predecessor of one the
+  model replays the native reduction.
+* At n = 32768, X and Y are −128 except at rows 128j for 0 ≤ j < 255
+  where both are 127. Set Y[1] and Y[2] to 127 too. For T = 128,
+  lane zero accumulates 255 copies of a = 255²·32513·32511 followed by
+  b = 255²·255·257, in units of 2⁻³⁰. Both equal 3 modulo 4.
+  Prefix 131 is below 2⁵³. Prefix 132 exceeds it but is divisible by four.
+  Each remaining addition rounds up by one. The other lane sums are exact
+  multiples of 256 and the tree stays below 2⁵⁴ with exact additions.
+  The resulting numerator K/n + 124·2⁻³⁰ retains the identity hit.
+  Using K/n unconditionally loses it. T = 256 splits the long lane
+  into 128a and 127a + b, both below 2⁵³, and recombines them exactly.
+  The geometry-independent checks conservatively replay both cases.
+* Keep X and the same Y support, now encoded as zero and one.
+  The cross-product qualifies under the all-draw bound. For T = 128
+  lane zero's X squares equal 1 modulo 4, reversing all 124 rounding
+  directions. Native Sxx is below its ideal value by 124·2⁻³⁰.
+  Replacing D with the ideal norm now loses an identity hit even with
+  the exact cross-dot.
 
 Before considering dispatch, verify the complete real device path against
 the original kernel, including hidden winners, clamp edges, every prefix,

@@ -64,19 +64,35 @@ def _dyadic_axis(codes, total):
     return scale.bit_length() - 1, weight
 
 
-def _exact_dot(x, y):
-    # Both centered axes need exact integer representations. A zero
-    # denominator already has its own constant rule.
+def _dot_bound(x, y):
+    # Store the squared mass bound factored. Expanding it can exceed u128.
     if x is None or y is None:
-        return False
+        return None
     sx, wx = x
     sy, wy = y
-    return 0 < wx * wy <= 1 << (106 - sx - sy)
+    return (sx + sy, wx * wy) if wx and wy else None
 
 
-def _refine(rows, thresholds, eligible, k, n, ds):
+def _exact_dot(bound):
+    return bound is not None and bound[1] <= 1 << (106 - bound[0])
+
+
+def _exact_draw(bound, k, n):
+    if bound is None:
+        return False
+    shift, product = bound
+    # k is the absolute centered numerator. Widen before shifting.
+    j, remainder = divmod(k << shift, n)
+    if remainder or j > 1 << 53:
+        return False
+    # Each sign's mass is at most (sqrt(product << shift) + j) / 2.
+    return product <= ((1 << 54) - j) ** 2 >> shift
+
+
+def _refine(rows, thresholds, eligible, bounds, k, n, ds):
     """Resolve ambiguous dyadic dots before forming the native replay union."""
     values = {}
+    checked = {}
     refined = []
     for row, q in zip(rows, thresholds, strict=True):
         if "1" in row or "?" not in row:
@@ -84,7 +100,11 @@ def _refine(rows, thresholds, eligible, k, n, ds):
             continue
         result = list(row)
         for i, flag in enumerate(row):
-            if flag == "?" and eligible[i]:
+            if flag != "?":
+                continue
+            if i not in checked:
+                checked[i] = eligible[i] or _exact_draw(bounds[i], k[i], n)
+            if checked[i]:
                 if i not in values:
                     # K/n equals the governing absolute dot exactly in this
                     # domain. Use *its* rounded D, not the ideal statistic.
@@ -213,7 +233,8 @@ def replay(
     observed = [original[i] if value is None else value for i, value in reports]
     qs = [abs(v) if math.isfinite(v) else -math.inf for v in observed]
     cuts = [[_cut(n, d, q) for d in ds] for q in qs]
-    eligible = [_exact_dot(x.dyadic, y.dyadic) for x in xs]
+    bounds = [_dot_bound(x.dyadic, y.dyadic) for x in xs]
+    eligible = [_exact_dot(bound) for bound in bounds]
     draws = []
     for permutation in orders:
         _require(
@@ -231,7 +252,9 @@ def replay(
         rows = [
             "".join(_classify(k[i], cut) for i, cut in enumerate(row)) for row in cuts
         ]
-        refined, exact = _refine(rows, qs, eligible, k, n, ds) if refine else (rows, {})
+        refined, exact = (
+            _refine(rows, qs, eligible, bounds, k, n, ds) if refine else (rows, {})
+        )
         residuals = (
             tuple(y.centered[j] for j in permutation)
             if audit or any("?" in row and "1" not in row for row in refined)
@@ -244,6 +267,7 @@ def replay(
             states=rows,
             refined=refined,
             exact=sorted(exact),
+            draw_exact=sorted(i for i in exact if not eligible[i]),
             replay=retries,
             hits=hits,
         )
@@ -253,7 +277,7 @@ def replay(
             _require([max(strengths) >= q for q in qs] == hits, "maxT decision")
             record["scores"] = [clip(v).hex() for v in full]
             for i, x in enumerate(xs):
-                if eligible[i]:
+                if eligible[i] or i in exact:
                     _require(Q(k[i], n) == Q(k[i] / n), "exact dot representable")
                     _require(
                         k[i] / n == abs(dot(x.centered, residuals)), "exact native dot"
@@ -284,6 +308,7 @@ def replay(
         eligible=eligible,
         refine=refine,
         exact_scores=sum(len(draw["exact"]) for draw in draws),
+        draw_exact_scores=sum(len(draw["draw_exact"]) for draw in draws),
         guard=(n + 127) // 128,
         ids=[i for i, _ in reports],
         observed=[v.hex() for v in observed],

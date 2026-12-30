@@ -212,9 +212,15 @@ def small():
         yield f"mixed-{name}", trial
 
     # Test the dimensionless exact-product inequality at and across equality.
-    check(model._exact_dot((18, 2**35), (18, 2**35)), "inclusive dot bound")
-    check(not model._exact_dot((18, 2**35 + 1), (18, 2**35)), "unproved dot")
-    check(not model._exact_dot(None, (18, 1)), "non-dyadic")
+    bound = model._dot_bound
+    check(model._exact_dot(bound((18, 2**35), (18, 2**35))), "inclusive dot bound")
+    excess = bound((18, 2**35 + 1), (18, 2**35))
+    check(not model._exact_dot(excess), "unproved dot")
+    check(not model._exact_dot(bound(None, (18, 1))), "non-dyadic")
+    # J = 2^52 and shift 36 put the per-draw boundary at 9 * 2^68.
+    for delta in (0, 1):
+        accepted = model._exact_draw((36, 9 * 2**68 + delta), 2**34, 2**18)
+        check(accepted == (delta == 0), "per-draw endpoint")
 
     # Reuse the 32-row ideal_tie support from a8814286 without the inverse-cut model.
     xs = [
@@ -274,7 +280,73 @@ def signed():
         )
 
 
+def cancellation():
+    n = 16384
+    x = [0.0] * 8193 + [127.0] * 8191
+    y = x[4096:] + x[:4096]
+    inverse = [(i - 4096) % n for i in range(n)]
+    for name, order, level, resolved in (
+        ("shifted", range(n), None, True),
+        ("realigned", inverse, math.nextafter(1.0, 0.0), False),
+    ):
+        args = ([x], y, [order])
+        reports = [(0, level)]
+        trial = model.replay(*args, reports=reports)
+        plain = model.replay(*args, reports=reports, audit=False, refine=False)
+        fast = model.replay(*args, reports=reports, audit=False)
+        check(plain["replay_scores"] == 1, "ambiguous before refinement")
+        check(plain["counts"] == fast["counts"] == trial["counts"] == [1], name)
+        for result in (trial, fast):
+            draw = result["draws"][0]
+            check(result["eligible"] == [False], "static mass bound declined")
+            check(draw["H"] == [127**2 * (4095 if resolved else 8191)], "overlap")
+            check(draw["K"] == [127**2 * (1 if resolved else 2**26 - 1)], "K")
+            check(draw["draw_exact"] == ([0] if resolved else []), "draw proof")
+            check(draw["replay"] == ([] if resolved else [0]), "draw fallback")
+        yield f"mass-{name}", trial
+
+
+def lane_ties():
+    n = 32768
+    high = {128 * j for j in range(255)}
+    x = [127.0 if i in high else -128.0 for i in range(n)]
+    ones = [float(i in high or i in (1, 2)) for i in range(n)]
+    y = [255 * bit - 128 for bit in ones]
+    mx, my = sum(x) / n, sum(y) / n
+    dx, dy = [v - mx for v in x], [v - my for v in y]
+    drift = 124 / n**2
+    k = 255**2 * 255 * (n - 257)
+    for threads in (128, 256):
+        trial = model.replay([x], y, [range(n)], threads=threads)
+        draw = trial["draws"][0]
+        check(draw["K"] == [k] and draw["replay"] == [0], "large J")
+        dot = routes.tree_dot(dx, dy, threads)
+        check(dot == k / n + (drift if threads == 128 else 0), "lane rounding")
+        d = float.fromhex(trial["denominators"][0])
+        q = float.fromhex(trial["observed"][0])
+        check(q == dot / d and trial["counts"] == [1], "identity inclusion")
+        check(((k / n) / d < q) == (threads == 128), "ideal numerator miss")
+        yield f"lane-ties-{threads}", trial
+
+    # Lower only the target range. The cross-dot now qualifies, but the
+    # signed feature's variance must still retain its native rounding.
+    trial = model.replay([x], ones, [range(n)], threads=128)
+    xx = 255**2 * 255 * (n - 255) / n
+    yy = 257 * (n - 257) / n
+    check(routes.tree_dot(dx, dx, 128) == xx - drift, "variance lane rounding")
+    d = math.sqrt((xx - drift) * yy)
+    check(trial["denominators"] == [d.hex()], "retained norm")
+    dot = (k // 255) / n
+    q = float.fromhex(trial["observed"][0])
+    check(dot / math.sqrt(xx * yy) < q == dot / d, "ideal norm miss")
+    check(trial["eligible"] == [True] and trial["counts"] == [1], "exact cross-dot")
+    check(trial["exact_scores"] == 1 and not trial["replay_scores"], "exact hit")
+    yield "lane-ties-norm", trial
+
+
 def wide():
+    yield from cancellation()
+    yield from lane_ties()
     # Reduced mean denominator n on both axes, with a 255-unit range.
     # The wider fixture fails the two-wide bound, yet still qualifies
     # against the binary axis. Never infer disqualification by size alone.
