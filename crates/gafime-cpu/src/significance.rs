@@ -3269,6 +3269,15 @@ impl<'a> AdaptiveScreening<'a> {
         }
         self.order.select(strengths)
     }
+
+    fn higher_arities(&self, shortlist: &[u32]) -> std::ops::RangeInclusive<usize> {
+        // The actual pool can be much shorter than either configured bound.
+        let max = self
+            .search
+            .max_arity
+            .min(self.search.candidate_feature_count) as usize;
+        2..=max.min(shortlist.len())
+    }
 }
 
 fn validate_adaptive_search(
@@ -4624,8 +4633,7 @@ fn adaptive_precision_maxima_f32(
         unary_strengths.push((feature, screening_strength(scores, metrics)));
     }
     let higher_features = screening.higher_features(params.backend_kind, &mut unary_strengths);
-    let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
-    for arity in 2..=max_arity {
+    for arity in screening.higher_arities(&higher_features) {
         let mut failure = None;
         for_each_combination_limited(
             &higher_features,
@@ -4672,8 +4680,7 @@ fn adaptive_precision_maxima_mixed(
         unary_strengths.push((feature, precision_screening_strength_f64(scores, metrics)));
     }
     let higher_features = screening.higher_features(params.backend_kind, &mut unary_strengths);
-    let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
-    for arity in 2..=max_arity {
+    for arity in screening.higher_arities(&higher_features) {
         let mut failure = None;
         for_each_combination_limited(
             &higher_features,
@@ -4720,8 +4727,7 @@ fn adaptive_precision_maxima_f64(
         unary_strengths.push((feature, precision_screening_strength_f64(scores, metrics)));
     }
     let higher_features = screening.higher_features(params.backend_kind, &mut unary_strengths);
-    let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
-    for arity in 2..=max_arity {
+    for arity in screening.higher_arities(&higher_features) {
         let mut failure = None;
         for_each_combination_limited(
             &higher_features,
@@ -4911,9 +4917,8 @@ fn adaptive_permutation_maxima(
         unary_strengths.push((feature, screening_strength(&score_scratch, metrics)));
     }
     let higher_features = screening.higher_features(backend_kind, &mut unary_strengths);
-    let max_arity = search.max_arity.min(search.candidate_feature_count) as usize;
     let mut interaction_scratch = Vec::with_capacity(matrix.rows() as usize);
-    for arity in 2..=max_arity {
+    for arity in screening.higher_arities(&higher_features) {
         for_each_combination_limited(
             &higher_features,
             arity,
@@ -6636,6 +6641,27 @@ mod tests {
             assert!(matrix.adaptive_target().get().is_none());
             let restored = resident(&matrix, &original, &four);
             assert_precision_results_bit_equal(&expected, &restored, "restored");
+        }
+    }
+
+    #[test]
+    fn adaptive_arities_stop_at_the_actual_shortlist() {
+        // A custom pool need not fill the declared candidate width or cap.
+        for (top, max_arity, last) in [(2, u32::MAX, 2), (9, 2, 2), (9, u32::MAX, 3)] {
+            let search = AdaptiveSearchSpec {
+                unary_features: &[5, 1, 7],
+                candidate_feature_count: u32::MAX,
+                max_arity,
+                max_combinations_per_arity: u64::MAX,
+                top_features_for_higher_arity: top,
+                planning_seed_words: &[7],
+            };
+            for replay in [false, true] {
+                let screening = AdaptiveScreening::new(search, replay);
+                let mut scores = [(5, 0.0), (1, -0.0), (7, 1.0)];
+                let pool = screening.higher_features(GAFIME_BACKEND_CPU, &mut scores);
+                assert_eq!(screening.higher_arities(&pool), 2..=last);
+            }
         }
     }
 
