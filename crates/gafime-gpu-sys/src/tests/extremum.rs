@@ -343,3 +343,179 @@ fn metal_device_extrema_match_full_rank_when_available() {
     let _guard = metal_test_lock();
     check_payload(metal_backend_for_test(), METAL_LIBRARY_ENV);
 }
+
+#[test]
+#[ignore = "requires GAFIME_DRAW_BACKEND with the explicit CUDA or ROCm ABI 1.1 payload"]
+fn signed_winner_tracks_partition_and_target_at_fixed_generation() {
+    use gafime_orchestrator::PrecisionComputeBackend;
+
+    let device = env::var("GAFIME_DRAW_BACKEND").unwrap();
+    let _guard = (device == "cuda").then(cuda_test_lock);
+    let mut backend = match device.as_str() {
+        "cuda" => cuda_backend_for_specialization_test().expect(CUDA_LIBRARY_ENV),
+        "rocm" => rocm_backend_for_specialization_test().expect(ROCM_LIBRARY_ENV),
+        _ => panic!("expected cuda or rocm"),
+    };
+    assert!(backend.supports_descriptor_generation());
+    assert_eq!(
+        backend.graph_capability().unwrap().supports_device_ranking,
+        1
+    );
+    let kind = ComputeBackend::backend_kind(&backend);
+
+    // Sixteen copies of every sign triple. Centering leaves the columns
+    // unchanged. Average ranks are 32.5 and 96.5, so both metrics have
+    // the same exact oracle, including ties broken by smaller row ID.
+    let mut x = Vec::new();
+    let mut y = Vec::new();
+    for i in 0..128 {
+        let sign = |bit| if i & bit == 0 { -1.0_f64 } else { 1.0 };
+        let (a, b, c) = (sign(1), sign(2), sign(4));
+        x.extend([b * c, -a, c, b, a * b]);
+        y.push(a);
+    }
+    let neg: Vec<_> = y.iter().map(|a| -*a).collect();
+    let narrow = |v: &[f64]| v.iter().map(|&a| a as f32).collect::<Vec<_>>();
+
+    for metric in [GAFIME_METRIC_PEARSON, GAFIME_METRIC_SPEARMAN] {
+        for pad in [false, true] {
+            // P = [bc, -a, ac], Q = [bc, -ac, a]. The optional common
+            // suffix [0,1,2] = -ab also keeps both max arities equal.
+            let plan = |unary: u64, arity: u32| {
+                let mut words = vec![0, 1, 2, 3, 4];
+                let chunk = |local_chunk_id, arity, combo_row_offset, descriptor_offset, count| {
+                    GafimeArityChunk {
+                        local_chunk_id,
+                        arity,
+                        family: GAFIME_FAMILY_CONTINUOUS,
+                        combo_row_offset,
+                        descriptor_offset,
+                        combo_count: count,
+                        descriptor_count: count,
+                        ..Default::default()
+                    }
+                };
+                let mut chunks = vec![
+                    chunk(0, 1, 0, 0, unary),
+                    chunk(1, arity, unary, unary, 3 - unary),
+                ];
+                if pad {
+                    words.extend([0, 1, 2]);
+                    chunks.push(chunk(2, 3, 3, 5, 1));
+                }
+                let plan = CompiledPlan::from_parts(
+                    kind,
+                    128,
+                    5,
+                    if pad { 3 } else { arity },
+                    words,
+                    vec![metric],
+                    chunks,
+                    vec![GafimeShapeHint {
+                        vendor_hint: 96,
+                        ..Default::default()
+                    }],
+                    GafimeRankSpec {
+                        top_k: 1,
+                        primary_metric: metric,
+                        ..Default::default()
+                    },
+                    GafimePermutationSchedule::default(),
+                )
+                .with_flags(GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL);
+                plan.validate().unwrap();
+                plan
+            };
+            let p = plan(2, 3);
+            let q = plan(1, 2);
+            assert_eq!(p.combo_indices(), q.combo_indices());
+            assert_eq!(p.metric_ids(), q.metric_ids());
+            assert_eq!(p.chunks().len(), q.chunks().len());
+            for precision in [
+                PrecisionProfile::Fp32,
+                PrecisionProfile::Mixed,
+                PrecisionProfile::Fp64,
+            ] {
+                let matrix = backend.alloc_matrix_for_profile(precision, 128, 5).unwrap();
+                if precision == PrecisionProfile::Fp64 {
+                    matrix.upload_f64_v2(&x, &y).unwrap();
+                } else {
+                    matrix.upload_f32_v2(&narrow(&x), &narrow(&y)).unwrap();
+                }
+
+                let mut winner = |layout: &CompiledPlan, descending: bool| {
+                    // Same words, addresses, generation, row count, chunk
+                    // count and output dimensions on this fresh matrix.
+                    let mut base = *p.protocol();
+                    base.chunks = layout.protocol().chunks;
+                    base.max_arity = layout.protocol().max_arity;
+                    base.rank.descending = u32::from(descending);
+                    base.reserved[GAFIME_LAUNCH_PROTOCOL_DESCRIPTOR_GENERATION_SLOT] = 62;
+                    let typed = GafimePrecisionLaunchProtocol {
+                        profile: precision as u32,
+                        base: &base,
+                        ..Default::default()
+                    };
+                    let mut table = TestResultTable::new(1, 3, 1);
+                    table.ranks[0] = u32::MAX;
+                    table.candidate_ids[0] = u64::MAX;
+                    table.row_flags[0] = u32::MAX;
+                    let handle = matrix.handle();
+                    let (rows, score) = if precision == PrecisionProfile::Fp32 {
+                        table.metric_values[0] = f32::NAN;
+                        // SAFETY: both validated plans have the same words and chunk count.
+                        // Plans, launch headers and unique 1x3/1x1 outputs live through return.
+                        unsafe { backend.execute_fp32(handle, &typed, table.raw_mut()) }.unwrap();
+                        (table.raw.row_count, f64::from(table.metric_values[0]))
+                    } else {
+                        let mut score = f64::NAN;
+                        let mut out = GafimeResultTableF64 {
+                            capacity: 1,
+                            max_arity: 3,
+                            metric_count: 1,
+                            metric_values: &mut score,
+                            combo_indices: table.combo_indices.as_mut_ptr(),
+                            candidate_ids: table.candidate_ids.as_mut_ptr(),
+                            ranks: table.ranks.as_mut_ptr(),
+                            families: table.families.as_mut_ptr(),
+                            row_flags: table.row_flags.as_mut_ptr(),
+                            ..Default::default()
+                        };
+                        // SAFETY: same live inputs. The score is one independent f64,
+                        // and the other unique output buffers have the same dimensions.
+                        unsafe { backend.execute_f64(handle, &typed, &mut out) }.unwrap();
+                        (out.row_count, score)
+                    };
+                    assert_eq!((rows, table.ranks[0], table.row_flags[0]), (1, 0, 0));
+                    assert_eq!(table.families[0], GAFIME_FAMILY_CONTINUOUS);
+                    let combo: [u32; 3] = table.combo_indices.try_into().unwrap();
+                    (table.candidate_ids[0], combo, score)
+                };
+
+                let empty = u32::MAX;
+                let zero = (0, [0, empty, empty], 0.0);
+                let lower = (1, [1, empty, empty], -1.0);
+                let upper = (2, [3, 4, empty], 1.0);
+                eprintln!("{device} {precision:?} metric={metric} pad={pad}");
+                // Same-partition controls, then cross without intervening ABI calls.
+                assert_eq!(winner(&p, true), zero);
+                assert_eq!(winner(&p, false), lower);
+                assert_eq!(winner(&q, true), upper);
+                assert_eq!(winner(&q, false), zero);
+                assert_eq!(winner(&p, true), zero);
+                assert_eq!(winner(&q, false), zero); // stale P would select row 1
+                assert_eq!(winner(&q, true), upper);
+                assert_eq!(winner(&p, false), lower); // stale Q would select row 0
+
+                // Only the target changes. Stale Q would still give row 0.
+                assert_eq!(winner(&q, true), upper);
+                if precision == PrecisionProfile::Fp64 {
+                    matrix.update_target_f64_v2(&neg).unwrap();
+                } else {
+                    matrix.update_target_f32_v2(&narrow(&neg)).unwrap();
+                }
+                assert_eq!(winner(&q, false), (2, [3, 4, empty], -1.0));
+            }
+        }
+    }
+}
