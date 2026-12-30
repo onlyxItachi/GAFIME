@@ -2,6 +2,9 @@
 // Compile only for the bounded experiment in cuda_mi_prefix.md.
 #include "cuda_mi_prefix_workspace.cuh"
 #include "cuda_mi_tag_oracle.hpp"
+#ifdef GAFIME_MI_PREFIX_SHUFFLE
+#include "cuda_mi_prefix_shuffle.hpp"
+#endif
 
 namespace tag_study::prefix {
 namespace {
@@ -67,6 +70,23 @@ void gate(const Case& data, Resident& r, Workspace& w) {
         r.gate();
     }
     for (unsigned a = Native; a < arms; ++a) w.run(Arm(a), true);
+#ifdef GAFIME_MI_PREFIX_SHUFFLE
+    const auto n = data.shape.rows;
+    shuffle::audit(data.targets.data(), data.targets.data() + n, n, data.shape.draws - 1);
+    for (auto produce : shuffle::generators<false>) {
+        if (data.name == "tie") {
+            std::uint64_t zero = 0;
+            bool rejected = false;
+            try {
+                w.run(LeanSwap, true, {&zero, 0}, produce);
+            } catch (const std::runtime_error& ex) {
+                rejected = std::string(ex.what()) == "private schedule excludes explicit offsets";
+            }
+            check(rejected, "private noncanonical empty offsets");
+        }
+        w.run(LeanSwap, true, {}, produce);
+    }
+#endif
     const auto ref = reference(data);
     if (planted) {
         check(r.thresholds[0] > 0.9, "planted score");
@@ -92,20 +112,32 @@ void gate(const Case& data, Resident& r, Workspace& w) {
 }
 
 void bench(const Case& data, Resident& r, Workspace& w, unsigned launch) {
-    constexpr std::array<unsigned, arms> order{0, 1, 7, 2, 6, 3, 5, 4};
-    for (unsigned a = 0; a < arms; ++a) w.run(Arm((a + launch) % arms), true);
+#ifdef GAFIME_MI_PREFIX_SHUFFLE
+    constexpr unsigned ways = shuffle::generators<false>.size();
+    constexpr std::array<unsigned, ways> order{0, 1, 3, 2};
+    const auto& labels = shuffle::names;
+    const auto run = [&](unsigned i, bool gate) {
+        return w.run(LeanSwap, gate, {}, shuffle::generators<false>[i]);
+    };
+#else
+    constexpr unsigned ways = arms;
+    constexpr std::array<unsigned, ways> order{0, 1, 7, 2, 6, 3, 5, 4};
+    const auto& labels = names;
+    const auto run = [&](unsigned i, bool gate) { return w.run(Arm(i), gate); };
+#endif
+    for (unsigned a = 0; a < ways; ++a) run((a + launch) % ways, true);
     r.restore_check();
     identify(data, r, w);
     std::cout << ",\"launch\":" << launch << ",\"samples\":[";
-    // Each arm visits every position. Every distinct directed predecessor
-    // pair occurs once within the eight rows of this Williams design.
-    for (unsigned row = 0; row < arms; ++row) {
-        for (unsigned col = 0; col < arms; ++col) {
-            const unsigned j = launch % 2 ? arms - 1 - col : col;
-            const unsigned arm = (order[j] + row + launch * 3) % arms;
-            const auto v = w.run(Arm(arm), false);
+    // Each complete Williams square balances positions and within-row
+    // predecessor pairs. TG31 takes one square, TG32 two in opposite directions.
+    for (unsigned row = 0; row < 8; ++row) {
+        for (unsigned col = 0; col < ways; ++col) {
+            const unsigned j = (launch + row / ways) % 2 ? ways - 1 - col : col;
+            const unsigned arm = (order[j] + row + launch * 3) % ways;
+            const auto v = run(arm, false);
             if (row || col) std::cout << ",";
-            std::cout << "[" << std::quoted(names[arm]) << ","
+            std::cout << "[" << std::quoted(labels[arm]) << ","
                       << v.request_ns << "," << v.shuffle_ns << "]";
         }
         r.restore_check();
@@ -138,7 +170,12 @@ int driver(int argc, char** argv) {
     cu(cudaGetDeviceProperties(&props, id));
     check(id == 0 && props.major == 8 && props.minor == 9, "sm89 control");
     Library lib(argv[1], argv[2]);
-    std::cout << "{\"dso\":" << std::quoted(lib.sha) << ",\"mode\":" << std::quoted(mode) << "}\n";
+    std::cout << "{\"dso\":" << std::quoted(lib.sha) << ",\"mode\":" << std::quoted(mode);
+#ifdef GAFIME_MI_PREFIX_SHUFFLE
+    if (mode == "check") shuffle::representation_control();
+    std::cout << ",\"study\":\"TG32\"";
+#endif
+    std::cout << "}\n";
     if (mode == "check") {
         study(lib, policy, "tie", -1);
         for (auto* name : {"alone", "hidden", "five_alone", "five_hidden"})

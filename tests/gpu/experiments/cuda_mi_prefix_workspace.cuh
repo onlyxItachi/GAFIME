@@ -187,13 +187,23 @@ public:
         targets.release(); means.release(); x.release();
     }
 
-    Reading run(Arm arm, bool gate, GafimeSliceU64 offsets = {}) {
+    // TG32 changes only the producer of this private, disjoint pinned bank.
+    // All trial producers share the same measured request and scoring code.
+    using Producer = void (*)(float*, const float*, unsigned, unsigned);
+
+    Reading run(Arm arm, bool gate, GafimeSliceU64 offsets = {}, Producer produce = nullptr) {
+        check(!produce || arm == LeanSwap, "trial shuffle requires lean scoring");
         check(eligible(offsets), "private schedule excludes explicit offsets");
         if (arm == Eager || arm == Graph) return {r.run(arm == Graph), 0};
         if (gate) invalidate(unsigned(arm) * 13);
         const auto start = Clock::now();
-        build_nulls(bank.p, data.targets.data(), g.rows, g.draws,
-                    arm == GridSwap || arm == LeanSwap);
+        if (produce) {
+            produce(bank.p, data.targets.data(), g.rows, g.draws);
+            __asm__ __volatile__("" : : "r"(bank.p) : "memory");
+        } else {
+            build_nulls(bank.p, data.targets.data(), g.rows, g.draws,
+                        arm == GridSwap || arm == LeanSwap);
+        }
         const auto ready = Clock::now();
         observations.put(r.thresholds);
         cu(cudaMemsetAsync(counts.p, 0, counts.bytes(), nullptr));
@@ -210,6 +220,7 @@ public:
         counts.get(hits);
         for (std::size_t j = 0; j < hits.size(); ++j)
             p[j] = gafime_gpu_abi::permutation_pvalue<double>(hits[j], g.draws);
+        if (produce) __asm__ __volatile__("" : : "r"(p.data()) : "memory");
         const auto finish = Clock::now();
         check(hits == r.hits, "complete-family hits");
         detail::same(p, r.p, "p-value words");
