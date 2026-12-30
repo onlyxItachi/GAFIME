@@ -262,6 +262,90 @@ fn nonzero_constant_product_still_publishes_and_replays_ties() {
 }
 
 #[test]
+fn zero_pair_skips_only_the_missing_direction_in_a_partial_table() {
+    let n = 137;
+    let metrics = &[Spearman];
+    for profile in [Fp32, Mixed, Fp64] {
+        let y: Vec<_> = (0..n).map(|i| (i % 9) as f64).collect();
+        let mut x = vec![3.; n * 64];
+        for (row, &v) in x.chunks_exact_mut(64).zip(&y) {
+            row[62] = v;
+        }
+        let m = CpuPrecisionMatrix::from_row_major_f64(profile, n as u64, 64, x, y).unwrap();
+        let mut budget = DrawOrderBudget::new(profile, n, metrics, false, 2);
+        let orders = UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), true).unwrap();
+        // The cold rank source leaves exactly the last directed pair out.
+        assert_eq!(budget.pair_slots, 64 * 63 - 1);
+        assert!(orders
+            .signal_slot(SignalOrder::Pair(63, 62), &budget)
+            .is_none());
+        for seed in [31, 32] {
+            let y = shuffled_target(&m, seed);
+            let draw = PermutationTarget::new(
+                profile,
+                view(&y),
+                metrics,
+                16,
+                false,
+                DrawOrder {
+                    unary: Some(&orders),
+                    seed,
+                    ..DrawOrder::local(&budget)
+                },
+            );
+            // Neither publish nor borrow the reverse order, even once warm.
+            let before = orders.initialized();
+            assert!(!compare_product(&draw, &m, &[63, 62]));
+            assert!(draw.axis.get().is_none());
+            assert_eq!(orders.initialized(), before);
+            assert_eq!(compare_product(&draw, &m, &[62, 63]), seed == 31);
+            assert!(draw.cached().is_some());
+            assert_eq!(orders.initialized_prefix(&budget), 1);
+            assert_eq!(orders.initialized_pairs(&budget), 1);
+        }
+    }
+}
+
+#[test]
+fn zero_pair_matches_striped_fixed_mi_with_a_masked_tail() {
+    let n = 16_388;
+    assert!(fixed_mi_stripes::for_rows(n).is_some());
+    let metrics = &[MutualInfo];
+    for profile in [Fp32, Mixed, Fp64] {
+        // The last two centered columns multiply to Y on every retained
+        // row. The first produces both signs of zero with the second.
+        let x = [3., 1., 1., 3., 1., -1., 3., -1., 1., 3., -1., -1.].repeat(n / 4);
+        let mut y = [1., -1., -1., 1.].repeat(n / 4);
+        y[n - 1] = f64::NAN;
+        let m = CpuPrecisionMatrix::from_row_major_f64(profile, n as u64, 3, x, y).unwrap();
+        let mut scratch = PrecisionScoreScratch::new(profile);
+        let control =
+            score_precision_continuous_combo_into(&m, &[1, 2], metrics, 16, true, &mut scratch)
+                .unwrap();
+        assert!(match control {
+            CpuPrecisionSlice::F32(v) => v[0].is_finite() && v[0] > 0.,
+            CpuPrecisionSlice::F64(v) => v[0].is_finite() && v[0] > 0.,
+        });
+        let zero =
+            score_precision_continuous_combo_into(&m, &[0, 1], metrics, 16, true, &mut scratch)
+                .unwrap();
+        assert_eq!(bits(zero), [0]);
+
+        let budget = DrawOrderBudget::new(profile, n, metrics, true, 1);
+        let draw = PermutationTarget::new(
+            profile,
+            m.target(),
+            metrics,
+            16,
+            true,
+            DrawOrder::local(&budget),
+        );
+        assert!(!compare_product(&draw, &m, &[0, 1]));
+        assert!(compare_product(&draw, &m, &[1, 2]));
+    }
+}
+
+#[test]
 fn repeated_rank_rounding_does_not_displace_the_fp32_tie_check() {
     let n = 8192;
     let rank = (n - 1) as f32 * 0.5;
