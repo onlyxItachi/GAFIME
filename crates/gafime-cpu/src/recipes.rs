@@ -1688,19 +1688,25 @@ mod fitted_signal_tests {
                     let mut centers = [None; MAX_TERMS];
                     centers[0] = center.then_some(mean);
                     let mut actual = vec![mean];
-                    let expected = (0..input.len())
-                        .map(|row| recipe.evaluate_row(&input[row..], &centers).ok_or(row))
-                        .collect::<Result<Vec<_>, _>>();
-                    assert_eq!(
-                        append_columns(&mut actual, &recipe, &columns, &centers),
-                        expected.as_ref().map(|_| ()).map_err(|row| *row)
-                    );
+                    let expected: Vec<_> = (0..input.len())
+                        .map_while(|row| recipe.evaluate_row(&input[row..], &centers))
+                        .collect();
+                    let result = append_columns(&mut actual, &recipe, &columns, &centers);
                     let bits = |value: &T| Into::<f64>::into(*value).to_bits();
+                    if expected.len() < input.len() {
+                        assert_eq!(result, Err(expected.len()));
+                        assert_eq!(actual.len(), 1);
+                        assert_eq!(bits(&actual[0]), bits(&mean));
+                        // Rollback hides the successfully evaluated prefix.
+                        // Append it alone to check every value independently.
+                        let mut prefix = columns;
+                        prefix[0] = &input[..expected.len()];
+                        append_columns(&mut actual, &recipe, &prefix, &centers).unwrap();
+                    } else {
+                        result.unwrap();
+                    }
                     assert_eq!(bits(&actual[0]), bits(&mean));
-                    assert!(actual[1..]
-                        .iter()
-                        .map(bits)
-                        .eq(expected.unwrap_or_default().iter().map(bits)));
+                    assert!(actual[1..].iter().map(bits).eq(expected.iter().map(bits)));
                 }
             }
         }
