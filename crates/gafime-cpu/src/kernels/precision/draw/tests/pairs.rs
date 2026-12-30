@@ -85,6 +85,27 @@ fn fixture(profile: PrecisionProfile, offset: usize) -> CpuPrecisionMatrix {
     .unwrap()
 }
 
+// Derive each draw from the matrix generation used to publish the orders.
+// Even a test that currently sorts directly must permit replay with this seed.
+fn shuffled_target(matrix: &CpuPrecisionMatrix, seed: u64) -> CpuPrecisionValues {
+    fn shuffled<T: Copy>(source: &[T], seed: u64) -> Vec<T> {
+        let mut values = source.to_vec();
+        crate::permutation::for_each_swap(values.len(), seed, |i, j| values.swap(i, j));
+        values
+    }
+    match matrix.target() {
+        CpuPrecisionSlice::F32(v) => CpuPrecisionValues::F32(shuffled(v, seed)),
+        CpuPrecisionSlice::F64(v) => CpuPrecisionValues::F64(shuffled(v, seed)),
+    }
+}
+
+fn view(target: &CpuPrecisionValues) -> CpuPrecisionSlice<'_> {
+    match target {
+        CpuPrecisionValues::F32(y) => CpuPrecisionSlice::F32(y),
+        CpuPrecisionValues::F64(y) => CpuPrecisionSlice::F64(y),
+    }
+}
+
 fn compare(draw: &PermutationTarget<'_>, matrix: &CpuPrecisionMatrix, combo: &[u32]) {
     compare_product(draw, matrix, combo);
 }
@@ -142,6 +163,66 @@ fn compare_product(
 }
 
 #[test]
+fn published_product_can_borrow_the_paired_rows_even_when_raw_values_are_needed() {
+    let profile = PrecisionProfile::Mixed;
+    let m = fixture(profile, 0);
+    let metrics = &[Pearson, Spearman, MutualInfo, R2, Spearman, MutualInfo];
+    let mut budget = DrawOrderBudget::new(profile, 257, metrics, false, 8);
+    let orders = budget.prepare_orders(&m, Vec::new(), true).unwrap();
+    let shuffled = shuffled_target(&m, 0);
+    let target = view(&shuffled);
+    let draw = PermutationTarget::new(
+        profile,
+        target,
+        metrics,
+        16,
+        false,
+        DrawOrder {
+            unary: Some(&orders),
+            ..DrawOrder::local(&budget)
+        },
+    );
+    let owner = Some(TargetOwner::Draw(&draw, Some(SignalOrder::Pair(0, 1))));
+    let CpuPrecisionSlice::F32(y) = target else {
+        unreachable!()
+    };
+    let mut x = Vec::new();
+    build_interaction_f32(&m, &[0, 1], &mut x).unwrap();
+    // The first real descriptor still needs raw values and finite filtering.
+    assert!(!complete_draw_pair(owner, y.len()));
+    assert!(compare_product(&draw, &m, &[0, 1]));
+    assert!(complete_draw_pair(owner, y.len()));
+    assert!(!complete_draw_pair(owner, y.len() - 1));
+    for key in [SignalOrder::Pair(1, 0), SignalOrder::Unary(0)] {
+        assert!(!complete_draw_pair(
+            Some(TargetOwner::Draw(&draw, Some(key))),
+            y.len()
+        ));
+    }
+    assert!(compare_product(&draw, &m, &[0, 1]));
+    let stats = adaptive_scores::<f32, f64>(
+        &x,
+        y,
+        16,
+        None,
+        |_, _| panic!("copied complete pairs"),
+        true,
+        owner,
+    );
+    let rank = standalone_spearman::<f32, f64>(
+        &x,
+        y,
+        |_| panic!("rescanned complete pairs"),
+        |_, _| panic!("filtered complete pairs"),
+        owner,
+        None,
+    );
+    assert_eq!(rank.to_bits(), spearman_mixed(&x, y).to_bits());
+    assert_eq!(rank.to_bits(), stats.spearman.unwrap().to_bits());
+    assert_eq!(stats.mi.to_bits(), mutual_info_mixed(&x, y, 16).to_bits());
+}
+
+#[test]
 fn only_complete_pair_order_metrics_can_skip_the_raw_product() {
     for profile in [
         PrecisionProfile::Fp32,
@@ -157,22 +238,20 @@ fn only_complete_pair_order_metrics_can_skip_the_raw_product() {
             (&[MutualInfo, Spearman, MutualInfo, Spearman], false, true),
             (&[Spearman, R2], false, false),
             (&[MutualInfo, Pearson], false, false),
+            (
+                &[Spearman, MutualInfo, Pearson, R2, MutualInfo],
+                false,
+                false,
+            ),
             (&[Spearman, MutualInfo], true, false),
         ] {
             let mut budget = DrawOrderBudget::new(profile, 257, metrics, fixed, 8);
             let orders = UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), true).unwrap();
             for seed in [0, 9, 23] {
-                let mut y: Vec<_> = (0..257).map(|i| (i * 79 % 23) as f64).collect();
-                crate::permutation::for_each_swap(y.len(), seed, |a, b| y.swap(a, b));
-                let narrow: Vec<_> = y.iter().map(|&v| v as f32).collect();
-                let target = if profile == PrecisionProfile::Fp64 {
-                    CpuPrecisionSlice::F64(&y)
-                } else {
-                    CpuPrecisionSlice::F32(&narrow)
-                };
+                let shuffled = shuffled_target(&m, seed);
                 let draw = PermutationTarget::new(
                     profile,
-                    target,
+                    view(&shuffled),
                     metrics,
                     16,
                     fixed,
@@ -229,11 +308,12 @@ fn constant_pair_keeps_rank_semantics_and_an_exhausted_lease_keeps_the_raw_route
         let orders = UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), true).unwrap();
         // A constant product exits MI before ordering. Standalone rank
         // scoring can still publish the full axis, with just one X bin.
+        let shuffled = shuffled_target(&m, 0);
         for available in [1, 0, 1] {
             budget.available = Some(AtomicUsize::new(available));
             let draw = PermutationTarget::new(
                 profile,
-                m.target(),
+                view(&shuffled),
                 metrics,
                 16,
                 false,
@@ -287,17 +367,10 @@ fn only_complete_generated_pairs_bind_and_never_consume_unary_or_source_slots() 
                 }
             }
             for seed in 0..3 {
-                let mut y: Vec<_> = (0..257).map(|i| (i * 79 % 23) as f64).collect();
-                crate::permutation::for_each_swap(y.len(), seed, |a, b| y.swap(a, b));
-                let narrow: Vec<_> = y.iter().map(|&v| v as f32).collect();
-                let target = if profile == PrecisionProfile::Fp64 {
-                    CpuPrecisionSlice::F64(&y)
-                } else {
-                    CpuPrecisionSlice::F32(&narrow)
-                };
+                let shuffled = shuffled_target(&m, seed);
                 let draw = PermutationTarget::new(
                     profile,
-                    target,
+                    view(&shuffled),
                     metrics,
                     16,
                     fixed,

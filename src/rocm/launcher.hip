@@ -3433,6 +3433,14 @@ ResultT precision_metric_extremeness_host(uint32_t metric_id, ResultT value) {
         : value;
 }
 
+// A restore can fail before update_target invalidates the last draw
+// (for example, during device selection). Never expose that draw as the
+// observed target, even when preserving an earlier error for the caller.
+constexpr int precision_finish_permutation(int status, int restore_status, bool& content_valid) {
+    if (restore_status != GAFIME_STATUS_OK) content_valid = false;
+    return status == GAFIME_STATUS_OK ? restore_status : status;
+}
+
 template <typename StorageT, typename ResultT>
 int precision_permutation_pvalues_host(
     PrecisionHipMatrix* matrix,
@@ -3508,6 +3516,7 @@ int precision_permutation_pvalues_host(
     };
 
     int status = GAFIME_STATUS_OK;
+    bool installed_draw = false;
     for (uint32_t permutation = 0;
          permutation < protocol->permutations.permutation_count;
          ++permutation) {
@@ -3537,6 +3546,7 @@ int precision_permutation_pvalues_host(
         }
         status = matrix->dispatch->update_target(matrix, permuted_target.data(), matrix->rows);
         if (status != GAFIME_STATUS_OK) break;
+        installed_draw = true;
         result_rows = 0;
         result_flags = 0;
         status = matrix->dispatch->execute(matrix, &iteration, &sink);
@@ -3561,10 +3571,14 @@ int precision_permutation_pvalues_host(
             }
         }
     }
+    // An invalid first offset or a rejected first update did not install a
+    // draw. Preserve the update's own validity decision, including failure
+    // after a partial transfer. A successful earlier draw still needs repair.
+    if (!installed_draw) return status;
     const int restore_status =
         matrix->dispatch->update_target(matrix, original_target.data(), matrix->rows);
+    status = precision_finish_permutation(status, restore_status, matrix->content_valid);
     if (status != GAFIME_STATUS_OK) return status;
-    if (restore_status != GAFIME_STATUS_OK) return restore_status;
     const uint32_t permutations = protocol->permutations.permutation_count;
     for (uint64_t index = 0; index < selected_values; ++index) {
         p_values[index] =

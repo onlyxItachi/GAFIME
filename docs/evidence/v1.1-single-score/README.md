@@ -168,7 +168,7 @@ Direct workers sort complete device results on the host, excluding
 nonfinite primary scores and breaking ties by candidate ID. They check
 ascending and descending signed correlations, duplicated metrics,
 target reversal and restoration, padding, untouched tails and the
-underfilled result. Constant and negative winners also run through a
+underfilled result. A zero-score tie and a negative winner also run through a
 [legacy ABI test](https://github.com/onlyxItachi/GAFIME/commit/7d9baba7ef0125a8f7dbd5933ec6e66cf552de59)
 added after B. This later commit changes only the Rust test. The packet
 retains physical receipts for the typed extrema and split/full draw

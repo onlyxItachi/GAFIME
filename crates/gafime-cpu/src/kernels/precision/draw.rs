@@ -696,7 +696,10 @@ impl<'a> PermutationTarget<'a> {
             }
             _ => None,
         };
-        if let Some(axis) = key.and_then(|key| self.complete_pair(key)) {
+        if let Some(axis) = key
+            .filter(|_| self.pair_order_only)
+            .and_then(|key| self.published_pair(key, self.values.len()))
+        {
             scratch.ensure_profile(self.profile)?;
             match (self.profile, self.values) {
                 (PrecisionProfile::Fp32, CpuPrecisionSlice::F32(y))
@@ -747,8 +750,8 @@ impl<'a> PermutationTarget<'a> {
     // was built and survived full finite-pair filtering. The bound target
     // is finite under every permutation. An empty (even initializing) slot
     // proves nothing. Never wait for publication just to avoid this work.
-    fn complete_pair(&self, key: SignalOrder) -> Option<&AdaptiveTarget> {
-        if !self.pair_order_only {
+    pub(super) fn published_pair(&self, key: SignalOrder, rows: usize) -> Option<&AdaptiveTarget> {
+        if !matches!(key, SignalOrder::Pair(..)) || rows != self.values.len() || !self.reuse {
             return None;
         }
         let (slot, _) = self.order.unary?.signal_slot(key, self.order.budget)?;
@@ -853,8 +856,8 @@ impl<'a> PermutationTarget<'a> {
         }
     }
 
-    // The kernel has already filtered the pairs in row order. Only a full
-    // population can use the column order across different target shuffles.
+    // The kernel has filtered the pairs in row order or proved the filter
+    // would be the identity. Only a full population can share one order.
     // OnceLock runs one serial sort per slot with no calls into Rayon.
     pub(super) fn signal_axis<T: PartialOrd, R: Reduction>(
         &self,

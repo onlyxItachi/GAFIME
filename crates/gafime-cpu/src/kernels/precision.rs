@@ -465,13 +465,21 @@ fn build_interaction_f64(
 }
 
 // An unmodified resident column can reuse both ranges. Interactions
-// and fitted signals may reuse target order only after pair filtering.
+// and fitted signals need pair filtering or a complete directed order.
 // The short scoring borrow is independent of the draw's data and budget.
 // Its OnceCell contains a lease and cannot shorten the data lifetime.
 #[derive(Clone, Copy)]
 enum TargetOwner<'a, 'data> {
     Resident(&'a CpuPrecisionMatrix),
     Draw(&'a PermutationTarget<'data>, Option<draw::SignalOrder>),
+}
+
+// A value-dependent request still forms the original typed signal. A
+// previously published order proves that filtering these same rows would
+// be the identity. Never initialize a slot to obtain this proof.
+fn complete_draw_pair(owner: Option<TargetOwner<'_, '_>>, rows: usize) -> bool {
+    matches!(owner, Some(TargetOwner::Draw(draw, Some(key)))
+        if draw.published_pair(key, rows).is_some())
 }
 
 #[derive(Clone, Copy)]
@@ -714,6 +722,7 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         // The draw's unary binding requires the same finite column,
         // generation and a permutation of its complete finite target.
         Some(TargetOwner::Draw(..)) if unary_column.is_some() => true,
+        _ if complete_draw_pair(owner, x.len()) => true,
         _ => x.iter().copied().all(&finite) && y.iter().copied().all(&finite),
     };
     let filtered;
@@ -1008,8 +1017,12 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
         }
         (x, y)
     } else {
-        filtered = finite_pairs(x, y);
-        let (x, y) = (filtered.0.as_slice(), filtered.1.as_slice());
+        let (x, y) = if x.len() == y.len() && complete_draw_pair(owner, x.len()) {
+            (x, y)
+        } else {
+            filtered = finite_pairs(x, y);
+            (filtered.0.as_slice(), filtered.1.as_slice())
+        };
         if x.len() <= 1 || x.iter().all(|&v| v == x[0]) || y.iter().all(|&v| v == y[0]) {
             return AdaptiveScores::default();
         }
