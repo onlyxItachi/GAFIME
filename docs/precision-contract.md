@@ -232,11 +232,27 @@ at most 32 draws and finish in sequence.
 
 When reuse is possible across at least two draws, the planner first
 leaves room for one target order per configured Rayon worker, up to the
-largest window. It then maximizes the prefix of physical columns that
-fit. The table has at most 4,096 slots in total. The planner charges
-the table header, every slot header and the full planned payload of
-each slot, including incomplete or unused columns. This prefix only
-bounds reuse. All participating features still compete.
+largest window. Its default layout fills the longest physical column
+prefix that fits. The table has at most 4,096 slots in total. The planner
+charges its header, each slot header and the full planned payload of
+each slot, including incomplete or unused columns.
+
+If fewer unary candidates than physical columns compete and at most
+4,096 such descriptors need inspection, Core may index the complete
+columns in that family by sorted physical ID. Fixed searches use the
+unary descriptors from the full null family. Repeated screening uses
+all unary inputs to the screen, including features absent from the
+observed shortlist. The index can cover only a prefix of these IDs.
+Every feature still competes, and all reports retain physical identity.
+
+The indexed plan pays for its vector header and entire reserved ID
+capacity, including duplicate and filtered positions. It must improve
+on the physical plan in order of priority by covering more eligible
+columns, retaining the cold target source, using more full-width
+columns or allowing more simultaneously live target orders. Otherwise
+the physical plan stays in effect. A failed index reservation also
+keeps the physical plan. The [installed comparisons](evidence/v1.1-indexed-installed/README.md)
+include both cache misses and cases where the index saves no sorts.
 
 For `mixed` and `fp64` Spearman, a column may store each doubled
 midrank as a four-byte unsigned integer. At least one full target order
@@ -276,8 +292,8 @@ both wheels counted a hidden column's strict hit and exact tie, and
 detected the positive control with zero hits.
 
 When Spearman needs ranks without adaptive MI labels, the matrix may
-have no observed order. If every physical column fits and there is
-room for another header and a full target order, the final slot can
+have no observed order. If every column in the chosen layout fits and there is
+room for another header and a full target order, a slot after the columns can
 hold the original finite target's ranks. The first complete draw with
 capacity sorts that target once. Each admitted draw copies the ranks
 and applies the same Fisher–Yates swaps as its values, using the
@@ -301,6 +317,40 @@ fits, the first complete candidate needing an order tries to claim a
 slot. A draw that cannot get one continues with local target ordering
 throughout. Each holder drops its vectors before returning its slot,
 including on early exit. Nested work cannot exceed the limit.
+
+Fixed and adaptively screened maxT families that can generate pairs
+may spend residual capacity on full-width orders for centered products.
+The physical table must already cover every column at full width and
+reserve every target in the largest draw window. A sparse index, a
+compact column or a reduced window disables this extension. No pair
+can displace a column, an original target order or a draw reservation.
+The same 16 MiB and 4,096-slot limits apply, including the extra count
+and each slot header. If the larger reservation fails, Core retries the
+original table.
+
+Keys follow physical column order, with the first feature varying
+slowest and the diagonal omitted. Only the longest prefix that fits
+is eligible. Reversing a pair changes the key. Core forms the typed
+product in descriptor order. Only a complete finite population from
+the same immutable matrix can share ranks or adaptive MI labels.
+
+Once the directed pair's order is available, a draw scoring only
+Spearman, adaptive MI or both may omit rebuilding the raw product.
+It needs the matching labels or ranks and an admitted order for this
+draw's target. Both reductions still use the current target. Pearson,
+R² and fixed-width MI require the raw signal even in a mixed request.
+After a complete directed order is published, adaptive MI and Spearman
+can borrow the rebuilt signal and its paired target without repeating
+finite filtering. They keep their original constancy checks and reductions.
+Neither finite operands alone nor an uninitialized slot proves a finite
+centered product.
+Missing pairs, other arities, arbitrary supplied signals and unreserved
+keys keep their usual scoring rules. No result, statistic,
+screening decision or target value is cached under a pair key. These
+orders expire at the end of the permutation phase.
+See the [full-table comparison](evidence/v1.1-pair-orders-installed/README.md)
+and [capacity boundary measurements](evidence/v1.1-pair-orders-installed/PREFIX.md)
+for the time and memory trade-offs.
 
 This limit excludes resident matrix caches, shuffled values, transient
 scoring scratch and independent requests. The [installed comparison

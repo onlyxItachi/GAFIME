@@ -25,7 +25,10 @@ use crate::precision::{
 #[cfg(test)]
 mod adaptive_order_tests;
 mod draw;
-pub(crate) use draw::{DrawOrder, DrawOrderBudget, PermutationTarget, UnaryOrders};
+pub(crate) use draw::{
+    build_precision_interaction_f32_into, build_precision_interaction_f64_into, DrawOrder,
+    DrawOrderBudget, PermutationTarget, UnaryOrders,
+};
 #[cfg(test)]
 mod fixed_mi_preparation_probe;
 mod fixed_mi_stripes;
@@ -422,13 +425,21 @@ fn build_interaction_f64(
 }
 
 // An unmodified resident column can reuse both ranges. Interactions
-// and fitted signals may reuse target order only after pair filtering.
+// and fitted signals need pair filtering or a complete directed order.
 // The short scoring borrow is independent of the draw's data and budget.
 // Its OnceCell contains a lease and cannot shorten the data lifetime.
 #[derive(Clone, Copy)]
 enum TargetOwner<'a, 'data> {
     Resident(&'a CpuPrecisionMatrix),
-    Draw(&'a PermutationTarget<'data>, Option<usize>),
+    Draw(&'a PermutationTarget<'data>, Option<draw::SignalOrder>),
+}
+
+// A value-dependent request still forms the original typed signal. A
+// previously published order proves that filtering these same rows would
+// be the identity. Never initialize a slot to obtain this proof.
+fn complete_draw_pair(owner: Option<TargetOwner<'_, '_>>, rows: usize) -> bool {
+    matches!(owner, Some(TargetOwner::Draw(draw, Some(key)))
+        if draw.published_pair(key, rows).is_some())
 }
 
 #[derive(Clone, Copy)]
@@ -671,6 +682,7 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         // The draw's unary binding requires the same finite column,
         // generation and a permutation of its complete finite target.
         Some(TargetOwner::Draw(..)) if unary_column.is_some() => true,
+        _ if complete_draw_pair(owner, x.len()) => true,
         _ => x.iter().copied().all(&finite) && y.iter().copied().all(&finite),
     };
     let filtered;
@@ -695,8 +707,8 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         }
         (filtered.0.as_slice(), filtered.1.as_slice(), None)
     };
-    if let (Some(y_ranks), Some(TargetOwner::Draw(draw, Some(col)))) = (cached, owner) {
-        if let Some((_, _, x_ranks)) = draw.unary_axis::<_, R>(col, x) {
+    if let (Some(y_ranks), Some(TargetOwner::Draw(draw, Some(key)))) = (cached, owner) {
+        if let Some((_, _, x_ranks)) = draw.signal_axis::<_, R>(key, x) {
             return x_ranks.correlation(y_ranks);
         }
     }
@@ -965,8 +977,12 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
         }
         (x, y)
     } else {
-        filtered = finite_pairs(x, y);
-        let (x, y) = (filtered.0.as_slice(), filtered.1.as_slice());
+        let (x, y) = if x.len() == y.len() && complete_draw_pair(owner, x.len()) {
+            (x, y)
+        } else {
+            filtered = finite_pairs(x, y);
+            (filtered.0.as_slice(), filtered.1.as_slice())
+        };
         if x.len() <= 1 || x.iter().all(|&v| v == x[0]) || y.iter().all(|&v| v == y[0]) {
             return AdaptiveScores::default();
         }
@@ -975,7 +991,7 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     let bins = select_adaptive_mi_bins(x.len(), max_bins);
     let mut scores = AdaptiveScores::default();
     let cached_x = match owner {
-        Some(TargetOwner::Draw(draw, Some(col))) => draw.unary_axis::<_, R>(col, x),
+        Some(TargetOwner::Draw(draw, Some(key))) => draw.signal_axis::<_, R>(key, x),
         _ => None,
     };
     let (x_bins, x_count, x_ranks) = cached_x.unwrap_or_else(|| {
@@ -995,17 +1011,21 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
     }
     drop(x_ranks);
     drop(y_ranks);
+    scores.mi = ordered_mi(&x_bins, &y_bins, x_count, y_count);
+    scores
+}
+
+fn ordered_mi<R: Reduction>(x_bins: &[u8], y_bins: &[u8], x_count: usize, y_count: usize) -> R {
     if x_count < 2 || y_count < 2 {
-        return scores;
+        return R::default();
     }
     // Labels already use the complete paired population. Only their
     // counters need widening, including for two balanced, low-cardinality axes.
-    scores.mi = if wide_counts(x_bins.len()) {
-        adaptive_from_labels::<u64, R>(&x_bins, &y_bins, x_count, y_count)
+    if wide_counts(x_bins.len()) {
+        adaptive_from_labels::<u64, R>(x_bins, y_bins, x_count, y_count)
     } else {
-        adaptive_from_labels::<u32, R>(&x_bins, &y_bins, x_count, y_count)
-    };
-    scores
+        adaptive_from_labels::<u32, R>(x_bins, y_bins, x_count, y_count)
+    }
 }
 
 fn adaptive_from_labels<C: MiCount, R: Reduction>(

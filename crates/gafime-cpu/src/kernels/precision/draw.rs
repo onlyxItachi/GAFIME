@@ -17,6 +17,11 @@ pub(crate) struct DrawOrderBudget {
     max_order_bytes: usize,
     compact_savings: usize,
     typed_prefix: usize,
+    // Empty means slot i represents physical column i. Only the indexing
+    // changes for a sparse family. Signal identity always uses physical IDs.
+    planned_columns: Vec<u32>,
+    // Tail of the shared slot table, never part of the unary prefix.
+    pair_slots: usize,
     available: Option<AtomicUsize>,
     batch: usize,
     standalone_ranks: Option<PrecisionProfile>,
@@ -35,6 +40,22 @@ struct SharingPlan {
 impl SharingPlan {
     fn slots(&self) -> usize {
         self.columns + usize::from(self.source)
+    }
+
+    // Compare only slots the family can populate. Physical-prefix coverage
+    // can be zero even when the dense table occupies the complete budget.
+    fn requested(&self, ids: &[u32]) -> (usize, bool, usize, usize) {
+        let before = |end| ids.partition_point(|&id| (id as usize) < end);
+        (
+            before(self.columns),
+            self.source,
+            before(self.typed_prefix),
+            self.leases,
+        )
+    }
+
+    fn merits_index(&self, columns: usize, cold: bool, batch: usize) -> bool {
+        self.typed_prefix < columns || (cold && !self.source) || self.leases < batch
     }
 }
 
@@ -65,6 +86,8 @@ impl DrawOrderBudget {
                 max_order_bytes: 0,
                 compact_savings: 0,
                 typed_prefix: 0,
+                planned_columns: Vec::new(),
+                pair_slots: 0,
                 available: None,
                 batch: 0,
                 standalone_ranks: None,
@@ -79,6 +102,8 @@ impl DrawOrderBudget {
             max_order_bytes: bytes,
             compact_savings: 0,
             typed_prefix: 0,
+            planned_columns: Vec::new(),
+            pair_slots: 0,
             available: (capacity < batch).then(|| AtomicUsize::new(capacity)),
             batch,
             standalone_ranks: None,
@@ -92,25 +117,37 @@ impl DrawOrderBudget {
     // bound. Nested work can overlap more orders, so leases enforce the
     // resulting count even in pools with very few workers.
     fn sharing_plan(&self, columns: usize, workers: usize, cold: bool) -> Option<SharingPlan> {
+        self.sharing_plan_with_index(columns, workers, cold, 0)
+    }
+
+    fn sharing_plan_with_index(
+        &self,
+        columns: usize,
+        workers: usize,
+        cold: bool,
+        index_bytes: usize,
+    ) -> Option<SharingPlan> {
         if self.batch < 2 || columns == 0 {
             return None;
         }
         let target = self.max_order_bytes;
         let reserve = self.batch.min(workers.max(1));
         let free = MAX_TARGET_ORDER_BYTES.checked_sub(size_of::<UnaryOrders<'_>>())?;
-        let space = free.checked_sub(reserve.checked_mul(target)?)?;
-        // Charge every physical slot, even when the column is incomplete
-        // or never scored. Only the rank component of X can be compact.
+        let space = free
+            .checked_sub(index_bytes)?
+            .checked_sub(reserve.checked_mul(target)?)?;
+        // Charge every planned slot, even when the column is never
+        // scored. Only the rank component of X can be compact.
         let full = target + size_of::<OnceLock<ColumnOrder>>();
         let compact = full - self.compact_savings;
-        let count = (space / compact).min(columns).min(MAX_UNARY_SLOTS);
+        let count = (space / compact).min(columns).min(MAX_ORDER_SLOTS);
         if count == 0 {
             return None;
         }
         // First maximize column coverage. A cold source always costs a
-        // full typed slot, and only follows a complete physical prefix.
+        // full typed slot, and only follows a complete column table.
         let mut slack = space - count * compact;
-        let source = cold && count == columns && count < MAX_UNARY_SLOTS && slack >= full;
+        let source = cold && count == columns && count < MAX_ORDER_SLOTS && slack >= full;
         if source {
             slack -= full;
         }
@@ -129,35 +166,125 @@ impl DrawOrderBudget {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn unary_orders<'a>(
         &mut self,
         matrix: &'a CpuPrecisionMatrix,
+    ) -> Option<UnaryOrders<'a>> {
+        self.prepare_orders(matrix, Vec::new(), false)
+    }
+
+    fn cold_source(&self, matrix: &CpuPrecisionMatrix) -> bool {
+        self.standalone_ranks == Some(matrix.profile()) && matrix.adaptive_target().get().is_none()
+    }
+
+    pub(crate) fn candidate_columns(&self, matrix: &CpuPrecisionMatrix, count: u64) -> Vec<u32> {
+        let mut ids = Vec::new();
+        if count > 0
+            && count < u64::from(matrix.cols())
+            && count <= MAX_ORDER_SLOTS as u64
+            && self.batch > 1
+            && !matrix.target_has_nonfinite()
+        {
+            let columns = matrix.cols() as usize;
+            let cold = self.cold_source(matrix);
+            if self
+                .sharing_plan(columns, rayon::current_num_threads(), cold)
+                .is_some_and(|p| p.merits_index(columns, cold, self.batch))
+            {
+                let _ = ids.try_reserve_exact(count as usize);
+            }
+        }
+        ids
+    }
+
+    fn indexed_plan(
+        &self,
+        dense: &SharingPlan,
+        ids: &mut Vec<u32>,
+        workers: usize,
+        cold: bool,
+    ) -> Option<(SharingPlan, usize)> {
+        if ids.is_empty() || ids.capacity() > MAX_ORDER_SLOTS {
+            return None;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        // Charge the full reserved index, even after deduplication and even
+        // when only a prefix fits. Only a complete table may own a source.
+        let bytes = size_of::<Vec<u32>>() + ids.capacity() * size_of::<u32>();
+        let plan = self.sharing_plan_with_index(ids.len(), workers, cold, bytes)?;
+        let gain = (plan.columns, plan.source, plan.typed_prefix, plan.leases);
+        (gain > dense.requested(ids)).then_some((plan, bytes))
+    }
+
+    // Do not trade a column, a source, rank width or a draw lease for
+    // pair reuse. With every column typed, a pair costs one full slot.
+    // A deterministic prefix of the directed keys can still fit after
+    // the complete table no longer does. Never size by the order in
+    // which the worker threads reach their first screened pair.
+    fn pair_capacity(&self, plan: &SharingPlan, columns: usize) -> Option<usize> {
+        if columns < 2 || plan.typed_prefix != columns || plan.leases != self.batch {
+            return None;
+        }
+        let width = size_of::<OnceLock<ColumnOrder>>() + self.max_order_bytes;
+        let headers = size_of::<UnaryOrders<'_>>() + size_of::<usize>();
+        let left = MAX_TARGET_ORDER_BYTES
+            .checked_sub(headers)?
+            .checked_sub(plan.slots().checked_mul(width)?)?
+            .checked_sub(plan.leases.checked_mul(self.max_order_bytes)?)?;
+        let pairs = columns.checked_mul(columns - 1)?;
+        let slots = MAX_ORDER_SLOTS.checked_sub(plan.slots())?;
+        let admitted = pairs.min(slots).min(left / width);
+        (admitted > 0).then_some(admitted)
+    }
+
+    fn prepare_orders<'a>(
+        &mut self,
+        matrix: &'a CpuPrecisionMatrix,
+        mut ids: Vec<u32>,
+        pairs: bool,
     ) -> Option<UnaryOrders<'a>> {
         if matrix.target_has_nonfinite() || self.batch < 2 {
             return None;
         }
         // A labels-only resident order still owns the observed cache.
         // Do not add a second source for that generation.
-        let cold = self.standalone_ranks == Some(matrix.profile())
-            && matrix.adaptive_target().get().is_none();
+        let cold = self.cold_source(matrix);
         let columns = matrix.cols() as usize;
         let workers = rayon::current_num_threads();
-        let mut plan = self.sharing_plan(columns, workers, cold)?;
+        let dense = self.sharing_plan(columns, workers, cold)?;
+        let indexed = self.indexed_plan(&dense, &mut ids, workers, cold);
+        let (mut plan, index_bytes) = indexed.unwrap_or_else(|| {
+            ids = Vec::new();
+            (dense, 0)
+        });
+        // A sparse column index cannot establish a dense pair key.
+        let mut extra = if pairs && index_bytes == 0 {
+            self.pair_capacity(&plan, columns).unwrap_or(0)
+        } else {
+            0
+        };
         let mut slots = Vec::new();
-        if slots.try_reserve_exact(plan.slots()).is_err() {
+        if extra != 0 && slots.try_reserve_exact(plan.slots() + extra).is_err() {
+            extra = 0;
+        }
+        if extra == 0 && slots.try_reserve_exact(plan.slots()).is_err() {
             if !plan.source {
                 return None;
             }
             // Reclaim the optional source's space for typed columns or
-            // extra leases without losing the physical column table.
-            plan = self.sharing_plan(columns, workers, false)?;
+            // extra leases without losing the column table.
+            plan = self.sharing_plan_with_index(plan.columns, workers, false, index_bytes)?;
             slots.try_reserve_exact(plan.slots()).ok()?;
         }
-        slots.resize_with(plan.slots(), OnceLock::new);
+        slots.resize_with(plan.slots() + extra, OnceLock::new);
+        self.pair_slots = extra;
         // Commit the changed reservation only after allocation succeeds.
         // For ordinary small plans limit == batch and there is no CAS.
         self.available = (plan.leases < self.batch).then(|| AtomicUsize::new(plan.leases));
         self.typed_prefix = plan.typed_prefix;
+        self.planned_columns = ids;
         self.batch = 0; // only one shared table for this request
         Some(UnaryOrders {
             matrix,
@@ -178,13 +305,19 @@ impl DrawOrderBudget {
     }
 }
 
-// Direct indexing avoids a per-draw map build and makes admission independent
-// of the order workers reach different columns. Limit metadata for tiny rows.
-const MAX_UNARY_SLOTS: usize = 4096;
+// Plan once, independently of worker arrival order. Bound both the optional
+// sorted index and the table of memoized orders even for tiny columns.
+const MAX_ORDER_SLOTS: usize = 4096;
 
 enum ColumnOrder {
     Native(AdaptiveTarget),
     Twice(AdaptiveAxis<u32>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SignalOrder {
+    Unary(usize),
+    Pair(usize, usize),
 }
 
 pub(crate) struct UnaryOrders<'a> {
@@ -198,14 +331,20 @@ impl<'a> UnaryOrders<'a> {
     pub(crate) fn for_permutations(
         budget: &mut DrawOrderBudget,
         matrix: &'a CpuPrecisionMatrix,
+        ids: Vec<u32>,
+        pairs: bool,
     ) -> Option<Self> {
         if matrix.target_has_nonfinite() {
             return None;
         }
-        Some(budget.unary_orders(matrix).unwrap_or_else(|| Self {
-            matrix,
-            slots: Box::default(),
-        }))
+        Some(
+            budget
+                .prepare_orders(matrix, ids, pairs)
+                .unwrap_or_else(|| Self {
+                    matrix,
+                    slots: Box::default(),
+                }),
+        )
     }
 
     fn identifies(
@@ -226,14 +365,50 @@ impl<'a> UnaryOrders<'a> {
         }
     }
 
+    fn signal_slot(
+        &self,
+        key: SignalOrder,
+        budget: &DrawOrderBudget,
+    ) -> Option<(&OnceLock<ColumnOrder>, bool)> {
+        let columns = self.matrix.cols() as usize;
+        let start = self.slots.len().checked_sub(budget.pair_slots)?;
+        let (prefix, pairs) = self.slots.split_at(start);
+        match key {
+            SignalOrder::Unary(col) if col < columns => {
+                let ids = &budget.planned_columns;
+                let index = if ids.is_empty() {
+                    col
+                } else {
+                    ids.binary_search(&(col as u32)).ok()?
+                };
+                Some((prefix.get(index)?, index >= budget.typed_prefix))
+            }
+            SignalOrder::Pair(a, b) if a < columns && b < columns && a != b => {
+                // Preserve descriptor order. Skip the diagonal, which
+                // has no slot and always follows the uncached path.
+                let id = a
+                    .checked_mul(columns - 1)?
+                    .checked_add(b - usize::from(b > a))?;
+                Some((pairs.get(id)?, false))
+            }
+            _ => None,
+        }
+    }
+
     // Standalone Spearman leaves the matrix's adaptive cache cold. Only
     // a leased, complete draw can initialize the optional final slot.
     // It dies with this request, even if the matrix is compiled and reused.
-    fn rank_source(&self, rows: usize) -> Option<&AdaptiveTarget> {
+    fn rank_source(&self, rows: usize, budget: &DrawOrderBudget) -> Option<&AdaptiveTarget> {
         if self.matrix.rows() != rows as u64 {
             return None;
         }
-        let slot = self.slots.get(self.matrix.cols() as usize)?;
+        let columns = if budget.planned_columns.is_empty() {
+            self.matrix.cols() as usize
+        } else {
+            budget.planned_columns.len()
+        };
+        let prefix = self.slots.len().checked_sub(budget.pair_slots)?;
+        let slot = self.slots[..prefix].get(columns)?;
         match slot.get_or_init(|| {
             ColumnOrder::Native(match self.matrix.target() {
                 CpuPrecisionSlice::F32(y) if self.matrix.profile() == PrecisionProfile::Fp32 => {
@@ -247,6 +422,68 @@ impl<'a> UnaryOrders<'a> {
             ColumnOrder::Twice(_) => None,
         }
     }
+}
+
+pub(crate) fn build_precision_interaction_f32_into(
+    matrix: &CpuPrecisionMatrix,
+    combo: &[u32],
+    interaction: &mut Vec<f32>,
+) -> OrchestratorResult<()> {
+    if combo.is_empty() {
+        return Err(OrchestratorError::InvalidPlan(
+            "precision significance combo is empty",
+        ));
+    }
+    interaction.clear();
+    interaction.resize(matrix.rows() as usize, 1.0f32);
+    for &feature in combo {
+        let column = matrix
+            .column_f32(feature as usize)
+            .ok_or(OrchestratorError::InvalidPlan(
+                "f32 precision significance combo exceeds resident columns",
+            ))?;
+        let mean =
+            matrix
+                .column_mean_f32(feature as usize)
+                .ok_or(OrchestratorError::InvalidPlan(
+                    "f32 precision significance combo has no resident mean",
+                ))?;
+        for (product, &value) in interaction.iter_mut().zip(column) {
+            *product *= value - mean;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn build_precision_interaction_f64_into(
+    matrix: &CpuPrecisionMatrix,
+    combo: &[u32],
+    interaction: &mut Vec<f64>,
+) -> OrchestratorResult<()> {
+    if combo.is_empty() {
+        return Err(OrchestratorError::InvalidPlan(
+            "precision significance combo is empty",
+        ));
+    }
+    interaction.clear();
+    interaction.resize(matrix.rows() as usize, 1.0f64);
+    for &feature in combo {
+        let column = matrix
+            .column_f64(feature as usize)
+            .ok_or(OrchestratorError::InvalidPlan(
+                "fp64 precision significance combo exceeds resident columns",
+            ))?;
+        let mean =
+            matrix
+                .column_mean_f64(feature as usize)
+                .ok_or(OrchestratorError::InvalidPlan(
+                    "fp64 precision significance combo has no resident mean",
+                ))?;
+        for (product, &value) in interaction.iter_mut().zip(column) {
+            *product *= value - mean;
+        }
+    }
+    Ok(())
 }
 
 fn ranks_only<T: PartialOrd, R: RankValue>(values: &[T]) -> AdaptiveAxis<R> {
@@ -310,7 +547,7 @@ impl<'a> DrawOrder<'a> {
     ) -> Option<AdaptiveAxis<R>> {
         let source = match self.resident {
             Some(axis) => axis,
-            None if ranks && template.is_none() => self.unary?.rank_source(rows)?,
+            None if ranks && template.is_none() => self.unary?.rank_source(rows, self.budget)?,
             None => return None,
         };
         let source = R::borrow_axis(source)?;
@@ -367,6 +604,7 @@ pub(crate) struct PermutationTarget<'a> {
     template: Option<u32>,
     with_ranks: bool,
     uses_unary_facts: bool,
+    pair_order_only: bool,
     reuse: bool,
     order: DrawOrder<'a>,
     axis: OnceCell<Option<RetainedOrder<'a>>>,
@@ -398,6 +636,12 @@ impl<'a> PermutationTarget<'a> {
             template: with_labels.then(|| select_adaptive_mi_bins(values.len(), bins)),
             with_ranks,
             uses_unary_facts: with_ranks || metrics.contains(&MetricKernel::MutualInfo),
+            pair_order_only: order.budget.pair_slots != 0
+                && metrics.iter().all(|m| match m {
+                    MetricKernel::Spearman => true,
+                    MetricKernel::MutualInfo => !approximate,
+                    MetricKernel::Pearson | MetricKernel::R2 => false,
+                }),
             reuse: values.len() > 1
                 && width != 0
                 && values.len() <= order.budget.max_order_bytes / width,
@@ -406,7 +650,138 @@ impl<'a> PermutationTarget<'a> {
         }
     }
 
-    pub(crate) fn score_combo<'s>(
+    /// Only this entry point can build and bind a generated pair signal.
+    /// Neither an arbitrary borrowed signal nor an externally assigned
+    /// pair ID proves its arithmetic.
+    pub(crate) fn score_descriptor<'s>(
+        &self,
+        matrix: &CpuPrecisionMatrix,
+        combo: &[u32],
+        narrow: &mut Vec<f32>,
+        wide: &mut Vec<f64>,
+        scratch: &'s mut PrecisionScoreScratch,
+    ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
+        if let &[col] = combo {
+            let col = col as usize;
+            let signal = match self.profile {
+                PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+                    let message = if self.profile == PrecisionProfile::Fp32 {
+                        "fp32 significance combo exceeds resident columns"
+                    } else {
+                        "mixed significance combo exceeds resident columns"
+                    };
+                    CpuPrecisionSlice::F32(
+                        matrix
+                            .column_f32(col)
+                            .ok_or(OrchestratorError::InvalidPlan(message))?,
+                    )
+                }
+                PrecisionProfile::Fp64 => CpuPrecisionSlice::F64(matrix.column_f64(col).ok_or(
+                    OrchestratorError::InvalidPlan(
+                        "fp64 significance combo exceeds resident columns",
+                    ),
+                )?),
+            };
+            return self.score_combo(matrix, combo, signal, scratch);
+        }
+        let key = match (self.order.unary, combo) {
+            (Some(orders), &[a, b])
+                if self.order.budget.pair_slots != 0
+                    && self.reuse
+                    && self.values.len() as u64 == matrix.rows()
+                    && self.profile == matrix.profile()
+                    && std::ptr::eq(orders.matrix, matrix) =>
+            {
+                Some(SignalOrder::Pair(a as usize, b as usize))
+            }
+            _ => None,
+        };
+        if let Some(axis) = key
+            .filter(|_| self.pair_order_only)
+            .and_then(|key| self.published_pair(key, self.values.len()))
+        {
+            scratch.ensure_profile(self.profile)?;
+            match (self.profile, self.values) {
+                (PrecisionProfile::Fp32, CpuPrecisionSlice::F32(y))
+                    if self.replay_pair(axis, y, &mut scratch.scores_f32).is_some() =>
+                {
+                    return Ok(CpuPrecisionSlice::F32(&scratch.scores_f32));
+                }
+                (PrecisionProfile::Mixed, CpuPrecisionSlice::F32(y))
+                    if self.replay_pair(axis, y, &mut scratch.scores_f64).is_some() =>
+                {
+                    return Ok(CpuPrecisionSlice::F64(&scratch.scores_f64));
+                }
+                (PrecisionProfile::Fp64, CpuPrecisionSlice::F64(y))
+                    if self.replay_pair(axis, y, &mut scratch.scores_f64).is_some() =>
+                {
+                    return Ok(CpuPrecisionSlice::F64(&scratch.scores_f64));
+                }
+                _ => {}
+            }
+        }
+        let product = match self.profile {
+            PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+                build_precision_interaction_f32_into(matrix, combo, narrow)?;
+                CpuPrecisionSlice::F32(narrow)
+            }
+            PrecisionProfile::Fp64 => {
+                build_precision_interaction_f64_into(matrix, combo, wide)?;
+                CpuPrecisionSlice::F64(wide)
+            }
+        };
+        self.score_with_order(product, key, scratch)
+    }
+
+    // A published directed slot certifies that this matrix's exact product
+    // was built and survived full finite-pair filtering. The bound target
+    // is finite under every permutation. An empty (even initializing) slot
+    // proves nothing. Never wait for publication just to avoid this work.
+    pub(super) fn published_pair(&self, key: SignalOrder, rows: usize) -> Option<&AdaptiveTarget> {
+        if !matches!(key, SignalOrder::Pair(..)) || rows != self.values.len() || !self.reuse {
+            return None;
+        }
+        let (slot, _) = self.order.unary?.signal_slot(key, self.order.budget)?;
+        let ColumnOrder::Native(axis) = slot.get()? else {
+            return None;
+        };
+        Some(axis)
+    }
+
+    fn replay_pair<T: PartialOrd, R: Reduction>(
+        &self,
+        order: &AdaptiveTarget,
+        target: &[T],
+        out: &mut Vec<R>,
+    ) -> Option<()> {
+        let x = R::borrow_axis(order)?;
+        let n = target.len();
+        if self.with_ranks && x.ranks.len() != n
+            || self
+                .template
+                .is_some_and(|b| x.template != b || x.labels.len() != n)
+        {
+            return None;
+        }
+        let y = self.axis::<_, R>(target)?;
+        let rank = self
+            .with_ranks
+            .then(|| R::rank_correlation(&x.ranks, &y.ranks));
+        let mi = self
+            .template
+            .map(|_| ordered_mi::<R>(&x.labels, &y.labels, x.occupied, y.occupied));
+        out.clear();
+        for metric in self.metrics {
+            out.push(match metric {
+                MetricKernel::Spearman => rank?,
+                MetricKernel::MutualInfo => mi?,
+                MetricKernel::Pearson | MetricKernel::R2 => return None,
+            });
+        }
+        Some(())
+    }
+
+    fn score_combo<'s>(
         &self,
         matrix: &CpuPrecisionMatrix,
         combo: &[u32],
@@ -424,7 +799,7 @@ impl<'a> PermutationTarget<'a> {
             }
             _ => None,
         };
-        self.score_with_column(signal, column, scratch)
+        self.score_with_order(signal, column.map(SignalOrder::Unary), scratch)
     }
 
     #[cfg(test)]
@@ -433,20 +808,24 @@ impl<'a> PermutationTarget<'a> {
         signal: CpuPrecisionSlice<'_>,
         scratch: &'s mut PrecisionScoreScratch,
     ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
-        self.score_with_column(signal, None, scratch)
+        self.score_with_order(signal, None, scratch)
     }
 
-    fn score_with_column<'s>(
+    fn score_with_order<'s>(
         &self,
         signal: CpuPrecisionSlice<'_>,
-        unary_column: Option<usize>,
+        key: Option<SignalOrder>,
         scratch: &'s mut PrecisionScoreScratch,
     ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
+        // Generated products never inherit a unary's finite or MI facts.
+        let unary_column = match key {
+            Some(SignalOrder::Unary(col)) => Some(col),
+            _ => None,
+        };
         let mi = MiInput {
             bins: self.bins,
             approximate: self.approximate,
-            owner: (self.reuse || unary_column.is_some())
-                .then_some(TargetOwner::Draw(self, unary_column)),
+            owner: (self.reuse || unary_column.is_some()).then_some(TargetOwner::Draw(self, key)),
             unary_column,
         };
         score_signal_metrics_into(self.profile, signal, self.values, self.metrics, mi, scratch)
@@ -464,23 +843,19 @@ impl<'a> PermutationTarget<'a> {
         }
     }
 
-    // The kernel has already filtered the pairs in row order. Only a full
-    // population can use the column order across different target shuffles.
+    // The kernel has filtered the pairs in row order or proved the filter
+    // would be the identity. Only a full population can share one order.
     // OnceLock runs one serial sort per slot with no calls into Rayon.
-    pub(super) fn unary_axis<T: PartialOrd, R: Reduction>(
+    pub(super) fn signal_axis<T: PartialOrd, R: Reduction>(
         &self,
-        col: usize,
+        key: SignalOrder,
         paired_signal: &[T],
     ) -> Option<ColumnParts<'_, R>> {
         if paired_signal.len() != self.values.len() || !self.reuse {
             return None;
         }
         let orders = self.order.unary?;
-        if col >= orders.matrix.cols() as usize {
-            return None; // the optional last slot belongs only to the target
-        }
-        let slot = orders.slots.get(col)?;
-        let compact = col >= self.order.budget.typed_prefix;
+        let (slot, compact) = orders.signal_slot(key, self.order.budget)?;
         let len = paired_signal.len();
         if compact {
             let bytes = self.order.budget.max_order_bytes - self.order.budget.compact_savings;
@@ -521,8 +896,8 @@ impl<'a> PermutationTarget<'a> {
         }
     }
 
-    // Called only after paired finite filtering or the complete Spearman
-    // check. Filtering preserves order and can only remove rows. A shorter
+    // Called only after paired finite filtering, the complete Spearman
+    // check or proof from a complete directed order. A shorter
     // population can change both ranks and the adaptive MI template.
     pub(super) fn axis<T: PartialOrd, R: Reduction>(
         &self,
