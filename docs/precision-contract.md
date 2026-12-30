@@ -349,12 +349,29 @@ or higher may then score the empty paired population in the requested
 precision. Unaries, signal materialization and diagnostics retain
 their own evaluation rules.
 
+Core may also skip forming a centered product for scores when a stored
+centered absolute maximum is exactly zero. That bound requires an entirely
+finite column. It uses the same stored values, rounded mean and subtraction
+as the product. A raw constant column alone does not suffice. A preceding
+prefix can overflow, and other factors or the target can be nonfinite.
+Every surviving paired row has the same zero-valued signal, up to sign.
+This proves nothing about the number or identity of those rows.
+
+For at most 2²¹ rows, either MI estimator and Spearman return positive zero
+for that signal, including an empty population. Mixed Pearson and R² can
+also use this shortcut because sums and squared deviations of finite
+binary32 targets remain bounded in binary64. A request including raw FP32
+or FP64 Pearson or R² retains ordinary evaluation since opposite-axis
+variance can overflow before a zero-variance check. The shortcut neither
+publishes an order nor replaces an admitted Spearman pair slot. Keep
+diagnostics, bootstrap materialization and feature delivery unchanged.
+
 Only a complete finite population from the same immutable matrix can
 share ranks or adaptive MI labels. Once the directed pair's order is
 available, a draw scoring only Spearman, adaptive MI or both may omit
 rebuilding the raw product. It needs the matching labels or ranks and
 an admitted order for this draw's target. Both reductions still use
-the current target. Outside the empty-population shortcut, Pearson,
+the current target. Outside the proven score-only shortcuts, Pearson,
 R² and fixed-width MI need the raw signal even in a combined request.
 After a complete directed order is published, adaptive MI and Spearman
 can borrow the rebuilt signal and its paired target without repeating

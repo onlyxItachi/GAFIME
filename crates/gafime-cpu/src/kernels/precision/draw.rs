@@ -720,8 +720,16 @@ impl<'a> PermutationTarget<'a> {
                 _ => {}
             }
         }
-        if no_finite_product(matrix, combo)
-            && self.profile == matrix.profile()
+        if product_shortcut(matrix, combo, self.metrics).is_some_and(|proof| {
+            // A complete tied product can still publish a Spearman order.
+            // Preserve its existing lease and replay behavior, including
+            // the ordinary fallback when the target lease is exhausted.
+            proof == ProductShortcut::Empty
+                || !self.with_ranks
+                || key
+                    .and_then(|key| self.order.unary?.signal_slot(key, self.order.budget))
+                    .is_none()
+        }) && self.profile == matrix.profile()
             && self.values.len() as u64 == matrix.rows()
             && std::mem::discriminant(&self.values) == std::mem::discriminant(&matrix.target())
         {

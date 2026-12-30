@@ -1,5 +1,7 @@
 use super::*;
 
+mod zero;
+
 #[test]
 fn pairs_use_only_residual_budget_and_keep_directions_distinct() {
     for cold in [false, true] {
