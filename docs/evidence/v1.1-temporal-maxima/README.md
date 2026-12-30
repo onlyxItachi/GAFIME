@@ -70,9 +70,9 @@ A and B are medians of per-process median elapsed times. Paired savings
 use one minus the geometric mean B/A ratio across both orders for each
 input, then the median over eight input seeds. Four additional A/A pairs
 estimate noise. For the primary case, order medians were 69.76% and 70.79%
-and paired CPU time fell 70.22%. One preflight rejected page-ins before
+and paired CPU time fell 70.22%. One preflight rejected swap-ins before
 either arm started. All completed pairs are included. Six trial pairs
-had zero system page-ins throughout preflight and both processes. Their
+had zero system swap-ins (`pswpin`) throughout preflight and both processes. Their
 median paired elapsed saving was 70.22%. No trial pair qualified for the
 zero-involuntary-switch subset when counting all worker threads. This is
 a shared workstation study with one processor and synthetic inputs.
@@ -98,8 +98,10 @@ would change the mathematics. The optimization keeps existing behavior.
 
 The packet includes 144 public analyses across A and B, Core, CUDA and ROCm,
 FP32, mixed and FP64, two five-row inputs and four representations.
-The device checks used the local RTX 4060 Laptop and Radeon 890M, with
-payload hashes in `t42-center/probe.py`. They compare generated and
+The operator used the local RTX 4060 Laptop and Radeon 890M. The center
+records verify backend, precision and placement, with payload hashes in
+`t42-center/probe.py`. They do not independently enumerate the hardware.
+The checks compare generated and
 explicitly padded inputs and distinguish the two finite controls. They
 establish this limited behavior on both builds, without extending the
 Core timing result to a GPU.
