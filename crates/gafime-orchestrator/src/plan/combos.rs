@@ -545,6 +545,11 @@ fn generate_combinations_from_features_limited(
     if arity == 0 || arity > features.len() || limit == 0 {
         return 0;
     }
+    if arity == 1 {
+        let count = limit.min(features.len() as u64);
+        out.extend_from_slice(&features[..count as usize]);
+        return count;
+    }
     if limit == 1 || arity == features.len() {
         out.extend_from_slice(&features[..arity]);
         return 1;
@@ -690,6 +695,14 @@ mod tests {
         assert_eq!(plan.planned_row_count(), 1_500);
         assert_eq!(plan.logical_descriptor_words(), 1_125_750);
         plan.validate().unwrap();
+        let mut batches = plan.descriptor_batches(order.len()).unwrap();
+        for arity in 1..=order.len() {
+            let batch = batches.next().unwrap();
+            assert_eq!(batch.logical_row_offset(), arity as u64 - 1);
+            assert_eq!(batch.combo_indices(), &order[..arity]);
+        }
+        assert!(batches.next().is_none());
+        assert_eq!(batches.positions.capacity(), 0);
         let last = plan.chunks.last_mut().unwrap();
         last.combo_count = 2;
         last.descriptor_count = 2;
@@ -698,6 +711,30 @@ mod tests {
             OrchestratorError::InvalidPlan("generated chunk exceeds its combination family")
         );
         assert_eq!(plan.materialized_descriptor_words(), 0);
+    }
+
+    #[test]
+    fn generated_unaries_use_their_offset_and_single_row_batches_advance() {
+        let mut request = extreme_request(1_200_000);
+        request.max_arity = 2;
+        request.rank.top_k = 1;
+        request.rank.primary_metric = GAFIME_METRIC_PEARSON;
+        let order = (0..2_000).rev().collect::<Vec<_>>();
+        let plan =
+            build_continuous_plan_for_feature_orders(request, &[5, 1, 7], &order, true).unwrap();
+        assert!(plan.uses_generated_descriptors());
+        let mut batches = plan.descriptor_batches(2).unwrap();
+        drop(plan);
+        for (offset, expected) in [
+            (0, &[5, 1][..]),
+            (2, &[7]),
+            (3, &[1_999, 1_998]),
+            (4, &[1_999, 1_997]),
+        ] {
+            let batch = batches.next().unwrap();
+            assert_eq!(batch.logical_row_offset(), offset);
+            assert_eq!(batch.combo_indices(), expected);
+        }
     }
 
     #[test]

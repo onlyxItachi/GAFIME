@@ -789,6 +789,17 @@ impl Iterator for DescriptorBatchIter {
                     combo_indices
                         .extend_from_slice(&all_combo_indices[descriptor_start..descriptor_end]);
                 }
+                DescriptorBatchSourceStorage::Generated(source)
+                    if arity == 1 || source_chunk.combo_count == 1 =>
+                {
+                    // Unary batches are contiguous slices of the unary order.
+                    // A singleton chunk starts at zero. A one-row batch in
+                    // any other higher-order chunk can start mid-enumeration.
+                    let features = source.features_for_arity(source_chunk.arity);
+                    let start = usize::try_from(self.chunk_rows_emitted)
+                        .expect("validated generated offset exceeds the host address space");
+                    combo_indices.extend_from_slice(&features[start..start + batch_word_count]);
+                }
                 DescriptorBatchSourceStorage::Generated(source) => {
                     let features = source.features_for_arity(source_chunk.arity);
                     if self.positions.is_empty() {
