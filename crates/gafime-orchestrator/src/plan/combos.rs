@@ -2,7 +2,7 @@ use gafime_types::{
     BackendKind, GafimeArityChunk, GafimePermutationSchedule, GafimeRankSpec, PrecisionProfile,
     GAFIME_BACKEND_METAL, GAFIME_FAMILY_CONTINUOUS,
 };
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use crate::backend::{OrchestratorError, OrchestratorResult};
 
@@ -96,12 +96,130 @@ pub fn legacy_unary_feature_order(
     max_combinations_per_arity: u64,
     random_seed_words: &[u32],
 ) -> Vec<u32> {
+    if u64::from(n_features) <= max_combinations_per_arity {
+        return (0..n_features).collect();
+    }
+    capped_unary_order(
+        n_features,
+        max_combinations_per_arity,
+        &mut PythonRandom::from_seed_words(random_seed_words),
+    )
+}
+
+fn capped_unary_order(n_features: u32, cap: u64, random: &mut PythonRandom) -> Vec<u32> {
     let mut features = (0..n_features).collect::<Vec<_>>();
-    if u64::from(n_features) > max_combinations_per_arity {
-        PythonRandom::from_seed_words(random_seed_words).shuffle(&mut features);
-        features.truncate(max_combinations_per_arity.min(usize::MAX as u64) as usize);
+    if u64::from(n_features) > cap {
+        random.shuffle(&mut features);
+        features.truncate(cap as usize);
     }
     features
+}
+
+/// Target-independent part of one higher-arity screening request. An
+/// optional permutation changes the order of *rank positions*, never the
+/// feature scores or identities that fill those positions on a fresh draw.
+pub struct ScreeningOrder<'a> {
+    width: u32,
+    cap: u64,
+    top: u32,
+    seed: &'a [u32],
+    positions: Vec<u32>,
+    unary: Option<Box<[u32]>>,
+}
+
+impl<'a> ScreeningOrder<'a> {
+    pub fn new(width: u32, cap: u64, top: u32, seed: &'a [u32]) -> Self {
+        Self {
+            width,
+            cap,
+            top,
+            seed,
+            positions: Vec::new(),
+            unary: None,
+        }
+    }
+
+    fn after_unary(&self) -> PythonRandom {
+        let mut random = PythonRandom::from_seed_words(self.seed);
+        if u64::from(self.width) > self.cap {
+            random.advance_shuffle(self.width);
+        }
+        random
+    }
+
+    // At most 64 KiB of optional schedule words per call, including any
+    // retained unary IDs. Larger requests still use direct scheduling.
+    fn prepare_positions(&mut self, pool_len: usize, extra_words: usize) -> bool {
+        const MAX_WORDS: usize = 64 * 1024 / size_of::<u32>();
+        self.unary = None;
+        self.positions = Vec::new();
+        let retained = pool_len.min(self.top as usize);
+        if retained < 2
+            || retained.saturating_add(extra_words) > MAX_WORDS
+            || self.positions.try_reserve_exact(retained).is_err()
+        {
+            return false;
+        }
+        self.positions.extend(0..retained as u32);
+        true
+    }
+
+    /// A caller supplying its own unary pool may use fewer features than
+    /// its cap. The planning stream still depends on the original width.
+    pub fn for_replay(mut self, pool_len: usize) -> Self {
+        if self.prepare_positions(pool_len, 0) {
+            self.after_unary().shuffle(&mut self.positions);
+        }
+        self
+    }
+
+    /// When planning both stages, generate the unary pool and rank order
+    /// from the same stream. Keep only the capped prefix between draws.
+    pub fn for_generated_replay(mut self) -> Self {
+        let count = u64::from(self.width).min(self.cap) as usize;
+        if self.prepare_positions(count, count) {
+            let mut random = PythonRandom::from_seed_words(self.seed);
+            let unary = capped_unary_order(self.width, self.cap, &mut random);
+            self.unary = Some(unary.into_boxed_slice());
+            random.shuffle(&mut self.positions);
+        }
+        self
+    }
+
+    pub fn unary_features(&self) -> Cow<'_, [u32]> {
+        match &self.unary {
+            Some(unary) => Cow::Borrowed(unary),
+            None => Cow::Owned(legacy_unary_feature_order(self.width, self.cap, self.seed)),
+        }
+    }
+
+    /// Rank every supplied strength in its original precision. Equal
+    /// strengths keep the caller's order. A changed shortlist length must
+    /// generate its own shuffle instead of truncating a longer permutation.
+    pub fn select<T: PartialOrd>(&self, strengths: &mut [(u32, T)]) -> Vec<u32> {
+        strengths.sort_by(|left, right| {
+            right
+                .1
+                .partial_cmp(&left.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let retained = strengths.len().min(self.top as usize);
+        if self.positions.len() == retained {
+            return self
+                .positions
+                .iter()
+                .map(|&i| strengths[i as usize].0)
+                .collect();
+        }
+        let mut selected = strengths[..retained]
+            .iter()
+            .map(|row| row.0)
+            .collect::<Vec<_>>();
+        if retained > 1 {
+            self.after_unary().shuffle(&mut selected);
+        }
+        selected
+    }
 }
 
 pub fn legacy_higher_feature_order(
@@ -111,26 +229,13 @@ pub fn legacy_higher_feature_order(
     random_seed_words: &[u32],
     unary_strengths: &[(u32, f32)],
 ) -> Vec<u32> {
-    let mut random = PythonRandom::from_seed_words(random_seed_words);
-    if u64::from(n_features) > max_combinations_per_arity {
-        let mut consumed_unary_order = (0..n_features).collect::<Vec<_>>();
-        random.shuffle(&mut consumed_unary_order);
-    }
-
-    let mut ranked = unary_strengths.to_vec();
-    ranked.sort_by(|left, right| {
-        right
-            .1
-            .partial_cmp(&left.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    ranked.truncate(top_features_for_higher_arity as usize);
-    let mut selected = ranked
-        .into_iter()
-        .map(|(feature, _)| feature)
-        .collect::<Vec<_>>();
-    random.shuffle(&mut selected);
-    selected
+    ScreeningOrder::new(
+        n_features,
+        max_combinations_per_arity,
+        top_features_for_higher_arity,
+        random_seed_words,
+    )
+    .select(&mut unary_strengths.to_vec())
 }
 
 /// Precision-aware form of [`legacy_higher_feature_order`] for mixed/fp64
@@ -143,26 +248,13 @@ pub fn legacy_higher_feature_order_f64(
     random_seed_words: &[u32],
     unary_strengths: &[(u32, f64)],
 ) -> Vec<u32> {
-    let mut random = PythonRandom::from_seed_words(random_seed_words);
-    if u64::from(n_features) > max_combinations_per_arity {
-        let mut consumed_unary_order = (0..n_features).collect::<Vec<_>>();
-        random.shuffle(&mut consumed_unary_order);
-    }
-
-    let mut ranked = unary_strengths.to_vec();
-    ranked.sort_by(|left, right| {
-        right
-            .1
-            .partial_cmp(&left.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    ranked.truncate(top_features_for_higher_arity as usize);
-    let mut selected = ranked
-        .into_iter()
-        .map(|(feature, _)| feature)
-        .collect::<Vec<_>>();
-    random.shuffle(&mut selected);
-    selected
+    ScreeningOrder::new(
+        n_features,
+        max_combinations_per_arity,
+        top_features_for_higher_arity,
+        random_seed_words,
+    )
+    .select(&mut unary_strengths.to_vec())
 }
 
 /// Resolve the configured adaptive MI ceiling to a supported template capacity.
@@ -635,6 +727,121 @@ mod tests {
         let tied =
             legacy_higher_feature_order(4, 10, 3, &[7], &[(0, 1.0), (1, 1.0), (2, 1.0), (3, 1.0)]);
         assert_eq!(tied, vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn screening_order_matches_cpython_across_the_unary_cap() {
+        // CPython random.Random((1 << 130) + 5), shuffle range(9) iff
+        // capped, then shuffle range(4). Compare positions, not scores.
+        let seed = [5, 0, 0, 0, 4];
+        let scores = [
+            (5, 1.0),
+            (1, 1.0 + f64::EPSILON),
+            (7, f64::NEG_INFINITY),
+            (2, -0.0),
+            (4, 0.0),
+        ];
+        for (cap, positions) in [
+            (5, [2, 3, 0, 1]),
+            (8, [2, 3, 0, 1]),
+            (9, [3, 0, 2, 1]),
+            (u64::MAX, [3, 0, 2, 1]),
+        ] {
+            let new = || ScreeningOrder::new(9, cap, 4, &seed);
+            let custom = new().for_replay(scores.len());
+            let generated = new().for_generated_replay();
+            assert_eq!(custom.positions, positions);
+            assert_eq!(generated.positions, positions);
+            let unary = generated.unary_features();
+            assert_eq!(unary.len(), cap.min(9) as usize);
+            assert_eq!(
+                &unary[..5],
+                if cap < 9 {
+                    &[5, 1, 7, 2, 4]
+                } else {
+                    &[0, 1, 2, 3, 4]
+                }
+            );
+            let narrow = scores.map(|(id, x)| (id, x as f32));
+            let expected = |ranked: [u32; 4]| positions.map(|i| ranked[i as usize]);
+            let direct = new();
+            for order in [&direct, &custom, &generated] {
+                let mut wide = scores;
+                let mut single = narrow;
+                assert_eq!(order.select(&mut wide), expected([1, 5, 2, 4]));
+                assert_eq!(order.select(&mut single), expected([5, 1, 2, 4]));
+            }
+        }
+    }
+
+    #[test]
+    fn screening_order_bounds_replay_and_redraws_for_changed_pool_lengths() {
+        let order = ScreeningOrder::new(9, 5, u32::MAX, &[5, 0, 0, 0, 4]).for_replay(4);
+        assert_eq!(order.positions, [2, 3, 0, 1]);
+        // A custom three-member pool needs [1,2,0], not a truncated permutation.
+        assert_eq!(order.select(&mut [(5, 0), (1, 0), (7, 0)]), [1, 7, 5]);
+        assert_eq!(order.select(&mut [(7, 0)]), [7]);
+        assert!(order.select::<f32>(&mut []).is_empty());
+        let large = |n| ScreeningOrder::new(n, u64::MAX, n, &[]).for_generated_replay();
+        assert_eq!(large(8192).positions.len(), 8192);
+        let fallback = large(8193);
+        assert!(fallback.positions.is_empty() && fallback.unary.is_none());
+        let mut tied = (0..8193).map(|i| (i, 0)).collect::<Vec<_>>();
+        let mut expected = (0..8193).collect::<Vec<_>>();
+        PythonRandom::from_seed_words(&[]).shuffle(&mut expected);
+        assert_eq!(fallback.select(&mut tied), expected);
+        assert!(large(0).unary_features().is_empty());
+        assert!(large(1).positions.is_empty());
+    }
+
+    #[test]
+    fn screening_order_charges_only_rank_positions_for_a_supplied_pool() {
+        // CPython Random((1 << 130) + 5) shuffles 32,769 IDs, then the actual
+        // pool of even IDs. Both pools are shorter than the configured cap.
+        let seed = [5, 0, 0, 0, 4];
+        let mut after_unary = PythonRandom::from_seed_words(&seed);
+        after_unary.shuffle(&mut (0..32_769u32).collect::<Vec<_>>());
+        for (len, prefix) in [
+            (16_384, [11606, 31694, 13882, 26950, 6474]),
+            (16_385, [11606, 31698, 13882, 26950, 6474]),
+        ] {
+            let order = ScreeningOrder::new(32_769, 20_000, u32::MAX, &seed).for_replay(len);
+            assert!(order.unary.is_none());
+            assert_eq!(order.positions.len(), if len == 16_384 { len } else { 0 });
+
+            let mut expected = (0..len as u32).map(|i| 2 * i).collect::<Vec<_>>();
+            let mut tied = expected.iter().map(|&id| (id, 0)).collect::<Vec<_>>();
+            after_unary.clone().shuffle(&mut expected);
+            let selected = order.select(&mut tied);
+            assert_eq!(&selected[..5], &prefix);
+            assert_eq!(selected, expected);
+        }
+    }
+
+    #[test]
+    fn screening_order_charges_capped_unary_ids_and_rank_positions_together() {
+        // The same CPython stream gives 16,380 sampled IDs plus four or
+        // five positions. The wider original pool is temporary.
+        let seed = [5, 0, 0, 0, 4];
+        for top in [4, 5] {
+            let order = ScreeningOrder::new(32_769, 16_380, top, &seed).for_generated_replay();
+            assert_eq!(order.unary.is_some(), top == 4);
+            assert_eq!(order.positions.len(), if top == 4 { 4 } else { 0 });
+            let unary = order.unary_features();
+            assert_eq!(unary.len(), 16_380);
+            assert_eq!(unary[16_379], 19468);
+            let mut tied = unary.iter().map(|&id| (id, 0)).collect::<Vec<_>>();
+            let expected: &[u32] = if top == 4 {
+                &[6964, 25565, 16130, 13526]
+            } else {
+                &[25356, 6964, 25565, 16130, 13526]
+            };
+            assert_eq!(order.select(&mut tied), expected);
+            // A shorter shortlist restarts at the post-unary state. It must
+            // neither truncate the longer shuffle nor change the next draw.
+            assert_eq!(order.select(&mut tied[..3]), [16130, 13526, 6964]);
+            assert_eq!(order.select(&mut tied), expected);
+        }
     }
 
     #[test]

@@ -223,8 +223,13 @@ can use one stripe directly over the paired slices instead of copying
 them. A changed target uses its own facts. See the [installed unary
 comparisons](evidence/v1.1-unary-facts/README.md).
 
-One request has a 16 MiB budget for retained permutation orders. A
-target order costs one byte per row for an adaptive MI label if needed,
+Core budgets 16 MiB per request for retained feature and target orders
+used in numerical scoring. A separate 64 KiB limit covers the optional
+[adaptive screening schedule](eager-resident-compiled-execution.md).
+The caller's existing unary feature pool and its spare capacity are
+outside that schedule.
+
+A target order costs one byte per row for an adaptive MI label if needed,
 plus four bytes in `fp32` or eight in `mixed` and `fp64` for a requested
 rank. Both original and shuffled target orders use these widths.
 A target with fewer than two rows needs no order. Windows hold
@@ -236,6 +241,14 @@ largest window. Its default layout fills the longest physical column
 prefix that fits. The table has at most 4,096 slots in total. The planner
 charges its header, each slot header and the full planned payload of
 each slot, including incomplete or unused columns.
+
+For typed continuous significance, Core validates the entire observed
+plan before checking selected rows. In a materialized plan, a candidate
+ID can establish membership only if the corresponding logical plan row
+matches every feature in order. A miss, generated storage or a request
+to index competing unaries triggers the bounded family walk. Arbitrary
+IDs keep their original bootstrap seeds. This shortcut affects neither
+the fixed maxT family nor the candidates screened in each adaptive draw.
 
 If fewer unary candidates than physical columns compete and at most
 4,096 such descriptors need inspection, Core may index the complete
@@ -331,14 +344,20 @@ original table.
 Keys follow physical column order, with the first feature varying
 slowest and the diagonal omitted. Only the longest prefix that fits
 is eligible. Reversing a pair changes the key. Core forms the typed
-product in descriptor order. Only a complete finite population from
-the same immutable matrix can share ranks or adaptive MI labels.
+product in descriptor order. A nonfinite stored center rules out a
+finite product on every row, even when another factor is zero.
+After validating all feature indices, a score-only call for arity two
+or higher may then score the empty paired population in the requested
+precision. Unaries, signal materialization and diagnostics retain
+their own evaluation rules.
 
-Once the directed pair's order is available, a draw scoring only
-Spearman, adaptive MI or both may omit rebuilding the raw product.
-It needs the matching labels or ranks and an admitted order for this
-draw's target. Both reductions still use the current target. Pearson,
-R² and fixed-width MI require the raw signal even in a mixed request.
+Only a complete finite population from the same immutable matrix can
+share ranks or adaptive MI labels. Once the directed pair's order is
+available, a draw scoring only Spearman, adaptive MI or both may omit
+rebuilding the raw product. It needs the matching labels or ranks and
+an admitted order for this draw's target. Both reductions still use
+the current target. Outside the empty-population shortcut, Pearson,
+R² and fixed-width MI need the raw signal even in a combined request.
 After a complete directed order is published, adaptive MI and Spearman
 can borrow the rebuilt signal and its paired target without repeating
 finite filtering. They keep their original constancy checks and reductions.

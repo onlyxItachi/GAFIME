@@ -1,6 +1,7 @@
 use super::*;
 use MetricKernel::{MutualInfo, Pearson, Spearman, R2};
 
+mod empty;
 mod pairs;
 
 // Independent O(n²) definition on tiny complete populations. Count strict

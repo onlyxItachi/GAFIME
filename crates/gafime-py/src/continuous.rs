@@ -13,8 +13,7 @@ use gafime_orchestrator::{
     continuous::continuous_matrix_device_footprint_bytes,
     continuous_staged_device_footprint_bytes,
     plan::combos::{
-        legacy_higher_feature_order, legacy_higher_feature_order_f64, legacy_unary_feature_order,
-        DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES,
+        legacy_unary_feature_order, ScreeningOrder, DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES,
     },
     prepare_continuous_execution_for_feature_orders, OrchestratorError,
     PreparedContinuousExecution,
@@ -843,22 +842,37 @@ fn preflight_screened_continuous_execution(
     Ok(())
 }
 
+fn screening_order<'a>(config: &EngineConfig, cols: u32, seed: &'a [u32]) -> ScreeningOrder<'a> {
+    ScreeningOrder::new(
+        config.effective_feature_candidate_count(cols),
+        config.budget.max_combinations_per_k,
+        config.budget.top_features_for_higher_k,
+        seed,
+    )
+}
+
 pub(crate) fn prepare_screened_continuous_execution(
     config: &EngineConfig,
     rows: u64,
     cols: u32,
     backend: &CompiledContinuousBackend,
 ) -> Result<PreparedContinuousRun, PyBoundaryError> {
-    let planning_seed_words = config.effective_planning_seed_words();
-    let candidate_cols = config.effective_feature_candidate_count(cols);
-    if candidate_cols == 0 {
+    let seed = config.effective_planning_seed_words();
+    let order = screening_order(config, cols, &seed);
+    prepare_screened_in_order(config, rows, cols, backend, &order)
+}
+
+fn prepare_screened_in_order(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    backend: &CompiledContinuousBackend,
+    order: &ScreeningOrder<'_>,
+) -> Result<PreparedContinuousRun, PyBoundaryError> {
+    if config.effective_feature_candidate_count(cols) == 0 {
         return Ok(PreparedContinuousRun::empty(config.metric_ids.len()));
     }
-    let unary_features = legacy_unary_feature_order(
-        candidate_cols,
-        config.budget.max_combinations_per_k,
-        &planning_seed_words,
-    );
+    let unary_features = order.unary_features();
     let needs_screening = config.budget.max_comb_size >= 2
         && config.budget.top_features_for_higher_k >= 2
         && unary_features.len() >= 2;
@@ -893,12 +907,10 @@ pub(crate) fn prepare_screened_continuous_execution(
         // therefore used this order only as the Core tie-break contract.
         unary_strengths.sort_by_feature();
     }
-    let higher_features = unary_strengths.higher_feature_order(
-        candidate_cols,
-        config.budget.max_combinations_per_k,
-        config.budget.top_features_for_higher_k,
-        &planning_seed_words,
-    );
+    let higher_features = match &mut unary_strengths {
+        PrecisionUnaryStrengths::F32(values) => order.select(values),
+        PrecisionUnaryStrengths::F64(values) => order.select(values),
+    };
     if config.graph_requested {
         let prepared = prepare_continuous_execution_for_feature_orders(
             config,
@@ -997,31 +1009,6 @@ impl PrecisionUnaryStrengths {
         match self {
             Self::F32(values) => values.sort_by_key(|(feature, _)| *feature),
             Self::F64(values) => values.sort_by_key(|(feature, _)| *feature),
-        }
-    }
-
-    fn higher_feature_order(
-        &self,
-        candidate_cols: u32,
-        max_combinations_per_k: u64,
-        top_features_for_higher_k: u32,
-        planning_seed_words: &[u32],
-    ) -> Vec<u32> {
-        match self {
-            Self::F32(values) => legacy_higher_feature_order(
-                candidate_cols,
-                max_combinations_per_k,
-                top_features_for_higher_k,
-                planning_seed_words,
-                values,
-            ),
-            Self::F64(values) => legacy_higher_feature_order_f64(
-                candidate_cols,
-                max_combinations_per_k,
-                top_features_for_higher_k,
-                planning_seed_words,
-                values,
-            ),
         }
     }
 
@@ -2022,6 +2009,18 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
     permutation_config.num_repeats = 1;
     permutation_config.graph_requested = false;
 
+    // Share only target-independent scheduling within this call. Replacements,
+    // reseeding and expanded families build a new order from their own config.
+    let seed = adaptive_search.then(|| permutation_config.effective_planning_seed_words());
+    let screening = seed.as_deref().map(|seed| {
+        let order = screening_order(&permutation_config, cols, seed);
+        if config.permutation_tests > 1 {
+            order.for_generated_replay()
+        } else {
+            order
+        }
+    });
+
     let permutation_result = (|| -> Result<Vec<u32>, PyBoundaryError> {
         let mut counts = vec![0u32; observed_flat.len()];
         for permutation_index in 0..config.permutation_tests {
@@ -2032,12 +2031,13 @@ fn compute_host_orchestrated_gpu_permutation_pvalues_typed<T: HostSignificanceSc
             );
             update_gpu_target(&state.backend, precision_values_slice(&target))?;
             let mut maxima = vec![T::NEG_INFINITY; metric_count];
-            if adaptive_search {
-                let run = prepare_screened_continuous_execution(
+            if let Some(screening) = &screening {
+                let run = prepare_screened_in_order(
                     &permutation_config,
                     rows,
                     cols,
                     &state.backend,
+                    screening,
                 )?;
                 update_draw_maxima::<T>(&state.backend, &run, metric_ids, &mut maxima)?;
             } else {
@@ -2810,7 +2810,15 @@ mod tests {
             if backend_kind != GAFIME_BACKEND_CPU {
                 require_device_ranking(backend).unwrap();
             }
-            let draw = prepare_screened_continuous_execution(&config, rows, cols, backend).unwrap();
+            let seed = config.effective_planning_seed_words();
+            let order = screening_order(&config, cols, &seed).for_generated_replay();
+            let draw = prepare_screened_in_order(&config, rows, cols, backend, &order).unwrap();
+            // Compare this small replay against the independently prepared
+            // observed family, including tie order and invalid unary scores.
+            assert_eq!(
+                draw.primary.as_ref().unwrap().plan().combo_indices(),
+                state.complete_family().unwrap().plan().combo_indices()
+            );
             match precision {
                 PrecisionProfile::Fp32 => compare_draw_maxima::<f32>(backend, draw, invalid),
                 _ => compare_draw_maxima::<f64>(backend, draw, invalid),

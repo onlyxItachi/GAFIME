@@ -720,6 +720,19 @@ impl<'a> PermutationTarget<'a> {
                 _ => {}
             }
         }
+        if no_finite_product(matrix, combo)
+            && self.profile == matrix.profile()
+            && self.values.len() as u64 == matrix.rows()
+            && std::mem::discriminant(&self.values) == std::mem::discriminant(&matrix.target())
+        {
+            return score_empty_pairs(
+                self.profile,
+                self.metrics,
+                self.bins,
+                self.approximate,
+                scratch,
+            );
+        }
         let product = match self.profile {
             PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
                 build_precision_interaction_f32_into(matrix, combo, narrow)?;

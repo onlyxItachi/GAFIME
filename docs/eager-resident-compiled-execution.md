@@ -209,6 +209,19 @@ All three paths use the same Rust candidate planner:
 - each arity has its own `max_combinations_per_k` cap;
 - finite ties retain their original screening order and the selected
   feature IDs participate in the same seeded shuffle as before;
+- a repeated adaptive search may reuse a shuffle of rank positions within
+  one call. Core uses the actual supplied unary pool length. Host-planned
+  GPU draws can also share their target-independent unary order. The
+  optional schedule retains at most 16,384 32-bit indices (64 KiB)
+  per request, counting rank positions and any sampled unary IDs together.
+  The Core caller owns a separate unary pool. Truncating its length
+  after sampling can leave capacity for one index per candidate feature
+  throughout significance evaluation. Generating a capped GPU host
+  schedule also requires full-width temporary storage before boxing
+  its retained prefix. Larger schedules use the same
+  CPython draws directly, including rejection sampling for a capped unary
+  shuffle. Every draw scores and ranks its own features. A variable-width
+  expanded decision-path family gets its own schedule;
 - a target update rescans unary candidates and rebuilds the screened plan;
 - observed and null MI use the same estimator and backend-specific adaptive-bin
   ceiling;
