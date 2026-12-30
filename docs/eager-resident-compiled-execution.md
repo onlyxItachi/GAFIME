@@ -106,11 +106,13 @@ candidate storage for that plan, including both tables when split. Observed
 and replay plans can overlap. Their combined storage, input matrices,
 allocator overhead and device staging can raise process RSS above this limit.
 
-Before loading a GPU payload for a budgeted continuous run, the binding
-estimates the device peak of the observed launches. Screening can leave
+For a GPU continuous run with a positive device budget, the binding
+estimates the peak of the observed launches after backend selection and
+before allocating the resident matrix. Automatic selection can load
+payloads earlier to check device capabilities. Screening can leave
 buffers resident while their replacements are allocated. A split run
-charges the transition from unary to higher-order scoring. Graph execution
-and the fallback for an oversized split charge the transition from unary
+charges the transition from unary to higher-order scoring. Supported graph
+requests and the fallback for an oversized split charge the transition from unary
 scoring to the combined family instead. Both plans can fit separately and
 still exceed `vram_budget_mb` during replacement. In a split run, a complete
 family retained for later draws must fit on its own. Retaining that plan
