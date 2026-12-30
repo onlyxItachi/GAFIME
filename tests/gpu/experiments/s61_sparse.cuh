@@ -74,8 +74,11 @@ inline Packed pack(const std::vector<std::int8_t>& x, int n, const std::vector<A
 // z[draws][n] contains signed bytes from validated bijections of Y. This is
 // what permits one total_y = sum(Y) for all draws. The caller owns shape,
 // allocation and launch checks and supplies distinct out[draws][width].
-__global__ void dots(const Entry* entries, const std::int8_t* z, const Layout layout,
-                            int draws, std::int64_t total_y, std::int64_t* out) {
+// A warp indexes the same offsets and mode. Keep the read-only layout in
+// the launch parameters instead of copying it onto every thread's stack.
+__global__ void dots(const Entry* entries, const std::int8_t* z,
+                     const __grid_constant__ Layout layout, int draws,
+                     std::int64_t total_y, std::int64_t* out) {
     static_assert(sizeof(int) == 4, "requires 32-bit CUDA int");
     const int n = layout.n, width = layout.width;
     if (n < 3 || n > max_rows || width < 1 || width > 8 || draws < 1 || draws > 25 ||
