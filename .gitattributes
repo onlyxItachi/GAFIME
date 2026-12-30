@@ -51,3 +51,6 @@ docs/evidence/v1.1-indexed-installed/*.json.xz binary
 docs/evidence/v1.1-single-block-topk/* text eol=lf
 docs/evidence/v1.1-single-block-topk/*.json.xz binary !eol
 docs/evidence/v1.1-single-block-topk/*.txt.gz binary !eol
+# Preserve typed rank counters and wheel digests.
+docs/evidence/v1.1-observed-target-ranks/* text eol=lf
+docs/evidence/v1.1-observed-target-ranks/*.json.xz binary !eol

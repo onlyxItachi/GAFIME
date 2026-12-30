@@ -1,0 +1,244 @@
+{
+  "A": {
+    "binary_sha256": "e4785ccc9dff4bd7e769c265592c5b5b2e72923a02989a6c30c32bc028a42f69",
+    "calls_per_case": {
+      "adaptive": [
+        0,
+        0,
+        0,
+        0,
+        24
+      ],
+      "bad-y": [
+        0,
+        0,
+        23,
+        23,
+        0
+      ],
+      "complete": [
+        23,
+        23,
+        0,
+        0,
+        0
+      ],
+      "filtered": [
+        20,
+        20,
+        3,
+        3,
+        0
+      ],
+      "fixed": [
+        23,
+        23,
+        0,
+        0,
+        0
+      ],
+      "groups": [
+        8,
+        8,
+        0,
+        0,
+        0
+      ],
+      "labels": [
+        23,
+        23,
+        0,
+        0,
+        0
+      ],
+      "plain": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "pulls": [
+        8,
+        8,
+        0,
+        0,
+        0
+      ],
+      "replaced": [
+        23,
+        23,
+        0,
+        0,
+        0
+      ],
+      "serial": [
+        8,
+        8,
+        0,
+        0,
+        0
+      ],
+      "single": [
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "warm": [
+        23,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "command": [
+      "cargo",
+      "build",
+      "-j1",
+      "--quiet",
+      "--locked",
+      "--offline",
+      "--message-format=json-render-diagnostics",
+      "-p",
+      "gafime-cpu",
+      "--example",
+      "r69inspect"
+    ],
+    "commit": "0dfc05a12a89968cda309d9f53a78fc9b157a749",
+    "kernel_sha256": "b387db63218ca4c4fa89a95bf4d36f8abce7aca59a60e61593ac3b26369d6ea5",
+    "overlapping_cases": 45,
+    "patched_kernel_sha256": "7d80d5f930ddebdef3af3335c680d0544c8ed39eb2bfc28657908b2e80be1a79",
+    "trace_sha256": "76820f992fddd8b15d53f86db303b2431ef65ae3e2c53afefa6d31faed6de046",
+    "tree": "77676a65556dc3d1718b6b586194df5d9d123951"
+  },
+  "B": {
+    "binary_sha256": "a385f2cb5b6cf6935b968fdfe69a60c8b536d5c0f166d477f61ea9e3efb1e911",
+    "calls_per_case": {
+      "adaptive": [
+        0,
+        0,
+        0,
+        0,
+        24
+      ],
+      "bad-y": [
+        0,
+        0,
+        23,
+        23,
+        0
+      ],
+      "complete": [
+        23,
+        1,
+        0,
+        0,
+        0
+      ],
+      "filtered": [
+        20,
+        1,
+        3,
+        3,
+        0
+      ],
+      "fixed": [
+        23,
+        1,
+        0,
+        0,
+        0
+      ],
+      "groups": [
+        8,
+        1,
+        0,
+        0,
+        0
+      ],
+      "labels": [
+        23,
+        1,
+        0,
+        0,
+        0
+      ],
+      "plain": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "pulls": [
+        8,
+        3,
+        0,
+        0,
+        0
+      ],
+      "replaced": [
+        23,
+        1,
+        0,
+        0,
+        0
+      ],
+      "serial": [
+        8,
+        1,
+        0,
+        0,
+        0
+      ],
+      "single": [
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "warm": [
+        23,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "command": [
+      "cargo",
+      "build",
+      "-j1",
+      "--quiet",
+      "--locked",
+      "--offline",
+      "--message-format=json-render-diagnostics",
+      "-p",
+      "gafime-cpu",
+      "--example",
+      "r69inspect"
+    ],
+    "commit": "760fb82c707f14ad2377d44b64a2afb2be55d102",
+    "kernel_sha256": "064a4e52becec557668f28fa4f6ddff1cf78cf9a35b082575a5c9d2297df28b5",
+    "overlapping_cases": 45,
+    "patched_kernel_sha256": "9427a06413787f973367382359cee92964b329cdf962dd2eb0bc85891769a97e",
+    "trace_sha256": "d7d1b9b389b032c3b31d16ef78c4eb9ed31734e4732d0f750375b3b9dc320c25",
+    "tree": "23b4d0cb705550f876dd48e56547fee681e57fb8"
+  },
+  "count_order": [
+    "full_x",
+    "full_y",
+    "filtered_x",
+    "filtered_y",
+    "adaptive_sorts"
+  ],
+  "matched_calls": 138,
+  "probe_sha256": "74e733f55b4ed0392396c02f0b5e43c6f95dfa0e0a3f5cd59ba28913578beb9c",
+  "result_sha256": "fa2c82c4ab3437347634407bce7d934238c7719a47d4313528ee4c269e347f01",
+  "runner_sha256": "e8ec35a54f3410fbf78da8882bff2d70cedd331cd287e39d088af6248d1aad21",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5\n"
+}
