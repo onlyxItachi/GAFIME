@@ -1564,17 +1564,6 @@ uint64_t precision_permutation_peak(
     return tracker.peak_bytes();
 }
 
-uint64_t splitmix64_next(uint64_t* state) {
-    uint64_t value = (*state += 0x9E3779B97F4A7C15ull);
-    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ull;
-    value = (value ^ (value >> 27)) * 0x94D049BB133111EBull;
-    return value ^ (value >> 31);
-}
-
-uint64_t bounded_random(uint64_t* state, uint64_t bound) {
-    return bound <= 1 ? 0 : splitmix64_next(state) % bound;
-}
-
 uint64_t mix_permutation_seed(
     uint64_t base_seed,
     uint64_t permutation_index,
@@ -1587,10 +1576,9 @@ uint64_t mix_permutation_seed(
         uint64_t state = base_seed ^
             0xA5A5A5A5ull * 0x9E3779B97F4A7C15ull ^
             permutation_index * 0xD1B54A32D192ED03ull;
-        return splitmix64_next(&state);
+        return gafime_gpu_abi::permutation_splitmix64_next(&state);
     }
-    return base_seed ^ permutation_index * 0xD1B54A32D192ED03ull ^
-        0xA5A5A5A59E3779B9ull;
+    return gafime_gpu_abi::precision_permutation_seed(base_seed, permutation_index);
 }
 
 template <typename Storage>
@@ -1643,7 +1631,7 @@ template <typename Storage>
 int fill_permutation_target(
     PrecisionCudaMatrix* matrix, const GafimeLaunchProtocol* protocol, uint32_t permutation_index,
     OffsetScratch& scratch
-) try {
+) {
     const auto& target = precision_target_host<Storage>(matrix);
     if (target.size() != matrix->rows || matrix->permutation_target_host == nullptr) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
@@ -1667,19 +1655,12 @@ int fill_permutation_target(
         }
         return GAFIME_STATUS_OK;
     }
-    std::vector<uint64_t> order(static_cast<size_t>(rows));
-    for (uint64_t row = 0; row < rows; ++row) order[row] = row;
-    uint64_t state = mix_permutation_seed(
+    const uint64_t state = mix_permutation_seed(
         protocol->permutations.seed,
         static_cast<uint64_t>(permutation_index),
         matrix->legacy_abi10);
-    for (uint64_t row = rows; row > 1; --row) {
-        std::swap(order[row - 1], order[bounded_random(&state, row)]);
-    }
-    for (uint64_t row = 0; row < rows; ++row) out[row] = target[order[row]];
+    gafime_gpu_abi::shuffle_permutation_target(out, target.data(), rows, state);
     return GAFIME_STATUS_OK;
-} catch (const std::bad_alloc&) {
-    return GAFIME_STATUS_OUT_OF_MEMORY;
 }
 
 // Install the gathered target before scoring. A draw can omit the only

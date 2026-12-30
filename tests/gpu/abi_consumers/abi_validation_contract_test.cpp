@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #if defined(__unix__)
 #include <sys/mman.h>
@@ -95,6 +97,64 @@ int expect_permutation_pvalues() {
     return failed;
 }
 
+// Independent index-and-gather oracle. Evaluate SplitMix at the draw
+// position directly, without using the production mutable stream.
+template <typename Storage, typename Bits>
+int expect_permutation_targets(const std::array<Bits, 10>& special) {
+    static_assert(sizeof(Storage) == sizeof(Bits));
+    constexpr size_t capacity = 257;
+    std::array<Bits, capacity> words{};
+    std::copy(special.begin(), special.end(), words.begin());
+    for (size_t i = special.size(); i < capacity; ++i) words[i] = static_cast<Bits>(i);
+    std::array<Storage, capacity> input;
+    std::memcpy(input.data(), words.data(), capacity * sizeof(Storage));
+
+    // ABI 1.0 seed 201, draw 24 enters the shuffle after an extra SplitMix
+    // step. Check that step and use the resulting state alongside ABI 1.1.
+    uint64_t legacy = 0x162ee4562a42ba08ull;
+    const uint64_t mixed = gafime_gpu_abi::permutation_splitmix64_next(&legacy);
+    const std::array<uint64_t, 5> states = {
+        mixed,
+        gafime_gpu_abi::precision_permutation_seed(0, 0),
+        gafime_gpu_abi::precision_permutation_seed(201, 0),
+        gafime_gpu_abi::precision_permutation_seed(201, 1),
+        gafime_gpu_abi::precision_permutation_seed(UINT64_MAX, UINT32_MAX - 1),
+    };
+    constexpr std::array<uint64_t, 5> reference = {
+        0x8ae24ac966b13310ull, 0xa5a5a5a59e3779b9ull, 0xa5a5a5a59e377970ull,
+        0x7410ef974fa59473ull, 0x747202c73d12a3bcull,
+    };
+    if (expect(states == reference, 1, "permutation seed states")) return 1;
+
+    for (size_t rows : std::array<size_t, 7>{0, 1, 2, 10, 64, 65, capacity}) {
+        // Reuse the output between draws, with canaries around the active rows.
+        std::array<Storage, capacity + 2> output;
+        std::array<Bits, capacity + 2> expected;
+        std::memset(output.data(), 0xcd, output.size() * sizeof(Storage));
+        std::memset(expected.data(), 0xcd, expected.size() * sizeof(Bits));
+        for (uint64_t state : states) {
+            std::array<size_t, capacity> order{};
+            for (size_t row = 0; row < rows; ++row) order[row] = row;
+            for (size_t i = rows; i > 1; --i) {
+                uint64_t x = state + (rows - i + 1) * 0x9e3779b97f4a7c15ull;
+                x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+                x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+                std::swap(order[i - 1], order[(x ^ (x >> 31)) % i]);
+            }
+            for (size_t i = 0; i < rows; ++i) expected[i + 1] = words[order[i]];
+            gafime_gpu_abi::shuffle_permutation_target(
+                output.data() + 1, input.data(), rows, state);
+            if (std::memcmp(input.data(), words.data(), capacity * sizeof(Storage)) != 0 ||
+                std::memcmp(output.data(), expected.data(), output.size() * sizeof(Storage)) != 0) {
+                std::fprintf(stderr, "permutation target mismatch: %zu-byte storage, %zu rows\n",
+                    sizeof(Storage), rows);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int expect_host_write_span_contract() {
     std::array<uint32_t, 8> storage{};
     gafime_gpu_abi::HostWriteSpan output{};
@@ -184,6 +244,17 @@ int main() {
     float value = 1.0f;
     int failed = 0;
     failed |= expect_permutation_pvalues();
+    // Signed zeros, subnormals, infinities, NaN payloads and duplicate finite values.
+    failed |= expect_permutation_targets<float, uint32_t>({
+        0, 0x80000000, 1, 0x80000001, 0x7f800000, 0xff800000,
+        0x7fc12345, 0xff800042, 0x3f800000, 0x3f800000,
+    });
+    failed |= expect_permutation_targets<double, uint64_t>({
+        0, 0x8000000000000000ull, 1, 0x8000000000000001ull,
+        0x7ff0000000000000ull, 0xfff0000000000000ull,
+        0x7ff8000000012345ull, 0xfff0000000000042ull,
+        0x3ff0000000000000ull, 0x3ff0000000000000ull,
+    });
     failed |= expect_host_write_span_contract();
     failed |= expect_short_buffer_headers_fail_before_payload_reads();
 

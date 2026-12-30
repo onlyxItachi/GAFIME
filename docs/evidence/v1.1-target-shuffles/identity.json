@@ -1,0 +1,59 @@
+{
+  "acquisition_support": {
+    "gq-payload.py": "f6c276e355f78b72a4bc5e3912680ae8a9dfb774e2af3995d48d6f4fa218c4e3",
+    "guard.py": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af",
+    "hs31diagnose.sh": "b7d931da2ac51a77fc18908e578eac90f95c1baca64f91a44355e5a3311a5893",
+    "hs31diagnoseB.sh": "d00f4c1d6c8e5503c3d46c72121ebeb0ade4c4fe4168a79f4c40624a8f0d963e",
+    "quietHSG31.py": "86a84b416215c0bf8ca63679a0014feb753bb1c1278878b933615edf2d5d5cda"
+  },
+  "collector_checksums": "ea0552330ca14e398bb332812800ecf2db0727dfaca0a5ecb64012d2497734a8",
+  "headers": {
+    "gafime_gpu_abi.hpp": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+    "gafime_gpu_internal_abi.hpp": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d",
+    "precision_abi_smoke_adapter.hpp": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4"
+  },
+  "measured_scripts": {
+    "design.py": "6383988d7dfe88dba4cf526abc6be70758131f6d7a7758b3467cbfc4e2e46792",
+    "driver.py": "d6ec644754d8b88778701932516e812f472c9875194a6f1744624b142d400373",
+    "probe.cpp": "0e1af1249cda90efc52db48ee57d944378fe63267a8c8db6706a2e62b547e17c",
+    "run.sh": "21f013a5f4d553f68d5f7c0989bed88251ec11aa986380294a14dd0b221045ce"
+  },
+  "original_reader": "f0201e3743885144ae552df56a5035fe7beba457a0e94283bed54ef58d61b7a3",
+  "original_seal_log": "054dbfd3e9657a0ec412bee7f85a75b3438af07cc114185e0b9e35909fe93096",
+  "protocol": "d1115f6e371f90347fe886f4e5be8ef1297de3155a2f16ff841ae5ab32367659",
+  "request_order_excerpt": "8805fb138cd3a141237d61d410d933039833978905c791a2c6928d153de513b0",
+  "sources": {
+    "19bd8dedad6129bf2a3a7d5ceac51a8202b7508f": {
+      "subtrees": {
+        "src/common": "d2daf4d239d4e0692ecc2648062f697275a2bb1a",
+        "src/cuda": "b89e4f8595df8e9901970adc3cf47b490d61e621",
+        "src/rocm": "59c39ddc6a7d6315afef9bddb8f3f4534e10bd16"
+      },
+      "tree": "441fe0b3d4e63b330899df8a4de75afbaa49fdb4"
+    },
+    "3473dcd369140dbe737c840048c3b95a3ac57c4f": {
+      "subtrees": {
+        "src/common": "8bc09846355cab9e122fb9cb35b60bb847d63812",
+        "src/cuda": "02c01174d4f88a872daa9028716cb95dd515959f",
+        "src/rocm": "cc6c515d066f781b4d9ea0aeab8043556505c175"
+      },
+      "tree": "3d4d9006d0c0fd47422e7a79d17b6a8321a2ad82"
+    },
+    "af9d2f24a828fd7686ca8487cacfa78f67b99793": {
+      "subtrees": {
+        "src/common": "d2daf4d239d4e0692ecc2648062f697275a2bb1a",
+        "src/cuda": "b89e4f8595df8e9901970adc3cf47b490d61e621",
+        "src/rocm": "59c39ddc6a7d6315afef9bddb8f3f4534e10bd16"
+      },
+      "tree": "fd8406e68e2b375885dc803afd9c07d2e3d4eae8"
+    },
+    "e10da829c3a5b246286ac478e70c65730e72709c": {
+      "subtrees": {
+        "src/common": "8bc09846355cab9e122fb9cb35b60bb847d63812",
+        "src/cuda": "02c01174d4f88a872daa9028716cb95dd515959f",
+        "src/rocm": "d17b508ba400f8a2d05a164be78f827d4defe325"
+      },
+      "tree": "59eb080554a894739b5a1d007e66f67558a6d887"
+    }
+  }
+}

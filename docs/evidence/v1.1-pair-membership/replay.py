@@ -127,7 +127,9 @@ def provenance(raw, runner):
     lines = [f"pb30a {p['index']} {p['kind']} {p['order']}" for p in plan["phases"]]
     lines.insert(2, f"all 37 proof cases match before timing {PROOFS}")
     lines.append(f"summary_sha256 {SUMMARY}")
-    lines.append(f"PASS pb30a 37 validations, 16 timed cases, 8 AB and 2 AA pairs {SUMMARY}")
+    lines.append(
+        f"PASS pb30a 37 validations, 16 timed cases, 8 AB and 2 AA pairs {SUMMARY}"
+    )
     require(raw["controller.log"].splitlines() == lines, "controller receipt")
     return plan, spec, binding
 
@@ -308,7 +310,9 @@ def oracle(proof, plan):
             ),
             state,
         )
-    dense = "mi rank fallback fixed pearson rank-value mi-value draw0 draw1 unary".split()
+    dense = (
+        "mi rank fallback fixed pearson rank-value mi-value draw0 draw1 unary".split()
+    )
     require(
         all(
             proof[n]["proof"]["inputs"] == proof["joint"]["proof"]["inputs"]
@@ -544,8 +548,7 @@ def recompute(workers, archived, model):
         for arm in "ABXY"
     }
     controls = [
-        [result[n]["wall"]["warm"]["AA_ratios"][i] for n in MAIN]
-        for i in range(2)
+        [result[n]["wall"]["warm"]["AA_ratios"][i] for n in MAIN] for i in range(2)
     ]
     return dict(
         summary=SUMMARY,

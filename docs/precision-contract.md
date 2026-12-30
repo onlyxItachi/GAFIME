@@ -532,6 +532,23 @@ before FP32 conversion gives the nearest FP32 value to 0.05. Rounding
 first gives the next larger FP32 value. At 53,687,093 hits in
 1,073,741,824 draws the change goes in the opposite direction.
 
+#### Implicit CUDA and ROCm draws
+
+On the native precision routes each draw starts from the original host
+target. Apply the same descending Fisher–Yates swaps to a private copy
+of its storage bytes as to an identity index vector. After every step
+the value at each row is the original value at that shuffled index.
+This preserves duplicates, signed zero and floating-point payload bits.
+A self-swap consumes the same random word as any other step. CUDA ABI
+1.0 keeps its own seed derivation. Explicit offsets still gather from
+the original target and may select a row more than once.
+
+This saves one host index vector of eight bytes per row, previously
+allocated per implicit CUDA draw or per ROCm permutation call. The
+device workspace query and transfer boundary are unchanged. See the
+[native maxT measurements](evidence/v1.1-target-shuffles/README.md)
+for matched implicit draws, explicit-offset controls and their limits.
+
 #### Explicit CUDA target offsets
 
 The native ABI accepts a complete in-range gather per draw. A caller can

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <type_traits>
 
 // These checks must execute in Release/RelWithDebInfo builds too.
 #define CHECK(condition) do { if (!(condition)) { \
@@ -94,6 +95,53 @@ static void check_observed_rank_marker(bool legacy) {
     }
 }
 
+// Exercise the launcher's real seed selection and staging fill. The host
+// array stands in for pinned storage. No device copy or graph runs here.
+template <typename Storage>
+static void check_implicit_target(GafimePrecisionProfile profile, bool legacy) {
+    constexpr unsigned rows = 10;
+    // SG8 index-and-gather reference for seed 201, zero-based draws 24 and 25.
+    constexpr unsigned abi10[][rows] = {
+        {1, 9, 8, 3, 6, 2, 4, 0, 7, 5}, {1, 6, 0, 2, 4, 5, 3, 9, 7, 8},
+    };
+    constexpr unsigned abi11[][rows] = {
+        {2, 1, 6, 4, 7, 0, 8, 3, 5, 9}, {6, 1, 8, 5, 2, 3, 0, 7, 9, 4},
+    };
+    PrecisionCudaMatrix matrix{};
+    matrix.rows = rows;
+    matrix.profile = profile;
+    matrix.legacy_abi10 = legacy;
+    Storage target[rows + 2];
+    for (auto& value : target) value = -1;
+    matrix.permutation_target_host = target + 1;
+    matrix.permutation_target_capacity = rows;
+    for (unsigned i = 0; i < rows; ++i) {
+        if constexpr (std::is_same_v<Storage, float>) matrix.target_host_f32.push_back(i);
+        else matrix.target_host_f64.push_back(i);
+    }
+    GafimeLaunchProtocol base{};
+    base.abi_version = GAFIME_ABI_VERSION;
+    base.backend_kind = GAFIME_BACKEND_CUDA;
+    base.n_samples = rows;
+    base.permutations.seed = 201;
+    base.permutations.permutation_count = 26;
+    OffsetScratch scratch(rows, &base);
+    for (uint32_t draw : {24u, 25u}) {
+        // Reuse the previous output to catch accidental cumulative shuffles.
+        scratch.repeated = true;
+        CHECK(fill_permutation_target<Storage>(&matrix, &base, draw, scratch) == GAFIME_STATUS_OK);
+        CHECK(!scratch.repeated && scratch.seen.empty() && scratch.modes.empty());
+        CHECK(matrix.permutation_target_host == target + 1);
+        CHECK(target[0] == -1 && target[rows + 1] == -1);
+        const auto& original = precision_target_host<Storage>(&matrix);
+        CHECK(original.size() == rows);
+        for (unsigned i = 0; i < rows; ++i) {
+            CHECK(original[i] == static_cast<Storage>(i));
+            CHECK(target[i + 1] == static_cast<Storage>((legacy ? abi10 : abi11)[draw - 24][i]));
+        }
+    }
+}
+
 static void check_offset_layout() {
     constexpr unsigned rows = 65;
     uint64_t order[rows];
@@ -155,6 +203,10 @@ static void check_offset_layout() {
 int main() {
     check_observed_rank_marker(false);
     check_observed_rank_marker(true);
+    check_implicit_target<float>(GAFIME_PRECISION_FP32, true);
+    check_implicit_target<float>(GAFIME_PRECISION_FP32, false);
+    check_implicit_target<float>(GAFIME_PRECISION_MIXED, false);
+    check_implicit_target<double>(GAFIME_PRECISION_FP64, false);
     check_offset_layout();
     PrecisionCudaMatrix matrix{};
     matrix.rows = 4;
