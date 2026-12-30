@@ -16,8 +16,9 @@ binary32 bin placement. FP32 still divides in binary32. Bins 2 through
 4 retain the serial scorer. Each block uses its **own valid_count**
 after excluding nonfinite pairs. Counts and ranges, binning, the final
 `pxy / (px * py)`, logarithm, reduction order, bias correction and
-normalizer are unchanged. The existing controls for a degenerate range,
-insufficient pairs and empty cells run first.
+normalizer are unchanged. Controls for a degenerate range or insufficient
+pairs run first. Each participating thread computes the reciprocal before
+checking for empty cells. Only occupied cells use the three quotients.
 
 ## Why a corrected quotient agrees with division
 
