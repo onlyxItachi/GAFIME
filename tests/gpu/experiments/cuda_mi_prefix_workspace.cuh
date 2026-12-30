@@ -63,6 +63,7 @@ inline bool eligible(GafimeSliceU64 offsets) {
 }
 
 class Workspace {
+    friend class Delivery;  // TG33 reuses this private bank and its scoring path.
     // This executable constructs a single immutable case, its DSO resident
     // control, and a separate private copy. No pointer aliases DSO storage.
     const Case& data;
@@ -153,10 +154,16 @@ public:
     // the paired counts in an instrumented specialization outside timing.
     // 'expected' includes the observation, while the private bank does not.
     std::uint64_t audit_lean(const std::vector<Audit>& expected) {
+        run(Lean, true);
+        return audit_loaded(expected, r.scores);
+    }
+
+private:
+    // Inspect the currently loaded axes without rebuilding the target bank.
+    std::uint64_t audit_loaded(const std::vector<Audit>& expected, const Values& expected_scores) {
         Buffer<Audit> records(result.n);
         std::vector<Audit> actual(result.n);
         records.fill(255);
-        run(Lean, true);
         Data traced = buffers;
         traced.audit = records.p;
         result.fill(255);
@@ -165,7 +172,7 @@ public:
         result.get(score_copy);
         records.get(actual);
         records.release();
-        detail::same(score_copy, r.scores, "instrumented lean scores");
+        detail::same(score_copy, expected_scores, "instrumented lean scores");
         std::uint64_t hash = basis;
         for (std::size_t i = 0; i < actual.size(); ++i) {
             const auto& v = actual[i];
@@ -178,6 +185,7 @@ public:
         return hash;
     }
 
+public:
     void close() {
         cu(cudaDeviceSynchronize());
         bank.close();
