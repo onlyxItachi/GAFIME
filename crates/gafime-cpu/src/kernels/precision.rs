@@ -183,7 +183,7 @@ pub fn score_precision_continuous_combo_into<'a>(
     }
     scratch.ensure_profile(matrix.profile())?;
 
-    if no_finite_product(matrix, combo) {
+    if product_shortcut(matrix, combo, metrics).is_some() {
         return score_empty_pairs(matrix.profile(), metrics, mi_bins, mi_approximate, scratch);
     }
     let mi = MiInput {
@@ -396,8 +396,96 @@ fn no_finite_product(matrix: &CpuPrecisionMatrix, combo: &[u32]) -> bool {
     invalid.unwrap_or(false)
 }
 
-// Keep the ordinary typed metric logic, including its empty-population
-// conventions. Never expose this shortcut as a materialized signal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProductShortcut {
+    Empty,
+    ZeroOnFiniteRows,
+}
+
+// A zero proof concerns scores only. Never infer full membership, publish
+// an order, materialize zeros or change which rows diagnostics count.
+fn product_shortcut(
+    matrix: &CpuPrecisionMatrix,
+    combo: &[u32],
+    metrics: &[MetricKernel],
+) -> Option<ProductShortcut> {
+    if combo.len() < 2 {
+        return None;
+    }
+    // One metadata scan replaces the ordinary mean scan on dense inputs.
+    // Transposed, projected and wide layouts all store max(abs(lo - mean),
+    // abs(hi - mean)) in the product lane, including the narrowed mixed
+    // mean. Any nonfinite input (even a wholly missing column) stores +inf.
+    // A nonfinite stored mean therefore cannot have a normal bound. A
+    // finite mean can still overflow on subtraction, so check it separately.
+    let special = match matrix.profile() {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            combo.iter().try_fold(false, |seen, &col| {
+                Some(
+                    seen | !matrix
+                        .column_centered_abs_max_f32(col as usize)?
+                        .is_normal(),
+                )
+            })
+        }
+        PrecisionProfile::Fp64 => combo.iter().try_fold(false, |seen, &col| {
+            Some(
+                seen | !matrix
+                    .column_centered_abs_max_f64(col as usize)?
+                    .is_normal(),
+            )
+        }),
+    }?;
+    if !special {
+        return None;
+    }
+    if no_finite_product(matrix, combo) {
+        return Some(ProductShortcut::Empty);
+    }
+    if !zero_score_schedule(matrix.profile(), matrix.rows(), metrics) {
+        return None;
+    }
+
+    // Subtraction is monotone in the stored input. Zero at both endpoints
+    // proves zero everywhere. The difference between distinct finite values
+    // is at least one subnormal unit. Never treat a tiny bound as zero.
+    // Products remain in descriptor order: after a zero factor a row is
+    // either signed zero or nonfinite (even if an earlier prefix overflowed).
+    // After filtering against any target, every surviving X compares equal.
+    let zero = match matrix.profile() {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => combo.iter().any(|&col| {
+            matrix
+                .column_centered_abs_max_f32(col as usize)
+                .is_some_and(|v| v.to_bits() == 0)
+        }),
+        PrecisionProfile::Fp64 => combo.iter().any(|&col| {
+            matrix
+                .column_centered_abs_max_f64(col as usize)
+                .is_some_and(|v| v.to_bits() == 0)
+        }),
+    };
+    zero.then_some(ProductShortcut::ZeroOnFiniteRows)
+}
+
+fn zero_score_schedule(profile: PrecisionProfile, rows: u64, metrics: &[MetricKernel]) -> bool {
+    // Both MI estimators exit on constant X. Tied X ranks are constant,
+    // even when summing that repeated rank would round: fp32 explicitly
+    // detects a constant axis. Binary64 uses the exact midrank mean or
+    // its constant-axis fallback. For n <= 2^21, even a row fold amplifies
+    // absolute sums by < 2 under binary32 rounding. Ranks <= 2^21 give
+    // sums < 2^43 and squared-deviation sums < 2^111, well inside fp32.
+    // Mixed Pearson widens zero X and finite f32 Y to f64: sums < 2^150,
+    // squared-deviation sums < 2^325. All give +0, including no pairs.
+    // Raw fp32/fp64 Y variance can overflow before the zero-variance check.
+    rows <= 1 << 21
+        && metrics.iter().all(|metric| match metric {
+            MetricKernel::Spearman | MetricKernel::MutualInfo => true,
+            MetricKernel::Pearson | MetricKernel::R2 => profile == PrecisionProfile::Mixed,
+        })
+}
+
+// Keep the ordinary typed empty-population scorer. Its results also
+// match every metric admitted by the zero-on-finite-rows proof.
 fn score_empty_pairs<'s>(
     profile: PrecisionProfile,
     metrics: &[MetricKernel],
