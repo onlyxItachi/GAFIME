@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn compressed_totals_match_pascal_prefixes_and_full_width_edges() {
-        let mut row = vec![0u64; 132];
+        let mut row = [0u64; 132];
         row[0] = 1;
         for n in 0..=130usize {
             for cap in [0, 1, 3, 33, 1 << 33, u64::MAX] {
