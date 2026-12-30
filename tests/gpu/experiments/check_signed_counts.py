@@ -9,6 +9,7 @@ decisions, independently checked against full native scores and CPU replay.
 
 import argparse
 from array import array
+from collections import Counter
 import hashlib
 import json
 import math
@@ -70,6 +71,14 @@ def fixtures():
     xs = [x, x[::-1], [-128.0] * (n - 1) + [-127.0]]
     yield "signed-521", xs, y, [cuda_order(n, i) for i in range(7)], None
 
+    # Nonzero offsets, both signs of a 9-bit delta and inverse permutations.
+    yield "sparse-sign", [[127., -128., -128.], [-128., 127., 127.]], [1., -2., 3.], [
+        range(3), (1, 2, 0), (2, 0, 1)
+    ], None
+
+    # All X columns constant. No exceptions even with a nonzero target total.
+    yield "empty-support", [[-128.] * 3, [1.] * 3], [1., -2., 3.], [range(3)], None
+
     # Both sides of a 65,536-row partial boundary, with nonzero final bytes
     # and partial indicator words. The order reversal moves the rare value.
     for n in (65535, 65537, 262144):
@@ -77,6 +86,12 @@ def fixtures():
         opposite = [127.0] * (n - 1) + [-128.0]
         name = f"tail-{n}" if n != 262144 else "wide-262144"
         yield name, [x, opposite], x, [range(n), range(n - 1, -1, -1)], None
+
+    # The most frequent level need not make up a majority of the data.
+    # Both corrections have magnitude 5,607,762,944 before cancellation.
+    n = 262144
+    x = [-128.] * 90000 + [126.] * 86072 + [127.] * 86072
+    yield "wide-correction", [x, [-1. - v for v in x]], [-128.] * n, [range(n)], None
 
     # H = +2^32 on the constant column. All strengths are zero.
     n = 262144
@@ -125,12 +140,24 @@ def prepare(selection, threads):
             require(trial["draws"][0]["replay"] == pending, "mixed refinement")
         if name == "wide-262144":
             require(trial["draws"][0]["H"] == [4294967041, -4261412864], "wide H")
+        if name == "sparse-sign":
+            require([row["H"] for row in trial["draws"]] ==
+                    [[-1, -1], [-766, 764], [509, -511]], "signed correction")
+            require([row["K"] for row in trial["draws"]] ==
+                    [[255, 255], [2040, 2040], [1785, 1785]], "centered reversal")
+        if name == "wide-correction":
+            require(trial["draws"][0]["H"] == [-1312795648, 1346350080], "wide correction")
         if name == "constant-target":
             require(trial["draws"][0]["H"][0] == 1 << 32, "INT8 upper endpoint")
         block = encode(xs, y, orders, reports)
         wire.extend(block)
         binary = all(len(set(axis)) <= 2 for axis in (*xs, y))
-        expected[name] = (trial, binary, hashlib.sha256(block).hexdigest())
+        levels = []
+        for x in xs:
+            counts = Counter(map(int, x))
+            mode = min(counts, key=lambda v: (-counts[v], v))
+            levels.append([mode, len(x) - counts[mode]])
+        expected[name] = (trial, binary, hashlib.sha256(block).hexdigest(), levels)
         if selection is not None:
             break
     require(expected, "unknown or empty case selection")
@@ -169,8 +196,10 @@ def compare_words(actual, expected, where):
                 f"{where}[{i}] got {value!r}, expected {word}")
 
 
-def check_case(name, actual, trial, binary, digest):
-    fields(actual, "n width binary denominators observed draws", name)
+def check_case(name, actual, trial, binary, digest, levels):
+    fields(actual, "n width binary sparse denominators observed draws", name)
+    require(actual["sparse"] == levels and all(type(v) is int for pair in actual["sparse"]
+                                                for v in pair), f"{name} mode and support")
     for key, expected in (("n", trial["n"]), ("width", len(trial["denominators"]))):
         require(type(actual[key]) is int and actual[key] == expected, f"{name} {key}")
     require(actual["binary"] is binary, f"{name} binary eligibility")
@@ -238,7 +267,7 @@ def main():
         for (name, reference), line in zip(expected.items(), lines[1:], strict=True)
     ]
     emit(dict(
-        schema="gafime.signed-counts.device.v1", governing_source=controls.SOURCE,
+        schema="gafime.signed-counts.device.v2", governing_source=controls.SOURCE,
         payload_sha256=args.sha256, wire_sha256=hashlib.sha256(wire).hexdigest(),
         stdout_sha256=hashlib.sha256(child.stdout).hexdigest(),
         runner_lf_sha256=controls.digest(Path(__file__)),

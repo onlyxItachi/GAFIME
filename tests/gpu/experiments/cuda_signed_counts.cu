@@ -4,6 +4,7 @@
 #include "precision_kernels.cu"
 #include "s61_cut.hpp"
 #include "s61_counts.cuh"
+#include "s61_sparse.cuh"
 
 #include <array>
 #include <cfenv>
@@ -198,15 +199,15 @@ std::vector<Word> packed(const std::vector<Byte>& values, int n, const std::vect
     return result;
 }
 
-template<int Mode>
-std::vector<Decision> filtered(const Trial& a, const Buffer<Plan>& p, const Buffer<Word>& x,
-                               const Buffer<Word>& z, const std::vector<I>& expected) {
+template<class Launch>
+std::vector<Decision> filtered(const Trial& a, const Buffer<Plan>& p, bool binary,
+                               const std::vector<I>& expected, Launch launch) {
     Buffer<I> values(expected.size());
     Buffer<Decision> decisions(a.draws);
     values.send(std::vector<I>(expected.size(), std::numeric_limits<I>::min()));
-    dots<Mode><<<a.draws, 256>>>(x.get(), z.get(), a.n, a.w, a.draws, values.get());
+    launch(values.get());
     ok(cudaGetLastError());
-    decide<<<1, 32>>>(values.get(), p.get(), Mode == 2, decisions.get(), a.draws);
+    decide<<<1, 32>>>(values.get(), p.get(), binary, decisions.get(), a.draws);
     ok(cudaGetLastError());
     auto result = decisions.fetch();
     check(values.fetch() == expected, "raw count");
@@ -308,16 +309,36 @@ void verify(const Trial& a, gpu::CudaKernelLaunchPolicy launch) {
 
     Buffer<Plan> cfg(std::vector<Plan>{plan});
     Buffer<Word> x8(packed(a.x, n, xs, false)), z8(packed(a.z, n, {y}, false));
-    auto rows = filtered<1>(a, cfg, x8, z8, h);
-    auto scalar = filtered<0>(a, cfg, x8, z8, h);
+    auto rows = filtered(a, cfg, false, h, [&](I* out) {
+        dots<1><<<m, 256>>>(x8.get(), z8.get(), n, w, m, out);
+    });
+    auto scalar = filtered(a, cfg, false, h, [&](I* out) {
+        dots<0><<<m, 256>>>(x8.get(), z8.get(), n, w, m, out);
+    });
+
+    auto packed_x = sparse::pack(a.x, n, xs);
+    Buffer<sparse::Entry> entries(packed_x.entries);
+    Buffer<Byte> targets(a.z);
+    auto sparse_rows = filtered(a, cfg, false, h, [&](I* out) {
+        sparse::dots<<<m, 256>>>(entries.get(), targets.get(), packed_x.layout, m, y.total, out);
+    });
     std::vector<Decision> bits;
     if (binary) {
         Buffer<Word> x1(packed(a.x, n, xs, true)), z1(packed(a.z, n, {y}, true));
-        bits = filtered<2>(a, cfg, x1, z1, intersection);
+        bits = filtered(a, cfg, true, intersection, [&](I* out) {
+            dots<2><<<m, 256>>>(x1.get(), z1.get(), n, w, m, out);
+        });
     }
 
     std::cout << "{\"n\":" << n << ",\"width\":" << w << ",\"binary\":" << binary
-              << ",\"denominators\":";
+              << ",\"sparse\":[";
+    const auto& layout = packed_x.layout;
+    for (int i = 0; i < w; ++i) {
+        if (i) std::cout << ',';
+        std::cout << '[' << int(layout.mode[i]) << ','
+                  << layout.offset[i + 1] - layout.offset[i] << ']';
+    }
+    std::cout << "],\"denominators\":";
     emit(native.ds.data(), w);
     std::cout << ",\"observed\":";
     emit(observations.data(), r);
@@ -330,6 +351,7 @@ void verify(const Trial& a, gpu::CudaKernelLaunchPolicy launch) {
                   std::equal(row.unresolved, row.unresolved+r, other.unresolved), "mode disagreement");
         };
         same(scalar[j]);
+        same(sparse_rows[j]);
         if (binary) same(bits[j]);
         check(row.replay < (1u << w) && row.hits < (1u << r), "mask");
         const double* target = native.z.get() + j * n;

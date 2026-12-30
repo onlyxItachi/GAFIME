@@ -22,22 +22,27 @@ inline void check(bool ok, const char* what) {
 struct Axis {
     I total = 0, ss = 0, high_count = 0;
     int low = 127, high = -128;
+    int mode = 0, mode_count = 0;
     bool binary = true;
 };
 
 inline Axis axis(const std::int8_t* v, int n) {
     Axis a;
+    int counts[256]{};
     for (int i = 0; i < n; ++i) {
         int x = v[i];
+        ++counts[x + 128];
         a.total += x;
         a.ss += x * x;
         a.low = std::min(a.low, x);
         a.high = std::max(a.high, x);
     }
-    for (int i = 0; i < n; ++i) {
-        a.high_count += v[i] == a.high;
-        a.binary &= v[i] == a.low || v[i] == a.high;
-    }
+    // The first maximum breaks ties toward the smaller signed byte.
+    const auto* peak = std::max_element(counts, counts + 256);
+    a.mode = static_cast<int>(peak - counts) - 128;
+    a.mode_count = *peak;
+    a.high_count = counts[a.high + 128];
+    a.binary = a.high == a.low || a.high_count + counts[a.low + 128] == n;
     return a;
 }
 
