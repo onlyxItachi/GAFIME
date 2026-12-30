@@ -3,6 +3,9 @@
 #include <ctime>
 #include <iostream>
 #include <sched.h>
+#ifdef GAFIME_L34_PMU
+#include "host_mi_shuffle_perf.hpp"
+#endif
 
 namespace {
 using namespace tag_study;
@@ -121,7 +124,35 @@ Word ticks(clockid_t clock) {
     if (clock_gettime(clock, &ts) != 0) throw std::runtime_error("clock");
     return Word(ts.tv_sec)*1000000000ULL + Word(ts.tv_nsec);
 }
+#ifdef GAFIME_L34_PMU
+struct Sample { Word wall, cpu; l34_perf::Counts counts; };
+
+// These clocks include the PMU control calls. The group read is outside.
+struct Window {
+    const Word cpu = ticks(CLOCK_THREAD_CPUTIME_ID);
+    const Word start = ticks(CLOCK_MONOTONIC_RAW);
+    Window() { l34_perf::group.begin(); }
+    Sample finish() const {
+        l34_perf::group.end();
+        const Word stop = ticks(CLOCK_MONOTONIC_RAW);
+        const Word end = ticks(CLOCK_THREAD_CPUTIME_ID);
+        need(stop > start && end > cpu, "clock order");
+        return {stop - start, end - cpu, l34_perf::group.delta()};
+    }
+};
+Sample empty_window() {
+    Window window;
+    __asm__ __volatile__("" : : : "memory");
+    return window.finish();
+}
+void write_sample(const Sample& s) {
+    std::cout << s.wall << ',' << s.cpu;
+    l34_perf::group.print(s.counts);
+    std::cout << ']';
+}
+#else
 struct Sample { Word wall, cpu; };
+#endif
 
 struct CaseData {
     unsigned n, d;
@@ -181,16 +212,24 @@ struct CaseData {
             std::fill_n(bank.p, n*d, -1.f);
         }
         __asm__ __volatile__("" : : "r"(bank.p), "r"(state.data()) : "memory");
+#ifdef GAFIME_L34_PMU
+        Window window;
+#else
         const Word cpu = ticks(CLOCK_THREAD_CPUTIME_ID);
         const Word start = ticks(CLOCK_MONOTONIC_RAW);
+#endif
         __asm__ __volatile__("" : : : "memory");
         if (arm.active) play<Audit>(bank.p, n, state, plan);
         else if (arm.width == 2) shuffle::interleave<2,true,Audit>(bank.p, y.p, n, d);
         else shuffle::interleave<4,true,Audit>(bank.p, y.p, n, d);
         __asm__ __volatile__("" : : "r"(bank.p), "r"(state.data()) : "memory");
+#ifdef GAFIME_L34_PMU
+        const Sample sample = window.finish();
+#else
         const Word stop = ticks(CLOCK_MONOTONIC_RAW);
         const Word end = ticks(CLOCK_THREAD_CPUTIME_ID);
         need(stop > start && end > cpu, "clock order");
+#endif
         bank.guard();
         y.guard();
         need(!std::memcmp(source.data(), y.p, n*sizeof(float)), "source changed");
@@ -198,7 +237,11 @@ struct CaseData {
         if (arm.active)
             for (unsigned draw = 0; draw < d; ++draw)
                 need(state[draw] == initial(draw) + Word(n-1)*gamma_step, "terminal state");
+#ifdef GAFIME_L34_PMU
+        return sample;
+#else
         return {stop - start, end - cpu};
+#endif
     }
 };
 
@@ -243,7 +286,12 @@ void bench(unsigned launch, unsigned tile) {
     constexpr unsigned order[]{0,1,7,2,6,3,5,4};
     constexpr unsigned ways = std::size(arms);
     static_assert(ways == std::size(order));
+#ifdef GAFIME_L34_PMU
+    l34_perf::group.header();
+    std::cout << launch << ",\"cpu\":" << cpu
+#else
     std::cout << "{\"study\":\"L34\",\"launch\":" << launch << ",\"cpu\":" << cpu
+#endif
               << ",\"tile\":" << tile << ",\"reverse_copy\":" << unsigned(reverse)
               << ",\"arms\":[";
     for (unsigned i = 0; i < ways; ++i)
@@ -254,6 +302,10 @@ void bench(unsigned launch, unsigned tile) {
         const unsigned position = (launch & 2u) ? count-1-k : k;
         const unsigned n = panels[(position + 5*(launch/4)) % count];
         CaseData data(n, draws, 1);
+#ifdef GAFIME_L34_PMU
+        std::array<Sample,8> empty{};
+        for (unsigned i = 0; i < 4; ++i) empty[i] = empty_window();
+#endif
         for (unsigned i = 0; i < ways; ++i)
             data.take<false>(arms[(launch+i)%ways], tile, reverse);
 
@@ -265,15 +317,32 @@ void bench(unsigned launch, unsigned tile) {
                 samples[row*ways+col] = {arm, data.take<false>(arms[arm], tile, reverse)};
             }
         }
+#ifdef GAFIME_L34_PMU
+        for (unsigned i = 4; i < 8; ++i) empty[i] = empty_window();
+#endif
         need(cpu == sched_getcpu(), "CPU changed");
         std::cout << "{\"rows\":" << n << ",\"draws\":" << draws
                   << ",\"input_fnv\":" << word_hash(data.y.p, n)
                   << ",\"result_fnv\":" << word_hash(data.expected.data(), n*draws)
+#ifdef GAFIME_L34_PMU
+                  << ",\"empty\":[";
+        for (unsigned i = 0; i < empty.size(); ++i) {
+            std::cout << (i ? ",[" : "[");
+            write_sample(empty[i]);
+        }
+        std::cout << "],\"samples\":[";
+#else
                   << ",\"samples\":[";
+#endif
         for (unsigned i = 0; i < samples.size(); ++i) {
             if (i) std::cout << ',';
             const auto& x = samples[i];
+#ifdef GAFIME_L34_PMU
+            std::cout << '[' << x.arm << ',';
+            write_sample(x.time);
+#else
             std::cout << '[' << x.arm << ',' << x.time.wall << ',' << x.time.cpu << ']';
+#endif
         }
         std::cout << "]}\n";
     }
@@ -283,10 +352,17 @@ void bench(unsigned launch, unsigned tile) {
 int main(int argc, char** argv) try {
     if (argc == 2 && std::string(argv[1]) == "check") gate();
     else {
+#ifdef GAFIME_L34_PMU
+        need(argc == 5 && std::string(argv[1]) == "count", "check | count LAUNCH TILE GROUP");
+#else
         need(argc == 4 && std::string(argv[1]) == "bench", "check | bench LAUNCH TILE");
+#endif
         const std::string launch(argv[2]), tile(argv[3]);
         need(launch.size() == 1 && launch[0] >= '0' && launch[0] <= '7', "launch 0..7");
         need(tile == "512" || tile == "2048", "tile 512 or 2048");
+#ifdef GAFIME_L34_PMU
+        l34_perf::group.open(argv[4]);
+#endif
         bench(unsigned(launch[0]-'0'), tile == "512" ? 512u : 2048u);
     }
     return std::cout.flush() ? 0 : 1;
