@@ -160,7 +160,17 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
     assert!(column.contains("R::rank_correlation(&x, target)"));
     let conversion = precision_item("impl RankValue for f64 {");
     assert!(conversion.contains("position as f64 * 0.5"));
-    assert!(reduction.contains("crate::simd::midrank_corr_f64(x, y)"));
+    let midrank = precision_item("impl Midrank for f64 {");
+    assert!(midrank.contains("crate::simd::midrank_corr_f64(x, y)"));
+    assert!(include_str!("../src/kernels/precision.rs").contains("trait Reduction: Midrank {"));
+    let bootstrap = include_str!("../src/significance/bootstrap_order.rs")
+        .split_once("fn score(&mut self, y: &Labels, seed: u64)")
+        .expect("multiplicity-based bootstrap scorer")
+        .1
+        .split_once("\n    }")
+        .expect("end of bootstrap scorer")
+        .0;
+    assert!(bootstrap.contains("R::rank_correlation(&left.ranks, &right.ranks)"));
     assert!(reduction.contains("crate::simd::compact_midrank_corr_f64(x, y)"));
     let simd = include_str!("../src/simd/covariance_f64.rs");
     let item = |name| {
@@ -205,6 +215,8 @@ fn mixed_and_fp64_spearman_finalize_through_binary64_pearson() {
         draw,
         column,
         conversion,
+        midrank,
+        bootstrap,
         reduction,
         guard,
         ranks,

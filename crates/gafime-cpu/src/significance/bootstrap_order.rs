@@ -8,15 +8,18 @@ use super::{
 };
 use crate::kernels::precision::Midrank;
 use rayon::prelude::*;
+use std::sync::OnceLock;
 
-// Bound the worst-width row payload, including a full charge for the
-// shared target. Two u32 label maps, two u32 count/order buffers and two
-// rank vectors. The target sort scratch dies before the worker loop.
-// Interaction and per-repeat buffers are the same as in the ordinary path.
+// Worst-width payload per live scratch: two u32 label maps (including
+// masked Y), two u32 count/order buffers and two rank vectors. A shared
+// target map costs at most another 2 MiB once per invocation. Interaction
+// and repeat buffers are the same as in the ordinary path.
 const BYTES_PER_ROW: usize = 4 * size_of::<u32>() + 2 * size_of::<f64>();
 const MAX_ROWS: usize = (16 * 1024 * 1024) / BYTES_PER_ROW;
 const MISSING: u32 = u32::MAX;
-const _: () = assert!(2 * MAX_ROWS < u32::MAX as usize);
+const _: () = assert!(2 * MAX_ROWS < u32::MAX as usize && MAX_ROWS <= 1 << 21);
+
+type SharedTarget = OnceLock<OrchestratorResult<Labels>>;
 
 pub(super) fn eligible(
     params: &SignificanceParams,
@@ -39,25 +42,10 @@ struct Labels {
 }
 
 impl Labels {
-    fn build<T: PartialOrd + Copy>(
-        &mut self,
-        values: &[T],
-        finite: impl Fn(T) -> bool,
-        order: &mut Vec<u32>,
-    ) -> OrchestratorResult<()> {
-        if values.len() > MAX_ROWS {
-            return Err(OrchestratorError::InvalidPlan(
-                "bootstrap order exceeds row budget",
-            ));
-        }
-        prepare_bootstrap_buffer(order, values.len())?;
+    /// Order holds exactly the paired finite row indices, in any order.
+    fn build<T: PartialOrd>(&mut self, values: &[T], order: &mut [u32]) -> OrchestratorResult<()> {
         prepare_bootstrap_buffer(&mut self.by_row, values.len())?;
         self.by_row.resize(values.len(), MISSING);
-        for (i, &v) in values.iter().enumerate() {
-            if finite(v) {
-                order.push(i as u32);
-            }
-        }
         order.sort_unstable_by(|&a, &b| {
             values[a as usize]
                 .partial_cmp(&values[b as usize])
@@ -80,8 +68,9 @@ impl Labels {
 fn paired(x: &Labels, y: &Labels, seed: u64, mut visit: impl FnMut(usize, usize)) {
     for i in bootstrap_rows(x.by_row.len(), seed) {
         let a = x.by_row[i];
-        let b = y.by_row[i];
-        if a != MISSING && b != MISSING {
+        if a != MISSING {
+            let b = y.by_row[i];
+            debug_assert_ne!(b, MISSING);
             visit(a as usize, b as usize);
         }
     }
@@ -97,10 +86,10 @@ impl<R: Midrank> Axis<R> {
     fn reset(&mut self, labels: &Labels) -> OrchestratorResult<()> {
         prepare_bootstrap_buffer(&mut self.counts, labels.groups)?;
         self.counts.resize(labels.groups, 0);
-        prepare_bootstrap_buffer(&mut self.ranks, labels.by_row.len())
+        Ok(())
     }
 
-    fn prefix(&mut self) {
+    fn prefix(&mut self) -> OrchestratorResult<usize> {
         let mut begin = 0;
         for cell in &mut self.counts {
             let count = *cell;
@@ -111,6 +100,8 @@ impl<R: Midrank> Axis<R> {
                 begin += count;
             }
         }
+        prepare_bootstrap_buffer(&mut self.ranks, begin as usize)?;
+        Ok(begin as usize)
     }
 
     #[inline]
@@ -128,19 +119,63 @@ struct Draw<R> {
 }
 
 impl<R: Midrank> Draw<R> {
-    fn prepare<T: Copy + PartialOrd>(
+    fn prepare<'a, T: Copy + PartialOrd>(
         &mut self,
         signal: &[T],
-        target: &Labels,
+        target: &[T],
         finite: impl Fn(T) -> bool,
-    ) -> OrchestratorResult<()> {
-        if signal.len() != target.by_row.len() {
+        shared: &'a SharedTarget,
+        masked: &'a mut Labels,
+    ) -> OrchestratorResult<Option<&'a Labels>> {
+        if signal.len() != target.len() {
             return Err(OrchestratorError::InvalidPlan(
                 "bootstrap signal length does not match target",
             ));
         }
-        self.x.build(signal, finite, &mut self.left.counts)?;
-        Ok(())
+        if signal.len() > MAX_ROWS {
+            return Err(OrchestratorError::InvalidPlan(
+                "bootstrap order exceeds row budget",
+            ));
+        }
+        let rows = &mut self.left.counts;
+        prepare_bootstrap_buffer(rows, signal.len())?;
+        let mut all_target_rows = true;
+        for (i, (&x, &y)) in signal.iter().zip(target).enumerate() {
+            if finite(y) {
+                if finite(x) {
+                    rows.push(i as u32);
+                } else {
+                    all_target_rows = false;
+                }
+            }
+        }
+        // No draw can introduce variation on a constant paired axis.
+        // The same rank bounds as precision::zero_score_schedule apply
+        // to either axis, including signed zeros and every multiplicity.
+        let Some(&first) = rows.first() else {
+            return Ok(None);
+        };
+        let constant = |axis: &[T]| {
+            rows.iter()
+                .all(|&i| axis[i as usize] == axis[first as usize])
+        };
+        if constant(signal) || constant(target) {
+            return Ok(None);
+        }
+        self.x.build(signal, rows)?;
+        // Reuse X's permutation of exactly the surviving source indices.
+        // Only share Y when every finite target row participated.
+        if all_target_rows {
+            let result = shared.get_or_init(|| {
+                let mut y = Labels::default();
+                y.build(target, rows)?;
+                Ok(y)
+            });
+            result.as_ref().map(Some).map_err(Clone::clone)
+        } else {
+            masked.build(target, rows)?;
+            Ok(Some(masked))
+        }
     }
 
     fn score(&mut self, y: &Labels, seed: u64) -> OrchestratorResult<R> {
@@ -151,17 +186,18 @@ impl<R: Midrank> Draw<R> {
             left.counts[a] += 1;
             right.counts[b] += 1;
         });
-        left.prefix();
-        right.prefix();
+        let kept = left.prefix()?;
+        let other = right.prefix()?;
+        debug_assert_eq!(kept, other);
+        // With fewer than two pairs both ranks would be constant.
+        if kept <= 1 {
+            return Ok(R::default());
+        }
         paired(x, y, seed, |a, b| {
             left.emit(a);
             right.emit(b);
         });
-        Ok(if left.ranks.is_empty() {
-            R::default()
-        } else {
-            R::rank_correlation(&left.ranks, &right.ranks)
-        })
+        Ok(R::rank_correlation(&left.ranks, &right.ranks))
     }
 }
 
@@ -176,25 +212,34 @@ pub(super) fn ordered<T, R, S>(
     summarize: fn(&[Vec<R>]) -> Summary<R>,
 ) -> OrchestratorResult<Vec<Summary<R>>>
 where
-    T: Copy + PartialOrd + Send,
+    T: Copy + PartialOrd + Send + Sync,
     R: Midrank + Send,
     S: BootstrapSignals<T> + ?Sized,
 {
-    let mut y = Labels::default();
-    y.build(target, &finite, &mut Vec::new())?;
+    let shared = SharedTarget::new();
     let repeats = params.num_repeats as usize;
     candidate_ids
         .par_iter()
         .enumerate()
         .map_init(
-            || (Vec::new(), Vec::new(), Draw::<R>::default()),
-            |(interaction, samples, draw), (candidate, &id)| {
+            || {
+                (
+                    Vec::new(),
+                    Vec::new(),
+                    Draw::<R>::default(),
+                    Labels::default(),
+                )
+            },
+            |(interaction, samples, draw, masked), (candidate, &id)| {
                 prepare_bootstrap_samples(samples, 1, repeats)?;
                 let signal = signals.signal(candidate, interaction)?;
-                draw.prepare(signal, &y, &finite)?;
-                for repeat in 0..repeats {
-                    let seed = bootstrap_seed(params.random_seed, id, repeat);
-                    samples[0].push(draw.score(&y, seed)?);
+                if let Some(y) = draw.prepare(signal, target, &finite, &shared, masked)? {
+                    for repeat in 0..repeats {
+                        let seed = bootstrap_seed(params.random_seed, id, repeat);
+                        samples[0].push(draw.score(y, seed)?);
+                    }
+                } else {
+                    samples[0].resize(repeats, R::default());
                 }
                 Ok(summarize(samples))
             },
@@ -210,19 +255,29 @@ mod tests {
 
     #[test]
     fn a_repeated_row_changes_both_tie_masses() {
-        let mut y = Labels::default();
-        y.build(&[0.0, 2.0, 1.0, 3.0], f64::is_finite, &mut vec![])
-            .unwrap();
+        let shared = SharedTarget::new();
+        let mut masked = Labels::default();
         let mut draw = Draw::<f64>::default();
-        draw.prepare(&[0.0, 1.0, 2.0, 3.0], &y, f64::is_finite)
+        let target = [0.0, 2.0, 1.0, 3.0];
+        let y = draw
+            .prepare(
+                &[0.0, 1.0, 2.0, 3.0],
+                &target,
+                f64::is_finite,
+                &shared,
+                &mut masked,
+            )
+            .unwrap()
             .unwrap();
         assert_eq!(bootstrap_indices(4, 357), [0, 0, 1, 2]);
-        let result = draw.score(&y, 357).unwrap();
+        let result = draw.score(y, 357).unwrap();
         assert_eq!(draw.left.ranks, [0.5, 0.5, 2.0, 3.0]);
         assert_eq!(draw.right.ranks, [0.5, 0.5, 3.0, 2.0]);
         assert!((result - 7.0 / 9.0).abs() < 1e-14);
         // Gathering original ranks would give 7/11.
-        assert!(draw.prepare(&[1.0; 3], &y, f64::is_finite).is_err());
+        assert!(draw
+            .prepare(&[1.0; 3], &target, f64::is_finite, &shared, &mut masked)
+            .is_err());
     }
 
     #[test]
@@ -238,8 +293,9 @@ mod tests {
             f32::NAN,
             3.0,
         ];
-        let mut labels = Labels::default();
-        labels.build(&y, f32::is_finite, &mut vec![]).unwrap();
+        let shared = SharedTarget::new();
+        let mut a_mask = Labels::default();
+        let mut b_mask = Labels::default();
         let mut small = Draw::<f32>::default();
         let mut wide = Draw::<f64>::default();
         for x in [
@@ -269,27 +325,36 @@ mod tests {
             ],
             [4.0, 1.0, 2.0, 3.0, 0.0, 5.0, 1.0, 2.0, 1.0],
         ] {
-            small.prepare(&x, &labels, f32::is_finite).unwrap();
-            wide.prepare(&x, &labels, f32::is_finite).unwrap();
+            let first = small
+                .prepare(&x, &y, f32::is_finite, &shared, &mut a_mask)
+                .unwrap();
+            let second = wide
+                .prepare(&x, &y, f32::is_finite, &shared, &mut b_mask)
+                .unwrap();
             for seed in (0..64).chain([u64::MAX]) {
                 let pairs = bootstrap_indices(y.len(), seed);
                 let a: Vec<_> = pairs.iter().map(|&i| x[i]).collect();
                 let b: Vec<_> = pairs.iter().map(|&i| y[i]).collect();
                 assert_eq!(
-                    small.score(&labels, seed).unwrap().to_bits(),
+                    first
+                        .map_or(0.0, |labels| small.score(labels, seed).unwrap())
+                        .to_bits(),
                     spearman_f32(&a, &b).to_bits()
                 );
                 assert_eq!(
-                    wide.score(&labels, seed).unwrap().to_bits(),
+                    second
+                        .map_or(0.0, |labels| wide.score(labels, seed).unwrap())
+                        .to_bits(),
                     spearman_mixed(&a, &b).to_bits()
                 );
-                assert_eq!(
-                    small.left.ranks.len(),
-                    a.iter()
+                if first.is_some() {
+                    let kept = a
+                        .iter()
                         .zip(&b)
                         .filter(|(u, v)| u.is_finite() && v.is_finite())
-                        .count()
-                );
+                        .count();
+                    assert_eq!(small.left.ranks.len(), if kept <= 1 { 0 } else { kept });
+                }
             }
         }
     }
@@ -301,18 +366,106 @@ mod tests {
                 .map(|i| 1.0 + (i % 17) as f64 * f64::EPSILON)
                 .collect();
             let y: Vec<_> = (0..n).map(|i| ((i * 5 + i / 3) % 37) as f64).collect();
-            let mut labels = Labels::default();
-            labels.build(&y, f64::is_finite, &mut vec![]).unwrap();
+            let shared = SharedTarget::new();
+            let mut masked = Labels::default();
             let mut draw = Draw::<f64>::default();
-            draw.prepare(&x, &labels, f64::is_finite).unwrap();
+            let labels = draw
+                .prepare(&x, &y, f64::is_finite, &shared, &mut masked)
+                .unwrap()
+                .unwrap();
             assert_eq!(draw.x.groups, 17);
             let rows = bootstrap_indices(n, 201);
             let a: Vec<_> = rows.iter().map(|&i| x[i]).collect();
             let b: Vec<_> = rows.iter().map(|&i| y[i]).collect();
             assert_eq!(
-                draw.score(&labels, 201).unwrap().to_bits(),
+                draw.score(labels, 201).unwrap().to_bits(),
                 spearman_f64(&a, &b).to_bits()
             );
+        }
+    }
+
+    #[test]
+    fn only_sort_paired_rows_and_never_publish_a_subset() {
+        let mut draw = Draw::<f64>::default();
+        let mut masked = Labels::default();
+        let shared = SharedTarget::new();
+        let y: Vec<_> = (0..1024)
+            .map(|i| if i % 2 == 0 { i as f32 } else { f32::NAN })
+            .collect();
+        let mut x: Vec<_> = (0..1024)
+            .map(|i| if i % 2 == 1 { i as f32 } else { f32::INFINITY })
+            .collect();
+        for _ in 0..2 {
+            assert!(draw
+                .prepare(&x, &y, f32::is_finite, &shared, &mut masked)
+                .unwrap()
+                .is_none());
+            x[10] = -0.0;
+            x[72] = 0.0;
+        }
+        assert!(shared.get().is_none());
+        assert!(masked.by_row.is_empty() && draw.x.by_row.is_empty());
+        x[72] = 1.0;
+        let labels = draw
+            .prepare(&x, &y, f32::is_finite, &shared, &mut masked)
+            .unwrap()
+            .unwrap();
+        assert_eq!((draw.x.groups, labels.groups), (2, 2));
+        assert!(shared.get().is_none());
+        assert_eq!(labels.by_row[8], MISSING);
+        x.fill(1.0);
+        x[10] = 2.0;
+        let labels = draw
+            .prepare(&x, &y, f32::is_finite, &shared, &mut masked)
+            .unwrap()
+            .unwrap();
+        assert_eq!(labels.groups, 512);
+        assert!(std::ptr::eq(
+            labels,
+            shared.get().unwrap().as_ref().unwrap()
+        ));
+        x[8] = f32::NAN;
+        let labels = draw
+            .prepare(&x, &y, f32::is_finite, &shared, &mut masked)
+            .unwrap()
+            .unwrap();
+        assert_eq!(labels.groups, 511);
+        assert_eq!(labels.by_row[8], MISSING);
+        assert_eq!(shared.get().unwrap().as_ref().unwrap().by_row[8], 4);
+    }
+
+    #[test]
+    fn a_draw_with_no_survivors_clears_prior_ranks() {
+        let shared = SharedTarget::new();
+        let mut masked = Labels::default();
+        let mut draw = Draw::<f64>::default();
+        let x = [f32::NAN, 2.0, 1.0, f32::INFINITY];
+        assert!(draw
+            .prepare(
+                &x,
+                &[3.0, -0.0, 0.0, 4.0],
+                f32::is_finite,
+                &shared,
+                &mut masked
+            )
+            .unwrap()
+            .is_none());
+        let y = draw
+            .prepare(
+                &x,
+                &[3.0, -1.0, 2.0, 4.0],
+                f32::is_finite,
+                &shared,
+                &mut masked,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(bootstrap_indices(4, 0), [3, 0, 3, 0]);
+        assert_eq!(bootstrap_indices(4, 7), [3, 0, 2, 3]);
+        for (seed, expected, len) in [(357, -1.0_f64, 2), (0, 0.0, 0), (357, -1.0, 2), (7, 0.0, 0)]
+        {
+            assert_eq!(draw.score(y, seed).unwrap().to_bits(), expected.to_bits());
+            assert_eq!((draw.left.ranks.len(), draw.right.ranks.len()), (len, len));
         }
     }
 

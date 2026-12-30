@@ -7609,12 +7609,50 @@ mod tests {
             vec![f32::NAN; target.len()],
             vec![1.0; target.len()],
         ];
+        check_masked_bootstrap(signals, target, metrics, ids);
+    }
+
+    #[test]
+    fn spearman_bootstrap_spans_degenerate_masked_and_shared_targets() {
+        let target: [f32; 257] = std::array::from_fn(|i| i as f32);
+        let descending: Vec<_> = target.iter().map(|v| -v).collect();
+        let signals = [
+            descending.clone(),
+            vec![f32::NAN; 257],
+            (0..257)
+                .map(|i| if i % 2 == 0 { 0.0 } else { -0.0 })
+                .collect(),
+            (0..257)
+                .map(|i| {
+                    if i % 17 == 0 {
+                        (i % 7) as f32
+                    } else {
+                        f32::INFINITY
+                    }
+                })
+                .collect(),
+            descending,
+        ];
+        check_masked_bootstrap(
+            signals,
+            target,
+            [MetricKernel::Spearman],
+            [91, 16, 7, u64::MAX, 63],
+        );
+    }
+
+    fn check_masked_bootstrap<const K: usize, const N: usize, const M: usize>(
+        signals: [Vec<f32>; K],
+        target: [f32; N],
+        metrics: [MetricKernel; M],
+        ids: [u64; K],
+    ) {
         let target64 = target.map(f64::from);
         let mut signals64 = signals
             .each_ref()
             .map(|s| s.iter().copied().map(f64::from).collect::<Vec<_>>());
         signals64[0][4] += f64::EPSILON;
-        for (num_repeats, mi_approximate) in [(1, false), (2, true), (5, false)] {
+        for (num_repeats, mi_approximate) in [(1, false), (2, true), (3, true), (5, false)] {
             let params = SignificanceParams {
                 num_repeats,
                 mi_approximate,

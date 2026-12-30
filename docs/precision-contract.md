@@ -437,13 +437,34 @@ the raw SIMD histogram interface.
 Continuous significance with precomputed observations can evaluate the
 complete permutation family without retaining every selected signal.
 For bootstrap repeats, workers borrow an available unary column or produce
-the current interaction in scratch. Each draw copies the signal and target
-at the same sampled row before the scorer applies its finite-pair mask.
-The two reusable draw buffers hold `2 × rows` values in the input storage
-type (fp32 for mixed). Each live typed bootstrap worker avoids a separate
-`rows × size_of::<usize>()` index payload. Interaction, metric and repeat
-scratch are additional. Selection, candidate-based seeds, repeat order and
-the observed and null score definitions are unchanged.
+the current interaction in scratch. The general typed route draws paired
+signal and target values into two reusable buffers holding `2 × rows`
+values in the input storage type (fp32 for mixed). The scorer applies its
+finite-pair mask after sampling.
+
+On 64-bit Core, Spearman alone with at least three bootstrap repeats and
+64 through 524,288 rows can instead use source tie groups. Group labels
+preserve comparisons in the input storage type, including ties at signed
+zero. A worker orders only jointly finite source rows. It may share a
+target order within one invocation when all finite target rows participate.
+Empty pairs or a constant paired axis give +0 on every repeat under the
+bounded midrank rules. Other candidates count sampled multiplicities for
+both axes. A draw with fewer than two survivors gives +0. For each group
+with at least one sampled row in the remaining draws,
+twice the zero-based midrank equals twice the preceding sample count
+plus the group count minus one. Replaying the same local seed emits these
+ranks in surviving draw order for the existing typed correlation reducer.
+Every invalid pair still consumes its random index. Original ranks would
+give incorrect weights when rows repeat.
+
+Each live group scratch requests at most two u32 label maps, two u32
+order/count vectors and two rank vectors (fp32 or binary64 for mixed and
+fp64), each bounded by the row count. That is at most 12 MiB for fp32 or
+16 MiB otherwise. A shared target map adds at most 2 MiB once per call.
+These payload bounds exclude allocation overhead, interactions, samples
+and results. Neither route retains a separate sampled index vector.
+Selection, candidate-based seeds, repeat order, observed scores and null
+score definitions are unchanged.
 The [ordering measurements](evidence/v1.1-core-order.md) and
 [resampling measurements](evidence/v1.1-core-resampling.md) predate this
 paired draw implementation.
