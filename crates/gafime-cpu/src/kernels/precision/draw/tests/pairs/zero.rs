@@ -182,6 +182,31 @@ fn exact_centered_bound_excludes_tiny_factors_and_rounded_constant_means() {
 }
 
 #[test]
+fn one_subnormal_step_changes_mixed_spearman() {
+    // Both inputs are normal. Their exact midpoint narrows to the lower
+    // (even) f32. The products -0 and 2^-149 have distinct ranks.
+    let lo = f32::MIN_POSITIVE;
+    let hi = f32::from_bits(lo.to_bits() + 1);
+    let matrix = CpuPrecisionMatrix::from_row_major_f64(
+        Mixed,
+        2,
+        2,
+        vec![f64::from(lo), -1., f64::from(hi), 1.],
+        vec![-1., 1.],
+    )
+    .unwrap();
+    let combo = [0, 1];
+    let metrics = &[Spearman];
+    assert_eq!(matrix.column_centered_abs_max_f32(0).unwrap().to_bits(), 1);
+    assert_eq!(product_shortcut(&matrix, &combo, metrics), None);
+    let scored = score_precision_continuous_combo(&matrix, &combo, metrics, 16, false).unwrap();
+    let CpuPrecisionSlice::F64(scores) = view(&scored) else {
+        panic!("mixed metrics must retain their f64 output");
+    };
+    assert_eq!(scores, [1.0]);
+}
+
+#[test]
 fn zero_product_does_not_hide_an_overflowing_opposite_variance() {
     for profile in [Fp32, Mixed, Fp64] {
         let huge = if profile == Fp64 {
