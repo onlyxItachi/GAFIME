@@ -1,0 +1,211 @@
+
+Fatbin elf code:
+================
+arch = sm_89
+code version = [1,8]
+host = linux
+compile_size = 64bit
+
+Resource usage:
+ Common:
+  GLOBAL:0
+ Function __cuda_sm20_div_rn_f64_full:
+  REG:32 STACK:0 SHARED:0 LOCAL:0 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function __cuda_sm3x_div_rn_noftz_f32_slowpath:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function __cuda_sm20_dsqrt_rn_f64_mediumpath_v1:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function __cuda_sm20_dblrcp_rn_slowpath_v3:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function __cuda_sm20_rem_u64:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function __cuda_sm20_div_u64:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function __cuda_sm20_sqrt_rn_f32_slowpath:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function __cuda_sm20_rcp_rn_f32_slowpath:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function __cuda_sm70_shflsync_down_p:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN9tag_study6scoresILb1ELb0ELb0EEEvNS_5ShapeENS_4DataE:
+  REG:40 STACK:0 SHARED:37940 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN9tag_study6scoresILb1ELb1ELb0EEEvNS_5ShapeENS_4DataE:
+  REG:43 STACK:0 SHARED:37940 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN9tag_study6scoresILb0ELb1ELb0EEEvNS_5ShapeENS_4DataE:
+  REG:44 STACK:0 SHARED:37940 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN9tag_study6scoresILb1ELb0ELb1EEEvNS_5ShapeENS_4DataE:
+  REG:40 STACK:0 SHARED:37940 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN9tag_study6scoresILb1ELb1ELb1EEEvNS_5ShapeENS_4DataE:
+  REG:43 STACK:0 SHARED:37940 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN9tag_study6scoresILb0ELb1ELb1EEEvNS_5ShapeENS_4DataE:
+  REG:44 STACK:0 SHARED:37940 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN9tag_study7prepareENS_5ShapeENS_4DataE:
+  REG:40 STACK:0 SHARED:488 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIdddLb0ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:46 STACK:0 SHARED:13312 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIdddLb1ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:48 STACK:0 SHARED:13312 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIdddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:38 STACK:0 SHARED:13312 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel25build_target_ranks_kernelIdEEvPKT_mPm:
+  REG:40 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:376 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj0EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:48 STACK:0 SHARED:38084 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj96EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:42 STACK:0 SHARED:38084 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj64EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:42 STACK:0 SHARED:17348 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj48EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:42 STACK:0 SHARED:10052 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj32EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:42 STACK:0 SHARED:4804 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj24EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:42 STACK:0 SHARED:2948 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj16EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:42 STACK:0 SHARED:1604 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj12EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:42 STACK:0 SHARED:1124 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj8EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:42 STACK:0 SHARED:772 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj4EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:53 STACK:0 SHARED:420 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIdddLj0ELj2EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:43 STACK:0 SHARED:356 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel23continuous_unary_kernelIdddEEvPKT_S4_PKNS0_17TargetStatsDeviceIT0_EEPKNS0_23UnaryFeatureStatsDeviceIS6_EEPKjmmmSF_jPT1_:
+  REG:32 STACK:0 SHARED:2048 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel17continuous_kernelIdddLb0ELj0EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:48 STACK:0 SHARED:12304 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel17continuous_kernelIdddLb1ELj0EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:64 STACK:0 SHARED:12320 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel24continuous_serial_kernelIdddLb0EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:44 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel24continuous_serial_kernelIdddLb1EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:66 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel30interaction_diagnostics_kernelIdEEvPKT_S4_S4_PKjmjPmPj:
+  REG:40 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:416 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel26unary_feature_stats_kernelIddEEvPKT_mjPNS0_23UnaryFeatureStatsDeviceIT0_EE:
+  REG:38 STACK:0 SHARED:6152 LOCAL:0 CONSTANT[0]:384 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel19target_stats_kernelIddEEvPKT_mPNS0_17TargetStatsDeviceIT0_EE:
+  REG:35 STACK:0 SHARED:6152 LOCAL:0 CONSTANT[0]:376 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel29accumulate_exceedances_kernelIdEEvPKT_PKjjS4_mPj:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:400 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel26selected_metric_max_kernelIdEEvPKT_mPKjjPS2_:
+  REG:16 STACK:0 SHARED:2048 LOCAL:0 CONSTANT[0]:392 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel25copy_selected_rows_kernelIdEEvPKT_PKjmjPS2_:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:392 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel26merge_topk_partials_kernelIdLb0EEEvPKT_PKjmjPj:
+  REG:20 STACK:0 SHARED:3084 LOCAL:0 CONSTANT[0]:392 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel26merge_topk_partials_kernelIdLb1EEEvPKT_PKjmjPj:
+  REG:20 STACK:0 SHARED:3084 LOCAL:0 CONSTANT[0]:392 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel27select_topk_partials_kernelIdLb0EEEvPKT_mjjjPS2_Pj:
+  REG:27 STACK:0 SHARED:3084 LOCAL:0 CONSTANT[0]:400 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel27select_topk_partials_kernelIdLb1EEEvPKT_mjjjPS2_Pj:
+  REG:27 STACK:0 SHARED:3084 LOCAL:0 CONSTANT[0]:400 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb0ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:48 STACK:0 SHARED:13312 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:48 STACK:0 SHARED:13312 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfddLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:36 STACK:0 SHARED:13312 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj0EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:44 STACK:0 SHARED:37940 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj96EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:47 STACK:0 SHARED:37940 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj64EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:47 STACK:0 SHARED:17204 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj48EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:47 STACK:0 SHARED:9908 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj32EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:47 STACK:0 SHARED:4660 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj24EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:47 STACK:0 SHARED:2804 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj16EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:47 STACK:0 SHARED:1460 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj12EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:47 STACK:0 SHARED:980 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj8EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:47 STACK:0 SHARED:628 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj4EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:52 STACK:0 SHARED:276 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfddLj0ELj2EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:42 STACK:0 SHARED:212 LOCAL:0 CONSTANT[2]:80 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel23continuous_unary_kernelIfddEEvPKT_S4_PKNS0_17TargetStatsDeviceIT0_EEPKNS0_23UnaryFeatureStatsDeviceIS6_EEPKjmmmSF_jPT1_:
+  REG:32 STACK:0 SHARED:2048 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel17continuous_kernelIfddLb0ELj0EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:40 STACK:0 SHARED:12304 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel17continuous_kernelIfddLb1ELj0EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:62 STACK:0 SHARED:12320 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel24continuous_serial_kernelIfddLb0EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:42 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel24continuous_serial_kernelIfddLb1EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:62 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel26unary_feature_stats_kernelIfdEEvPKT_mjPNS0_23UnaryFeatureStatsDeviceIT0_EE:
+  REG:38 STACK:0 SHARED:6152 LOCAL:0 CONSTANT[0]:384 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel19target_stats_kernelIfdEEvPKT_mPNS0_17TargetStatsDeviceIT0_EE:
+  REG:35 STACK:0 SHARED:6152 LOCAL:0 CONSTANT[0]:376 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel29accumulate_exceedances_kernelIfEEvPKT_PKjjS4_mPj:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:400 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel26selected_metric_max_kernelIfEEvPKT_mPKjjPS2_:
+  REG:12 STACK:0 SHARED:1024 LOCAL:0 CONSTANT[0]:392 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel25copy_selected_rows_kernelIfEEvPKT_PKjmjPS2_:
+  REG:24 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:392 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel26merge_topk_partials_kernelIfLb0EEEvPKT_PKjmjPj:
+  REG:17 STACK:0 SHARED:2056 LOCAL:0 CONSTANT[0]:392 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel26merge_topk_partials_kernelIfLb1EEEvPKT_PKjmjPj:
+  REG:17 STACK:0 SHARED:2056 LOCAL:0 CONSTANT[0]:392 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel27select_topk_partials_kernelIfLb0EEEvPKT_mjjjPS2_Pj:
+  REG:23 STACK:0 SHARED:2056 LOCAL:0 CONSTANT[0]:400 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel27select_topk_partials_kernelIfLb1EEEvPKT_mjjjPS2_Pj:
+  REG:23 STACK:0 SHARED:2056 LOCAL:0 CONSTANT[0]:400 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfffLb0ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:40 STACK:0 SHARED:8192 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfffLb1ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:40 STACK:0 SHARED:8192 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfffLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:38 STACK:0 SHARED:8192 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel25build_target_ranks_kernelIfEEvPKT_mPm:
+  REG:40 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:376 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj0EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:40 STACK:0 SHARED:37908 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj96EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:43 STACK:0 SHARED:37908 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj64EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:43 STACK:0 SHARED:17172 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj48EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:43 STACK:0 SHARED:9876 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj32EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:43 STACK:0 SHARED:4628 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj24EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:43 STACK:0 SHARED:2772 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj16EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:43 STACK:0 SHARED:1428 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj12EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:43 STACK:0 SHARED:948 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj8EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:43 STACK:0 SHARED:596 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj4EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:38 STACK:0 SHARED:276 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel18mutual_info_kernelIfffLj0ELj2EEEvPKT_S4_S4_PKjmjmmjjjPT1_:
+  REG:40 STACK:0 SHARED:212 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel23continuous_unary_kernelIfffEEvPKT_S4_PKNS0_17TargetStatsDeviceIT0_EEPKNS0_23UnaryFeatureStatsDeviceIS6_EEPKjmmmSF_jPT1_:
+  REG:24 STACK:0 SHARED:1024 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel17continuous_kernelIfffLb0ELj0EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:40 STACK:0 SHARED:7176 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel17continuous_kernelIfffLb1ELj0EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:44 STACK:0 SHARED:7184 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel24continuous_serial_kernelIfffLb0EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:39 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel24continuous_serial_kernelIfffLb1EEEvPKT_S4_S4_PKjmjmmS6_jPT1_:
+  REG:44 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel30interaction_diagnostics_kernelIfEEvPKT_S4_S4_PKjmjPmPj:
+  REG:39 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:416 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel26unary_feature_stats_kernelIffEEvPKT_mjPNS0_23UnaryFeatureStatsDeviceIT0_EE:
+  REG:30 STACK:0 SHARED:4100 LOCAL:0 CONSTANT[0]:384 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel19target_stats_kernelIffEEvPKT_mPNS0_17TargetStatsDeviceIT0_EE:
+  REG:26 STACK:0 SHARED:4100 LOCAL:0 CONSTANT[0]:376 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfdfLb0ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:48 STACK:0 SHARED:13312 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfdfLb1ELj0EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:48 STACK:0 SHARED:13312 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN14gafime_cuda_v116precision_kernel15spearman_kernelIfdfLb1ELj1EEEvPKT_S4_S4_PKmPKjmjmmjjPT1_:
+  REG:36 STACK:0 SHARED:13312 LOCAL:0 CONSTANT[0]:440 TEXTURE:0 SURFACE:0 SAMPLER:0

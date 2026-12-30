@@ -1,0 +1,477 @@
+{
+  "source": "50ee40acd7410d71f59e7c2e56fc9c4dbc099042",
+  "tree": "a16f1d67894d94f3ba4911a649cbf21e910790f8",
+  "source_archive_sha256": "f4880871c7ad019e06d0587f6ba0034471f1c05464b5023d3bdf8e52b98692b9",
+  "build_manifest_sha256": "c797e04d10364b647cb3cb06e34791cad3d20a92b426fc4361c60dd7ed1d36d5",
+  "protocol_sha256": "6202f549f26a8dff00f7738df8d9120c2cf3c6410b16fd2423bca35fe253c328",
+  "tools": {
+    "nvcc": "Cuda compilation tools, release 13.5, V13.5.37",
+    "host": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "nvcc_sha256": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+    "host_sha256": "e6718f7e0c7d057c3ff77b550c603da9bc4030e3ede3c053705acce1293dbe4d",
+    "argv_normalized": [
+      "nvcc",
+      "--threads",
+      "1",
+      "-ccbin",
+      "g++",
+      "-std=c++20",
+      "-O3",
+      "-gencode=arch=compute_89,code=sm_89",
+      "-rdc=true",
+      "--cudart",
+      "shared",
+      "-DGAFIME_GPU_BUILDING_DLL",
+      "-Xcompiler=-pthread,-fno-fast-math,-ffp-contract=off",
+      "-Xptxas=-v",
+      "-I",
+      "src/cuda",
+      "-I",
+      "src/common",
+      "-I",
+      "OUT",
+      "tests/gpu/experiments/cuda_mi_tag_study.cu",
+      "-o",
+      "OUT/tag"
+    ]
+  },
+  "environment": {
+    "driver": "620.70.10",
+    "CUDA_CACHE_DISABLE": "1",
+    "CUDA_MODULE_LOADING": "EAGER"
+  },
+  "steps": {
+    "tag30b": {
+      "utc_start": "2026-12-29T23:28:25+00:00",
+      "utc_finish": "2026-12-29T23:28:36+00:00",
+      "returncode": 0,
+      "original_log_sha256": "c5f2f841e79bf7e92842eb3ce3bafad80e679980a9c3a675c8c03660fbca1f9c"
+    },
+    "tg30g1": {
+      "utc_start": "2026-12-29T23:29:06+00:00",
+      "utc_finish": "2026-12-29T23:29:08+00:00",
+      "returncode": 0,
+      "original_log_sha256": "d8d1d28764045730b80c63b2d16ecfaea86fd7ebc6f6972de19f8bc829ec5bac",
+      "stdout_sha256": "6d2d8ae21a03712185fc40f0d5d07fb59d8fa63cb181621c92b53fe2a94b8b95"
+    },
+    "tg30mg1": {
+      "utc_start": "2026-12-29T23:29:53+00:00",
+      "utc_finish": "2026-12-29T23:30:01+00:00",
+      "returncode": 1,
+      "original_log_sha256": "85dc703b03fa2c62d006b3663283790a8157eb3fc35328e2c9315387eb968ced",
+      "stdout_sha256": "194c413ef01fa8603e84b505a4b1cc5501fa8f608ff71e7a15b7c2f72d42e469",
+      "note": "Sanitizer banner, gate JSONL, then summaries on stdout. Byte comparison against the gate failed."
+    },
+    "tg30mg2": {
+      "utc_start": "2026-12-29T23:33:38+00:00",
+      "utc_finish": "2026-12-29T23:33:45+00:00",
+      "returncode": 0,
+      "original_log_sha256": "6fe1dd50c341b404761c682aae13e3e2406641f9cbbeee7c44e64a0c88e0b652",
+      "stdout_sha256": "6d2d8ae21a03712185fc40f0d5d07fb59d8fa63cb181621c92b53fe2a94b8b95",
+      "log_sha256": "be43266a7d902f3876c503fc344bb7ca8b0dc750da7ca06ce64389b6b8a019db",
+      "log": [
+        "========= COMPUTE-SANITIZER",
+        "========= LEAK SUMMARY: 0 bytes leaked in 0 allocations",
+        "========= ERROR SUMMARY: 0 errors"
+      ],
+      "sanitizer": "Compute Sanitizer 2026.2.1.0 build 38334959"
+    },
+    "tg30ana": {
+      "utc_start": "2026-12-29T23:51:51+00:00",
+      "utc_finish": "2026-12-29T23:51:51+00:00",
+      "returncode": 0,
+      "original_log_sha256": "1b80140612e1fd21201ddd15cf27259e314c633692fffa883a73024ac7e3e759",
+      "corrected_report_sha256": "f66e1ec48ca6fb586a6ecbfc546065e299427b3faccfa698ac5f44ffd853b7f4",
+      "outputs": {
+        "TIMINGS.md": "3c71d0086ec006d5d80b3ea0c1f91fa4a9c778bde2cd18be0da7955f2f82befc",
+        "absolute.csv": "6762feb359b01516c863de681b1e915a6922b6f6d999da1c474fc0fd9163af8d",
+        "ratios.csv": "bb7a12c0d02b8b1853683011d3ac6fa2e2419e665b20bf25b381e328e2577ac0"
+      }
+    }
+  },
+  "worker_stream": {
+    "uncompressed_bytes": 187295,
+    "uncompressed_sha256": "517f6b5555b43ae51fe3b5fa8ce12993de232213fa576926502420cf5a944d2a",
+    "xz_sha256": "27f80127a79eea6b3273b33b07577466957110aa0ca884396b124941c594e4ec"
+  },
+  "gpu_phase_entry_fields": "name, compute capability, driver, pstate, power W, GPU utilization %, temperature C, memory MiB",
+  "gpu_before_after_fields": "pstate, power W, SM MHz, memory MHz, GPU utilization %, temperature C, memory MiB",
+  "launches": [
+    {
+      "utc_start": "2026-12-29T23:37:45+00:00",
+      "utc_finish": "2026-12-29T23:37:50+00:00",
+      "returncode": 0,
+      "original_log_sha256": "53861264081cbdbe85e81427774288270fb875e9a874230881fdf2ecefc82cd7",
+      "launch": 0,
+      "phase_entry_gpu": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 10.39 W, 5 %, 45.79, 558 MiB",
+      "sampled_compute_processes_at_guard_edges": [
+        0,
+        0
+      ],
+      "workers": [
+        {
+          "name": "bench-0-u_tiny.jsonl",
+          "offset": 0,
+          "bytes": 5755,
+          "sha256": "26e379612571e3a3c676b80f9ef3a044f9896fdb29ce8811c7795fcc2d3a050d",
+          "utc_before": "2026-12-29T23:37:45.866472863Z",
+          "before": "P0, 10.43 W, 1125 MHz, 8001 MHz, 5 %, 45.79, 558 MiB",
+          "utc_after": "2026-12-29T23:37:46.305568616Z",
+          "after": "P3, 11.85 W, 1890 MHz, 7001 MHz, 24 %, 46.16, 558 MiB"
+        },
+        {
+          "name": "bench-0-u_dense.jsonl",
+          "offset": 5755,
+          "bytes": 5822,
+          "sha256": "af2a906fa747a4640c9c40dc0461f220f2cb853e23cc39b512ef0dbe8f838089",
+          "utc_before": "2026-12-29T23:37:46.348851217Z",
+          "before": "P3, 12.03 W, 1890 MHz, 7001 MHz, 24 %, 46.19, 558 MiB",
+          "utc_after": "2026-12-29T23:37:46.891393084Z",
+          "after": "P3, 14.86 W, 2640 MHz, 7001 MHz, 98 %, 47.30, 558 MiB"
+        },
+        {
+          "name": "bench-0-pair_dense.jsonl",
+          "offset": 11577,
+          "bytes": 5793,
+          "sha256": "c6ad42beb14646625e36faf2ee340e88a03b61225d04de8be48e6d22728acf14",
+          "utc_before": "2026-12-29T23:37:46.931447416Z",
+          "before": "P3, 15.41 W, 2640 MHz, 7001 MHz, 98 %, 47.30, 558 MiB",
+          "utc_after": "2026-12-29T23:37:47.454663452Z",
+          "after": "P0, 29.92 W, 2640 MHz, 8001 MHz, 98 %, 48.16, 558 MiB"
+        },
+        {
+          "name": "bench-0-five_dense.jsonl",
+          "offset": 17370,
+          "bytes": 5904,
+          "sha256": "d992273af7e286f68cbfa6712ed0a0ba79c83cf2f03fff372a5646d0a7af9705",
+          "utc_before": "2026-12-29T23:37:47.497854863Z",
+          "before": "P0, 29.92 W, 2640 MHz, 8001 MHz, 98 %, 48.16, 558 MiB",
+          "utc_after": "2026-12-29T23:37:47.962895546Z",
+          "after": "P0, 29.13 W, 2640 MHz, 8001 MHz, 76 %, 48.51, 558 MiB"
+        },
+        {
+          "name": "bench-0-five_tall.jsonl",
+          "offset": 23274,
+          "bytes": 5790,
+          "sha256": "11582a0acc4251b42fd43538217ff82aa74bef42fbbb29bb8cff35b5399e08e3",
+          "utc_before": "2026-12-29T23:37:48.003899597Z",
+          "before": "P0, 29.13 W, 2640 MHz, 8001 MHz, 76 %, 48.51, 558 MiB",
+          "utc_after": "2026-12-29T23:37:48.598256863Z",
+          "after": "P0, 27.32 W, 2640 MHz, 8001 MHz, 36 %, 48.14, 558 MiB"
+        },
+        {
+          "name": "bench-0-five_wide.jsonl",
+          "offset": 29064,
+          "bytes": 5897,
+          "sha256": "81ef9d005bdc0b13ea07d6b80d0b7d55f3baf530f9e31df58ed506862593f202",
+          "utc_before": "2026-12-29T23:37:48.638310835Z",
+          "before": "P0, 27.40 W, 2640 MHz, 8001 MHz, 36 %, 47.94, 558 MiB",
+          "utc_after": "2026-12-29T23:37:49.320399541Z",
+          "after": "P0, 28.30 W, 2640 MHz, 8001 MHz, 99 %, 49.66, 558 MiB"
+        },
+        {
+          "name": "bench-0-pair_skew.jsonl",
+          "offset": 34961,
+          "bytes": 5879,
+          "sha256": "ac798259af9f25318f1670f6041a1508ca4df73419ba14afecc5c3388d7801d4",
+          "utc_before": "2026-12-29T23:37:49.367915950Z",
+          "before": "P0, 28.30 W, 2640 MHz, 8001 MHz, 99 %, 48.62, 558 MiB",
+          "utc_after": "2026-12-29T23:37:49.743674373Z",
+          "after": "P0, 27.75 W, 2640 MHz, 8001 MHz, 10 %, 48.37, 558 MiB"
+        },
+        {
+          "name": "bench-0-pair_masked.jsonl",
+          "offset": 40840,
+          "bytes": 5902,
+          "sha256": "d1de5176e35ac7442964c563fd69e48a5dc6710fabb5ccc9613c9dc447f4638c",
+          "utc_before": "2026-12-29T23:37:49.787739074Z",
+          "before": "P0, 27.75 W, 2640 MHz, 8001 MHz, 10 %, 48.37, 558 MiB",
+          "utc_after": "2026-12-29T23:37:50.346896586Z",
+          "after": "P0, 26.22 W, 2640 MHz, 8001 MHz, 99 %, 48.74, 558 MiB"
+        }
+      ]
+    },
+    {
+      "utc_start": "2026-12-29T23:38:19+00:00",
+      "utc_finish": "2026-12-29T23:38:23+00:00",
+      "returncode": 0,
+      "original_log_sha256": "19b6494dd04eb03cb92ea1b95c125d0de71d2dfc3c7047fa4ba4830871780858",
+      "launch": 1,
+      "phase_entry_gpu": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 12.16 W, 9 %, 47.51, 558 MiB",
+      "sampled_compute_processes_at_guard_edges": [
+        0,
+        0
+      ],
+      "workers": [
+        {
+          "name": "bench-1-pair_masked.jsonl",
+          "offset": 46742,
+          "bytes": 5927,
+          "sha256": "965428325b7d0bd10d7ca29b10b1933a43b2cfabbeaec71637587e596bbc93e6",
+          "utc_before": "2026-12-29T23:38:19.369263225Z",
+          "before": "P0, 12.16 W, 1890 MHz, 8001 MHz, 9 %, 47.51, 558 MiB",
+          "utc_after": "2026-12-29T23:38:19.959912955Z",
+          "after": "P0, 16.86 W, 2640 MHz, 8001 MHz, 99 %, 49.08, 558 MiB"
+        },
+        {
+          "name": "bench-1-pair_skew.jsonl",
+          "offset": 52669,
+          "bytes": 5870,
+          "sha256": "17e169dc53ffd25d1a4731d36af1870486a61acd632e09b207daf572eec809c1",
+          "utc_before": "2026-12-29T23:38:19.999357579Z",
+          "before": "P0, 16.86 W, 2640 MHz, 8001 MHz, 99 %, 49.08, 558 MiB",
+          "utc_after": "2026-12-29T23:38:20.356051254Z",
+          "after": "P0, 20.88 W, 2640 MHz, 8001 MHz, 43 %, 49.00, 558 MiB"
+        },
+        {
+          "name": "bench-1-five_wide.jsonl",
+          "offset": 58539,
+          "bytes": 5946,
+          "sha256": "fa34149e2ea1bedd86e924d762dd92e32e62787ce7fc130d8ff349f0c3ebc11c",
+          "utc_before": "2026-12-29T23:38:20.393082659Z",
+          "before": "P0, 20.88 W, 2640 MHz, 8001 MHz, 43 %, 49.00, 558 MiB",
+          "utc_after": "2026-12-29T23:38:21.123208493Z",
+          "after": "P0, 23.34 W, 2640 MHz, 8001 MHz, 100 %, 49.37, 558 MiB"
+        },
+        {
+          "name": "bench-1-five_tall.jsonl",
+          "offset": 64485,
+          "bytes": 5807,
+          "sha256": "91b6291b54409d612fca1be743d44ee3dea348bcda96268384da4a7561da304d",
+          "utc_before": "2026-12-29T23:38:21.165107106Z",
+          "before": "P0, 23.34 W, 2640 MHz, 8001 MHz, 100 %, 49.37, 558 MiB",
+          "utc_after": "2026-12-29T23:38:21.757029647Z",
+          "after": "P0, 26.66 W, 2640 MHz, 8001 MHz, 98 %, 49.54, 558 MiB"
+        },
+        {
+          "name": "bench-1-five_dense.jsonl",
+          "offset": 70292,
+          "bytes": 5896,
+          "sha256": "ff44c7a3ebf019f3b70ea89aed9029df2b4c729cb0418ef53eddaae3cf45ff62",
+          "utc_before": "2026-12-29T23:38:21.797072870Z",
+          "before": "P0, 26.66 W, 2640 MHz, 8001 MHz, 98 %, 49.54, 558 MiB",
+          "utc_after": "2026-12-29T23:38:22.302698576Z",
+          "after": "P0, 28.76 W, 2640 MHz, 8001 MHz, 57 %, 50.49, 558 MiB"
+        },
+        {
+          "name": "bench-1-pair_dense.jsonl",
+          "offset": 76188,
+          "bytes": 5939,
+          "sha256": "bdc0d0040fae1c0cd6318ca7d3436fa784452d029d93b324cf44b44b3a08036f",
+          "utc_before": "2026-12-29T23:38:22.343887210Z",
+          "before": "P0, 28.56 W, 2640 MHz, 8001 MHz, 57 %, 49.57, 558 MiB",
+          "utc_after": "2026-12-29T23:38:22.907341322Z",
+          "after": "P0, 28.59 W, 2640 MHz, 8001 MHz, 95 %, 50.57, 558 MiB"
+        },
+        {
+          "name": "bench-1-u_dense.jsonl",
+          "offset": 82127,
+          "bytes": 5814,
+          "sha256": "8d229b5635db48e4480969146a9e3d10597e5b9f0412795bb0d9aaec83c96519",
+          "utc_before": "2026-12-29T23:38:22.946933066Z",
+          "before": "P0, 28.64 W, 2640 MHz, 8001 MHz, 95 %, 49.52, 558 MiB",
+          "utc_after": "2026-12-29T23:38:23.398797774Z",
+          "after": "P0, 26.88 W, 2640 MHz, 8001 MHz, 72 %, 49.95, 558 MiB"
+        },
+        {
+          "name": "bench-1-u_tiny.jsonl",
+          "offset": 87941,
+          "bytes": 5759,
+          "sha256": "3f4d25a07330f8c2942f298014f2c353a888cc28e980ae8179c2a2f5134cc1ee",
+          "utc_before": "2026-12-29T23:38:23.439453048Z",
+          "before": "P0, 26.83 W, 2640 MHz, 8001 MHz, 72 %, 49.40, 558 MiB",
+          "utc_after": "2026-12-29T23:38:23.721677785Z",
+          "after": "P0, 25.59 W, 2640 MHz, 8001 MHz, 5 %, 49.20, 558 MiB"
+        }
+      ]
+    },
+    {
+      "utc_start": "2026-12-29T23:51:00+00:00",
+      "utc_finish": "2026-12-29T23:51:05+00:00",
+      "returncode": 0,
+      "original_log_sha256": "e53a90181bcecbe299e0dfdd2b4a1b30b51d9db181a3fb4c6d74f0384c576d93",
+      "launch": 2,
+      "phase_entry_gpu": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P3, 13.36 W, 5 %, 45.38, 558 MiB",
+      "sampled_compute_processes_at_guard_edges": [
+        0,
+        0
+      ],
+      "workers": [
+        {
+          "name": "bench-2-five_tall.jsonl",
+          "offset": 93700,
+          "bytes": 5796,
+          "sha256": "5deb2487207f9903c8a4b4be2de487ba8d5662e9b28cb54f11ab68a502297e49",
+          "utc_before": "2026-12-29T23:51:00.963600028Z",
+          "before": "P3, 13.35 W, 1890 MHz, 8001 MHz, 5 %, 45.38, 558 MiB",
+          "utc_after": "2026-12-29T23:51:01.663420433Z",
+          "after": "P0, 19.48 W, 2640 MHz, 8001 MHz, 99 %, 47.28, 558 MiB"
+        },
+        {
+          "name": "bench-2-five_wide.jsonl",
+          "offset": 99496,
+          "bytes": 5898,
+          "sha256": "33e6c85d3fa2202899c48d6b7770790bdd116fc3bf2e8aafe040117b70329d9b",
+          "utc_before": "2026-12-29T23:51:01.705348354Z",
+          "before": "P0, 19.48 W, 2640 MHz, 8001 MHz, 99 %, 46.73, 558 MiB",
+          "utc_after": "2026-12-29T23:51:02.414769328Z",
+          "after": "P0, 26.96 W, 2640 MHz, 8001 MHz, 99 %, 47.19, 558 MiB"
+        },
+        {
+          "name": "bench-2-pair_skew.jsonl",
+          "offset": 105394,
+          "bytes": 5866,
+          "sha256": "34b07a42dcd53f2cac7bb8e919215d8ef54f81285649ea40869add1b2636ca68",
+          "utc_before": "2026-12-29T23:51:02.455036127Z",
+          "before": "P0, 26.96 W, 2640 MHz, 8001 MHz, 99 %, 47.19, 558 MiB",
+          "utc_after": "2026-12-29T23:51:02.808507288Z",
+          "after": "P0, 21.70 W, 2640 MHz, 8001 MHz, 63 %, 47.42, 558 MiB"
+        },
+        {
+          "name": "bench-2-pair_masked.jsonl",
+          "offset": 111260,
+          "bytes": 5840,
+          "sha256": "ad4521298c8393b7eb1cb8213277fbbf1d3bb538768db422f2d30638e09e6a63",
+          "utc_before": "2026-12-29T23:51:02.848452437Z",
+          "before": "P0, 21.70 W, 2640 MHz, 8001 MHz, 63 %, 47.42, 558 MiB",
+          "utc_after": "2026-12-29T23:51:03.355623885Z",
+          "after": "P0, 28.32 W, 2640 MHz, 8001 MHz, 99 %, 48.43, 558 MiB"
+        },
+        {
+          "name": "bench-2-u_tiny.jsonl",
+          "offset": 117100,
+          "bytes": 5793,
+          "sha256": "98522c97d98c3d0e7c83c5434650672cb71dea991aa861f55b89f4b27764e8c7",
+          "utc_before": "2026-12-29T23:51:03.394072862Z",
+          "before": "P0, 27.14 W, 2640 MHz, 8001 MHz, 99 %, 47.48, 558 MiB",
+          "utc_after": "2026-12-29T23:51:03.691846389Z",
+          "after": "P0, 25.58 W, 2640 MHz, 8001 MHz, 6 %, 47.42, 558 MiB"
+        },
+        {
+          "name": "bench-2-u_dense.jsonl",
+          "offset": 122893,
+          "bytes": 5764,
+          "sha256": "55d5e2ce57195137e379b6d1093f4397a14405ce892801d2df53be72ad3c9a0f",
+          "utc_before": "2026-12-29T23:51:03.738183504Z",
+          "before": "P0, 25.58 W, 2640 MHz, 8001 MHz, 6 %, 47.42, 558 MiB",
+          "utc_after": "2026-12-29T23:51:04.251291408Z",
+          "after": "P0, 26.28 W, 2640 MHz, 8001 MHz, 71 %, 47.94, 558 MiB"
+        },
+        {
+          "name": "bench-2-pair_dense.jsonl",
+          "offset": 128657,
+          "bytes": 5877,
+          "sha256": "8789371fa84fdedf469940a84727be2c2a527bdc8fd584b9bf04e7418ae228cd",
+          "utc_before": "2026-12-29T23:51:04.294136279Z",
+          "before": "P0, 25.11 W, 2640 MHz, 8001 MHz, 71 %, 47.56, 558 MiB",
+          "utc_after": "2026-12-29T23:51:04.808719084Z",
+          "after": "P0, 20.97 W, 2640 MHz, 8001 MHz, 98 %, 48.11, 558 MiB"
+        },
+        {
+          "name": "bench-2-five_dense.jsonl",
+          "offset": 134534,
+          "bytes": 5872,
+          "sha256": "bdfda1dca4d0a6dba2009493b694dac49259775de2ddb59f9a4582d22f75ed04",
+          "utc_before": "2026-12-29T23:51:04.849227943Z",
+          "before": "P0, 20.97 W, 2640 MHz, 8001 MHz, 98 %, 48.11, 558 MiB",
+          "utc_after": "2026-12-29T23:51:05.392896426Z",
+          "after": "P0, 28.37 W, 2640 MHz, 8001 MHz, 98 %, 48.14, 558 MiB"
+        }
+      ]
+    },
+    {
+      "utc_start": "2026-12-29T23:51:18+00:00",
+      "utc_finish": "2026-12-29T23:51:23+00:00",
+      "returncode": 0,
+      "original_log_sha256": "dc0d7c301b6ce7c75ea9ed7a01ec81d6be7893317c4c47481fe1a81de64676dd",
+      "launch": 3,
+      "phase_entry_gpu": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 10.26 W, 5 %, 44.52, 558 MiB",
+      "sampled_compute_processes_at_guard_edges": [
+        0,
+        0
+      ],
+      "workers": [
+        {
+          "name": "bench-3-five_dense.jsonl",
+          "offset": 140406,
+          "bytes": 5890,
+          "sha256": "e4f79418e3e6640f47dfbd1b2b6576793da241db5b460299b15165c5453e9be7",
+          "utc_before": "2026-12-29T23:51:18.793564524Z",
+          "before": "P0, 10.75 W, 1425 MHz, 8001 MHz, 5 %, 44.49, 558 MiB",
+          "utc_after": "2026-12-29T23:51:19.443658939Z",
+          "after": "P0, 14.47 W, 2640 MHz, 8001 MHz, 99 %, 45.87, 558 MiB"
+        },
+        {
+          "name": "bench-3-pair_dense.jsonl",
+          "offset": 146296,
+          "bytes": 5852,
+          "sha256": "8bcca5c5d03b196b6aed397d84e44bb5b1d75b7fc20ed07f74a4801b92c19577",
+          "utc_before": "2026-12-29T23:51:19.493149786Z",
+          "before": "P0, 15.46 W, 2640 MHz, 8001 MHz, 99 %, 46.13, 558 MiB",
+          "utc_after": "2026-12-29T23:51:20.104462854Z",
+          "after": "P0, 30.72 W, 2640 MHz, 8001 MHz, 99 %, 47.16, 558 MiB"
+        },
+        {
+          "name": "bench-3-u_dense.jsonl",
+          "offset": 152148,
+          "bytes": 5861,
+          "sha256": "a69146e1a6637f4d4ea96f5296ec28c052fa88bec9648e97de0aa7a29c828f7b",
+          "utc_before": "2026-12-29T23:51:20.147165974Z",
+          "before": "P0, 30.72 W, 2640 MHz, 8001 MHz, 99 %, 47.16, 558 MiB",
+          "utc_after": "2026-12-29T23:51:20.590002022Z",
+          "after": "P0, 27.61 W, 2640 MHz, 8001 MHz, 98 %, 47.22, 558 MiB"
+        },
+        {
+          "name": "bench-3-u_tiny.jsonl",
+          "offset": 158009,
+          "bytes": 5724,
+          "sha256": "ab8b2ee5722527f7d9df2fb2f8f79c9501751fa356af2c3353209e65fee2bbbc",
+          "utc_before": "2026-12-29T23:51:20.628586039Z",
+          "before": "P0, 27.61 W, 2640 MHz, 8001 MHz, 98 %, 47.22, 558 MiB",
+          "utc_after": "2026-12-29T23:51:20.913804368Z",
+          "after": "P0, 25.30 W, 2640 MHz, 8001 MHz, 5 %, 47.07, 558 MiB"
+        },
+        {
+          "name": "bench-3-pair_masked.jsonl",
+          "offset": 163733,
+          "bytes": 5870,
+          "sha256": "aa28f6084eadb29d74d1480e30653c3683ab571dfe4c97317c8546aee030fd26",
+          "utc_before": "2026-12-29T23:51:20.953614246Z",
+          "before": "P0, 25.30 W, 2640 MHz, 8001 MHz, 5 %, 47.07, 558 MiB",
+          "utc_after": "2026-12-29T23:51:21.555722264Z",
+          "after": "P0, 26.49 W, 2640 MHz, 8001 MHz, 75 %, 47.94, 558 MiB"
+        },
+        {
+          "name": "bench-3-pair_skew.jsonl",
+          "offset": 169603,
+          "bytes": 5904,
+          "sha256": "4b0708a4f8f7f8a956c02cc85f69539e9350a30abaec1e65206aa441c5afc986",
+          "utc_before": "2026-12-29T23:51:21.600341146Z",
+          "before": "P0, 25.58 W, 2640 MHz, 8001 MHz, 75 %, 47.42, 558 MiB",
+          "utc_after": "2026-12-29T23:51:21.944595821Z",
+          "after": "P0, 30.51 W, 2640 MHz, 8001 MHz, 9 %, 47.94, 558 MiB"
+        },
+        {
+          "name": "bench-3-five_wide.jsonl",
+          "offset": 175507,
+          "bytes": 5927,
+          "sha256": "fd7ea9aca3fe90d7fe46cef085862bd405c16349c0e1e17a7ab19e65ad2f2df7",
+          "utc_before": "2026-12-29T23:51:21.982240516Z",
+          "before": "P0, 25.48 W, 2640 MHz, 8001 MHz, 9 %, 47.30, 558 MiB",
+          "utc_after": "2026-12-29T23:51:22.632363519Z",
+          "after": "P0, 28.25 W, 2640 MHz, 8001 MHz, 99 %, 48.37, 558 MiB"
+        },
+        {
+          "name": "bench-3-five_tall.jsonl",
+          "offset": 181434,
+          "bytes": 5861,
+          "sha256": "96ad6b81198025cb96841c46dd1d70685c3458ce6d3b2e9ed13d7c7e9e97b7ac",
+          "utc_before": "2026-12-29T23:51:22.673938368Z",
+          "before": "P0, 27.43 W, 2640 MHz, 8001 MHz, 99 %, 47.82, 558 MiB",
+          "utc_after": "2026-12-29T23:51:23.305841863Z",
+          "after": "P0, 28.30 W, 2640 MHz, 8001 MHz, 99 %, 48.39, 558 MiB"
+        }
+      ]
+    }
+  ]
+}
