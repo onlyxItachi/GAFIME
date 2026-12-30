@@ -577,14 +577,20 @@ impl<T: RecipeValue> CachedTerm<T> {
     }
 }
 
-fn materialize<T>(
+fn append_rows<T>(
     signal: &mut Vec<T>,
     rows: usize,
     value_at: impl Fn(usize) -> Option<T>,
 ) -> Result<(), usize> {
-    signal.clear();
+    // A rejected declaration contributes no values. Preserve all earlier
+    // columns and report a row relative to this declaration, not the buffer.
+    let start = signal.len();
     for row in 0..rows {
-        signal.push(value_at(row).ok_or(row)?);
+        let Some(value) = value_at(row) else {
+            signal.truncate(start);
+            return Err(row);
+        };
+        signal.push(value);
     }
     Ok(())
 }
@@ -593,7 +599,7 @@ fn materialize<T>(
 /// The transform implementation already rejects nonfinite inputs and outputs,
 /// so a following identity cannot change either the bits or the rejection row.
 /// All composed and centered shapes keep the ordinary evaluator.
-fn materialize_columns<T: RecipeValue>(
+fn append_columns<T: RecipeValue>(
     signal: &mut Vec<T>,
     recipe: &Recipe,
     columns: &[&[T]; MAX_TERMS],
@@ -608,7 +614,7 @@ fn materialize_columns<T: RecipeValue>(
         if matches!(recipe.output, Transform::Identity) {
             let input = columns[0];
             let mut run =
-                |operation| materialize(signal, input.len(), |row| input[row].transform(operation));
+                |operation| append_rows(signal, input.len(), |row| input[row].transform(operation));
             return match transform {
                 Transform::Square => run(Transform::Square),
                 Transform::Softplus => run(Transform::Softplus),
@@ -616,7 +622,7 @@ fn materialize_columns<T: RecipeValue>(
             };
         }
     }
-    materialize(signal, columns[0].len(), |row| {
+    append_rows(signal, columns[0].len(), |row| {
         recipe.evaluate(centers, |index| columns[index][row])
     })
 }
@@ -731,13 +737,15 @@ impl<T: RecipeValue> RecipeScoreGroup<T> {
                 )?;
                 (vec![None], scores)
             } else {
-                let signal = match fit_signal(matrix, recipe, &mut self.signal, shared)? {
-                    Ok(signal) => signal,
-                    Err(row) => {
-                        results.push(Err(row));
-                        continue;
-                    }
-                };
+                let signal =
+                    match fit_signal(matrix, recipe, FitBuffer::Scratch(&mut self.signal), shared)?
+                    {
+                        Ok(signal) => signal,
+                        Err(row) => {
+                            results.push(Err(row));
+                            continue;
+                        }
+                    };
                 let scores = score_resident_signal_metrics_into(
                     matrix,
                     T::slice(signal.values),
@@ -786,11 +794,17 @@ fn training_centers_from<T: Copy>(
     Ok(centers)
 }
 
-/// The signal borrows the typed resident column or one reusable scratch buffer.
+enum FitBuffer<'a, T> {
+    /// Scoring and row-major export borrow identities and reuse a single column.
+    Scratch(&'a mut Vec<T>),
+    /// The scoring matrix owns accepted columns in declaration order.
+    Resident(&'a mut Vec<T>),
+}
+
 fn fit_signal<'a, T: RecipeValue>(
     matrix: &'a CpuPrecisionMatrix,
     recipe: &Recipe,
-    signal: &'a mut Vec<T>,
+    buffer: FitBuffer<'a, T>,
     shared: Option<&CachedTerm<T>>,
 ) -> OrchestratorResult<Result<TrainingSignal<'a, T>, usize>> {
     let centers = training_centers::<T>(matrix, recipe)?;
@@ -803,8 +817,19 @@ fn fit_signal<'a, T: RecipeValue>(
     let values = if recipe.direct_column(matrix).is_some() {
         // The resident column already satisfies the recipe's entire
         // pointwise contract, including rejection of nonfinite values.
+        if let FitBuffer::Resident(values) = buffer {
+            values.extend_from_slice(columns[0]);
+        }
         columns[0]
     } else {
+        let signal = match buffer {
+            FitBuffer::Scratch(signal) => {
+                signal.clear();
+                signal
+            }
+            FitBuffer::Resident(values) => values,
+        };
+        let start = signal.len();
         let mut reuse = [false; MAX_TERMS];
         let cached = shared.filter(|cached| {
             for (slot, &term) in reuse.iter_mut().zip(&recipe.terms) {
@@ -813,7 +838,7 @@ fn fit_signal<'a, T: RecipeValue>(
             reuse.contains(&true)
         });
         let result = if let Some(cached) = cached {
-            materialize(signal, columns[0].len(), |row| {
+            append_rows(signal, columns[0].len(), |row| {
                 recipe.evaluate_operands(|index| {
                     if reuse[index] {
                         cached.values.get(row).copied()
@@ -823,12 +848,12 @@ fn fit_signal<'a, T: RecipeValue>(
                 })
             })
         } else {
-            materialize_columns(signal, recipe, &columns, &centers)
+            append_columns(signal, recipe, &columns, &centers)
         };
         if let Err(row) = result {
             return Ok(Err(row));
         }
-        signal.as_slice()
+        &signal[start..]
     };
     let means = centers[..recipe.terms.len()]
         .iter()
@@ -1033,12 +1058,16 @@ fn resident_columns<T: RecipeValue>(
         ))?;
     let mut values = reserve_signal(capacity)?;
     let mut fits = reserve_signal(recipes.len())?;
-    visit_fits::<T>(matrix, recipes, rows, |result| {
-        fits.push(result.map(|signal| {
-            values.extend_from_slice(signal.values);
-            signal.means
-        }));
-    })?;
+    let shared = select_shared_term(recipes).and_then(|term| CachedTerm::new(matrix, term));
+    for recipe in recipes {
+        let result = fit_signal(
+            matrix,
+            recipe,
+            FitBuffer::Resident(&mut values),
+            shared.as_ref(),
+        )?;
+        fits.push(result.map(|signal| signal.means));
+    }
     Ok((values, fits))
 }
 
@@ -1048,16 +1077,6 @@ fn project_typed<T: RecipeValue + Default>(
     rows: usize,
 ) -> OrchestratorResult<(Vec<T>, Vec<RecipeFit>)> {
     let mut projection = ProjectionBuffer::new(rows, recipes.len())?;
-    visit_fits(matrix, recipes, rows, |result| projection.push(result))?;
-    Ok(projection.finish())
-}
-
-fn visit_fits<T: RecipeValue>(
-    matrix: &CpuPrecisionMatrix,
-    recipes: &[Recipe],
-    rows: usize,
-    mut accept: impl FnMut(Result<TrainingSignal<'_, T>, usize>),
-) -> OrchestratorResult<()> {
     let mut signal = if recipes.iter().all(|r| r.direct_column(matrix).is_some()) {
         Vec::new()
     } else {
@@ -1065,9 +1084,14 @@ fn visit_fits<T: RecipeValue>(
     };
     let shared = select_shared_term(recipes).and_then(|term| CachedTerm::new(matrix, term));
     for recipe in recipes {
-        accept(fit_signal(matrix, recipe, &mut signal, shared.as_ref())?);
+        projection.push(fit_signal(
+            matrix,
+            recipe,
+            FitBuffer::Scratch(&mut signal),
+            shared.as_ref(),
+        )?);
     }
-    Ok(())
+    Ok(projection.finish())
 }
 
 // Both routes consume declarations in order. Compact only once, in place,
@@ -1520,7 +1544,7 @@ fn replay_resident<T: RecipeValue>(
         ))?;
     }
     let mut signal = reserve_signal(rows)?;
-    Ok(materialize_columns(&mut signal, recipe, &columns, &centers).map(|()| signal))
+    Ok(append_columns(&mut signal, recipe, &columns, &centers).map(|()| signal))
 }
 
 /// Score a replay against the current Core target using its native result lane.
@@ -1664,16 +1688,25 @@ mod fitted_signal_tests {
                     let mut centers = [None; MAX_TERMS];
                     centers[0] = center.then_some(mean);
                     let mut actual = vec![mean];
-                    let mut expected = Vec::new();
-                    let end = materialize(&mut expected, input.len(), |row| {
-                        recipe.evaluate_row(&input[row..], &centers)
-                    });
-                    assert_eq!(
-                        materialize_columns(&mut actual, &recipe, &columns, &centers),
-                        end
-                    );
+                    let expected: Vec<_> = (0..input.len())
+                        .map_while(|row| recipe.evaluate_row(&input[row..], &centers))
+                        .collect();
+                    let result = append_columns(&mut actual, &recipe, &columns, &centers);
                     let bits = |value: &T| Into::<f64>::into(*value).to_bits();
-                    assert!(actual.iter().map(bits).eq(expected.iter().map(bits)));
+                    if expected.len() < input.len() {
+                        assert_eq!(result, Err(expected.len()));
+                        assert_eq!(actual.len(), 1);
+                        assert_eq!(bits(&actual[0]), bits(&mean));
+                        // Rollback hides the successfully evaluated prefix.
+                        // Append it alone to check every value independently.
+                        let mut prefix = columns;
+                        prefix[0] = &input[..expected.len()];
+                        append_columns(&mut actual, &recipe, &prefix, &centers).unwrap();
+                    } else {
+                        result.unwrap();
+                    }
+                    assert_eq!(bits(&actual[0]), bits(&mean));
+                    assert!(actual[1..].iter().map(bits).eq(expected.iter().map(bits)));
                 }
             }
         }
@@ -2103,6 +2136,129 @@ mod fitted_signal_tests {
             ),),
             Err(OrchestratorError::Unsupported("transport"))
         ));
+    }
+
+    #[test]
+    fn resident_projection_rolls_back_cached_partial_columns_in_place() {
+        let term = |column| Term {
+            column,
+            transform: Transform::Identity,
+            center: false,
+        };
+        let shared = Term {
+            column: 0,
+            transform: Transform::Softplus,
+            center: true,
+        };
+        let ratio = |column| Recipe {
+            terms: vec![shared, term(column)],
+            combiners: vec![Combiner::Divide],
+            output: Transform::Identity,
+        };
+        let declarations = [
+            ratio(1),
+            ratio(4),
+            ratio(2),
+            Recipe {
+                terms: vec![term(0)],
+                combiners: vec![],
+                output: Transform::Identity,
+            },
+            ratio(3),
+            ratio(5),
+            ratio(3),
+        ];
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let input = || {
+                CpuPrecisionMatrix::from_row_major_f64(
+                    profile,
+                    4,
+                    6,
+                    vec![
+                        -0., 0., 1., 1., 2., -1., -1., 1., 1., 1., 3., 4., 1., 1., 0., 1., 4., 3.,
+                        2., 1., 1., 0., 5., 2.,
+                    ],
+                    vec![4., 3., 2., 1.],
+                )
+                .unwrap()
+            };
+            let width = if profile == PrecisionProfile::Fp64 {
+                8
+            } else {
+                4
+            };
+            let bytes = width * 4 * declarations.len();
+            assert!(project_resident_discovery(
+                input(),
+                &declarations,
+                DiscoveryBudget::new(bytes - 1).unwrap()
+            )
+            .is_err());
+            let actual = project_resident_discovery(
+                input(),
+                &declarations,
+                DiscoveryBudget::new(bytes).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            let fitted = || Ok(vec![Some(0.5), None]);
+            assert_eq!(
+                actual.fits,
+                [
+                    Err(0),
+                    fitted(),
+                    Err(2),
+                    Ok(vec![None]),
+                    Err(3),
+                    fitted(),
+                    Err(3)
+                ]
+            );
+            let reference = project_discovery(input(), &declarations).unwrap();
+            assert_eq!(actual.fits, reference.fits);
+            assert_eq!(actual.matrix.cols(), 3);
+            let expected = match reference.features {
+                CpuPrecisionValues::F32(x) => {
+                    CpuPrecisionMatrix::from_row_major_f32(profile, 4, 3, x, vec![4., 3., 2., 1.])
+                }
+                CpuPrecisionValues::F64(x) => {
+                    CpuPrecisionMatrix::from_row_major_f64(profile, 4, 3, x, vec![4., 3., 2., 1.])
+                }
+            }
+            .unwrap();
+            for col in 0..3 {
+                assert_eq!(actual.matrix.column_facts(col), expected.column_facts(col));
+                if profile == PrecisionProfile::Fp64 {
+                    assert!(actual
+                        .matrix
+                        .column_f64(col)
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .eq(expected
+                            .column_f64(col)
+                            .unwrap()
+                            .iter()
+                            .map(|v| v.to_bits())));
+                } else {
+                    assert!(actual
+                        .matrix
+                        .column_f32(col)
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .eq(expected
+                            .column_f32(col)
+                            .unwrap()
+                            .iter()
+                            .map(|v| v.to_bits())));
+                }
+            }
+        }
     }
 
     #[test]
