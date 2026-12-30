@@ -69,7 +69,12 @@ fn streamed_counts<T: Copy>(
     global
 }
 
-fn reference_f32(x: &[f32], y: &[f32], bins: usize, tile_rows: usize) -> Option<Vec<u64>> {
+pub(super) fn reference_f32(
+    x: &[f32],
+    y: &[f32],
+    bins: usize,
+    tile_rows: usize,
+) -> Option<Vec<u64>> {
     let [(min_x, max_x), (min_y, max_y)] = finite_bounds(x, y, f32::is_finite)?;
     let inv_x = bins as f32 / (max_x - min_x);
     let inv_y = bins as f32 / (max_y - min_y);

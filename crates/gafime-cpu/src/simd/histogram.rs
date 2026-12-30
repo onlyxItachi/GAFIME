@@ -136,13 +136,13 @@ pub fn fixed_bin_histogram2d(
     hist_y: &mut [u32],
     joint: &mut [u32],
 ) {
-    fixed_bin_histogram2d_into::<true, false>(
+    fixed_bin_histogram2d_into::<true, false, true>(
         x, y, x_min, x_inv, y_min, y_inv, bins, hist_x, hist_y, joint,
     );
 }
 
-/// Add the finite pairs in one stripe to existing marginals and joint counts.
-/// The caller admits the total count before processing its first stripe.
+/// Add one stripe to an admitted joint histogram. Complete inputs may
+/// defer both marginal counts until the final stripe has been added.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn accumulate_fixed_bin_histogram2d(
     x: &[f32],
@@ -153,23 +153,41 @@ pub(crate) fn accumulate_fixed_bin_histogram2d(
     y_min: f32,
     y_inv: f32,
     bins: u32,
-    hist_x: &mut [u32],
-    hist_y: &mut [u32],
+    marginals: Option<(&mut [u32], &mut [u32])>,
     joint: &mut [u32],
 ) {
+    let Some((hist_x, hist_y)) = marginals else {
+        assert!(all_finite);
+        return fixed_bin_histogram2d_into::<false, false, false>(
+            x,
+            y,
+            x_min,
+            x_inv,
+            y_min,
+            y_inv,
+            bins,
+            &mut [],
+            &mut [],
+            joint,
+        );
+    };
     if all_finite {
-        fixed_bin_histogram2d_into::<false, false>(
+        fixed_bin_histogram2d_into::<false, false, true>(
             x, y, x_min, x_inv, y_min, y_inv, bins, hist_x, hist_y, joint,
         );
     } else {
-        fixed_bin_histogram2d_into::<false, true>(
+        fixed_bin_histogram2d_into::<false, true, true>(
             x, y, x_min, x_inv, y_min, y_inv, bins, hist_x, hist_y, joint,
         );
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fixed_bin_histogram2d_into<const CLEAR: bool, const FILTER_NONFINITE: bool>(
+fn fixed_bin_histogram2d_into<
+    const CLEAR: bool,
+    const FILTER_NONFINITE: bool,
+    const MARGINALS: bool,
+>(
     x: &[f32],
     y: &[f32],
     x_min: f32,
@@ -184,12 +202,16 @@ fn fixed_bin_histogram2d_into<const CLEAR: bool, const FILTER_NONFINITE: bool>(
     assert_eq!(x.len(), y.len());
     let bins_usize = bins as usize;
     assert!(bins_usize > 0);
-    assert!(hist_x.len() >= bins_usize);
-    assert!(hist_y.len() >= bins_usize);
+    if MARGINALS {
+        assert!(hist_x.len() >= bins_usize);
+        assert!(hist_y.len() >= bins_usize);
+    }
     assert!(joint.len() >= bins_usize * bins_usize);
     if CLEAR {
-        hist_x[..bins_usize].fill(0);
-        hist_y[..bins_usize].fill(0);
+        if MARGINALS {
+            hist_x[..bins_usize].fill(0);
+            hist_y[..bins_usize].fill(0);
+        }
         joint[..(bins_usize * bins_usize)].fill(0);
     }
 
@@ -200,14 +222,14 @@ fn fixed_bin_histogram2d_into<const CLEAR: bool, const FILTER_NONFINITE: bool>(
             // input/output slice lengths are checked above and the function does
             // not retain pointers after returning.
             unsafe {
-                fixed_bin_histogram2d_avx2::<FILTER_NONFINITE>(
+                fixed_bin_histogram2d_avx2::<FILTER_NONFINITE, MARGINALS>(
                     x, y, x_min, x_inv, y_min, y_inv, bins, hist_x, hist_y, joint,
                 );
             }
             return;
         }
     }
-    fixed_bin_histogram2d_scalar::<FILTER_NONFINITE>(
+    fixed_bin_histogram2d_scalar::<FILTER_NONFINITE, MARGINALS>(
         x, y, x_min, x_inv, y_min, y_inv, bins, hist_x, hist_y, joint,
     );
 }
@@ -216,7 +238,7 @@ fn fixed_bin_histogram2d_into<const CLEAR: bool, const FILTER_NONFINITE: bool>(
     clippy::too_many_arguments,
     reason = "the scalar parity path mirrors the explicit hot-path histogram inputs"
 )]
-fn fixed_bin_histogram2d_scalar<const FILTER_NONFINITE: bool>(
+fn fixed_bin_histogram2d_scalar<const FILTER_NONFINITE: bool, const MARGINALS: bool>(
     x: &[f32],
     y: &[f32],
     x_min: f32,
@@ -236,27 +258,29 @@ fn fixed_bin_histogram2d_scalar<const FILTER_NONFINITE: bool>(
         }
         let x_bin = fixed_bin_index(x_value, x_min, x_inv, max_bin) as usize;
         let y_bin = fixed_bin_index(y_value, y_min, y_inv, max_bin) as usize;
-        hist_x[x_bin] += 1;
-        hist_y[y_bin] += 1;
+        if MARGINALS {
+            hist_x[x_bin] += 1;
+            hist_y[y_bin] += 1;
+        }
         joint[x_bin * bins_usize + y_bin] += 1;
     }
 }
 
-/// Builds marginal and joint fixed-bin histograms with AVX2 lane arithmetic.
+/// Builds joint and optionally marginal histograms with AVX2 lane arithmetic.
 ///
 /// # Safety
 ///
 /// The caller must ensure the current CPU supports AVX2, `x` and `y` have equal
-/// lengths, `bins` is nonzero with `bins - 1` fitting in `i32`, and the three
-/// histogram slices cover `bins`, `bins`, and `bins * bins` entries
-/// respectively. The public entry point validates those bounds before dispatch.
+/// lengths, `bins` is nonzero with `bins - 1` fitting in `i32`, and the joint
+/// slice covers `bins * bins` entries. If `MARGINALS`, each axis must cover
+/// `bins` entries. The dispatcher validates those bounds before dispatch.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[allow(
     clippy::too_many_arguments,
     reason = "the AVX2 path mirrors the explicit scalar histogram inputs"
 )]
-unsafe fn fixed_bin_histogram2d_avx2<const FILTER_NONFINITE: bool>(
+unsafe fn fixed_bin_histogram2d_avx2<const FILTER_NONFINITE: bool, const MARGINALS: bool>(
     x: &[f32],
     y: &[f32],
     x_min: f32,
@@ -312,12 +336,14 @@ unsafe fn fixed_bin_histogram2d_avx2<const FILTER_NONFINITE: bool>(
             }
             let x_bin = x_bin_lanes[lane] as usize;
             let y_bin = y_bin_lanes[lane] as usize;
-            hist_x[x_bin] += 1;
-            hist_y[y_bin] += 1;
+            if MARGINALS {
+                hist_x[x_bin] += 1;
+                hist_y[y_bin] += 1;
+            }
             joint[x_bin * bins_usize + y_bin] += 1;
         }
     }
-    fixed_bin_histogram2d_scalar::<FILTER_NONFINITE>(
+    fixed_bin_histogram2d_scalar::<FILTER_NONFINITE, MARGINALS>(
         &x[(chunks * 8)..],
         &y[(chunks * 8)..],
         x_min,
@@ -629,7 +655,7 @@ mod tests {
             &mut expected.2,
         );
         let mut scalar = ([0; 4], [0; 4], [0; 16]);
-        fixed_bin_histogram2d_scalar::<true>(
+        fixed_bin_histogram2d_scalar::<true, true>(
             &x,
             &y,
             0.0,
@@ -651,8 +677,7 @@ mod tests {
             0.0,
             1.0,
             4,
-            &mut dispatched.0,
-            &mut dispatched.1,
+            Some((&mut dispatched.0, &mut dispatched.1)),
             &mut dispatched.2,
         );
         assert_eq!(scalar, expected);
@@ -684,7 +709,7 @@ mod tests {
         let mut scalar_x = vec![0u32; bins as usize];
         let mut scalar_y = vec![0u32; bins as usize];
         let mut scalar_joint = vec![0u32; bins as usize * bins as usize];
-        fixed_bin_histogram2d_scalar::<false>(
+        fixed_bin_histogram2d_scalar::<false, true>(
             &x,
             &y,
             -f32::MAX,
@@ -716,6 +741,49 @@ mod tests {
         assert_eq!(dispatch_x, scalar_x);
         assert_eq!(dispatch_y, scalar_y);
         assert_eq!(dispatch_joint, scalar_joint);
+    }
+
+    #[test]
+    fn dense_unary_joint_only_accumulates_for_every_lane_tail() {
+        let x = [0.0f32, 1.0, 1.0, -0.0, 0.0, 1.0, 1.0, 0.0].repeat(2);
+        let y = [0.0f32, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0].repeat(2);
+        for tail in 0..8 {
+            let mut expected = [2, 3, 5, 7];
+            let mut scalar = expected;
+            let mut dispatched = expected;
+            for n in [8, 8 + tail] {
+                let (a, b) = (&x[..n], &y[..n]);
+                for (&i, &j) in a.iter().zip(b) {
+                    expected[i as usize * 2 + j as usize] += 1;
+                }
+                fixed_bin_histogram2d_scalar::<false, false>(
+                    a,
+                    b,
+                    0.0,
+                    2.0,
+                    0.0,
+                    2.0,
+                    2,
+                    &mut [],
+                    &mut [],
+                    &mut scalar,
+                );
+                accumulate_fixed_bin_histogram2d(
+                    a,
+                    b,
+                    true,
+                    0.0,
+                    2.0,
+                    0.0,
+                    2.0,
+                    2,
+                    None,
+                    &mut dispatched,
+                );
+                assert_eq!(scalar, expected);
+                assert_eq!(dispatched, expected);
+            }
+        }
     }
 
     #[test]
@@ -758,7 +826,7 @@ mod tests {
                 let mut expected_x = vec![0u32; histogram_len];
                 let mut expected_y = vec![0u32; histogram_len];
                 let mut expected_joint = vec![0u32; joint_len];
-                fixed_bin_histogram2d_scalar::<false>(
+                fixed_bin_histogram2d_scalar::<false, true>(
                     &x,
                     &y,
                     0.0,
