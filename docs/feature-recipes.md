@@ -206,12 +206,15 @@ assert fitted.apply([[4, 3]], ["b", "a"]) == [36.0]
 - By default discovery allows at most 1,024 recipes, ten million source values and
   ten million declared candidate rows, counting rejected recipes too.
   A paired batch over either cumulative limit is rejected before conversion.
-  In addition to the source matrix, projection reserves one output matrix at
-  declared width (up to 40 MB in FP32 or mixed, 80 MB in FP64), one reusable
-  signal when needed and at most one shared transform column. For Core scoring,
-  accepted signals append directly in resident column order. The allocation
-  and original target transfer to the scoring matrix. Rejected declarations
-  leave reserved capacity unused. Device scoring retains row-major projection
+  Allow space for one output matrix at declared width in addition to the
+  source (up to 40 MB in FP32 or mixed, 80 MB in FP64), a reusable signal
+  when needed and at most one shared transform column. For Core scoring,
+  an ordered identity of every finite column can reuse the owned input
+  and its summaries. This still requires the full projection budget and
+  does not borrow the caller's data. Otherwise Core appends accepted
+  signals in resident column order and transfers the allocation and
+  original target to the scoring matrix. Rejected declarations leave
+  reserved capacity unused. Device scoring retains row-major projection
   and in-place compaction before upload. Ordinary metric scratch, significance
   storage and device admission still apply.
   Use `compile_recipes` for Core-only point scoring without retaining all
