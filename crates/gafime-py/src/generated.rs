@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use gafime_cpu::{
     kernels::MetricKernel,
@@ -52,6 +52,8 @@ fn extract_generated_input(
     }
 }
 
+type DecisionPathDraw<'a> = NumericInput<Cow<'a, [f32]>, Cow<'a, [f64]>>;
+
 impl OwnedNumericInput {
     // Unknown-length streams may leave surplus capacity. Keep only the
     // initialized values when X will survive successive target replacements.
@@ -80,6 +82,30 @@ impl OwnedNumericInput {
             }
             (Self::F64 { features, .. }, Some(CpuPrecisionValues::F64(target))) => {
                 Ok(NumericView::F64 { features, target })
+            }
+            _ => Err(PyBoundaryError::InvalidInput(mismatch.into())),
+        }
+    }
+
+    // Discovery reads both slices. Expansion consumes the draw's target via
+    // Into<Vec<_>> and only needs the retained source features by reference.
+    fn decision_path_draw(
+        &self,
+        target: CpuPrecisionValues,
+        mismatch: &'static str,
+    ) -> Result<DecisionPathDraw<'_>, PyBoundaryError> {
+        match (self, target) {
+            (Self::F32 { features, .. }, CpuPrecisionValues::F32(target)) => {
+                Ok(DecisionPathDraw::F32 {
+                    features: Cow::Borrowed(features.as_slice()),
+                    target: Cow::Owned(target),
+                })
+            }
+            (Self::F64 { features, .. }, CpuPrecisionValues::F64(target)) => {
+                Ok(DecisionPathDraw::F64 {
+                    features: Cow::Borrowed(features.as_slice()),
+                    target: Cow::Owned(target),
+                })
             }
             _ => Err(PyBoundaryError::InvalidInput(mismatch.into())),
         }
@@ -957,21 +983,6 @@ impl PrecisionDecisionPathCompiledState {
                 permutation_index,
             )?;
             let mismatch = "decision-path permutation target changed the resident dtype";
-            let draw_input = |target| match (&self.input, target) {
-                (OwnedNumericInput::F32 { features, .. }, CpuPrecisionValues::F32(target)) => {
-                    Ok(OwnedNumericInput::F32 {
-                        features: features.clone(),
-                        target,
-                    })
-                }
-                (OwnedNumericInput::F64 { features, .. }, CpuPrecisionValues::F64(target)) => {
-                    Ok(OwnedNumericInput::F64 {
-                        features: features.clone(),
-                        target,
-                    })
-                }
-                _ => Err(PyBoundaryError::InvalidInput(mismatch.to_string())),
-            };
             // Keep the original prefix and device tie order during screening.
             // Its temporary matrix is released before the expansion pass,
             // which alone uses the -2 override in null_config.
@@ -982,7 +993,7 @@ impl PrecisionDecisionPathCompiledState {
                 self.top_k_features,
                 || self.input.staged_view(Some(&target), mismatch),
             )?;
-            let permuted_input = draw_input(target)?;
+            let permuted_input = self.input.decision_path_draw(target, mismatch)?;
             let paths = discover_decision_paths_precision(
                 requested.precision,
                 permuted_input.view(),
@@ -1930,6 +1941,49 @@ mod tests {
             )
         };
         (config, input, next)
+    }
+
+    #[test]
+    fn decision_path_draw_borrows_features_and_moves_target_into_expansion() {
+        for precision in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let (_, input, next) = rebuild_fixture(precision);
+            let original = owners(input.view());
+            let mismatch = "wrong decision-path draw dtype";
+            let staged = input.staged_view(Some(&next), mismatch).unwrap();
+            let draw_owners = owners(staged);
+            // Keep only the first of the two source columns in the expansion.
+            let expected = materialize_decision_path_expansion_precision(
+                precision,
+                staged.owned_copy(),
+                4,
+                2,
+                1,
+                &[],
+            )
+            .unwrap();
+            let draw = input.decision_path_draw(next, mismatch).unwrap();
+            assert_eq!(owners(draw.view()), (original.0, draw_owners.1));
+            let actual =
+                materialize_decision_path_expansion_precision(precision, draw, 4, 2, 1, &[])
+                    .unwrap();
+            assert_eq!(owners(actual.0.view()).1, draw_owners.1);
+            assert_eq!(actual, expected);
+
+            let wrong = if precision == PrecisionProfile::Fp64 {
+                CpuPrecisionValues::F32(vec![0.; 4])
+            } else {
+                CpuPrecisionValues::F64(vec![0.; 4])
+            };
+            assert!(matches!(
+                input.decision_path_draw(wrong, mismatch),
+                Err(PyBoundaryError::InvalidInput(message)) if message == mismatch
+            ));
+            assert_eq!(owners(input.view()), original);
+        }
     }
 
     fn assert_rejected_expanded_plan<T>(result: Result<T, PyBoundaryError>) {
