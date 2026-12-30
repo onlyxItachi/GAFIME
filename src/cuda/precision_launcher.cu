@@ -1429,6 +1429,11 @@ int execute_precision(
         status = execute_precision_score_kernels(matrix, protocol, metric_value_count, &graph_replayed);
         if (status != GAFIME_STATUS_OK) return status;
 #if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    } else {
+        // A cached column skips the score kernels, not the eager error
+        // boundary. Observe pending device work before selecting a row.
+        status = finish_eager_batch(GAFIME_STATUS_OK);
+        if (status != GAFIME_STATUS_OK) return status;
     }
 #endif
     if (base->rank.top_k == 0) {
