@@ -13,10 +13,16 @@ pub(super) fn for_rows(rows: usize) -> Option<usize> {
 }
 
 // Only verified unary ranges establish completeness without a paired scan.
-// Require a narrow striped population at the actual template density.
+// Require a narrow striped population at the actual template density
+// and the AVX2 mapper. Joint-only scatter regressed on the scalar path
+// for binary inputs, even in populations much larger than one stripe.
 // Each pair contributes to one cell, so either marginal sums to the exact
 // u32 total even if a finite input overflowed during bin scaling.
 pub(super) fn dense_unary_f32(rows: usize, bins: usize, known: bool) -> bool {
+    dense_shape(rows, bins, known) && crate::simd::fixed_bins_use_avx2(bins as u32)
+}
+
+fn dense_shape(rows: usize, bins: usize, known: bool) -> bool {
     known
         && for_rows(rows).is_some()
         && rows >= super::MI_SAMPLES_PER_JOINT_BIN as usize * bins * bins

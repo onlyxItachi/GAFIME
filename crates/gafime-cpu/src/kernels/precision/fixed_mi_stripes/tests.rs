@@ -153,14 +153,28 @@ fn fixed_mi_stripes_accept_finite_borrowed_input_and_skip_invalid_domains() {
     assert_eq!(striped.finite_f32_y.capacity(), 0);
 }
 
+fn expect_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
 #[test]
-fn dense_unary_requires_known_narrow_stripes_at_template_density() {
+fn dense_unary_requires_avx2_and_known_narrow_stripes_at_template_density() {
+    let avx2 = expect_avx2();
+    assert_eq!(crate::simd::fixed_bins_use_avx2(96), avx2);
+    assert!(!crate::simd::fixed_bins_use_avx2(u32::MAX));
     assert!(!dense_unary_f32(STRIPE_ROWS, 2, true));
-    assert!(dense_unary_f32(STRIPE_ROWS + 1, 2, true));
+    assert_eq!(dense_unary_f32(STRIPE_ROWS + 1, 2, true), avx2);
     assert!(!dense_unary_f32(73_727, 96, true));
-    assert!(dense_unary_f32(73_728, 96, true));
+    assert_eq!(dense_unary_f32(73_728, 96, true), avx2);
     assert!(!dense_unary_f32(131_079, 96, false));
-    assert!(dense_unary_f32(u32::MAX as usize, 96, true));
+    assert_eq!(dense_unary_f32(u32::MAX as usize, 96, true), avx2);
     #[cfg(target_pointer_width = "64")]
     assert!(!dense_unary_f32(u32::MAX as usize + 1, 96, true));
 }
@@ -190,7 +204,11 @@ fn check_unary(
     let x = matrix.column_f32(0).unwrap();
     let y = matrix.target_f32().unwrap();
     let known = matrix.finite_unary_ranges_f32(0).is_some();
-    assert_eq!(dense_unary_f32(x.len(), bins, known), dense);
+    assert_eq!(super::dense_shape(x.len(), bins, known), dense);
+    assert_eq!(
+        dense_unary_f32(x.len(), bins, known),
+        dense && expect_avx2()
+    );
     let joint = reference_f32(x, y, bins, 7919).unwrap();
     let (rows, cols, total) = mi_marginals(&joint, bins, bins);
     let score = score_precision_continuous_combo_into(

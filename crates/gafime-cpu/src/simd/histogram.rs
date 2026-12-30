@@ -14,6 +14,21 @@ fn fixed_bin_index(value: f32, min: f32, inv: f32, max_bin: u32) -> u32 {
     fixed_bin_from_scaled((value - min) * inv, max_bin)
 }
 
+// Keep histogram planning tied to the actual vector path. In particular,
+// a different ISA level reported by the host does not establish AVX2.
+#[inline]
+pub(crate) fn fixed_bins_use_avx2(bins: u32) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        bins.saturating_sub(1) <= i32::MAX as u32 && is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = bins;
+        false
+    }
+}
+
 /// Fixed equal-width bin indices for `values`: `bin = clamp(trunc((v - min) *
 /// inv), 0, bins-1)`, matching the GPU MI kernels' `f32` mapping. Overflow is
 /// explicit: positive infinity maps to the final bin and NaN/negative infinity
@@ -32,7 +47,7 @@ pub fn fixed_bin_indices_into(values: &[f32], min: f32, inv: f32, bins: u32, out
     assert_eq!(values.len(), out.len());
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx2") && bins.saturating_sub(1) <= i32::MAX as u32 {
+        if fixed_bins_use_avx2(bins) {
             // SAFETY: runtime feature detection guarantees AVX2 is available;
             // the implementation reads and writes only complete in-bounds lanes.
             unsafe {
@@ -217,7 +232,7 @@ fn fixed_bin_histogram2d_into<
 
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx2") && bins.saturating_sub(1) <= i32::MAX as u32 {
+        if fixed_bins_use_avx2(bins) {
             // SAFETY: runtime feature detection guarantees AVX2 is available;
             // input/output slice lengths are checked above and the function does
             // not retain pointers after returning.
