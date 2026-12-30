@@ -268,7 +268,7 @@ fn zero_pair_skips_only_the_missing_direction_in_a_partial_table() {
     for profile in [Fp32, Mixed, Fp64] {
         let y: Vec<_> = (0..n).map(|i| (i % 9) as f64).collect();
         let mut x = vec![3.; n * 64];
-        for (row, &v) in x.chunks_exact_mut(64).zip(&y) {
+        for (row, &v) in x.as_chunks_mut::<64>().0.iter_mut().zip(&y) {
             row[62] = v;
         }
         let m = CpuPrecisionMatrix::from_row_major_f64(profile, n as u64, 64, x, y).unwrap();
