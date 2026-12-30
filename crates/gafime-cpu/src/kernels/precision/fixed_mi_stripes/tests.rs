@@ -165,6 +165,20 @@ fn dense_unary_requires_known_narrow_stripes_at_template_density() {
     assert!(!dense_unary_f32(u32::MAX as usize + 1, 96, true));
 }
 
+#[test]
+fn dense_unary_recovers_both_axes_at_the_last_narrow_total() {
+    let mut x = [u32::MAX; 2];
+    let mut y = [u32::MAX; 2];
+    let m = u32::MAX;
+    super::recover_marginals(&[m - 6, 1, 2, 3], &mut x, &mut y);
+    assert_eq!(x, [m - 5, 5]);
+    assert_eq!(y, [m - 4, 4]);
+    assert_eq!(x.iter().sum::<u32>(), m);
+    super::recover_marginals(&[0, m, 0, 0], &mut x, &mut y);
+    assert_eq!(x, [m, 0]);
+    assert_eq!(y, [0, m]);
+}
+
 // Compare the resident path against independent scalar binning with u64
 // counts and different tile boundaries. Keep the profile's exact finalizer.
 fn check_unary(
