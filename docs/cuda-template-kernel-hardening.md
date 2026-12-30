@@ -164,6 +164,8 @@ score with the lowest original row index breaking ties. Exhausted ranks emit
 `UINT32_MAX`. Merging that one already ordered list gives the same indices
 in either direction. The launchers check the partial launch before returning
 and keep the same scratch reservations and completion fences.
+The [paired physical checks](evidence/v1.1-single-block-topk/README.md)
+cover rank IDs, cutoff ties, graph controls and signed selection launches.
 
 The supplemental HIP timing wrapper reads the grid and single-block policy
 from the linked product header. Earlier headers keep the historical direct
