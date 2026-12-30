@@ -169,7 +169,8 @@ once per eligible competitor and draw. Keep the shown evaluation order.
 Replacing D with the ideal norm can change ties even in this subset.
 If an exact result settles a threshold, that threshold needs no further
 replays. Unresolved competitors for all other thresholds still use the
-stored native reduction. `refine=False` disables just this second step.
+stored native reduction. `refine=False` disables both exactness checks.
+It keeps the integer cuts and replays any unresolved comparisons.
 
 A sufficient bound for an axis of range R follows from the variance
 bound R²/4. Its squared integer norm is at most n·L²·R²/4. Thus for
