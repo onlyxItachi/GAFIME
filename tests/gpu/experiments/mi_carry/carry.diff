@@ -1,0 +1,78 @@
+--- precision_kernels.cu
++++ precision_kernels.cu
+@@ -846,0 +847,2 @@
++// 8 and 9 confirm the warp hot key every 16 rounds. Mode 8 stages
++// one cold key per lane and drains on conflict. Mode 9 packs two per eight rounds.
+@@ -851 +853 @@
+-static_assert(GAFIME_CUDA_LOCAL_MI_RUNS >= 0 && GAFIME_CUDA_LOCAL_MI_RUNS <= 7);
++static_assert(GAFIME_CUDA_LOCAL_MI_RUNS >= 0 && GAFIME_CUDA_LOCAL_MI_RUNS <= 9);
+@@ -1049 +1051,2 @@
+-#if GAFIME_CUDA_LOCAL_MI_RUNS == 5 || GAFIME_CUDA_LOCAL_MI_RUNS == 6
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 5 || GAFIME_CUDA_LOCAL_MI_RUNS == 6 || \
++    GAFIME_CUDA_LOCAL_MI_RUNS == 8 || GAFIME_CUDA_LOCAL_MI_RUNS == 9
+@@ -1057 +1060 @@
+-#if GAFIME_CUDA_LOCAL_MI_RUNS == 6
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 6 || GAFIME_CUDA_LOCAL_MI_RUNS == 8
+@@ -1058,0 +1062,6 @@
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 9
++    static_assert(kMaxMiBins * kMaxMiBins <= UINT16_MAX);
++    uint32_t packed = 0;
++#endif
++#if GAFIME_CUDA_LOCAL_MI_RUNS >= 8
++    uint32_t round = 0;
+@@ -1072,0 +1082,23 @@
++#if GAFIME_CUDA_LOCAL_MI_RUNS >= 8
++        // All lanes advance even on an invalid or fallback tile. A live
++        // key with 17 votes is still the unique strict majority.
++        const uint32_t phase = round++ & 15u;
++        const bool checkpoint = phase == 0;
++        if (checkpoint && elected != empty) {
++            const uint32_t confirmation = __ballot_sync(mask, key == elected);
++            if (__popc(confirmation) <= 16) {
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 8
++                if (pending != empty) atomicAdd(&joint[pending], 1u);
++                pending = empty;
++#endif
++                // Mode 9 already drained at phase 15. Close the old mass
++                // before the current tile can contribute to its new key.
++                const uint32_t mass = warp_reduce_sum(hits);
++                if (lane == 0) atomicAdd(&joint[elected], mass);
++                hits = 0;
++                elected = empty;
++            }
++        }
++        const bool elect_now = checkpoint && elected == empty;
++        if (elect_now) {
++#else
+@@ -1073,0 +1106 @@
++#endif
+@@ -1079 +1112 @@
+-            // No strict majority in the first round. All lanes agree.
++            // No current majority key. All lanes agree on fallback.
+@@ -1085 +1118 @@
+-#if GAFIME_CUDA_LOCAL_MI_RUNS == 6
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 6 || GAFIME_CUDA_LOCAL_MI_RUNS == 8
+@@ -1087,0 +1121,4 @@
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 8
++        // A confirmed key retains its pending slots across the checkpoint.
++        if (!elect_now && __any_sync(mask, cold && pending != empty)) {
++#else
+@@ -1088,0 +1126 @@
++#endif
+@@ -1092,0 +1131,13 @@
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 9
++        // Zero marks an empty half. Keep the two oldest cold keys in
++        // this packet and spill subsequent arrivals without eviction.
++        const bool spill = cold && (packed >> 16) != 0;
++        if (spill) atomicAdd(&joint[key], 1u);
++        else if (cold) packed = (packed << 16) | (key + 1u);
++        if ((phase & 7u) == 7u || n_samples - base <= blockDim.x) {
++            const uint32_t low = packed & 0xffffu;
++            const uint32_t high = packed >> 16;
++            if (low) atomicAdd(&joint[low - 1u], 1u);
++            if (high) atomicAdd(&joint[high - 1u], 1u);
++            packed = 0;
++        }
+@@ -1098 +1149 @@
+-#if GAFIME_CUDA_LOCAL_MI_RUNS == 6
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 6 || GAFIME_CUDA_LOCAL_MI_RUNS == 8

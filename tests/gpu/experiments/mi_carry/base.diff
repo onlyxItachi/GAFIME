@@ -1,0 +1,18 @@
+--- precision_kernels.cu
++++ precision_kernels.cu
+@@ -3,3 +2,0 @@
+-#if defined(GAFIME_CUDA_LOCAL_MI_COUNT_RATIO)
+-#include "mi_count_ratio.cuh"
+-#endif
+@@ -1037,3 +1033,0 @@
+-#if defined(GAFIME_CUDA_LOCAL_MI_COUNT_RATIO)
+-        const experiment::CountProbability<Accumulation> probability(total);
+-#endif
+@@ -1050,5 +1043,0 @@
+-#if defined(GAFIME_CUDA_LOCAL_MI_COUNT_RATIO)
+-            const Accumulation pxy = probability(count);
+-            const Accumulation px = probability(hist_x[x_bin]);
+-            const Accumulation py = probability(hist_y[y_bin]);
+-#else
+@@ -1058 +1046,0 @@
+-#endif
