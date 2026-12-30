@@ -24,7 +24,15 @@ struct Pinned {
         cu(cudaHostAlloc(&p, n * sizeof(float), cudaHostAllocDefault));
     }
     Pinned(const Pinned&) = delete;
-    ~Pinned() { if (p) (void)cudaFreeHost(p); }
+    Pinned& operator=(const Pinned&) = delete;
+    ~Pinned() {
+        if (p) {
+            // If a later launch fails, a previous asynchronous transfer
+            // can still be reading the host bank on the default stream.
+            (void)cudaStreamSynchronize(nullptr);
+            (void)cudaFreeHost(p);
+        }
+    }
     void close() { cu(cudaFreeHost(std::exchange(p, nullptr))); }
 };
 
