@@ -11,6 +11,11 @@ use super::{cpython_mt19937::PythonRandom, shapes, CompiledPlan, DEFAULT_DESCRIP
 pub const MI_TEMPLATE_BIN_LEVELS: &[u32] = &[2, 4, 8, 12, 16, 24, 32, 48, 64, 96];
 pub const MI_SAMPLES_PER_JOINT_BIN: u64 = 8;
 pub const DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+const DESCRIPTOR_OVERFLOW: OrchestratorError =
+    OrchestratorError::InvalidPlan("continuous descriptor count overflows");
+const UNRANKED_STORAGE: OrchestratorError = OrchestratorError::Unsupported(
+    "unranked continuous candidate storage exceeds the host-memory budget",
+);
 
 #[derive(Clone, Debug)]
 pub(crate) struct CombinationDescriptorSource(FeatureOrders);
@@ -362,6 +367,77 @@ pub fn build_continuous_plan(request: ContinuousPlanRequest) -> OrchestratorResu
     build_continuous_plan_for_feature_orders(request, &features, &features, true)
 }
 
+fn triangle(k: u64) -> u128 {
+    u128::from(k) * u128::from(k + 1) / 2
+}
+
+/// Rows and descriptor words for arities 2..=last, after capping each
+/// independently. The validated, distinct IDs limit width to u32::MAX.
+/// Even triangle(u32::MAX) * u64::MAX fits u128.
+fn higher_totals(width: u64, last: u64, cap: u64) -> (u128, u128) {
+    debug_assert!(last <= width && width <= u64::from(u32::MAX));
+    let (mut rows, mut words) = (0, 0);
+    let mut k = 2;
+    while k <= last {
+        let count = capped_binomial(width, k, cap);
+        // By symmetry and unimodality all counts from k through width-k
+        // hit this same cap. Skip that interval. C(68,34) exceeds u64::MAX,
+        // so even an unlimited request visits only the two short tails.
+        let end = if count == cap {
+            last.min(width - k).max(k)
+        } else {
+            k
+        };
+        rows += u128::from(count) * u128::from(end - k + 1);
+        words += u128::from(count) * (triangle(end) - triangle(k - 1));
+        k = end + 1;
+    }
+    (rows, words)
+}
+
+/// Avoid building two arity-sized vectors just to report an impossible
+/// request. Leave ordinary plans to the existing checked construction.
+fn preflight_arity_storage(
+    request: &ContinuousPlanRequest,
+    unary_width: usize,
+    higher_width: usize,
+) -> OrchestratorResult<()> {
+    let cap = request.max_combinations_per_arity;
+    let width = higher_width as u64;
+    let last = width.min(u64::from(request.max_arity));
+    if last < 2 || cap == 0 {
+        return Ok(());
+    }
+    let unary = u128::from(cap.min(unary_width as u64));
+    let fits = |rows: u128, words: u128| {
+        // Each row needs at least one word. The original loop checks
+        // descriptor overflow first, before both rows and the host budget.
+        if words > u128::from(u64::MAX) {
+            return Err(DESCRIPTOR_OVERFLOW);
+        }
+        if request.rank.top_k == 0
+            && unranked_candidate_storage_bytes(
+                rows as u64,
+                words as u64,
+                last as u32,
+                request.metric_ids.len() as u32,
+                request.precision,
+            ) > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES
+        {
+            return Err(UNRANKED_STORAGE);
+        }
+        Ok(())
+    };
+    let max_rows = unary + u128::from(cap) * u128::from(last - 1);
+    let max_words = unary + u128::from(cap) * (triangle(last) - 1);
+    // A failed upper bound proves nothing about the actual family.
+    if fits(max_rows, max_words).is_ok() {
+        return Ok(());
+    }
+    let (rows, words) = higher_totals(width, last, cap);
+    fits(rows + unary, words + unary)
+}
+
 pub fn build_continuous_plan_for_feature_orders(
     request: ContinuousPlanRequest,
     unary_features: &[u32],
@@ -392,6 +468,15 @@ pub fn build_continuous_plan_for_feature_orders(
     if !std::ptr::eq(unary_features, higher_features) {
         validate_feature_order(higher_features, request.n_features)?;
     }
+    preflight_arity_storage(
+        &request,
+        if include_unary {
+            unary_features.len()
+        } else {
+            0
+        },
+        higher_features.len(),
+    )?;
 
     let requested_max_arity = request.max_arity.min(request.n_features);
     let mut chunks = Vec::new();
@@ -425,15 +510,12 @@ pub fn build_continuous_plan_for_feature_orders(
             continue;
         }
         let descriptor_offset = total_descriptor_words;
-        let descriptor_words =
-            limit
-                .checked_mul(u64::from(arity))
-                .ok_or(OrchestratorError::InvalidPlan(
-                    "continuous descriptor count overflows",
-                ))?;
-        total_descriptor_words = total_descriptor_words.checked_add(descriptor_words).ok_or(
-            OrchestratorError::InvalidPlan("continuous descriptor count overflows"),
-        )?;
+        let descriptor_words = limit
+            .checked_mul(u64::from(arity))
+            .ok_or(DESCRIPTOR_OVERFLOW)?;
+        total_descriptor_words = total_descriptor_words
+            .checked_add(descriptor_words)
+            .ok_or(DESCRIPTOR_OVERFLOW)?;
         let shape_hint_index = shape_hints.len() as u32;
         let mut shape_hint = shapes::default_shape_hint(request.backend_kind, arity);
         // The sample-size-selected MI template travels in vendor_hint.
@@ -480,9 +562,7 @@ pub fn build_continuous_plan_for_feature_orders(
             request.precision,
         ) > DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES
     {
-        return Err(OrchestratorError::Unsupported(
-            "unranked continuous candidate storage exceeds the host-memory budget",
-        ));
+        return Err(UNRANKED_STORAGE);
     }
     if !bounded_rank || total_descriptor_words <= DEFAULT_DESCRIPTOR_BATCH_WORDS as u64 {
         // Eager descriptors own the selected IDs. Borrow the input orders
@@ -775,6 +855,82 @@ mod tests {
             mi_bins: 4,
             rank: GafimeRankSpec::default(),
         }
+    }
+
+    #[test]
+    fn compressed_totals_match_pascal_prefixes_and_full_width_edges() {
+        let mut row = vec![0u64; 132];
+        row[0] = 1;
+        for n in 0..=130usize {
+            for cap in [0, 1, 3, 33, 1 << 33, u64::MAX] {
+                let (mut rows, mut words) = (0, 0);
+                for (k, &value) in row.iter().enumerate().take(n + 1) {
+                    if k >= 2 {
+                        let count = u128::from(value.min(cap));
+                        rows += count;
+                        words += count * k as u128;
+                    }
+                    assert_eq!(
+                        higher_totals(n as u64, k as u64, cap),
+                        (rows, words),
+                        "width={n}, last={k}, cap={cap}"
+                    );
+                }
+            }
+            for i in (1..=n + 1).rev() {
+                row[i] = row[i].saturating_add(row[i - 1]);
+            }
+        }
+        let n = u128::from(u32::MAX);
+        let total = n * (n + 1) / 2;
+        // Full width ends with only one tuple, even with a wider cap.
+        for cap in [1u128, 2, 3, n] {
+            assert_eq!(
+                higher_totals(n as u64, n as u64, cap as u64),
+                ((n - 2) * cap + 1, (total - n - 1) * cap + n)
+            );
+        }
+    }
+
+    #[test]
+    fn arity_preflight_distinguishes_real_overflow_from_a_large_bound() {
+        let n = 65_536;
+        let order = (0..n).collect::<Vec<_>>();
+        let build = |cap, top_k, features: &[u32]| {
+            let mut request = extreme_request(cap);
+            request.n_features = n;
+            request.rank.top_k = top_k;
+            request.rank.primary_metric = GAFIME_METRIC_PEARSON;
+            build_continuous_plan_for_feature_orders(request, &order, features, true)
+        };
+        let cap = 1 << 33;
+        assert!(triangle(u64::from(n)) * u128::from(cap) > u128::from(u64::MAX));
+        assert_eq!(build(cap, 0, &order).unwrap_err(), UNRANKED_STORAGE);
+        for rank in [0, 1] {
+            assert_eq!(
+                build(u64::MAX, rank, &order).unwrap_err(),
+                DESCRIPTOR_OVERFLOW
+            );
+        }
+        // A loose upper bound must not refuse small fully enumerable orders.
+        let plan = build(u64::MAX, 0, &order[..4]).unwrap();
+        assert_eq!(plan.logical_descriptor_words(), u64::from(n) + 28);
+        let mut bad = order.clone();
+        bad[n as usize - 1] = n;
+        assert_eq!(
+            build(u64::MAX, 0, &bad).unwrap_err(),
+            OrchestratorError::InvalidPlan(
+                "continuous feature order references an unknown feature"
+            )
+        );
+        let mut request = extreme_request(u64::from(n));
+        let size = n as usize;
+        assert_eq!(
+            preflight_arity_storage(&request, size, size),
+            Err(UNRANKED_STORAGE)
+        );
+        request.rank.top_k = 1;
+        assert_eq!(preflight_arity_storage(&request, size, size), Ok(()));
     }
 
     #[test]
