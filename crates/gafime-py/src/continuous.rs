@@ -31,6 +31,8 @@ use crate::common::{
 };
 use crate::runtime::RuntimeCacheCounters;
 
+#[cfg(feature = "local-screened-device-maxima")]
+mod local_screened_device_maxima;
 mod temporal_maxima;
 
 /// Typed resident values for the additive profile-aware Core convenience API.
@@ -1995,40 +1997,11 @@ fn generated_draw_maxima<T: HostSignificanceScalar + Send + Sync>(
         }
     }
     #[cfg(feature = "local-screened-device-maxima")]
-    if let Some(screened) = reusable_generated_screen(state, complete, metric_ids) {
-        // Keep the complete, full-width ranked admission. The actual native
-        // peak queries still precede every higher-order ranking. A smaller
-        // launch can fit without the growth a combined launch would require.
-        for &metric in metric_ids {
-            complete.ranked_result_capacity(extremum_rank(metric, true))?;
-        }
-        update_screened_maxima(&state.backend, screened, metric_ids, &mut maxima)?;
+    if local_screened_device_maxima::try_update(state, complete, metric_ids, &mut maxima)? {
         return Ok(T::into_precision_values(maxima));
     }
     update_ranked_plan_maxima(&state.backend, complete, metric_ids, &mut maxima)?;
     Ok(T::into_precision_values(maxima))
-}
-
-#[cfg(feature = "local-screened-device-maxima")]
-fn reusable_generated_screen<'a>(
-    state: &'a ContinuousRunState,
-    complete: &PreparedContinuousExecution,
-    metric_ids: &[u32],
-) -> Option<&'a ScreenedContinuousExecution> {
-    let screened = state.screened.as_ref()?;
-    let higher = screened.higher.plan();
-    let full = complete.plan();
-    let unary = &screened.unary_table;
-    let eligible = matches!(
-        &state.backend,
-        CompiledContinuousBackend::Cuda { .. } | CompiledContinuousBackend::Rocm { .. }
-    ) && [full, higher].iter().all(|p| {
-        p.rank().top_k == 0 && !p.uses_generated_descriptors() && p.metric_ids() == metric_ids
-    }) && higher.planned_row_count() != 0
-        && unary.metric_count() == metric_ids.len()
-        && (unary.row_count() as u64).checked_add(higher.planned_row_count())
-            == Some(full.planned_row_count());
-    eligible.then_some(screened)
 }
 
 fn update_row_maxima<T: HostSignificanceScalar>(

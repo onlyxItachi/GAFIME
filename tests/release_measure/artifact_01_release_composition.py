@@ -2095,6 +2095,24 @@ def _assert_common_metadata(artifact: Artifact, version: str) -> None:
     )
 
 
+CORE_LOCAL_SDIST_EXCLUSIONS = {
+    "crates/gafime-types/src/local_cmake_experiment.rs",
+    "crates/gafime-gpu-sys/src/local_cmake_experiment.rs",
+    "crates/gafime-gpu-sys/src/tests/local_cmake_experiment.rs",
+    "crates/gafime-gpu-sys/tests/local_cmake_experiment_numeric_domain.rs",
+    "crates/gafime-py/src/generated/local_cmake_experiment.rs",
+    "crates/gafime-py/src/runtime/local_cmake_experiment.rs",
+    "crates/gafime-gpu-sys/src/resident_recipe.rs",
+    "crates/gafime-gpu-sys/src/resident_recipe/**",
+    "crates/gafime-gpu-sys/tests/local_resident_recipe.rs",
+    "crates/gafime-py/src/resident_recipe/gpu.rs",
+    "crates/gafime-py/src/resident_recipe/gpu/**",
+    "crates/gafime-py/src/cuda_recipe_dlpack.rs",
+    "crates/gafime-py/src/continuous/local_screened_device_maxima.rs",
+    "crates/gafime-py/src/continuous/temporal_maxima_tests/screened_device.rs",
+}
+
+
 def _assert_core_sdist(artifact: Artifact, root: Path) -> None:
     _require(
         artifact.kind == "sdist" and artifact.distribution == "gafime",
@@ -2123,6 +2141,16 @@ def _assert_core_sdist(artifact: Artifact, root: Path) -> None:
         not backend_sources,
         f"core sdist must not carry backend or experimental test sources: "
         f"{backend_sources}",
+    )
+    # Check the archive itself as well as the build configuration.
+    local_sources = sorted(
+        member
+        for member in artifact.members
+        if any(fnmatchcase(member, pattern) for pattern in CORE_LOCAL_SDIST_EXCLUSIONS)
+    )
+    _require(
+        not local_sources,
+        f"core sdist contains local experiment sources: {local_sources}",
     )
     payload_members = sorted(
         member
@@ -3905,23 +3933,9 @@ def _assert_source_tree(root: Path) -> None:
         pyproject["tool"]["maturin"].get("no-default-features") is True,
         "Maturin Core builds must keep local CMake experiment support disabled",
     )
-    required_sdist_exclusions = {
-        "crates/gafime-types/src/local_cmake_experiment.rs",
-        "crates/gafime-gpu-sys/src/local_cmake_experiment.rs",
-        "crates/gafime-gpu-sys/src/tests/local_cmake_experiment.rs",
-        "crates/gafime-gpu-sys/tests/local_cmake_experiment_numeric_domain.rs",
-        "crates/gafime-py/src/generated/local_cmake_experiment.rs",
-        "crates/gafime-py/src/runtime/local_cmake_experiment.rs",
-        "crates/gafime-gpu-sys/src/resident_recipe.rs",
-        "crates/gafime-gpu-sys/src/resident_recipe/**",
-        "crates/gafime-gpu-sys/tests/local_resident_recipe.rs",
-        "crates/gafime-py/src/resident_recipe/gpu.rs",
-        "crates/gafime-py/src/resident_recipe/gpu/**",
-        "crates/gafime-py/src/cuda_recipe_dlpack.rs",
-    }
     _require(
-        required_sdist_exclusions <= sdist_exclusions,
-        "Maturin Core sdist must exclude every local CMake experiment module",
+        CORE_LOCAL_SDIST_EXCLUSIONS <= sdist_exclusions,
+        "Maturin Core sdist must exclude every local experiment module",
     )
     cargo_py = (root / "crates" / "gafime-py" / "Cargo.toml").read_text(
         encoding="utf-8"
