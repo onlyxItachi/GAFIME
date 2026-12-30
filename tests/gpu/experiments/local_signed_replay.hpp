@@ -1,7 +1,7 @@
 #ifndef GAFIME_LOCAL_SIGNED_REPLAY_HPP
 #define GAFIME_LOCAL_SIGNED_REPLAY_HPP
 
-#include "gafime_gpu_abi.hpp"
+#include "../../../src/common/gafime_gpu_abi.hpp"
 
 #include <cstdint>
 

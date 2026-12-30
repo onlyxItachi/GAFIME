@@ -46,7 +46,7 @@
     defined(GAFIME_CUDA_LOCAL_RECIPE_PEARSON) || defined(GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT)
 #error "Local signed replay is scoped to the ordinary payload only"
 #endif
-#include "../common/local_signed_replay.hpp"
+#include "../../tests/gpu/experiments/local_signed_replay.hpp"
 #endif
 
 namespace {

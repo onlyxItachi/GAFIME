@@ -33,7 +33,7 @@
 #if defined(GAFIME_ROCM_LOCAL_RECIPE_APPLY) || defined(GAFIME_ROCM_LOCAL_RECIPE_PEARSON)
 #error "Local signed replay is scoped to the ordinary payload only"
 #endif
-#include "../common/local_signed_replay.hpp"
+#include "../../tests/gpu/experiments/local_signed_replay.hpp"
 #endif
 
 namespace gafime_rocm_v1 {
@@ -2978,6 +2978,13 @@ int precision_execute_typed(
             return status;
         }
 #if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    } else {
+        // Preserve the eager score boundary even on a hit, including its
+        // error observation before launching either top-one selector.
+        status = hip_status(hipDeviceSynchronize());
+        if (status != GAFIME_STATUS_OK) {
+            return status;
+        }
     }
 #endif
     size_t metric_value_bytes = 0;

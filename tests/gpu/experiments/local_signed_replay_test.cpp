@@ -1,5 +1,5 @@
 // Standalone host-only state tests. They do not exercise either device launcher.
-#include "../../../src/common/local_signed_replay.hpp"
+#include "local_signed_replay.hpp"
 
 #include <cstdio>
 #include <cstdlib>
