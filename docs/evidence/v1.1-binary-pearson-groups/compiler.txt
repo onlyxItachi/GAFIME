@@ -1,0 +1,31 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE2ELb0EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE' for 'sm_89'
+ptxas info    : Function properties for _ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE2ELb0EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE
+    48 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 1 barriers, 48 bytes cumulative stack size, 64 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 3.857 ms
+ptxas info    : Compiling entry function '_ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE1ELb0EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE' for 'sm_89'
+ptxas info    : Function properties for _ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE1ELb0EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE
+    48 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 25 registers, used 1 barriers, 48 bytes cumulative stack size, 64 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 5.304 ms
+ptxas info    : Compiling entry function '_ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE0ELb0EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE' for 'sm_89'
+ptxas info    : Function properties for _ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE0ELb0EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE
+    48 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 1 barriers, 48 bytes cumulative stack size, 128 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 6.481 ms
+ptxas info    : Compiling entry function '_ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE2ELb1EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE' for 'sm_89'
+ptxas info    : Function properties for _ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE2ELb1EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE
+    48 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 48 bytes cumulative stack size, 64 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 2.649 ms
+ptxas info    : Compiling entry function '_ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE1ELb1EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE' for 'sm_89'
+ptxas info    : Function properties for _ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE1ELb1EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE
+    48 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 25 registers, used 1 barriers, 48 bytes cumulative stack size, 64 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 5.379 ms
+ptxas info    : Compiling entry function '_ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE0ELb1EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE' for 'sm_89'
+ptxas info    : Function properties for _ZN51_GLOBAL__N__1ca2bf61_22_cuda_pearson_groups_cu_main6decideILNS_3ArmE0ELb1EEEvPKjS3_NS_4PlanEPNS_6ResultEPNS_5TraceE
+    48 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, used 1 barriers, 48 bytes cumulative stack size, 128 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 7.311 ms
