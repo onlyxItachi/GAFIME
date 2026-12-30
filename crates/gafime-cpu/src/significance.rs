@@ -3510,11 +3510,14 @@ fn validate_precision_adaptive_search(
 // dense policy in place, including when the optional reservation fails.
 fn candidate_columns(
     matrix: &CpuPrecisionMatrix,
+    selected_combos: &[Vec<u32>],
     count: u64,
     metrics: &[MetricKernel],
     params: &SignificanceParams,
 ) -> Vec<u32> {
-    if params.backend_kind != GAFIME_BACKEND_CPU {
+    // No draws run without an observed selection. In that case a sparse
+    // reservation would needlessly query (and possibly initialize) Rayon.
+    if selected_combos.is_empty() || params.backend_kind != GAFIME_BACKEND_CPU {
         return Vec::new();
     }
     draw_order_budget(matrix.profile(), matrix.rows() as usize, metrics, params)
@@ -3625,7 +3628,7 @@ pub fn evaluate_precision_with_null_family(
         .iter()
         .filter(|chunk| chunk.arity == 1)
         .fold(0u64, |count, chunk| count.saturating_add(chunk.combo_count));
-    let mut eligible = candidate_columns(matrix, unary_count, metrics, params);
+    let mut eligible = candidate_columns(matrix, selected_combos, unary_count, metrics, params);
     let pairs = null_family
         .chunks()
         .iter()
@@ -3756,8 +3759,13 @@ pub fn evaluate_precision_with_adaptive_search(
     validate_precision_adaptive_search(matrix, search)?;
     let pairs = search.max_arity >= 2 && search.top_features_for_higher_arity >= 2;
     // Re-screening can visit unaries absent from the observed shortlist.
-    let mut eligible =
-        candidate_columns(matrix, search.unary_features.len() as u64, metrics, params);
+    let mut eligible = candidate_columns(
+        matrix,
+        selected_combos,
+        search.unary_features.len() as u64,
+        metrics,
+        params,
+    );
     if eligible.capacity() != 0 {
         for &feature in search.unary_features {
             remember_unary(&mut eligible, matrix, feature);
@@ -5872,7 +5880,11 @@ mod tests {
             &search,
         )
         .unwrap();
-        let mut ids = candidate_columns(&matrix, 2, &metrics, &params);
+        assert_eq!(
+            candidate_columns(&matrix, &[], 2, &metrics, &params).capacity(),
+            0
+        );
+        let mut ids = candidate_columns(&matrix, &combos, 2, &metrics, &params);
         for &feature in search.unary_features {
             remember_unary(&mut ids, &matrix, feature);
         }
