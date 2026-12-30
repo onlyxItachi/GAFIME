@@ -1866,6 +1866,31 @@ def _coerce_row_major_f32_for_cache(
     )
 
 
+def _numpy_conversion_mask(np: ModuleType, source: Any, dtype: str, label: str) -> Any:
+    """Track finite values only when a cast could change their range."""
+    # Existing nonfinites are valid inputs. Repacking the selected dtype
+    # changes layout only, so no finite value can become nonfinite.
+    if source.dtype == np.dtype(dtype):
+        return None
+    finite = np.isfinite(source)
+    if dtype == "<f4" and bool(
+        np.any(finite & ((source > _F32_MAX) | (source < -_F32_MAX)))
+    ):
+        raise ValueError(f"{label} contains a value outside fp32 range.")
+    return finite
+
+
+def _check_numpy_conversion(
+    np: ModuleType, finite: Any, converted: Any, label: str, precision: str
+) -> None:
+    if finite is not None and bool(np.any(finite & ~np.isfinite(converted))):
+        storage_range = "fp64" if precision == "fp64" else "fp32"
+        raise ValueError(
+            f"{label} contains a value outside {storage_range} range "
+            f"(selected storage for precision={precision!r})."
+        )
+
+
 def _try_coerce_numpy_row_major_f32_for_cache(
     X: object,
     y: object,
@@ -1922,39 +1947,15 @@ def _try_coerce_numpy_row_major_f32_for_cache(
         ).reshape(rows, cols)
         source_target = np.frombuffer(target_snapshot, dtype=source_target.dtype)
 
-    source_features_finite = np.isfinite(source_features)
-    source_target_finite = np.isfinite(source_target)
-    if precision != "fp64":
-        if bool(
-            np.any(
-                source_features_finite
-                & ((source_features > _F32_MAX) | (source_features < -_F32_MAX))
-            )
-        ):
-            raise ValueError("X contains a value outside fp32 range.")
-        if bool(
-            np.any(
-                source_target_finite
-                & ((source_target > _F32_MAX) | (source_target < -_F32_MAX))
-            )
-        ):
-            raise ValueError("y contains a value outside fp32 range.")
-
     numpy_dtype = "<f8" if precision == "fp64" else "<f4"
+    # Check both source ranges before conversion, in the original X/y order.
+    x_finite = _numpy_conversion_mask(np, source_features, numpy_dtype, "X")
+    y_finite = _numpy_conversion_mask(np, source_target, numpy_dtype, "y")
     with np.errstate(over="ignore", invalid="ignore"):
         features = np.asarray(source_features, dtype=numpy_dtype)
         target = np.asarray(source_target, dtype=numpy_dtype)
-    storage_range = "fp64" if precision == "fp64" else "fp32"
-    if bool(np.any(source_features_finite & ~np.isfinite(features))):
-        raise ValueError(
-            f"X contains a value outside {storage_range} range "
-            f"(selected storage for precision={precision!r})."
-        )
-    if bool(np.any(source_target_finite & ~np.isfinite(target))):
-        raise ValueError(
-            f"y contains a value outside {storage_range} range "
-            f"(selected storage for precision={precision!r})."
-        )
+    _check_numpy_conversion(np, x_finite, features, "X", precision)
+    _check_numpy_conversion(np, y_finite, target, "y", precision)
     features = np.ascontiguousarray(features, dtype=numpy_dtype)
     target = np.ascontiguousarray(target, dtype=numpy_dtype)
     if include_digests:
@@ -2012,20 +2013,11 @@ def _coerce_target_storage(values: Iterable[float], *, precision: str) -> object
             )
             and not np.issubdtype(source.dtype, np.complexfloating)
         ):
-            finite = np.isfinite(source)
-            if precision != "fp64" and bool(
-                np.any(finite & ((source > _F32_MAX) | (source < -_F32_MAX)))
-            ):
-                raise ValueError("y contains a value outside fp32 range.")
             numpy_dtype = "<f8" if precision == "fp64" else "<f4"
+            finite = _numpy_conversion_mask(np, source, numpy_dtype, "y")
             with np.errstate(over="ignore", invalid="ignore"):
                 target = np.ascontiguousarray(source, dtype=numpy_dtype)
-            if bool(np.any(finite & ~np.isfinite(target))):
-                storage_range = "fp64" if precision == "fp64" else "fp32"
-                raise ValueError(
-                    f"y contains a value outside {storage_range} range "
-                    f"(selected storage for precision={precision!r})."
-                )
+            _check_numpy_conversion(np, finite, target, "y", precision)
             return target
 
     target = array("d" if precision == "fp64" else "f")
