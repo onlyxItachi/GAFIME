@@ -70,7 +70,9 @@ reject("identity checksums", lambda: r["validate"](raw | {"arms.json": "{}"}, ru
 reject("raw checksum", lambda: r["validate"](raw | {"rows/02-A.json": "{}"}, runner))
 reject("manifest or diff", lambda: r["validate"](raw, runner | {"change.patch": ""}))
 reject("measured source", lambda: r["validate"](raw, runner | {"worker.py": ""}))
-reject("controller receipt", lambda: r["validate"](raw | {"controller.log": ""}, runner))
+reject(
+    "controller receipt", lambda: r["validate"](raw | {"controller.log": ""}, runner)
+)
 alter("guard status", None, "guards.1.rc", 1)
 alter("guard limits", None, "guards.0.minram", 0)
 alter("summary identities", None, "spec.sources.B.0", "0" * 40)
