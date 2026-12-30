@@ -73,11 +73,32 @@ constexpr std::array<const char*, 8> panels{
     "five_dense", "five_wide", "pair_masked"
 };
 
+// All 96 bins are occupied. Each indicator pair squares to one with zero
+// fitted mean. Thus the first product equals Y and the second, if present,
+// equals the first null. Reporting only X0 cannot shrink the null family.
+inline Case planted(const std::string& name, bool hidden) {
+    constexpr unsigned n = 96 * 864;
+    const Shape g{n, 6, 5, hidden ? 2u : 1u, 21};
+    tag_cases::check_shape(g);
+    Case data{name, g, {}, {}, {}, {0,1,2,3,4}};
+    if (hidden) data.combos.insert(data.combos.end(), {1,2,3,4,5});
+    data.x.resize(g.cols * n);
+    data.targets.resize(g.draws * n);
+    for (unsigned i = 0; i < n; ++i) {
+        data.x[i] = data.targets[i] = float(2*int(i%96) - 95);
+        data.x[n+i] = data.x[2*n+i] = (i & 1) ? 1.f : -1.f;
+        data.x[3*n+i] = data.x[4*n+i] = (i & 8) ? 1.f : -1.f;
+    }
+    build_nulls(data.targets.data()+n, data.targets.data(), n, g.draws-1, false);
+    std::copy_n(data.targets.data()+n, n, data.x.data()+5*n);
+    return tag_cases::finish(std::move(data));
+}
+
 inline Case fixture(const std::string& name) {
     if (name == "tie") return balanced(name, 3, 3, true);
     if (name == "alone") return balanced(name, 1, 20, true);
     if (name == "hidden") return balanced(name, 3, 20, true);
-    if (name == "large20") return balanced(name, 8, 20, false);
+    if (name == "five_alone" || name == "five_hidden") return planted(name, name == "five_hidden");
     if (name == "short") return balanced(name, 8, 3, false);
     if (name == "balanced") return balanced(name, 48, 15, false);
     for (auto spec : tag_cases::timings()) {

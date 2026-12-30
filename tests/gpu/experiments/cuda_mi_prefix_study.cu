@@ -45,10 +45,11 @@ void identify(const Case& data, const Resident& r, const Workspace& w) {
 
 void gate(const Case& data, Resident& r, Workspace& w) {
     r.gate();  // two public paths, every prefix, all members of the fixed family
-    if (data.name == "alone" || data.name == "hidden" || data.name == "large20") {
-        const unsigned hits = data.name == "hidden" ? 1 : 0;
+    const bool planted = data.name == "five_alone" || data.name == "five_hidden";
+    if (data.name == "alone" || data.name == "hidden" || planted) {
+        const unsigned hits = data.name == "hidden" || data.name == "five_hidden" ? 1 : 0;
         check(r.hits[0] == hits && r.p[0] == double(hits+1)/21., "alpha control");
-        if (data.name == "hidden") {
+        if (hits) {
             check(r.scores[0] < r.thresholds[0] && r.scores[1] == r.thresholds[0] &&
                   r.maxima[0] == r.thresholds[0], "omitted competitor must tie");
         }
@@ -67,6 +68,11 @@ void gate(const Case& data, Resident& r, Workspace& w) {
     }
     for (unsigned a = Native; a < arms; ++a) w.run(Arm(a), true);
     const auto ref = reference(data);
+    if (planted) {
+        check(r.thresholds[0] > 0.9, "planted score");
+        for (const auto& v : ref.audit)
+            check(v.x_active == bins && v.y_active == bins, "full histogram");
+    }
     const auto audit = w.audit_lean(ref.audit);
     const auto width = data.shape.count;
     double error = 0.;
@@ -109,7 +115,8 @@ void bench(const Case& data, Resident& r, Workspace& w, unsigned launch) {
 
 void study(Library& lib, Policy policy, const std::string& name, int launch) {
     const auto data = fixture(name);
-    const auto ids = (name == "tie" || name == "hidden") ? detail::Ids{0} : detail::Ids{};
+    const auto ids = (name == "tie" || name == "hidden" || name == "five_hidden")
+        ? detail::Ids{0} : detail::Ids{};
     Resident r(lib, data, seed, ids);
     Workspace w(data, r, policy);
     if (launch < 0) gate(data, r, w);
@@ -134,7 +141,8 @@ int driver(int argc, char** argv) {
     std::cout << "{\"dso\":" << std::quoted(lib.sha) << ",\"mode\":" << std::quoted(mode) << "}\n";
     if (mode == "check") {
         study(lib, policy, "tie", -1);
-        for (auto* name : {"alone", "hidden", "large20"}) study(lib, policy, name, -1);
+        for (auto* name : {"alone", "hidden", "five_alone", "five_hidden"})
+            study(lib, policy, name, -1);
         for (const auto* key : panels) study(lib, policy, key, -1);
     } else {
         const std::string number(argv[4]), name(argv[5]);
