@@ -62,34 +62,29 @@ impl Labels {
     }
 }
 
-// Replaying the same local state preserves paired row order without
-// retaining a sampled index vector. An invalid pair still consumes a draw.
-#[inline]
-fn paired(x: &Labels, y: &Labels, seed: u64, mut visit: impl FnMut(usize, usize)) {
-    for i in bootstrap_rows(x.by_row.len(), seed) {
-        let a = x.by_row[i];
-        if a != MISSING {
-            let b = y.by_row[i];
-            debug_assert_ne!(b, MISSING);
-            visit(a as usize, b as usize);
-        }
-    }
-}
-
 #[derive(Default)]
 struct Axis<R> {
     counts: Vec<u32>,
     ranks: Vec<R>,
 }
 
-impl<R: Midrank> Axis<R> {
+impl<R: Midrank + Into<f64>> Axis<R> {
     fn reset(&mut self, labels: &Labels) -> OrchestratorResult<()> {
         prepare_bootstrap_buffer(&mut self.counts, labels.groups)?;
         self.counts.resize(labels.groups, 0);
-        Ok(())
+        prepare_bootstrap_buffer(&mut self.ranks, labels.by_row.len())
     }
 
-    fn prefix(&mut self) -> OrchestratorResult<usize> {
+    #[inline]
+    fn sample(&mut self, group: u32) {
+        self.counts[group as usize] += 1;
+        // Stage the source dense rank in the same buffer that will hold
+        // the draw's midrank. All integers through MAX_ROWS are exact in
+        // both reduction types, including the doubling below.
+        self.ranks.push(R::from_twice_rank(2 * u64::from(group)));
+    }
+
+    fn finish(&mut self) {
         let mut begin = 0;
         for cell in &mut self.counts {
             let count = *cell;
@@ -100,14 +95,11 @@ impl<R: Midrank> Axis<R> {
                 begin += count;
             }
         }
-        prepare_bootstrap_buffer(&mut self.ranks, begin as usize)?;
-        Ok(begin as usize)
-    }
-
-    #[inline]
-    fn emit(&mut self, id: usize) {
-        self.ranks
-            .push(R::from_twice_rank(u64::from(self.counts[id])));
+        debug_assert_eq!(begin as usize, self.ranks.len());
+        for dense in &mut self.ranks {
+            let group = (*dense).into() as u32;
+            *dense = R::from_twice_rank(u64::from(self.counts[group as usize]));
+        }
     }
 }
 
@@ -118,7 +110,7 @@ struct Draw<R> {
     right: Axis<R>,
 }
 
-impl<R: Midrank> Draw<R> {
+impl<R: Midrank + Into<f64>> Draw<R> {
     fn prepare<'a, T: Copy + PartialOrd>(
         &mut self,
         signal: &[T],
@@ -182,21 +174,24 @@ impl<R: Midrank> Draw<R> {
         let Self { x, left, right } = self;
         left.reset(x)?;
         right.reset(y)?;
-        paired(x, y, seed, |a, b| {
-            left.counts[a] += 1;
-            right.counts[b] += 1;
-        });
-        let kept = left.prefix()?;
-        let other = right.prefix()?;
-        debug_assert_eq!(kept, other);
-        // With fewer than two pairs both ranks would be constant.
-        if kept <= 1 {
+        for i in bootstrap_rows(x.by_row.len(), seed) {
+            // An invalid pair still consumes a draw. X's labels were
+            // constructed on precisely the paired finite rows.
+            let a = x.by_row[i];
+            if a != MISSING {
+                let b = y.by_row[i];
+                debug_assert_ne!(b, MISSING);
+                left.sample(a);
+                right.sample(b);
+            }
+        }
+        if left.ranks.len() <= 1 {
+            left.ranks.clear();
+            right.ranks.clear();
             return Ok(R::default());
         }
-        paired(x, y, seed, |a, b| {
-            left.emit(a);
-            right.emit(b);
-        });
+        left.finish();
+        right.finish();
         Ok(R::rank_correlation(&left.ranks, &right.ranks))
     }
 }
@@ -213,7 +208,7 @@ pub(super) fn ordered<T, R, S>(
 ) -> OrchestratorResult<Vec<Summary<R>>>
 where
     T: Copy + PartialOrd + Send + Sync,
-    R: Midrank + Send,
+    R: Midrank + Into<f64> + Send,
     S: BootstrapSignals<T> + ?Sized,
 {
     let shared = SharedTarget::new();

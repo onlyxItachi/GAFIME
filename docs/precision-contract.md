@@ -449,13 +449,16 @@ zero. A worker orders only jointly finite source rows. It may share a
 target order within one invocation when all finite target rows participate.
 Empty pairs or a constant paired axis give +0 on every repeat under the
 bounded midrank rules. Other candidates count sampled multiplicities for
-both axes. A draw with fewer than two survivors gives +0. For each group
-with at least one sampled row in the remaining draws,
-twice the zero-based midrank equals twice the preceding sample count
-plus the group count minus one. Replaying the same local seed emits these
-ranks in surviving draw order for the existing typed correlation reducer.
-Every invalid pair still consumes its random index. Original ranks would
-give incorrect weights when rows repeat.
+both axes in a single pass over the seeded indices. Every invalid pair
+still consumes its random index. A draw with fewer than two survivors
+gives +0. For each occupied group, twice the zero-based midrank equals
+twice the preceding sample count plus the group count minus one.
+
+The worker stores the surviving rows' dense group numbers in draw order,
+then replaces each number with its draw-specific midrank in place. The
+group numbers and half ranks are exact in both reduction types at this
+bound. Only the resulting midranks enter the existing typed correlation
+reducer. Original midranks would give incorrect weights when rows repeat.
 
 Each live group scratch requests at most two u32 label maps, two u32
 order/count vectors and two rank vectors (fp32 or binary64 for mixed and
