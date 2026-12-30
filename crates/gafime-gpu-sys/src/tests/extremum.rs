@@ -12,26 +12,34 @@ struct Winner {
     bits: u64,
 }
 
-fn winner(
+// Return the leading row and the raw bits of every requested score. The
+// one-column projection only defines the first score in its output stride.
+fn first_row(
     backend: &mut GpuBackend,
     matrix: &OwnedGpuMatrix,
     prepared: &PreparedContinuousExecution,
     rank: GafimeRankSpec,
     project: bool,
-) -> Winner {
+) -> (Winner, Vec<u64>) {
     let column = prepared
         .plan()
         .metric_ids()
         .iter()
         .position(|&id| id == rank.primary_metric)
         .unwrap();
+    let capacity = u64::from(rank.top_k);
     let mut table = TestResultTable::new(
-        1,
+        capacity,
         prepared.result_max_arity(),
         prepared.result_metric_count(),
     );
     let handle = matrix.handle();
-    let (rows, score) = if prepared.precision() == PrecisionProfile::Fp32 {
+    let width = if project {
+        1
+    } else {
+        prepared.result_metric_count() as usize
+    };
+    let (rows, score, bits) = if prepared.precision() == PrecisionProfile::Fp32 {
         table.metric_values.fill(f32::NAN);
         // SAFETY: the full-width table owns all buffers for this synchronous query.
         let selected = unsafe {
@@ -50,11 +58,15 @@ fn winner(
         (
             table.raw.row_count,
             f64::from(table.metric_values[selected]),
+            table.metric_values[..width]
+                .iter()
+                .map(|x| u64::from(x.to_bits()))
+                .collect(),
         )
     } else {
         let mut scores = vec![f64::NAN; table.metric_values.len()];
         let mut result = GafimeResultTableF64 {
-            capacity: 1,
+            capacity,
             max_arity: table.raw.max_arity,
             metric_count: table.raw.metric_count,
             metric_values: scores.as_mut_ptr(),
@@ -66,7 +78,7 @@ fn winner(
             ..Default::default()
         };
         // SAFETY: scores owns the full f64 stride. The other live, independent
-        // buffers come from the one-row table and are only written via result.
+        // buffers come from the same-capacity table and are only written via result.
         let selected = unsafe {
             if project {
                 prepared
@@ -80,15 +92,22 @@ fn winner(
             }
         };
         assert_eq!(selected, if project { 0 } else { column });
-        (result.row_count, scores[selected])
+        (
+            result.row_count,
+            scores[selected],
+            scores[..width].iter().map(|x| x.to_bits()).collect(),
+        )
     };
-    assert_eq!(rows, 1);
+    assert_eq!(rows, capacity);
     assert!(score.is_finite() && score != 0.0);
-    Winner {
-        id: table.candidate_ids[0],
-        combo: table.combo_indices,
-        bits: score.to_bits(),
-    }
+    (
+        Winner {
+            id: table.candidate_ids[0],
+            combo: table.combo_indices[..prepared.result_max_arity() as usize].to_vec(),
+            bits: score.to_bits(),
+        },
+        bits,
+    )
 }
 
 fn assert_extrema(backend: &mut GpuBackend, precision: PrecisionProfile) {
@@ -182,15 +201,29 @@ fn assert_extrema(backend: &mut GpuBackend, precision: PrecisionProfile) {
                 let positive = descending != (phase == 1);
                 if metric == GAFIME_METRIC_SPEARMAN {
                     // Only column five is negatively associated before target negation.
-                    let warm = winner(backend, &matrix, &unary, rank, true);
+                    let (warm, _) = first_row(backend, &matrix, &unary, rank, true);
                     if positive {
                         assert!(warm.id < 5);
                     } else {
                         assert_eq!(warm.id, 5);
                     }
                 }
-                let full = winner(backend, &matrix, &all, rank, false);
-                let selected = winner(backend, &matrix, &all, rank, true);
+                let (full, scores) = first_row(backend, &matrix, &all, rank, false);
+                if matches!(
+                    backend.backend_kind(),
+                    GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM
+                ) {
+                    // Check the direct single-winner copy against the separate
+                    // multi-winner gather, including all non-primary columns.
+                    let three = GafimeRankSpec { top_k: 3, ..rank };
+                    let (first, gathered) = first_row(backend, &matrix, &all, three, false);
+                    assert_eq!(full, first, "{precision:?} phase={phase} rank={rank:?}");
+                    assert_eq!(
+                        scores, gathered,
+                        "{precision:?} phase={phase} rank={rank:?}"
+                    );
+                }
+                let (selected, _) = first_row(backend, &matrix, &all, rank, true);
                 assert_eq!(selected, full, "{precision:?} phase={phase} rank={rank:?}");
                 if signed {
                     assert_eq!(selected.combo, [0, 1, 2, 3, if positive { 4 } else { 5 }]);
@@ -198,7 +231,7 @@ fn assert_extrema(backend: &mut GpuBackend, precision: PrecisionProfile) {
                 }
                 if metric == GAFIME_METRIC_SPEARMAN {
                     // Removing the unary chunk makes the target cache ineligible.
-                    let mut uncached = winner(backend, &matrix, &higher, rank, true);
+                    let (mut uncached, _) = first_row(backend, &matrix, &higher, rank, true);
                     uncached.id += 6;
                     assert_eq!(selected, uncached);
                 }
@@ -213,6 +246,55 @@ fn assert_extrema(backend: &mut GpuBackend, precision: PrecisionProfile) {
     }
 }
 
+// ABI 1.0 uses a different feature layout and result descriptor. A one-row
+// return must be bit-identical to the same row of the multi-row gather.
+fn assert_legacy_extremum(backend: &mut GpuBackend) {
+    let matrix = backend.alloc_matrix(4, 2).unwrap();
+    matrix
+        .upload(
+            &[1.0, 2.0, 2.0, 1.0, 3.0, 0.0, 4.0, -1.0],
+            &[1.0, 2.0, 3.0, 4.0],
+        )
+        .unwrap();
+    for winner in [1, 0] {
+        if winner == 0 {
+            // Exactly orthogonal to both columns. Break the tie by row.
+            matrix.update_target(&[-1.0, 1.0, 1.0, -1.0]).unwrap();
+        }
+        let mut expected = None;
+        for top_k in [2, 1] {
+            let plan = CompiledPlan::single_chunk(
+                backend.backend_kind(),
+                4,
+                2,
+                GAFIME_FAMILY_CONTINUOUS,
+                1,
+                vec![0, 1],
+                vec![GAFIME_METRIC_R2, GAFIME_METRIC_PEARSON],
+            )
+            .with_rank(GafimeRankSpec {
+                top_k,
+                primary_metric: GAFIME_METRIC_PEARSON,
+                descending: 0,
+                ..Default::default()
+            });
+            let mut result = TestResultTable::new(u64::from(top_k), 1, 2);
+            let stats = execute_plan!(backend, matrix.handle(), &plan, result.raw_mut()).unwrap();
+            assert_eq!(stats.rows_written, u64::from(top_k));
+            assert_eq!(result.candidate_ids()[0], u64::from(winner));
+            assert_eq!(result.combo_indices()[0], winner);
+            let scores = result.metric_values();
+            if winner == 0 {
+                assert_eq!(scores[1], 0.0);
+            } else {
+                assert!(scores[1] < -0.999);
+            }
+            let bits = [scores[0].to_bits(), scores[1].to_bits()];
+            assert_eq!(*expected.get_or_insert(bits), bits);
+        }
+    }
+}
+
 fn check_payload(backend: Option<GpuBackend>, variable: &str) {
     let Some(mut backend) = backend else {
         eprintln!("SKIP device extrema because {variable} is unset");
@@ -220,6 +302,7 @@ fn check_payload(backend: Option<GpuBackend>, variable: &str) {
     };
     assert_extrema(&mut backend, PrecisionProfile::Fp32);
     if backend.backend_kind() != GAFIME_BACKEND_METAL {
+        assert_legacy_extremum(&mut backend);
         assert_extrema(&mut backend, PrecisionProfile::Mixed);
         assert_extrema(&mut backend, PrecisionProfile::Fp64);
     }
