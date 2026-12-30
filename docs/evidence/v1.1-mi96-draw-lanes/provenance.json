@@ -1,0 +1,2282 @@
+{
+  "source": "738d5d4bf4b2bb3bccbe3b137c2edca3c211ebe1",
+  "archive_sha256": "7228148c9037c94a1da447083c40c60c337cba35d31db755bc9b1676f0b9f195",
+  "compiler_sha256": {
+    "nvcc": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+    "g++": "e6718f7e0c7d057c3ff77b550c603da9bc4030e3ede3c053705acce1293dbe4d"
+  },
+  "host_test_sha256": {
+    "shuf-gcc": "79694bf1c72fae2f1401fccda6968c00c8b2b428f99238503ccfb5198cc26cd4",
+    "shuf-clang": "72ab24f3e5fd352a43636ca5664e34c08761a108d4070da931d8af11fd25eddc",
+    "shuf-san": "c9553078173d033905d83adfd7adde8594a45d7246051da2f27a3f9ca73b1af0"
+  },
+  "host_test_common": [
+    "-std=c++20",
+    "-DNDEBUG",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-isystem",
+    "CUDA_HOME/include",
+    "tests/gpu/experiments/cuda_mi_prefix_shuffle_test.cpp"
+  ],
+  "host_test_modes": [
+    "g++ -O3",
+    "clang++ -O3",
+    "clang++ -O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+  ],
+  "legacy_build_manifest_sha256": "ef2e289f2e12179abe7c4889eb4d11aa9d835b91adfbc0d4bcada88a4870ca45",
+  "tg31_sha256": "79d8193a12e094ec3d51e3f10667851309e87907524b3bd2f63ca76702592f25",
+  "memcheck_stream_sha256": "fc91b211bf115f123b25eb91417b9c28d0ee4bd5c854b7a27ef6662621296e07",
+  "host_excerpts_sha256": {
+    "host-isa": "e0546f5018347ec3b93f94656449578bbfd119dd3246672b0c04d7bc67473e91",
+    "host-isa-tail": "9054dba87e5866b1b920efba396808ff154d2c929a6808086c4c724c4f7a7d08"
+  },
+  "tg31_label_change": "Removed only ,\"study\":\"TG32\" from the second line when comparing check streams.",
+  "validator_sha256": "79481ebb9b16c1abdad6597d285a90a7a4e4ab31232e534fb2b501ce534c7242",
+  "receipts": {
+    "tag32a": {
+      "log_sha256": "0e7799e5b218d5a043e79a05a91acf56494df53682be2451942c59eb1e65e87b",
+      "utc_start": "2026-12-30T01:01:27+00:00",
+      "utc_end": "2026-12-30T01:01:40+00:00",
+      "rc": 0
+    },
+    "tag32a-check": {
+      "log_sha256": "4575a10c079942b55815188f37e3bfbdbb0e54d9a8d6bceb8f567a122813e034",
+      "utc_start": "2026-12-30T01:02:33+00:00",
+      "utc_end": "2026-12-30T01:02:39+00:00",
+      "rc": 0
+    },
+    "tag32a-memcheck": {
+      "log_sha256": "beb8306ec14439a2f7f71e0e3f91b00519dbb24e0adfa001b3af8f4e69df5e2a",
+      "utc_start": "2026-12-30T01:02:41+00:00",
+      "utc_end": "2026-12-30T01:03:51+00:00",
+      "rc": 0
+    },
+    "tag32a-host": {
+      "log_sha256": "a3a0e4a8c960f1db66e2405fd4e1f7080b5f5c9a148bf254cd1d893549d5cec5",
+      "utc_start": "2026-12-30T01:02:39+00:00",
+      "utc_end": "2026-12-30T01:02:41+00:00",
+      "rc": 0
+    },
+    "tg32batch": {
+      "log_sha256": "1ea66a66bb1d639eea575cea9ded34ab3d80af3291887ac8962d6d70f251d86f",
+      "utc_start": "2026-12-30T01:12:32+00:00",
+      "utc_end": "2026-12-30T01:12:32+00:00",
+      "rc": 0
+    },
+    "tag32tg31": {
+      "log_sha256": "0bba8565200a368b2c80231284ae986a218cb9db4d264e3a90f10efbdec4fb53",
+      "utc_start": "2026-12-30T01:04:18+00:00",
+      "utc_end": "2026-12-30T01:04:31+00:00",
+      "rc": 0
+    },
+    "tg32lt": {
+      "log_sha256": "efec9b93a8841e3c868a600e9d627a9c4dc297e66d0e7760db04db445f07b298",
+      "utc_start": "2026-12-30T01:04:44+00:00",
+      "utc_end": "2026-12-30T01:04:48+00:00",
+      "rc": 0
+    }
+  },
+  "fnv": [
+    "x",
+    "targets",
+    "means",
+    "combos",
+    "null_scores"
+  ],
+  "sample_fields": [
+    "arm",
+    "request_ns",
+    "shuffle_ns"
+  ],
+  "guard_start_util_pct": [
+    "CUDA",
+    "AMD"
+  ],
+  "guard_clients": [
+    "start",
+    "finish"
+  ],
+  "guard_notes": "The retained snapshots bracket each guarded block and each worker. The separate idle polls and pre-launch percentage query did not print individual values. Revision B checked process-query exit status and binary identities around each worker.",
+  "tree": "fba5c302c95832649781826562c62c68b9b530d7",
+  "build_manifest_sha256": "57641302a0e8b537a559af875efc4da1621f9795e7977c2a62fe0ec8ac8b4571",
+  "dso_source": "4749185335e6c4c42d72e940a3028f11a61ddccd",
+  "dso_tree": "ccd610602379f5d57150b4e68170fce4ff5ae95a",
+  "dso_sha256": "45fc45ec8b5d72f04cfff9367deb87eacb86c8d5801c2af8015d9533448854ac",
+  "dso_manifest_sha256": "4a2a89f2152c9fc4d1b0033c94160f762987e89d0ee2a414dc77644d2d2c5fb8",
+  "dso_cmake": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DGAFIME_CUDA_ARCHITECTURES=89-real",
+    "-DGAFIME_CUDA_RT_BUILD_MODE=off"
+  ],
+  "runtime_diff_empty": [
+    "src",
+    "include",
+    "CMakeLists.txt"
+  ],
+  "compile_command": [
+    "nvcc",
+    "--threads",
+    "1",
+    "-ccbin",
+    "g++",
+    "-std=c++20",
+    "-O3",
+    "-gencode=arch=compute_89,code=sm_89",
+    "-rdc=true",
+    "--cudart",
+    "shared",
+    "-DGAFIME_MI_PREFIX_SHUFFLE",
+    "-DGAFIME_GPU_BUILDING_DLL",
+    "-Xcompiler=-pthread,-fno-fast-math,-ffp-contract=off",
+    "-Xptxas=-v",
+    "-I",
+    "src/cuda",
+    "-I",
+    "src/common",
+    "-I",
+    "BUILD",
+    "tests/gpu/experiments/cuda_mi_prefix_study.cu",
+    "-ldl",
+    "-o",
+    "BUILD/tag"
+  ],
+  "compiler": "NVCC 13.5.37, GCC 15.2.0",
+  "driver": "620.70.10",
+  "check_sha256": "fc91b211bf115f123b25eb91417b9c28d0ee4bd5c854b7a27ef6662621296e07",
+  "memcheck_sha256": "be43266a7d902f3876c503fc344bb7ca8b0dc750da7ca06ce64389b6b8a019db",
+  "compute_sanitizer": "2026.2.1.0 memcheck, 0 errors, 0 leaked bytes",
+  "guard_sha256": {
+    "tg32-protocolB.md": "479cc74bb59f0afd589a35de7cda25e2877b30514f9dc91d878fd1aeadc0da31",
+    "quietRam30.py": "10272dd3ef3be1d7c25d5946f90287839f122c6118f89e0841fea03da7d5de91",
+    "guard.py": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af",
+    "tg32timeB.sh": "2f6054d2bc41b22b83e5198263b5c1ecfe0d35f0ef367f05efd2fdc90dd0e5bc",
+    "tg32time.sh": "f117ac6584366b60e3c6558283e0260082e0b490ecc17782f9a1b7ef99114b7e",
+    "tg32-protocol.md": "b251e340684566513dc75672fd627dd409189c961d0afdcf6621e455a84497e6",
+    "tag32bs.sh": "81bae8d74880211d41fb31da677833c8b181896443b1d4adb5969dd91443665e",
+    "tag32hc.sh": "bd1b22a618b59eea5e9c8374d6ac7b921e75ce204b03f406b1862a3929bfc0a3",
+    "tg32batch.sh": "84376ac459bb6675c4d43163214d27212cce9c1ed6be33b8219a8bb77101fb33"
+  },
+  "points": [
+    "UTC",
+    "pstate",
+    "W",
+    "sm_MHz",
+    "memory_MHz",
+    "utilization_pct",
+    "temperature_C",
+    "MiB"
+  ],
+  "pilot": {
+    "block": 0,
+    "code": "tg32xa0",
+    "wrapper": "tg32time.sh",
+    "rc": 0,
+    "utc_start": "2026-12-30T01:05:41+00:00",
+    "utc_end": "2026-12-30T01:05:46+00:00",
+    "guard_start_util_pct": [
+      17,
+      0
+    ],
+    "guard_clients": [
+      0,
+      0
+    ],
+    "gpu_entry": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P5, 5.05 W, 1 %, 41.62, 558 MiB",
+    "gpu_exit": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 24.80 W, 3 %, 45.30, 558 MiB",
+    "log_sha256": "db474a8b0880ceca8776779a44160e21f8b6deccccce8f1074f5c63074915718",
+    "plan_sha256": "fc07ef2ff38b28da62d84ffb70543ab1a8a47853b9f4340e9a1111c5fde35f7b",
+    "workers": [
+      {
+        "panel": "short",
+        "offset": 0,
+        "bytes": 1572,
+        "sha256": "82c1cca870ac7af3817ff1c88f206d5029e8fa3c85709f0e22d0cf1f740f7ec5",
+        "before": [
+          "2026-12-30T01:05:41.929480453Z",
+          "P5",
+          5.05,
+          945,
+          810,
+          1,
+          41.6,
+          558
+        ],
+        "after": [
+          "2026-12-30T01:05:42.322451743Z",
+          "P0",
+          6.17,
+          1890,
+          8001,
+          25,
+          42.26,
+          558
+        ]
+      },
+      {
+        "panel": "balanced",
+        "offset": 1572,
+        "bytes": 2690,
+        "sha256": "0339bdb2be9f2f6477934473fde95adb94034ad72a07ad70b7b76c40fd7a4577",
+        "before": [
+          "2026-12-30T01:05:42.363001635Z",
+          "P0",
+          6.91,
+          1890,
+          8001,
+          25,
+          42.26,
+          558
+        ],
+        "after": [
+          "2026-12-30T01:05:43.019684760Z",
+          "P0",
+          12.98,
+          2655,
+          8001,
+          58,
+          43.52,
+          558
+        ]
+      },
+      {
+        "panel": "five_tall",
+        "offset": 4262,
+        "bytes": 1650,
+        "sha256": "bc99119d002e49bb24f4667164044ec37ee8dfa23cc5f0f966541dc67968f482",
+        "before": [
+          "2026-12-30T01:05:43.060211062Z",
+          "P0",
+          14.38,
+          2655,
+          8001,
+          58,
+          43.52,
+          558
+        ],
+        "after": [
+          "2026-12-30T01:05:43.592153025Z",
+          "P0",
+          19.43,
+          2655,
+          8001,
+          14,
+          44.04,
+          558
+        ]
+      },
+      {
+        "panel": "pair_skew",
+        "offset": 5912,
+        "bytes": 1824,
+        "sha256": "d0a9be9f02cdbe13a274743395eb736d2ea0f0af12e5264815f7c5f276897f5a",
+        "before": [
+          "2026-12-30T01:05:43.631891089Z",
+          "P0",
+          19.43,
+          2655,
+          8001,
+          14,
+          44.04,
+          558
+        ],
+        "after": [
+          "2026-12-30T01:05:43.996499650Z",
+          "P0",
+          21.62,
+          2655,
+          8001,
+          0,
+          44.21,
+          558
+        ]
+      },
+      {
+        "panel": "pair_dense",
+        "offset": 7736,
+        "bytes": 2634,
+        "sha256": "19a63ca8421692e499cd387ebd4b0b1eef737a8f2bb4cc8f5ffccb03d6ae1782",
+        "before": [
+          "2026-12-30T01:05:44.036814813Z",
+          "P0",
+          21.62,
+          2655,
+          8001,
+          0,
+          44.21,
+          558
+        ],
+        "after": [
+          "2026-12-30T01:05:44.564230083Z",
+          "P0",
+          26.5,
+          2655,
+          8001,
+          25,
+          44.67,
+          558
+        ]
+      },
+      {
+        "panel": "five_dense",
+        "offset": 10370,
+        "bytes": 2627,
+        "sha256": "5923caed88bbcb1ef253c8d0bff24ff6e32693fb0ebce8247f6d10f427ba5ca8",
+        "before": [
+          "2026-12-30T01:05:44.606451193Z",
+          "P0",
+          26.5,
+          2655,
+          8001,
+          25,
+          44.67,
+          558
+        ],
+        "after": [
+          "2026-12-30T01:05:45.087329161Z",
+          "P0",
+          25.89,
+          2655,
+          8001,
+          25,
+          45.1,
+          558
+        ]
+      },
+      {
+        "panel": "five_wide",
+        "offset": 12997,
+        "bytes": 7515,
+        "sha256": "4c8b31212bf18533e9829e156381c21f148f47e0e0a1877c42991476d3fbd806",
+        "before": [
+          "2026-12-30T01:05:45.126301845Z",
+          "P0",
+          25.89,
+          2655,
+          8001,
+          25,
+          45.1,
+          558
+        ],
+        "after": [
+          "2026-12-30T01:05:45.547292678Z",
+          "P0",
+          25.68,
+          2655,
+          8001,
+          3,
+          45.87,
+          558
+        ]
+      },
+      {
+        "panel": "pair_masked",
+        "offset": 20512,
+        "bytes": 2626,
+        "sha256": "8d7c19cab27012aa5f38a015d10583d0cb05bf2a383c057b99d75951835c2570",
+        "before": [
+          "2026-12-30T01:05:45.587398471Z",
+          "P0",
+          24.79,
+          2655,
+          8001,
+          3,
+          45.07,
+          558
+        ],
+        "after": [
+          "2026-12-30T01:05:46.033127179Z",
+          "P0",
+          25.78,
+          2655,
+          8001,
+          3,
+          46.07,
+          558
+        ]
+      }
+    ],
+    "validated_sha256": "aeecfed1762d6f8d5347324ef6637d789ea7448d0cd193e1086a465f9bc7b7f6"
+  },
+  "abort": {
+    "block": 5,
+    "code": "tg32xb5",
+    "wrapper": "tg32timeB.sh",
+    "rc": 1,
+    "utc_start": "2026-12-30T01:10:25+00:00",
+    "utc_end": "2026-12-30T01:10:25+00:00",
+    "guard_start_util_pct": [
+      17,
+      0
+    ],
+    "guard_clients": [
+      0,
+      0
+    ],
+    "gpu_entry": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P5, 5.29 W, 35 %, 43.98, 558 MiB",
+    "gpu_exit": null,
+    "log_sha256": "689c7b8da5627b44b056a53fbacb97c8ac900d21262104695f5ffc98e381e7ea",
+    "plan_sha256": "79fc3e374c374e20e4c81c59de08b9c1c1abbc2443625e6fa683e69f37d161a4",
+    "workers": []
+  },
+  "blocks": [
+    {
+      "block": 0,
+      "code": "tg32xb0",
+      "wrapper": "tg32timeB.sh",
+      "rc": 0,
+      "utc_start": "2026-12-30T01:06:37+00:00",
+      "utc_end": "2026-12-30T01:06:42+00:00",
+      "guard_start_util_pct": [
+        0,
+        0
+      ],
+      "guard_clients": [
+        0,
+        0
+      ],
+      "gpu_entry": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 12.95 W, 0 %, 43.40, 558 MiB",
+      "gpu_exit": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 24.56 W, 30 %, 46.53, 558 MiB",
+      "log_sha256": "9c4ec67520dc132daa695348f56338567338dd7e8c78809cb14a8554d8ce183a",
+      "plan_sha256": "2b0560f66211e4312c0698873d96c827dc5aa5c85060ae66cb7181d3d662e4aa",
+      "workers": [
+        {
+          "panel": "short",
+          "offset": 0,
+          "bytes": 1575,
+          "sha256": "cd6e90a680a74b45cdc1ce602264ba18648668e63777c17351e0c61bb232ab00",
+          "before": [
+            "2026-12-30T01:06:38.096099979Z",
+            "P0",
+            12.93,
+            615,
+            810,
+            0,
+            43.4,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:06:38.508024035Z",
+            "P0",
+            10.38,
+            1890,
+            8001,
+            28,
+            43.46,
+            558
+          ]
+        },
+        {
+          "panel": "balanced",
+          "offset": 1575,
+          "bytes": 2689,
+          "sha256": "61c07cc97b945aba7885630528fcc822b053a5d96765b1de2a2c923fff95d94f",
+          "before": [
+            "2026-12-30T01:06:38.563520161Z",
+            "P0",
+            11.15,
+            1890,
+            8001,
+            28,
+            43.49,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:06:39.233103477Z",
+            "P0",
+            14.93,
+            2655,
+            8001,
+            54,
+            44.89,
+            558
+          ]
+        },
+        {
+          "panel": "five_tall",
+          "offset": 4264,
+          "bytes": 1650,
+          "sha256": "880115c68bed95b1a680b998a763931f569a6eae9102f823198fd7f080617e3c",
+          "before": [
+            "2026-12-30T01:06:39.286732116Z",
+            "P0",
+            14.93,
+            2655,
+            8001,
+            54,
+            44.72,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:06:39.813750210Z",
+            "P0",
+            19.67,
+            2655,
+            8001,
+            29,
+            45.15,
+            558
+          ]
+        },
+        {
+          "panel": "pair_skew",
+          "offset": 5914,
+          "bytes": 1826,
+          "sha256": "05556356a52b0d9ad03a2a91501eafbce76192f1de3841a049279201cc890ce4",
+          "before": [
+            "2026-12-30T01:06:39.865558102Z",
+            "P0",
+            20.23,
+            2655,
+            8001,
+            29,
+            44.98,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:06:40.268218381Z",
+            "P0",
+            21.87,
+            2655,
+            8001,
+            44,
+            45.38,
+            558
+          ]
+        },
+        {
+          "panel": "pair_dense",
+          "offset": 7740,
+          "bytes": 2635,
+          "sha256": "1435be0b07e3d7c1c1b15c2dc02df9658d12aeea4a31fef33e20de8c947f85e6",
+          "before": [
+            "2026-12-30T01:06:40.331679307Z",
+            "P0",
+            21.87,
+            2655,
+            8001,
+            44,
+            45.38,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:06:40.869992887Z",
+            "P0",
+            25.58,
+            2655,
+            8001,
+            60,
+            46.02,
+            558
+          ]
+        },
+        {
+          "panel": "five_dense",
+          "offset": 10375,
+          "bytes": 2627,
+          "sha256": "4643a1b95569bcc6ac5bb979485caa93ea9e61a33f00fb1c998ffd968f3dd51e",
+          "before": [
+            "2026-12-30T01:06:40.923620807Z",
+            "P0",
+            25.58,
+            2655,
+            8001,
+            60,
+            46.02,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:06:41.427319793Z",
+            "P0",
+            25.33,
+            2655,
+            8001,
+            63,
+            46.33,
+            558
+          ]
+        },
+        {
+          "panel": "five_wide",
+          "offset": 13002,
+          "bytes": 7515,
+          "sha256": "457828f00c34965d458f2e22702446eede88f66f07385dc31851a5b3ef1bdd9b",
+          "before": [
+            "2026-12-30T01:06:41.478430896Z",
+            "P0",
+            25.07,
+            2655,
+            8001,
+            63,
+            46.02,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:06:41.938910290Z",
+            "P0",
+            24.53,
+            2655,
+            8001,
+            94,
+            46.62,
+            558
+          ]
+        },
+        {
+          "panel": "pair_masked",
+          "offset": 20517,
+          "bytes": 2626,
+          "sha256": "81cb3cdb289004c3a46c7ca1a0e5b7ff299557a5297965302cb0cac4806648ce",
+          "before": [
+            "2026-12-30T01:06:41.990228832Z",
+            "P0",
+            24.53,
+            2655,
+            8001,
+            94,
+            46.24,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:06:42.519774396Z",
+            "P0",
+            24.64,
+            2655,
+            8001,
+            30,
+            46.82,
+            558
+          ]
+        }
+      ],
+      "validated_sha256": "266f1d3e3ce9eca47e1a7cb0597ec2e01e0a27a737c4c82fc5ffcbc3a61a4a7b"
+    },
+    {
+      "block": 1,
+      "code": "tg32xb1",
+      "wrapper": "tg32timeB.sh",
+      "rc": 0,
+      "utc_start": "2026-12-30T01:07:01+00:00",
+      "utc_end": "2026-12-30T01:07:06+00:00",
+      "guard_start_util_pct": [
+        0,
+        0
+      ],
+      "guard_clients": [
+        0,
+        0
+      ],
+      "gpu_entry": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 11.21 W, 0 %, 43.69, 558 MiB",
+      "gpu_exit": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 23.10 W, 32 %, 46.79, 558 MiB",
+      "log_sha256": "a68ee8495afb35a8e6852a1eb3be51044c673dbcbb4ccdb6f7cdf2a59ab45dcf",
+      "plan_sha256": "a47476dc79aa8394b40c51fbc1e67c28680154901f19ecd0c469d90af16783a1",
+      "workers": [
+        {
+          "panel": "pair_masked",
+          "offset": 23143,
+          "bytes": 2630,
+          "sha256": "eddf3f7ff73016b74e82b00ab75c1cf057ebfc7fb251ef25d22c0d1bbaaaa277",
+          "before": [
+            "2026-12-30T01:07:02.161022049Z",
+            "P0",
+            11.2,
+            1485,
+            8001,
+            0,
+            43.69,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:07:02.758605063Z",
+            "P0",
+            18.03,
+            2655,
+            8001,
+            68,
+            45.07,
+            558
+          ]
+        },
+        {
+          "panel": "five_wide",
+          "offset": 25773,
+          "bytes": 7515,
+          "sha256": "d932c8d5648a49ac51cbe48373f1e4ae51a32855fc3b29334e6ae9334d4e0df2",
+          "before": [
+            "2026-12-30T01:07:02.812864524Z",
+            "P0",
+            18.03,
+            2655,
+            8001,
+            68,
+            45.07,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:07:03.249945584Z",
+            "P0",
+            21.77,
+            2655,
+            8001,
+            68,
+            45.64,
+            558
+          ]
+        },
+        {
+          "panel": "five_dense",
+          "offset": 33288,
+          "bytes": 2627,
+          "sha256": "6729959d2b037164d0289f153ff084677c15db954c79b7bc4f8946229147997f",
+          "before": [
+            "2026-12-30T01:07:03.302898116Z",
+            "P0",
+            21.77,
+            2655,
+            8001,
+            68,
+            45.64,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:07:03.752677481Z",
+            "P0",
+            24.58,
+            2655,
+            8001,
+            68,
+            45.96,
+            558
+          ]
+        },
+        {
+          "panel": "pair_dense",
+          "offset": 35915,
+          "bytes": 2630,
+          "sha256": "e00674e735eca04f14ee975eaaa210763119e2fd11b28123b42f87cb2ca35602",
+          "before": [
+            "2026-12-30T01:07:03.805403444Z",
+            "P0",
+            24.58,
+            2655,
+            8001,
+            68,
+            45.96,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:07:04.295804207Z",
+            "P0",
+            24.91,
+            2655,
+            8001,
+            68,
+            46.5,
+            558
+          ]
+        },
+        {
+          "panel": "pair_skew",
+          "offset": 38545,
+          "bytes": 1824,
+          "sha256": "0f6f32891ef57bca14c40f1754c57c9b5d39e2bbf745f34224220b5f7b372bd3",
+          "before": [
+            "2026-12-30T01:07:04.358871326Z",
+            "P0",
+            23.38,
+            2655,
+            8001,
+            68,
+            46.07,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:07:04.754454350Z",
+            "P0",
+            22.85,
+            2655,
+            8001,
+            11,
+            46.27,
+            558
+          ]
+        },
+        {
+          "panel": "five_tall",
+          "offset": 40369,
+          "bytes": 1650,
+          "sha256": "65b9a159919b4f408b5d6867c21f4553917a66b6c8f0cb99fafad4d2fad16975",
+          "before": [
+            "2026-12-30T01:07:04.809708800Z",
+            "P0",
+            22.85,
+            2655,
+            8001,
+            11,
+            46.27,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:07:05.336958697Z",
+            "P0",
+            22.51,
+            2655,
+            8001,
+            38,
+            46.56,
+            558
+          ]
+        },
+        {
+          "panel": "balanced",
+          "offset": 42019,
+          "bytes": 2688,
+          "sha256": "dde0631dcddac3806072dd1a5696fa5cb48b1c6ebf4e37704e204280cf3aa3ff",
+          "before": [
+            "2026-12-30T01:07:05.393983294Z",
+            "P0",
+            22.51,
+            2655,
+            8001,
+            38,
+            46.27,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:07:05.949627675Z",
+            "P0",
+            23.38,
+            2655,
+            8001,
+            50,
+            46.76,
+            558
+          ]
+        },
+        {
+          "panel": "short",
+          "offset": 44707,
+          "bytes": 1575,
+          "sha256": "bfd22d4377e0eb4542f5622a953559179a9800db651426695c66a0ed3b7e3ab0",
+          "before": [
+            "2026-12-30T01:07:06.004810325Z",
+            "P0",
+            23.38,
+            2655,
+            8001,
+            50,
+            46.76,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:07:06.338431989Z",
+            "P0",
+            23.1,
+            2655,
+            8001,
+            32,
+            46.79,
+            558
+          ]
+        }
+      ],
+      "validated_sha256": "9cdf9b8c2d78174940958e96c8dae12353b53eabacf891b7629780bc52578cd9"
+    },
+    {
+      "block": 2,
+      "code": "tg32xb2",
+      "wrapper": "tg32timeB.sh",
+      "rc": 0,
+      "utc_start": "2026-12-30T01:08:03+00:00",
+      "utc_end": "2026-12-30T01:08:08+00:00",
+      "guard_start_util_pct": [
+        1,
+        0
+      ],
+      "guard_clients": [
+        0,
+        0
+      ],
+      "gpu_entry": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P5, 5.11 W, 1 %, 42.66, 558 MiB",
+      "gpu_exit": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 22.85 W, 51 %, 46.21, 558 MiB",
+      "log_sha256": "c779f7575c25f4d1be87fde3f2143e45fbafbef75e073ff3946a80b4210763c5",
+      "plan_sha256": "8eb58b6ebd7734ff589ab61d0f4a2d68d25742cc78a7583f54d2e66e8da9bc78",
+      "workers": [
+        {
+          "panel": "five_tall",
+          "offset": 46282,
+          "bytes": 1650,
+          "sha256": "1daeba41baf8372bdbd644155f0052365d9ace18135a423c62b0a11691c2855b",
+          "before": [
+            "2026-12-30T01:08:03.929836192Z",
+            "P5",
+            5.02,
+            1065,
+            810,
+            1,
+            42.66,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:08:04.591317629Z",
+            "P0",
+            15.05,
+            2040,
+            8001,
+            47,
+            43.63,
+            558
+          ]
+        },
+        {
+          "panel": "pair_skew",
+          "offset": 47932,
+          "bytes": 1840,
+          "sha256": "d6684555f21ddebaa1040917c07374fa1646edb7758eefc0febb32bc6161a3c1",
+          "before": [
+            "2026-12-30T01:08:04.645202015Z",
+            "P0",
+            14.93,
+            2040,
+            8001,
+            47,
+            43.55,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:08:05.129218252Z",
+            "P0",
+            14.89,
+            2040,
+            8001,
+            47,
+            43.8,
+            558
+          ]
+        },
+        {
+          "panel": "pair_dense",
+          "offset": 49772,
+          "bytes": 2629,
+          "sha256": "d391900635ff1044bebf3246dd1d8aff8614ecd8e1d5665bcd19c8f88832fe5e",
+          "before": [
+            "2026-12-30T01:08:05.184508697Z",
+            "P0",
+            14.89,
+            2040,
+            8001,
+            47,
+            43.8,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:08:05.693456695Z",
+            "P0",
+            15.66,
+            2655,
+            8001,
+            70,
+            44.52,
+            558
+          ]
+        },
+        {
+          "panel": "five_dense",
+          "offset": 52401,
+          "bytes": 2631,
+          "sha256": "8e385dca4ef4e0708842395ed90f35bbf812d2d5a23820e535c0f5d792cf96a8",
+          "before": [
+            "2026-12-30T01:08:05.750406087Z",
+            "P0",
+            16.08,
+            2655,
+            8001,
+            70,
+            44.7,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:08:06.271867071Z",
+            "P0",
+            25.54,
+            2655,
+            8001,
+            72,
+            45.55,
+            558
+          ]
+        },
+        {
+          "panel": "five_wide",
+          "offset": 55032,
+          "bytes": 7515,
+          "sha256": "74456e505ba290d1af223924dd53fa7cbd0a083605fa5c91561e51ec94df3e47",
+          "before": [
+            "2026-12-30T01:08:06.328271404Z",
+            "P0",
+            21.57,
+            2655,
+            8001,
+            72,
+            45.3,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:08:06.772189560Z",
+            "P0",
+            25.32,
+            2655,
+            8001,
+            94,
+            46.04,
+            558
+          ]
+        },
+        {
+          "panel": "pair_masked",
+          "offset": 62547,
+          "bytes": 2629,
+          "sha256": "0a6b515ffb9d1a724ae80906a50dde2544d8bded1e95711fb2e7725ac4f5dc4c",
+          "before": [
+            "2026-12-30T01:08:06.826500836Z",
+            "P0",
+            24.57,
+            2655,
+            8001,
+            94,
+            45.59,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:08:07.317974205Z",
+            "P0",
+            25.06,
+            2655,
+            8001,
+            62,
+            47.54,
+            558
+          ]
+        },
+        {
+          "panel": "short",
+          "offset": 65176,
+          "bytes": 1571,
+          "sha256": "8b810136f5a3e3b339f93b32e8ae534c9849c42a02144cbd2d6a67b3c51f1bd5",
+          "before": [
+            "2026-12-30T01:08:07.370601033Z",
+            "P0",
+            25.06,
+            2655,
+            8001,
+            62,
+            45.98,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:08:07.678626090Z",
+            "P0",
+            24.92,
+            2655,
+            8001,
+            19,
+            45.9,
+            558
+          ]
+        },
+        {
+          "panel": "balanced",
+          "offset": 66747,
+          "bytes": 2688,
+          "sha256": "523903cc4bae587f233af4ba0a9a0181044f583ac8c9ccf3a854ef357bfb52ba",
+          "before": [
+            "2026-12-30T01:08:07.732036477Z",
+            "P0",
+            23.93,
+            2655,
+            8001,
+            19,
+            45.76,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:08:08.322273541Z",
+            "P0",
+            22.85,
+            2655,
+            8001,
+            51,
+            46.21,
+            558
+          ]
+        }
+      ],
+      "validated_sha256": "b220f78ad69b50d9e5c7cc8057beecb8e051102bb7f0a62217a71fcb76f92c53"
+    },
+    {
+      "block": 3,
+      "code": "tg32xb3",
+      "wrapper": "tg32timeB.sh",
+      "rc": 0,
+      "utc_start": "2026-12-30T01:09:00+00:00",
+      "utc_end": "2026-12-30T01:09:04+00:00",
+      "guard_start_util_pct": [
+        1,
+        0
+      ],
+      "guard_clients": [
+        0,
+        0
+      ],
+      "gpu_entry": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P5, 5.14 W, 1 %, 42.89, 558 MiB",
+      "gpu_exit": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 21.92 W, 39 %, 46.24, 558 MiB",
+      "log_sha256": "47a5cb628b55479e3858dbdc025b2d9a361d71f92f4ba3b9e768070eb061cdfd",
+      "plan_sha256": "5a2af6ca5dc92b197af3b12c6ec96b09bbe0093083fbe051199bb6d923be5b5d",
+      "workers": [
+        {
+          "panel": "balanced",
+          "offset": 69435,
+          "bytes": 2690,
+          "sha256": "39e39e0a6fb1667086eef434ece316001c3cb91c49d9d71da6caf8591faedfce",
+          "before": [
+            "2026-12-30T01:09:00.529476211Z",
+            "P5",
+            5.12,
+            480,
+            810,
+            1,
+            42.89,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:01.326477249Z",
+            "P0",
+            16.38,
+            2655,
+            8001,
+            69,
+            44.61,
+            558
+          ]
+        },
+        {
+          "panel": "short",
+          "offset": 72125,
+          "bytes": 1571,
+          "sha256": "105bad59126ad58e75c63bb27d536334b37f0b685b187c7baef9d6e8e7c9a764",
+          "before": [
+            "2026-12-30T01:09:01.379448860Z",
+            "P0",
+            16.38,
+            2655,
+            8001,
+            69,
+            44.61,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:01.673751615Z",
+            "P0",
+            18.21,
+            2655,
+            8001,
+            4,
+            44.93,
+            558
+          ]
+        },
+        {
+          "panel": "pair_masked",
+          "offset": 73696,
+          "bytes": 2631,
+          "sha256": "05f057ccc42381ec30f9bff618a3657e18acd87609683051277f0ba179acf738",
+          "before": [
+            "2026-12-30T01:09:01.727072206Z",
+            "P0",
+            18.53,
+            2655,
+            8001,
+            4,
+            44.84,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:02.253992934Z",
+            "P0",
+            22.82,
+            2655,
+            8001,
+            51,
+            45.64,
+            558
+          ]
+        },
+        {
+          "panel": "five_wide",
+          "offset": 76327,
+          "bytes": 7515,
+          "sha256": "f2f691c5cfdb314bf1d33cb5e29c43cb6a85a167c21f437466ae4e76201f90b4",
+          "before": [
+            "2026-12-30T01:09:02.307718445Z",
+            "P0",
+            23.25,
+            2655,
+            8001,
+            51,
+            45.36,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:02.762411593Z",
+            "P0",
+            25.24,
+            2655,
+            8001,
+            51,
+            46.16,
+            558
+          ]
+        },
+        {
+          "panel": "five_dense",
+          "offset": 83842,
+          "bytes": 2627,
+          "sha256": "8c638cdd6e308c020d1fd0e36e8b4edeed2d77cf2546e48663a6c9710e3ca66d",
+          "before": [
+            "2026-12-30T01:09:02.816597853Z",
+            "P0",
+            22.58,
+            2655,
+            8001,
+            51,
+            45.67,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:03.289909591Z",
+            "P0",
+            25.29,
+            2655,
+            8001,
+            67,
+            46.68,
+            558
+          ]
+        },
+        {
+          "panel": "pair_dense",
+          "offset": 86469,
+          "bytes": 2627,
+          "sha256": "a4fcfed2afe4d046d3f5d8f5e808d52aaaee600daf0d4037d1dcbbfdb60d09af",
+          "before": [
+            "2026-12-30T01:09:03.340408345Z",
+            "P0",
+            25.29,
+            2655,
+            8001,
+            67,
+            45.98,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:03.785429115Z",
+            "P0",
+            24.91,
+            2655,
+            8001,
+            70,
+            47.42,
+            558
+          ]
+        },
+        {
+          "panel": "pair_skew",
+          "offset": 89096,
+          "bytes": 1824,
+          "sha256": "ee6807e7d82f3af9bfda3adf73848156341a3569309b8a2798b7fb45ffc18704",
+          "before": [
+            "2026-12-30T01:09:03.837337228Z",
+            "P0",
+            24.91,
+            2655,
+            8001,
+            70,
+            46.21,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:04.196840632Z",
+            "P0",
+            23.8,
+            2655,
+            8001,
+            2,
+            46.45,
+            558
+          ]
+        },
+        {
+          "panel": "five_tall",
+          "offset": 90920,
+          "bytes": 1650,
+          "sha256": "9c4784719d195f74f5ed6de6d6efe648f1b9fbb9bed22f42307e7ff4e186cb34",
+          "before": [
+            "2026-12-30T01:09:04.250763482Z",
+            "P0",
+            23.8,
+            2655,
+            8001,
+            2,
+            46.13,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:04.764887386Z",
+            "P0",
+            22.83,
+            2655,
+            8001,
+            39,
+            46.47,
+            558
+          ]
+        }
+      ],
+      "validated_sha256": "c8144bd2a6c510c86892a91be3490d1c79c4846e5ed266e7bf9be548bf84f06b"
+    },
+    {
+      "block": 4,
+      "code": "tg32xb4",
+      "wrapper": "tg32timeB.sh",
+      "rc": 0,
+      "utc_start": "2026-12-30T01:09:26+00:00",
+      "utc_end": "2026-12-30T01:09:30+00:00",
+      "guard_start_util_pct": [
+        1,
+        0
+      ],
+      "guard_clients": [
+        0,
+        0
+      ],
+      "gpu_entry": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P5, 4.48 W, 1 %, 43.38, 558 MiB",
+      "gpu_exit": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 21.90 W, 29 %, 47.13, 558 MiB",
+      "log_sha256": "0e172ce183db3a7644f1f982ab7b637cf09005deafe149d948e7be582c87e0bf",
+      "plan_sha256": "8f032ecab2ba6cab8f85356c3b5b9f393dc6950e618828d637da61a93836b6f3",
+      "workers": [
+        {
+          "panel": "pair_dense",
+          "offset": 92570,
+          "bytes": 2631,
+          "sha256": "f357c23c992c217b5fc89f6c911b9946fa2d194ec531df5911ad7977272031a4",
+          "before": [
+            "2026-12-30T01:09:26.441116134Z",
+            "P5",
+            4.46,
+            585,
+            810,
+            1,
+            43.4,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:27.124439521Z",
+            "P0",
+            9.48,
+            2655,
+            8001,
+            36,
+            45.3,
+            558
+          ]
+        },
+        {
+          "panel": "five_dense",
+          "offset": 95201,
+          "bytes": 2625,
+          "sha256": "324663fad69c7246c41e1222db5890bfa6b35dcc54d52b0827e2e7def4150936",
+          "before": [
+            "2026-12-30T01:09:27.177449694Z",
+            "P0",
+            9.48,
+            2655,
+            8001,
+            36,
+            45.3,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:27.630498909Z",
+            "P0",
+            18.78,
+            2655,
+            8001,
+            38,
+            46.1,
+            558
+          ]
+        },
+        {
+          "panel": "five_wide",
+          "offset": 97826,
+          "bytes": 7515,
+          "sha256": "e5ef50489b9d560f94013a7242fa7007dd544828ff0d10a844c5149d9a8db0bb",
+          "before": [
+            "2026-12-30T01:09:27.681839804Z",
+            "P0",
+            20.13,
+            2655,
+            8001,
+            38,
+            46.1,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:28.089606927Z",
+            "P0",
+            24.45,
+            2655,
+            8001,
+            0,
+            47.54,
+            558
+          ]
+        },
+        {
+          "panel": "pair_masked",
+          "offset": 105341,
+          "bytes": 2633,
+          "sha256": "1b3f6d7bdc0aa2a9d60f7d11e1ead79cea23cbf73069a7132dc437ef00af6dd6",
+          "before": [
+            "2026-12-30T01:09:28.141727521Z",
+            "P0",
+            24.45,
+            2655,
+            8001,
+            0,
+            46.13,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:28.700775192Z",
+            "P0",
+            24.9,
+            2655,
+            8001,
+            61,
+            46.47,
+            558
+          ]
+        },
+        {
+          "panel": "short",
+          "offset": 107974,
+          "bytes": 1577,
+          "sha256": "601acb3ada065caaff174a826c8f7463b597c23fa899d8c1262172b36c56f269",
+          "before": [
+            "2026-12-30T01:09:28.757081052Z",
+            "P0",
+            24.9,
+            2655,
+            8001,
+            61,
+            46.47,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:29.105703419Z",
+            "P0",
+            22.68,
+            2655,
+            8001,
+            15,
+            46.5,
+            558
+          ]
+        },
+        {
+          "panel": "balanced",
+          "offset": 109551,
+          "bytes": 2688,
+          "sha256": "9b1c7232e04854b0d46e6a96820c38eba6f2cc462eb13d507fa701e06eb874c8",
+          "before": [
+            "2026-12-30T01:09:29.158490942Z",
+            "P0",
+            22.68,
+            2655,
+            8001,
+            15,
+            46.5,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:29.726803895Z",
+            "P0",
+            23.6,
+            2655,
+            8001,
+            58,
+            47.02,
+            558
+          ]
+        },
+        {
+          "panel": "five_tall",
+          "offset": 112239,
+          "bytes": 1650,
+          "sha256": "e817c75721063125d3d5f4567ed6c51bb43b04b50ec878b58058c6bd9087b512",
+          "before": [
+            "2026-12-30T01:09:29.777572771Z",
+            "P0",
+            23.6,
+            2655,
+            8001,
+            58,
+            47.02,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:30.292230411Z",
+            "P0",
+            23.19,
+            2655,
+            8001,
+            31,
+            47.11,
+            558
+          ]
+        },
+        {
+          "panel": "pair_skew",
+          "offset": 113889,
+          "bytes": 1825,
+          "sha256": "468e923ae3761cd8807c1341ba0e947a01ef25980157003741a4f82947d5a408",
+          "before": [
+            "2026-12-30T01:09:30.342217817Z",
+            "P0",
+            23.19,
+            2655,
+            8001,
+            31,
+            46.82,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:09:30.709868164Z",
+            "P0",
+            21.9,
+            2655,
+            8001,
+            29,
+            47.13,
+            558
+          ]
+        }
+      ],
+      "validated_sha256": "c9d80eab05103387e08844e8847cdabfcd47e79714ebe88ae57d32545a415621"
+    },
+    {
+      "block": 5,
+      "code": "tg32xc5",
+      "wrapper": "tg32timeB.sh",
+      "rc": 0,
+      "utc_start": "2026-12-30T01:11:20+00:00",
+      "utc_end": "2026-12-30T01:11:24+00:00",
+      "guard_start_util_pct": [
+        1,
+        0
+      ],
+      "guard_clients": [
+        0,
+        0
+      ],
+      "gpu_entry": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P5, 4.60 W, 1 %, 41.77, 558 MiB",
+      "gpu_exit": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 20.62 W, 57 %, 45.32, 558 MiB",
+      "log_sha256": "c21880c8f26ce2b5e553dabe0a8f272b93c9d334f11f6d05a39fc41a8a2ba26b",
+      "plan_sha256": "53d7c775b966ce53b325cad9cc334f7741e3bfcf11e27516dfb3a3f9d2ccb4b0",
+      "workers": [
+        {
+          "panel": "pair_skew",
+          "offset": 115714,
+          "bytes": 1824,
+          "sha256": "7b92d520103cebcb270abdab7dddc171ca7b1b5e81d101eb7779a8a0037e8bfd",
+          "before": [
+            "2026-12-30T01:11:20.267171314Z",
+            "P5",
+            4.59,
+            585,
+            810,
+            1,
+            41.74,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:20.808667213Z",
+            "P0",
+            14.24,
+            1890,
+            8001,
+            28,
+            42.52,
+            558
+          ]
+        },
+        {
+          "panel": "five_tall",
+          "offset": 117538,
+          "bytes": 1650,
+          "sha256": "c6ae8e53ef8e68419b7d022c2f76ab961ce8c18cd545708dc8da3d2dab8f22ba",
+          "before": [
+            "2026-12-30T01:11:20.862583002Z",
+            "P0",
+            13.97,
+            1890,
+            8001,
+            28,
+            42.54,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:21.437926248Z",
+            "P0",
+            14.08,
+            1905,
+            8001,
+            40,
+            42.97,
+            558
+          ]
+        },
+        {
+          "panel": "balanced",
+          "offset": 119188,
+          "bytes": 2688,
+          "sha256": "f1b5be627b547e05fde9c69848681f698910b258b31f89c008941de6c2e03438",
+          "before": [
+            "2026-12-30T01:11:21.492297227Z",
+            "P0",
+            14.05,
+            1905,
+            8001,
+            40,
+            42.86,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:22.124812299Z",
+            "P0",
+            15.31,
+            2655,
+            8001,
+            66,
+            43.95,
+            558
+          ]
+        },
+        {
+          "panel": "short",
+          "offset": 121876,
+          "bytes": 1577,
+          "sha256": "a1142244844c8ba0c3af135e1ee6fdd91e7c6f367d934289e638b4f0a9de96f5",
+          "before": [
+            "2026-12-30T01:11:22.183870624Z",
+            "P0",
+            15.93,
+            2655,
+            8001,
+            66,
+            43.98,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:22.528563908Z",
+            "P0",
+            18.04,
+            2655,
+            8001,
+            13,
+            44.38,
+            558
+          ]
+        },
+        {
+          "panel": "pair_masked",
+          "offset": 123453,
+          "bytes": 2631,
+          "sha256": "4afc6586e06c0c5c4b45908bcb47f28b1f32ddb945b470af3472776e02a37f9f",
+          "before": [
+            "2026-12-30T01:11:22.582391788Z",
+            "P0",
+            21.57,
+            2655,
+            8001,
+            13,
+            44.32,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:23.101577198Z",
+            "P0",
+            25.86,
+            2655,
+            8001,
+            76,
+            45.1,
+            558
+          ]
+        },
+        {
+          "panel": "five_wide",
+          "offset": 126084,
+          "bytes": 7515,
+          "sha256": "955162507b4252e3bbe5e7b0ae1e1950ab903441c4a3e8b3fdab0889ee5ebd9f",
+          "before": [
+            "2026-12-30T01:11:23.153126289Z",
+            "P0",
+            25.0,
+            2655,
+            8001,
+            76,
+            45.1,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:23.566414660Z",
+            "P0",
+            25.2,
+            2655,
+            8001,
+            96,
+            45.21,
+            558
+          ]
+        },
+        {
+          "panel": "five_dense",
+          "offset": 133599,
+          "bytes": 2626,
+          "sha256": "695680220bebca52e285cf65f15490733aa20a250f3a5bbc10255db78a384e5d",
+          "before": [
+            "2026-12-30T01:11:23.618937140Z",
+            "P0",
+            25.2,
+            2655,
+            8001,
+            96,
+            45.21,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:24.075431050Z",
+            "P0",
+            24.45,
+            2655,
+            8001,
+            63,
+            45.41,
+            558
+          ]
+        },
+        {
+          "panel": "pair_dense",
+          "offset": 136225,
+          "bytes": 2632,
+          "sha256": "abbf2032b0a8f24afefc3d5eec86826a17208c6ca9e24a878682bf56b04221a3",
+          "before": [
+            "2026-12-30T01:11:24.124940144Z",
+            "P0",
+            24.45,
+            2655,
+            8001,
+            63,
+            45.41,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:24.625568162Z",
+            "P0",
+            23.53,
+            2655,
+            8001,
+            57,
+            45.81,
+            558
+          ]
+        }
+      ],
+      "validated_sha256": "d782a3fb25c806246b54ec5f52d74540b1544791bc0f8bf076c4d912b21658a9"
+    },
+    {
+      "block": 6,
+      "code": "tg32xc6",
+      "wrapper": "tg32timeB.sh",
+      "rc": 0,
+      "utc_start": "2026-12-30T01:11:44+00:00",
+      "utc_end": "2026-12-30T01:11:49+00:00",
+      "guard_start_util_pct": [
+        17,
+        0
+      ],
+      "guard_clients": [
+        0,
+        0
+      ],
+      "gpu_entry": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 12.41 W, 17 %, 43.69, 558 MiB",
+      "gpu_exit": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 25.95 W, 6 %, 47.02, 558 MiB",
+      "log_sha256": "9566664668921c8458012dac19c36dbc5ff1efc0acf73ae2a62637a4ca1ca0e9",
+      "plan_sha256": "eb4bb2c97e8ba63e15f6189607410a71fa4a954b6a622f6cddf907e6866da36b",
+      "workers": [
+        {
+          "panel": "five_wide",
+          "offset": 138857,
+          "bytes": 7515,
+          "sha256": "6ac1a09bc20eb183688b975d2c8e89f86892169bcc8783ae8d0ee5573bd203e1",
+          "before": [
+            "2026-12-30T01:11:44.994359583Z",
+            "P0",
+            12.29,
+            1650,
+            8001,
+            17,
+            43.69,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:45.517687531Z",
+            "P0",
+            14.26,
+            2655,
+            8001,
+            98,
+            45.12,
+            558
+          ]
+        },
+        {
+          "panel": "pair_masked",
+          "offset": 146372,
+          "bytes": 2626,
+          "sha256": "e7b4e982fbcef1a7f316e9d9c38f057d2768e5edb452ff2acc1e9896e112bce1",
+          "before": [
+            "2026-12-30T01:11:45.590917823Z",
+            "P0",
+            14.8,
+            2655,
+            8001,
+            98,
+            44.89,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:46.067007825Z",
+            "P0",
+            20.53,
+            2655,
+            8001,
+            45,
+            45.67,
+            558
+          ]
+        },
+        {
+          "panel": "short",
+          "offset": 148998,
+          "bytes": 1571,
+          "sha256": "d60a4743893e0cf97769523664769b3e24dc8dab901e340562f5e79185ebf3fa",
+          "before": [
+            "2026-12-30T01:11:46.118888007Z",
+            "P0",
+            20.53,
+            2655,
+            8001,
+            45,
+            45.67,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:46.413678706Z",
+            "P0",
+            22.65,
+            2655,
+            8001,
+            45,
+            45.59,
+            558
+          ]
+        },
+        {
+          "panel": "balanced",
+          "offset": 150569,
+          "bytes": 2690,
+          "sha256": "e8ba4fa37f93af8e0ca199ec00e21af7f6ac33eb907b39ee4a9c1f3c21db0641",
+          "before": [
+            "2026-12-30T01:11:46.473995790Z",
+            "P0",
+            21.72,
+            2655,
+            8001,
+            45,
+            45.53,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:47.186602695Z",
+            "P0",
+            23.65,
+            2655,
+            8001,
+            46,
+            46.07,
+            558
+          ]
+        },
+        {
+          "panel": "five_tall",
+          "offset": 153259,
+          "bytes": 1650,
+          "sha256": "f291bfafb5a4af3d2532a36d3cdf9fa8ed5f46b83ce7bb085f3d28d7a5614e08",
+          "before": [
+            "2026-12-30T01:11:47.238045538Z",
+            "P0",
+            23.27,
+            2655,
+            8001,
+            46,
+            46.07,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:47.796432224Z",
+            "P0",
+            23.32,
+            2655,
+            8001,
+            37,
+            46.16,
+            558
+          ]
+        },
+        {
+          "panel": "pair_skew",
+          "offset": 154909,
+          "bytes": 1826,
+          "sha256": "074625a340d3cb35d8f75f8359b3923b242627c359d64334ca62475d60b3840d",
+          "before": [
+            "2026-12-30T01:11:47.847083988Z",
+            "P0",
+            23.1,
+            2655,
+            8001,
+            37,
+            46.16,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:48.226801999Z",
+            "P0",
+            22.37,
+            2655,
+            8001,
+            18,
+            46.68,
+            558
+          ]
+        },
+        {
+          "panel": "pair_dense",
+          "offset": 156735,
+          "bytes": 2633,
+          "sha256": "c45d3f0b8e931689dc16f6cdfb4dfe97589f0240f4ea7d2dd0ba08e5b1932c8e",
+          "before": [
+            "2026-12-30T01:11:48.281723779Z",
+            "P0",
+            22.21,
+            2655,
+            8001,
+            18,
+            46.41,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:48.812447891Z",
+            "P0",
+            29.36,
+            2655,
+            8001,
+            38,
+            47.22,
+            558
+          ]
+        },
+        {
+          "panel": "five_dense",
+          "offset": 159368,
+          "bytes": 2625,
+          "sha256": "a163c81244e7ebe93843fc943d70f088c8343ec5cb43db18d8845b03a97eb824",
+          "before": [
+            "2026-12-30T01:11:48.868199940Z",
+            "P0",
+            26.83,
+            2655,
+            8001,
+            38,
+            46.79,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:11:49.319060797Z",
+            "P0",
+            26.59,
+            2640,
+            8001,
+            6,
+            47.91,
+            558
+          ]
+        }
+      ],
+      "validated_sha256": "747cd338e6995e7a07e499a6c8a7282cbccee77d103a07903f140356aed05579"
+    },
+    {
+      "block": 7,
+      "code": "tg32xc7",
+      "wrapper": "tg32timeB.sh",
+      "rc": 0,
+      "utc_start": "2026-12-30T01:12:10+00:00",
+      "utc_end": "2026-12-30T01:12:14+00:00",
+      "guard_start_util_pct": [
+        0,
+        0
+      ],
+      "guard_clients": [
+        0,
+        0
+      ],
+      "gpu_entry": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 12.82 W, 0 %, 43.89, 558 MiB",
+      "gpu_exit": "NVIDIA GeForce RTX 4060 Laptop GPU, 8.9, 620.70.10, P0, 24.57 W, 0 %, 47.30, 558 MiB",
+      "log_sha256": "293dd39c0908c79b4a874392813bc08cb1c5e36d085bd3440e77e1f1ba2220f2",
+      "plan_sha256": "f2be2aa1db60a3135e30d7f20220d514233c5c6926191f602b06953f4cff8c28",
+      "workers": [
+        {
+          "panel": "five_dense",
+          "offset": 161993,
+          "bytes": 2631,
+          "sha256": "b0f1ffe789580d97521dc09ab819bbf229176ce960c46e9a10d5adff9febc21d",
+          "before": [
+            "2026-12-30T01:12:10.580429423Z",
+            "P0",
+            12.83,
+            1890,
+            8001,
+            0,
+            43.92,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:12:11.112935595Z",
+            "P0",
+            14.94,
+            2655,
+            8001,
+            42,
+            45.41,
+            558
+          ]
+        },
+        {
+          "panel": "pair_dense",
+          "offset": 164624,
+          "bytes": 2628,
+          "sha256": "7cce20e2474456b5f95ea561d03060d38d50bf64311aae4241585a3ebc162450",
+          "before": [
+            "2026-12-30T01:12:11.168193206Z",
+            "P0",
+            15.69,
+            2655,
+            8001,
+            42,
+            45.18,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:12:11.634427077Z",
+            "P0",
+            21.75,
+            2655,
+            8001,
+            6,
+            46.73,
+            558
+          ]
+        },
+        {
+          "panel": "pair_skew",
+          "offset": 167252,
+          "bytes": 1824,
+          "sha256": "b66cf4daff1182220036023159e478b7a7d67526f81a41c544b2cf87f35fc846",
+          "before": [
+            "2026-12-30T01:12:11.686690500Z",
+            "P0",
+            21.75,
+            2655,
+            8001,
+            6,
+            45.84,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:12:12.041626192Z",
+            "P0",
+            21.54,
+            2655,
+            8001,
+            6,
+            45.76,
+            558
+          ]
+        },
+        {
+          "panel": "five_tall",
+          "offset": 169076,
+          "bytes": 1650,
+          "sha256": "c2b8d5262c5f734e99abe97ae987cb3f7ca4646a264030d3b2a3e8836031f6ac",
+          "before": [
+            "2026-12-30T01:12:12.095158274Z",
+            "P0",
+            21.54,
+            2655,
+            8001,
+            6,
+            45.76,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:12:12.611414272Z",
+            "P0",
+            21.81,
+            2655,
+            8001,
+            33,
+            46.19,
+            558
+          ]
+        },
+        {
+          "panel": "balanced",
+          "offset": 170726,
+          "bytes": 2688,
+          "sha256": "c5c20dc24755b6ba8abcbca05d29792856ca8dba2f15af44f0fc8ee468cf9dc7",
+          "before": [
+            "2026-12-30T01:12:12.664979084Z",
+            "P0",
+            21.74,
+            2655,
+            8001,
+            33,
+            45.96,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:12:13.293116451Z",
+            "P0",
+            23.68,
+            2655,
+            8001,
+            66,
+            46.64,
+            558
+          ]
+        },
+        {
+          "panel": "short",
+          "offset": 173414,
+          "bytes": 1583,
+          "sha256": "81d822423b861258a3872fe4eb4179c0ba597fcfbe70b9954c5a682b54dbe8d8",
+          "before": [
+            "2026-12-30T01:12:13.343628516Z",
+            "P0",
+            23.62,
+            2655,
+            8001,
+            66,
+            46.5,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:12:13.678582156Z",
+            "P0",
+            23.5,
+            2655,
+            8001,
+            21,
+            46.47,
+            558
+          ]
+        },
+        {
+          "panel": "pair_masked",
+          "offset": 174997,
+          "bytes": 2626,
+          "sha256": "ef1e293cffbc71c6ea7d75ebb0171fdf3474e6ddc8c9500875132999dc4cd23b",
+          "before": [
+            "2026-12-30T01:12:13.733028667Z",
+            "P0",
+            23.42,
+            2655,
+            8001,
+            21,
+            46.47,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:12:14.187052561Z",
+            "P0",
+            24.33,
+            2655,
+            8001,
+            51,
+            47.25,
+            558
+          ]
+        },
+        {
+          "panel": "five_wide",
+          "offset": 177623,
+          "bytes": 7515,
+          "sha256": "24d2a59339bd6aba4ad2ec7914eede7978d19dfb1bfe37a81a614e7b235030c4",
+          "before": [
+            "2026-12-30T01:12:14.239969844Z",
+            "P0",
+            23.63,
+            2655,
+            8001,
+            51,
+            47.25,
+            558
+          ],
+          "after": [
+            "2026-12-30T01:12:14.659602079Z",
+            "P0",
+            24.71,
+            2655,
+            8001,
+            0,
+            47.3,
+            558
+          ]
+        }
+      ],
+      "validated_sha256": "e82ddeadedb14c7acdda4654c187d269e94ad0f45fd59b14366ad6949eef86a9"
+    }
+  ],
+  "sizes": {
+    "host-isa": 206607,
+    "host-isa-tail": 26730,
+    "resources": 18302,
+    "workers": 185138,
+    "pilot": 23138
+  },
+  "workers_sha256": "1cbe0c0f90c8e56cd4cf5da743179940eb3c6cbcb3a3386f63a7f81509b3d2d2",
+  "pilot_sha256": "f2f8b630911cbc2f55c7bde91081015f6060528629774361d6c15e490f1d11ee"
+}
