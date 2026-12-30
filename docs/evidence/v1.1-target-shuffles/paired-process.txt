@@ -1,0 +1,152 @@
+class Client:
+    def __init__(self, tmp, lib):
+        self.lib = lib
+        self.p = subprocess.Popen(
+            [tmp / "probe", lib],
+            cwd=tmp,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+
+    def read(self):
+        line = self.p.stdout.readline(1024 * 192)
+        check(line.endswith("\n"), "worker terminated without complete response")
+        return json.loads(line)
+
+    def call(self, line):
+        self.p.stdin.write(line + "\n")
+        self.p.stdin.flush()
+        return self.read()
+
+    def verify(self):
+        live = Path(f"/proc/{self.p.pid}/maps").read_text().splitlines()
+        expected = self.lib.stat()
+        rows = [r.split(None, 5) for r in live if "libgafime_" in r]
+        check(
+            rows
+            and any("x" in r[1] for r in rows)
+            and all(
+                len(r) == 6
+                and Path(r[5]) == self.lib
+                and int(r[4]) == expected.st_ino
+                and tuple(int(x, 16) for x in r[3].split(":"))
+                == (os.major(expected.st_dev), os.minor(expected.st_dev))
+                for r in rows
+            ),
+            "unexpected GAFIME image",
+        )
+        check(
+            sorted(os.sched_getaffinity(self.p.pid)) == [2, 3], "worker affinity drift"
+        )
+
+    def quit(self):
+        self.p.stdin.write("quit\n")
+        self.p.stdin.flush()
+        self.p.stdin.close()
+        check(
+            self.p.wait(timeout=8) == 0 and not self.p.stdout.read(1), "worker teardown"
+        )
+
+    def close_on_error(self):
+        if self.p.poll() is None:
+            self.p.terminate()
+            try:
+                self.p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+                self.p.wait()
+
+
+def run(tmp, device, tag, phase, gate):
+    gate_run = phase == "gate"
+    t0 = monotonic_ns()
+    utc = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    sources_start = sources(device)
+    arms = d.roster(device, phase)
+    build = compile_client(tmp)
+    plan = d.layout(device, phase)
+    record = dict(
+        schema=1,
+        tag=tag,
+        device=device,
+        phase=phase,
+        arms=arms,
+        payloads={k: rec for k, (lib, rec) in sources_start.items()},
+        build=build,
+        gate_sha256=None if gate_run else d.object_sha(gate),
+        schedule=[list(x) for x in plan.items()],
+        runs={},
+        proof={},
+        context=[snapshot()],
+        utc=utc,
+    )
+    if gate is not None:
+        check(
+            record["build"] == gate["build"] and record["payloads"] == gate["payloads"],
+            "changed source or probe since gate",
+        )
+    clients = {}
+    try:
+        first = 0 if gate_run else int(phase[-1]) % 2
+        for side in (first, 1 - first):
+            lib = sources_start[arms[side]][0]
+            clients[side] = worker = Client(tmp, lib)
+            hw = worker.read()
+            worker.verify()
+            if "hardware" not in record:
+                record["hardware"] = hw
+            check(
+                hw == record["hardware"] and (gate is None or hw == gate["hardware"]),
+                "backend hardware drift",
+            )
+        for name, entry in plan.items():
+            spec = entry["case"]
+            first = entry["start"]
+            print(phase, name, flush=True)
+            cmd = ("gate " if gate_run else "warm ") + " ".join(map(str, spec[:-1]))
+            proofs = []
+            for side in (first, 1 - first):
+                proof = clients[side].call(cmd)
+                d.check_proof(spec, proof, gate_run)
+                proofs.append(proof)
+            check(
+                d.encoded(proofs[0]) == d.encoded(proofs[1]),
+                "paired raw correctness disagreement " + name,
+            )
+            record["proof"][name] = proofs[0] if gate_run else d.gate_digest(proofs[0])
+            if not gate_run:
+                check(
+                    record["proof"][name] == d.gate_digest(gate["proof"][name]),
+                    "trial vs gate " + name,
+                )
+                blocks = record["runs"][name] = []
+                for first_side in entry["order"]:
+                    sample_cmd = f"time {spec[-1]}"
+                    t = monotonic_ns()
+                    samples = {
+                        s: clients[s].call(sample_cmd)
+                        for s in (first_side, 1 - first_side)
+                    }
+                    blocks.append(
+                        [first_side, monotonic_ns() - t, samples[0], samples[1]]
+                    )
+            for side in (1 - first, first):
+                check(clients[side].call("end") is True, "postflight")
+        for client in clients.values():
+            client.verify()
+            client.quit()
+    finally:
+        for c in clients.values():
+            c.close_on_error()
+    record["context"].append(snapshot())
+    check(
+        sources(device) == sources_start
+        and d.scripts() == build["scripts"]
+        and d.sha(tmp / "probe") == build["elf"],
+        "source or harness drift",
+    )
+    guard()
+    record["elapsed_ns"] = monotonic_ns() - t0
+    d.validate(record, tag, device, phase, gate)
+    return record

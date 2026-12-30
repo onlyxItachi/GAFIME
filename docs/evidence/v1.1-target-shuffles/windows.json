@@ -1,0 +1,875 @@
+{
+  "diagnostics": [
+    {
+      "exit": 1,
+      "finished": "2026-12-30T02:05:56+00:00",
+      "job": "hs31warm",
+      "log_sha256": "16d9b8d320381b97ff057449641e039395e21ddb58cf85eba65617397cdb6f6c",
+      "pswpout_last_sample": 839893,
+      "pswpout_start": 839740,
+      "started": "2026-12-30T02:05:54+00:00"
+    },
+    {
+      "exit": 0,
+      "finished": "2026-12-30T02:06:22+00:00",
+      "job": "hs31warmb",
+      "log_sha256": "da8ca601f6231453f9ff0080d4bc3d57e7bd7a5176992eae2bc469f7c7d17256",
+      "pswpout_last_sample": 839893,
+      "pswpout_start": 839893,
+      "started": "2026-12-30T02:06:19+00:00"
+    },
+    {
+      "exit": 0,
+      "finished": "2026-12-30T02:25:29+00:00",
+      "job": "hs31warmc",
+      "log_sha256": "5be2466e693a0ef09c8abb08cbc2572a12c82e08084548fcb945094fa48711a3",
+      "pswpout_last_sample": 850274,
+      "pswpout_start": 850115,
+      "started": "2026-12-30T02:25:26+00:00"
+    },
+    {
+      "exit": 0,
+      "finished": "2026-12-30T02:26:26+00:00",
+      "job": "hs31warmd",
+      "log_sha256": "60570d5d7b77b51396d62775e3aef7ef0912a106a9566a592da5b7cfa2083c2b",
+      "pswpout_last_sample": 850496,
+      "pswpout_start": 850486,
+      "started": "2026-12-30T02:26:23+00:00"
+    },
+    {
+      "exit": 0,
+      "finished": "2026-12-30T02:27:05+00:00",
+      "job": "hs31warme",
+      "log_sha256": "96569ef7e30ccd494ace6173ced2035978d457ec17fdb269f784dbf44b1796ff",
+      "pswpout_last_sample": 850614,
+      "pswpout_start": 850496,
+      "started": "2026-12-30T02:27:02+00:00"
+    },
+    {
+      "exit": 0,
+      "finished": "2026-12-30T02:42:05+00:00",
+      "job": "hs31warmf",
+      "log_sha256": "f4bb0f3b059433fdcb57e362f933147fcdfc90e3c10935ce85660eebab2d63b2",
+      "pswpout_last_sample": 850677,
+      "pswpout_start": 850677,
+      "started": "2026-12-30T02:42:02+00:00"
+    }
+  ],
+  "rejected": [
+    {
+      "attempt": 1,
+      "cases": [
+        "minority-mixed",
+        "explicit-mixed",
+        "long-mixed",
+        "narrow-fp64",
+        "narrow-fp32",
+        "complete-mixed",
+        "narrow-mixed",
+        "wide-mixed",
+        "short-mixed"
+      ],
+      "exit": 1,
+      "finished": "2026-12-30T02:03:26+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.411,
+        "nvidia_percent": 6,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.914,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "105325c8629ed2a3dd86f6687b12b48a6d02e3e288153622a44bc57302f3a6fa",
+      "original_pair_sha256": "939f7b868b77e94b4d5687693f741ed9b2090d83eb48d73b87a032bc4308a877",
+      "phase": "hs31a-rocm-ab0",
+      "plan_sha256": "a9e62b9787c620c8029712e3ac17d3a5cbeadabf8b37a4d96f6f1889a96c2d7b",
+      "pswpout": [
+        836281,
+        838371
+      ],
+      "reason": "swapout during timing",
+      "started": "2026-12-30T02:03:22+00:00"
+    },
+    {
+      "attempt": 2,
+      "cases": [
+        "minority-mixed",
+        "explicit-mixed",
+        "long-mixed",
+        "narrow-fp64",
+        "narrow-fp32",
+        "complete-mixed",
+        "narrow-mixed",
+        "wide-mixed",
+        "short-mixed"
+      ],
+      "exit": 1,
+      "finished": "2026-12-30T02:04:38+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.41,
+        "nvidia_percent": 10,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.829,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "388ef58bcfcc517a03104271a69b2f476ded892822ff822844fc5da36ca2c43c",
+      "original_pair_sha256": "ecbcb37b54d93d14dd9b680a5a1f6322e23d6bf7ec6def1bf0dce78a256a276f",
+      "phase": "hs31a-rocm-ab0",
+      "plan_sha256": "a9e62b9787c620c8029712e3ac17d3a5cbeadabf8b37a4d96f6f1889a96c2d7b",
+      "pswpout": [
+        838371,
+        839740
+      ],
+      "reason": "swapout during timing",
+      "started": "2026-12-30T02:04:34+00:00"
+    },
+    {
+      "attempt": 1,
+      "cases": [
+        "long-mixed",
+        "narrow-fp32",
+        "minority-mixed",
+        "wide-mixed",
+        "explicit-mixed",
+        "complete-mixed",
+        "short-mixed",
+        "narrow-fp64",
+        "narrow-mixed"
+      ],
+      "exit": 1,
+      "finished": "2026-12-30T02:20:01+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.375,
+        "nvidia_percent": 10,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.581,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "2621e185087bf9998e2ce96ba9deeeaa45877e138ce60361356350f4b4dc09b5",
+      "original_pair_sha256": "fcb8f8647bf046dddcff05023fa288b7e0a955fb9f15eaacbd4c3f5a1632fe1f",
+      "phase": "hs31a-rocm-ab3",
+      "plan_sha256": "f9e8481308858b0cac4fffeda55b66dec0962ac62a9c9a5be1f533532d39015c",
+      "pswpout": [
+        839893,
+        842631
+      ],
+      "reason": "swapout during timing",
+      "started": "2026-12-30T02:19:57+00:00"
+    },
+    {
+      "attempt": 2,
+      "cases": [
+        "long-mixed",
+        "narrow-fp32",
+        "minority-mixed",
+        "wide-mixed",
+        "explicit-mixed",
+        "complete-mixed",
+        "short-mixed",
+        "narrow-fp64",
+        "narrow-mixed"
+      ],
+      "exit": 1,
+      "finished": "2026-12-30T02:23:09+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.351,
+        "nvidia_percent": 14,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.243,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "16117b5f50c65b2f71862e5ce1abbf976ad87ea0704b8bf31bad8ba33aa14c49",
+      "original_pair_sha256": "b697c056aea530a7f1cfd0e416f6d6313d82d29072120a9b4d1ce4b733d609bb",
+      "phase": "hs31a-rocm-ab3",
+      "plan_sha256": "f9e8481308858b0cac4fffeda55b66dec0962ac62a9c9a5be1f533532d39015c",
+      "pswpout": [
+        849695,
+        849991
+      ],
+      "reason": "swapout during timing",
+      "started": "2026-12-30T02:23:05+00:00"
+    },
+    {
+      "attempt": 3,
+      "cases": [
+        "long-mixed",
+        "narrow-fp32",
+        "minority-mixed",
+        "wide-mixed",
+        "explicit-mixed",
+        "complete-mixed",
+        "short-mixed",
+        "narrow-fp64",
+        "narrow-mixed"
+      ],
+      "exit": 1,
+      "finished": "2026-12-30T02:25:12+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.347,
+        "nvidia_percent": 13,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.262,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "170808c36a825c4bf3377fbee09d0fd42664437e1df69a1fb49402e1fbc3a2ae",
+      "original_pair_sha256": "191ca324bf759c89cca746afea90dea5afa7314d19598dcf510961f0bc07cbf6",
+      "phase": "hs31a-rocm-ab3",
+      "plan_sha256": "f9e8481308858b0cac4fffeda55b66dec0962ac62a9c9a5be1f533532d39015c",
+      "pswpout": [
+        849991,
+        850115
+      ],
+      "reason": "swapout during timing",
+      "started": "2026-12-30T02:25:08+00:00"
+    },
+    {
+      "attempt": 4,
+      "cases": [
+        "long-mixed",
+        "narrow-fp32",
+        "minority-mixed",
+        "wide-mixed",
+        "explicit-mixed",
+        "complete-mixed",
+        "short-mixed",
+        "narrow-fp64",
+        "narrow-mixed"
+      ],
+      "exit": 1,
+      "finished": "2026-12-30T02:26:01+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.346,
+        "nvidia_percent": 6,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.727,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "86216ab13c4e6dc8a36d2e978e1b1c842beec2133a16839fe84e331c4d205279",
+      "original_pair_sha256": "3555ff6823352db2592a30a70c7cf31c11a4afff5c784347b6d407cb54bf5bd9",
+      "phase": "hs31a-rocm-ab3",
+      "plan_sha256": "f9e8481308858b0cac4fffeda55b66dec0962ac62a9c9a5be1f533532d39015c",
+      "pswpout": [
+        850274,
+        850486
+      ],
+      "reason": "swapout during timing",
+      "started": "2026-12-30T02:25:57+00:00"
+    },
+    {
+      "attempt": 5,
+      "cases": [
+        "long-mixed",
+        "narrow-fp32",
+        "minority-mixed",
+        "wide-mixed",
+        "explicit-mixed",
+        "complete-mixed",
+        "short-mixed",
+        "narrow-fp64",
+        "narrow-mixed"
+      ],
+      "exit": 1,
+      "finished": "2026-12-30T02:33:06+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.333,
+        "nvidia_percent": 5,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.954,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "9df1b8ef54a379f1eeda4aa1d4caa6e79e7c9251fc3339f375218f997f434be4",
+      "original_pair_sha256": "971309adb51be1fe9bbdd942db610155e1cc5fa030118cb0aa23d74b1724c373",
+      "phase": "hs31a-rocm-ab3",
+      "plan_sha256": "f9e8481308858b0cac4fffeda55b66dec0962ac62a9c9a5be1f533532d39015c",
+      "pswpout": [
+        850614,
+        850677
+      ],
+      "reason": "swapout during timing",
+      "started": "2026-12-30T02:33:02+00:00"
+    }
+  ],
+  "retained": [
+    {
+      "cases": [
+        "narrow-mixed",
+        "narrow-fp32",
+        "explicit-mixed",
+        "narrow-graph-mixed",
+        "long-mixed",
+        "short-graph-mixed",
+        "wide-graph-mixed",
+        "narrow-fp64",
+        "minority-mixed",
+        "complete-graph-mixed",
+        "wide-mixed",
+        "minority-graph-mixed",
+        "short-mixed",
+        "long-graph-mixed",
+        "explicit-graph-mixed",
+        "narrow-graph-fp64",
+        "complete-mixed",
+        "narrow-graph-fp32"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:07:59+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.406,
+        "nvidia_percent": 14,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 9.096,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "c3ab962b28f0e9b84884e90bd2a4906e7fe74c543e8b42f416b14fb04b5f58e8",
+      "phase": "hs31a-cuda-aa0",
+      "plan_sha256": "b084bdf7f1b576c2cf7417da5e24c4e4b341787b5f9dad073c7695b2616440b9",
+      "pswpout": [
+        839893,
+        839893
+      ],
+      "started": "2026-12-30T02:07:55+00:00"
+    },
+    {
+      "cases": [
+        "narrow-fp32",
+        "short-mixed",
+        "explicit-mixed",
+        "complete-graph-mixed",
+        "minority-graph-mixed",
+        "explicit-graph-mixed",
+        "short-graph-mixed",
+        "narrow-graph-fp64",
+        "narrow-graph-fp32",
+        "wide-mixed",
+        "wide-graph-mixed",
+        "long-graph-mixed",
+        "complete-mixed",
+        "narrow-graph-mixed",
+        "minority-mixed",
+        "long-mixed",
+        "narrow-fp64",
+        "narrow-mixed"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:13:31+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.389,
+        "nvidia_percent": 12,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.784,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "d1f255bc4fa5e648d53f6adcdbd50891ae4551830082dfa4338ebc0146b746ea",
+      "phase": "hs31a-cuda-aa1",
+      "plan_sha256": "a378e49354fde3b3ba9660cd2d6f83b0127e8b81a4353970dde3120a51882f01",
+      "pswpout": [
+        839893,
+        839893
+      ],
+      "started": "2026-12-30T02:13:26+00:00"
+    },
+    {
+      "cases": [
+        "explicit-mixed",
+        "minority-graph-mixed",
+        "narrow-mixed",
+        "narrow-fp32",
+        "complete-graph-mixed",
+        "explicit-graph-mixed",
+        "long-mixed",
+        "short-mixed",
+        "narrow-graph-mixed",
+        "wide-mixed",
+        "wide-graph-mixed",
+        "complete-mixed",
+        "narrow-graph-fp64",
+        "short-graph-mixed",
+        "narrow-fp64",
+        "long-graph-mixed",
+        "narrow-graph-fp32",
+        "minority-mixed"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:02:41+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.412,
+        "nvidia_percent": 16,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.804,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "1965dd111fcb15546ca006a3eb1115fffb51a00ddec4989e4bed2fa6ff89d4ff",
+      "phase": "hs31a-cuda-ab0",
+      "plan_sha256": "0f462a145b34e8f19e6573cc803196b5242814f5a270d7c848f5b17c34ae26ba",
+      "pswpout": [
+        836281,
+        836281
+      ],
+      "started": "2026-12-30T02:02:36+00:00"
+    },
+    {
+      "cases": [
+        "narrow-graph-mixed",
+        "narrow-fp32",
+        "long-graph-mixed",
+        "complete-mixed",
+        "long-mixed",
+        "explicit-mixed",
+        "narrow-graph-fp32",
+        "minority-mixed",
+        "narrow-graph-fp64",
+        "explicit-graph-mixed",
+        "wide-mixed",
+        "wide-graph-mixed",
+        "short-mixed",
+        "narrow-mixed",
+        "short-graph-mixed",
+        "narrow-fp64",
+        "minority-graph-mixed",
+        "complete-graph-mixed"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:09:27+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.405,
+        "nvidia_percent": 5,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.992,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "3854ae2694657d943d5ed73efa81cf4c46c84991cc8ab2c74a67903bc76fc5a9",
+      "phase": "hs31a-cuda-ab1",
+      "plan_sha256": "a1d900c447fd98a13f29ea3e90b330c09f198e5b735f60103eccce9f5efc4b8c",
+      "pswpout": [
+        839893,
+        839893
+      ],
+      "started": "2026-12-30T02:09:22+00:00"
+    },
+    {
+      "cases": [
+        "narrow-graph-mixed",
+        "complete-graph-mixed",
+        "explicit-graph-mixed",
+        "explicit-mixed",
+        "long-mixed",
+        "narrow-graph-fp32",
+        "short-mixed",
+        "wide-mixed",
+        "wide-graph-mixed",
+        "narrow-mixed",
+        "narrow-graph-fp64",
+        "minority-mixed",
+        "long-graph-mixed",
+        "minority-graph-mixed",
+        "short-graph-mixed",
+        "narrow-fp32",
+        "complete-mixed",
+        "narrow-fp64"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:11:23+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.396,
+        "nvidia_percent": 10,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 9.055,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "2b2e90d082cbb82509a26a0d92a3336366e753841c65c5616261d36eca65f342",
+      "phase": "hs31a-cuda-ab2",
+      "plan_sha256": "8f943e9b1c328b8cc4887c157b11a131a335d2f4b1a12b7ffc4b49608ddabcd3",
+      "pswpout": [
+        839893,
+        839893
+      ],
+      "started": "2026-12-30T02:11:18+00:00"
+    },
+    {
+      "cases": [
+        "narrow-fp32",
+        "wide-graph-mixed",
+        "explicit-mixed",
+        "short-mixed",
+        "narrow-graph-mixed",
+        "short-graph-mixed",
+        "explicit-graph-mixed",
+        "minority-graph-mixed",
+        "narrow-graph-fp64",
+        "wide-mixed",
+        "long-graph-mixed",
+        "complete-mixed",
+        "narrow-graph-fp32",
+        "long-mixed",
+        "narrow-fp64",
+        "minority-mixed",
+        "narrow-mixed",
+        "complete-graph-mixed"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:44:01+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.291,
+        "nvidia_percent": 5,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.911,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "deb846de1084a9e6aab021d5d94d46c09c896c33e63455f537fcbca65ccbfeb8",
+      "phase": "hs31a-cuda-ab3",
+      "plan_sha256": "458f3222447a96d5c3606d085d6c8b096114d331a15887b2fa967fed2af3f307",
+      "pswpout": [
+        850677,
+        850677
+      ],
+      "started": "2026-12-30T02:43:56+00:00"
+    },
+    {
+      "cases": [
+        "short-mixed",
+        "short-graph-mixed",
+        "nonfinite-fp64",
+        "minority-graph-mixed",
+        "tie-graph-fp32",
+        "explicit-graph-mixed",
+        "singleton-fp32",
+        "complete-mixed",
+        "mixedfamily-graph-fp64",
+        "singleton-fp64",
+        "tie-graph-fp64",
+        "singleton-graph-mixed",
+        "wide-mixed",
+        "long-mixed",
+        "singleton-graph-fp64",
+        "narrow-fp32",
+        "tie-fp32",
+        "narrow-graph-mixed",
+        "explicit-mixed",
+        "complete-graph-mixed",
+        "narrow-graph-fp32",
+        "nonfinite-graph-fp32",
+        "mixedfamily-fp32",
+        "long-graph-mixed",
+        "tie-mixed",
+        "nonfinite-graph-fp64",
+        "narrow-mixed",
+        "mixedfamily-graph-fp32",
+        "singleton-mixed",
+        "tie-graph-mixed",
+        "narrow-fp64",
+        "minority-mixed",
+        "mixedfamily-fp64",
+        "nonfinite-mixed",
+        "mixedfamily-mixed",
+        "singleton-graph-fp32",
+        "wide-graph-mixed",
+        "nonfinite-fp32",
+        "mixedfamily-graph-mixed",
+        "nonfinite-graph-mixed",
+        "tie-fp64",
+        "narrow-graph-fp64"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T01:33:58+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.381,
+        "nvidia_percent": 5,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 9.363,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "4f5592ce850661512c157183725014c02fa74c7bb3c84ece2972a868813e6009",
+      "phase": "hs31a-cuda-gate",
+      "plan_sha256": "757d6309777dc1166e64fe19adf046d0770bf68462473265959f072fbd99bc11",
+      "pswpout": [
+        757638,
+        757638
+      ],
+      "started": "2026-12-30T01:33:54+00:00"
+    },
+    {
+      "cases": [
+        "narrow-fp32",
+        "explicit-mixed",
+        "narrow-mixed",
+        "long-mixed",
+        "complete-mixed",
+        "short-mixed",
+        "minority-mixed",
+        "wide-mixed",
+        "narrow-fp64"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:06:54+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.407,
+        "nvidia_percent": 5,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.938,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "a41567d080be8076180deff0f56e6288bb658dc4e4c9ea0817b5ed1642182d49",
+      "phase": "hs31a-rocm-aa0",
+      "plan_sha256": "0ba35837a2be3ec186816710ce3bb6783e6624272ae4b534a9749ab9c70f4f48",
+      "pswpout": [
+        839893,
+        839893
+      ],
+      "started": "2026-12-30T02:06:50+00:00"
+    },
+    {
+      "cases": [
+        "long-mixed",
+        "narrow-mixed",
+        "complete-mixed",
+        "wide-mixed",
+        "short-mixed",
+        "minority-mixed",
+        "narrow-fp64",
+        "explicit-mixed",
+        "narrow-fp32"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:14:52+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.382,
+        "nvidia_percent": 5,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.946,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "ff8ed2083068ecae2b2123a221900706c097428ba5263996a901b269565b3915",
+      "phase": "hs31a-rocm-aa1",
+      "plan_sha256": "d088b09f4a6e2bcb51c83f94147c2a138f57aa575a7af967411e85405f56f2a9",
+      "pswpout": [
+        839893,
+        839893
+      ],
+      "started": "2026-12-30T02:14:47+00:00"
+    },
+    {
+      "cases": [
+        "minority-mixed",
+        "explicit-mixed",
+        "long-mixed",
+        "narrow-fp64",
+        "narrow-fp32",
+        "complete-mixed",
+        "narrow-mixed",
+        "wide-mixed",
+        "short-mixed"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:06:39+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.407,
+        "nvidia_percent": 13,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 9.199,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "bec69bc759aa7075003f2f26df6a4a057ce3d97634a0ad75b265802d6678bc7c",
+      "phase": "hs31a-rocm-ab0",
+      "plan_sha256": "a9e62b9787c620c8029712e3ac17d3a5cbeadabf8b37a4d96f6f1889a96c2d7b",
+      "pswpout": [
+        839893,
+        839893
+      ],
+      "started": "2026-12-30T02:06:35+00:00"
+    },
+    {
+      "cases": [
+        "wide-mixed",
+        "narrow-fp64",
+        "short-mixed",
+        "explicit-mixed",
+        "narrow-fp32",
+        "minority-mixed",
+        "narrow-mixed",
+        "complete-mixed",
+        "long-mixed"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:09:40+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.4,
+        "nvidia_percent": 6,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.935,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "33e67a15bd6a9334e628400464f94d54fd828ca8bf7b1361a401dcaa3176a07c",
+      "phase": "hs31a-rocm-ab1",
+      "plan_sha256": "74315e1096fddda50bf92b6794c92d1a6011c0dad57b79ff94ff13e2891e0049",
+      "pswpout": [
+        839893,
+        839893
+      ],
+      "started": "2026-12-30T02:09:36+00:00"
+    },
+    {
+      "cases": [
+        "explicit-mixed",
+        "narrow-fp32",
+        "short-mixed",
+        "wide-mixed",
+        "long-mixed",
+        "narrow-mixed",
+        "narrow-fp64",
+        "complete-mixed",
+        "minority-mixed"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:10:04+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.399,
+        "nvidia_percent": 5,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 9.207,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "d6735b4af8b0deb7c8ff27c6e51a301ea2e23a9bdf660c910627a3a788a62d55",
+      "phase": "hs31a-rocm-ab2",
+      "plan_sha256": "9859a59fe5e6dfdd2575ce3645a178bd26a4fe6a077d70d782bef21c04bec4f8",
+      "pswpout": [
+        839893,
+        839893
+      ],
+      "started": "2026-12-30T02:10:00+00:00"
+    },
+    {
+      "cases": [
+        "long-mixed",
+        "narrow-fp32",
+        "minority-mixed",
+        "wide-mixed",
+        "explicit-mixed",
+        "complete-mixed",
+        "short-mixed",
+        "narrow-fp64",
+        "narrow-mixed"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T02:43:26+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.291,
+        "nvidia_percent": 5,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 8.836,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "ad4219d0af7356e632bb8c97ab3a7c7203806050a2a01b056b2fa44eb7d6e578",
+      "phase": "hs31a-rocm-ab3",
+      "plan_sha256": "f9e8481308858b0cac4fffeda55b66dec0962ac62a9c9a5be1f533532d39015c",
+      "pswpout": [
+        850677,
+        850677
+      ],
+      "started": "2026-12-30T02:43:22+00:00"
+    },
+    {
+      "cases": [
+        "narrow-mixed",
+        "singleton-mixed",
+        "short-mixed",
+        "mixedfamily-mixed",
+        "complete-mixed",
+        "nonfinite-fp64",
+        "tie-fp64",
+        "minority-mixed",
+        "singleton-fp32",
+        "explicit-mixed",
+        "mixedfamily-fp64",
+        "narrow-fp32",
+        "nonfinite-fp32",
+        "tie-fp32",
+        "singleton-fp64",
+        "tie-mixed",
+        "long-mixed",
+        "mixedfamily-fp32",
+        "wide-mixed",
+        "nonfinite-mixed",
+        "narrow-fp64"
+      ],
+      "exit": 0,
+      "finished": "2026-12-30T01:34:48+00:00",
+      "initial": {
+        "amd_percent": 0,
+        "free_gib": 141.381,
+        "nvidia_percent": 9,
+        "projected_gib": 0.01,
+        "psi_avg10": 0.0,
+        "ram_gib": 9.295,
+        "registered_compute": 0,
+        "soft_gib": 140.518
+      },
+      "log_sha256": "84307405ce7488dfe790c209eb2eca6c72e6e668667758cfb3474b8211f50562",
+      "phase": "hs31a-rocm-gate",
+      "plan_sha256": "0b797c70ab6a9ffeb0229d58d2faf465962195d2980b290b962584470240c2ed",
+      "pswpout": [
+        757638,
+        776776
+      ],
+      "started": "2026-12-30T01:34:44+00:00"
+    }
+  ]
+}
