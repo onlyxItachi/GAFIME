@@ -3414,17 +3414,6 @@ uint64_t precision_execution_peak_device_bytes(
     return tracker.peak_bytes();
 }
 
-uint64_t precision_splitmix64_next(uint64_t* state) {
-    uint64_t value = (*state += 0x9E3779B97F4A7C15ull);
-    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ull;
-    value = (value ^ (value >> 27)) * 0x94D049BB133111EBull;
-    return value ^ (value >> 31);
-}
-
-uint64_t precision_bounded_random(uint64_t* state, uint64_t bound) {
-    return bound <= 1 ? 0 : precision_splitmix64_next(state) % bound;
-}
-
 template <typename ResultT>
 ResultT precision_metric_extremeness_host(uint32_t metric_id, ResultT value) {
     if (!std::isfinite(value)) return -std::numeric_limits<ResultT>::infinity();
@@ -3479,7 +3468,6 @@ int precision_permutation_pvalues_host(
     if (resident_target.size() != matrix->rows) return GAFIME_STATUS_INVALID_ARGUMENT;
     const std::vector<StorageT> original_target = resident_target;
     std::vector<StorageT> permuted_target(static_cast<size_t>(matrix->rows));
-    std::vector<uint64_t> order(static_cast<size_t>(matrix->rows));
     std::vector<uint32_t> exceedances(static_cast<size_t>(selected_values), 0);
     std::vector<uint32_t> combo_indices(static_cast<size_t>(combo_values));
     std::vector<ResultT> metric_values(static_cast<size_t>(all_values));
@@ -3533,16 +3521,10 @@ int precision_permutation_pvalues_host(
             }
             if (status != GAFIME_STATUS_OK) break;
         } else {
-            for (uint64_t row = 0; row < matrix->rows; ++row) order[row] = row;
-            uint64_t state = protocol->permutations.seed ^
-                static_cast<uint64_t>(permutation) * 0xD1B54A32D192ED03ull ^
-                0xA5A5A5A59E3779B9ull;
-            for (uint64_t row = matrix->rows; row > 1; --row) {
-                std::swap(order[row - 1], order[precision_bounded_random(&state, row)]);
-            }
-            for (uint64_t row = 0; row < matrix->rows; ++row) {
-                permuted_target[row] = original_target[order[row]];
-            }
+            const uint64_t state = gafime_gpu_abi::precision_permutation_seed(
+                protocol->permutations.seed, permutation);
+            gafime_gpu_abi::shuffle_permutation_target(
+                permuted_target.data(), original_target.data(), matrix->rows, state);
         }
         status = matrix->dispatch->update_target(matrix, permuted_target.data(), matrix->rows);
         if (status != GAFIME_STATUS_OK) break;
