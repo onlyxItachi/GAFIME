@@ -27,7 +27,8 @@ family. Draw generation and ranking still see the original family definitions.
 In the 64-arity fixture, the per-arity cap is 512, rank capacity 8 and batch
 limit 257 descriptor words. This gives 32,768 rows and 1,064,960 logical
 words. The unary prefix needs 512 IDs. The longest higher-order prefix needs
-63 + 512 = 575. Changing the last consumed unary ID prevents sharing.
+63 + 512 = 575. Swapping positions 511 and 512 in the higher order creates
+a mismatch at the last consumed unary ID and prevents sharing.
 The runs of width 574, 575 and 576 retain 574, 575 and 575 IDs respectively.
 A smaller 63-arity request fits eager storage at 1,032,192 words.
 
@@ -54,9 +55,10 @@ slice. The separate Rust tests exercise the helper inside its crate.
 
 A could saturate an intermediate product before dividing. This even affects
 representable results such as C(126,63). B and C saturate the result at
-the requested width. Both also check two extreme central counts and 13
-additional large-arity requests against bounded equivalents. A received only
-the bounded controls to avoid disproportionate loops. Fourteen plans per
+the requested width. Two additional central counts on B and C use the bound
+C(n,r) ≥ 2ʳ for n ≥ 2r to establish saturation. For 13 additional large-arity
+requests, B and C must match equivalent plans with bounded maximum arity.
+A received only the bounded controls to avoid disproportionate loops. Fourteen plans per
 arm use generated storage. Checks include a one-row batch in the middle of
 a larger family, detached delivery, eager boundaries, integer overflow and
 host admission. No enlarged allocation or device budget was needed.
