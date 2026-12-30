@@ -1863,11 +1863,11 @@ pub(crate) fn execute_device_decision_path_null_maxima(
 /// Build one permutation-specific expanded generated family on the requested
 /// backend and return its lane-typed maxT extrema.
 ///
-/// Generated-family selection and materialization remain host-owned,
-/// but every score contributing to a GPU null-family maximum is evaluated and
-/// ranked through the device's bounded `top_k=1` execution surface. Retaining
-/// the complete screened plan is deliberate: the unary screening result may
-/// select a different higher-order family for every permuted target.
+/// The host selects and materializes the generated family for this target.
+/// Core folds each admitted materialized row once, reusing the unary scores
+/// from screening when available. Devices rank the complete family through
+/// bounded `top_k=1` queries. Both routes retain complete-family admission
+/// because the selected higher-order descriptors can change on every draw.
 pub(crate) fn execute_generated_null_maxima(
     config: &EngineConfig,
     rows: u64,
@@ -1885,20 +1885,19 @@ pub(crate) fn execute_generated_null_maxima(
         require_device_ranking(&state.backend)?;
     }
     match null_config.precision {
-        PrecisionProfile::Fp32 => {
-            generated_draw_maxima(&state, &null_config.metric_ids, |s| s.as_f32())
-        }
+        PrecisionProfile::Fp32 => generated_draw_maxima(&state, &null_config, |s| s.as_f32()),
         PrecisionProfile::Mixed | PrecisionProfile::Fp64 => {
-            generated_draw_maxima(&state, &null_config.metric_ids, |s| s.as_f64())
+            generated_draw_maxima(&state, &null_config, |s| s.as_f64())
         }
     }
 }
 
 fn generated_draw_maxima<T: HostSignificanceScalar + Send + Sync>(
     state: &ContinuousRunState,
-    metric_ids: &[u32],
+    config: &EngineConfig,
     scores: impl for<'a> Fn(CpuPrecisionSlice<'a>) -> Option<&'a [T]> + Sync,
 ) -> Result<CpuPrecisionValues, PyBoundaryError> {
+    let metric_ids = config.metric_ids.as_slice();
     let complete = state.complete_family()?;
     let mut maxima = vec![T::NEG_INFINITY; metric_ids.len()];
     if let CompiledContinuousBackend::Cpu { matrix } = &state.backend {
@@ -1915,7 +1914,7 @@ fn generated_draw_maxima<T: HostSignificanceScalar + Send + Sync>(
             if let Some(screened) = screened {
                 update_table_maxima(&screened.unary_table, metric_ids, &mut maxima)?;
             }
-            temporal_maxima::reduce(matrix, remaining, metric_ids, &mut maxima, scores)?;
+            temporal_maxima::reduce(matrix, remaining, config, &mut maxima, scores)?;
             return Ok(T::into_precision_values(maxima));
         }
     }

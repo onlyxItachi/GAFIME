@@ -7,24 +7,28 @@
 use gafime_cpu::kernels::precision::{
     score_precision_continuous_combo_into, PrecisionScoreScratch,
 };
+use gafime_orchestrator::plan::combos::select_adaptive_mi_bins_for_backend;
 use gafime_types::GAFIME_LAUNCH_FLAG_MI_APPROX;
 use rayon::prelude::*;
 
 use super::{
-    update_row_maxima, CpuPrecisionMatrix, CpuPrecisionSlice, HostSignificanceScalar, MetricKernel,
-    OrchestratorError, PreparedContinuousExecution, GAFIME_BACKEND_CPU,
+    update_row_maxima, CpuPrecisionMatrix, CpuPrecisionSlice, EngineConfig, HostSignificanceScalar,
+    MetricKernel, OrchestratorError, PreparedContinuousExecution, GAFIME_BACKEND_CPU,
 };
 
 pub(super) fn reduce<T: HostSignificanceScalar + Send + Sync>(
     matrix: &CpuPrecisionMatrix,
     prepared: &PreparedContinuousExecution,
-    metric_ids: &[u32],
+    config: &EngineConfig,
     maxima: &mut [T],
     scores: impl for<'a> Fn(CpuPrecisionSlice<'a>) -> Option<&'a [T]> + Sync,
 ) -> Result<(), OrchestratorError> {
     let plan = prepared.plan();
     let protocol = plan.protocol();
+    let metric_ids = config.metric_ids.as_slice();
     if plan.backend_kind() != GAFIME_BACKEND_CPU
+        || config.backend_kind != plan.backend_kind()
+        || config.precision != prepared.precision()
         || matrix.profile() != prepared.precision()
         || matrix.rows() != protocol.n_samples
         || matrix.cols() != protocol.n_features
@@ -42,6 +46,12 @@ pub(super) fn reduce<T: HostSignificanceScalar + Send + Sync>(
         .map(MetricKernel::try_from)
         .collect::<Result<Vec<_>, _>>()?;
     let approximate = plan.flags() & GAFIME_LAUNCH_FLAG_MI_APPROX != 0;
+    // This draw is built exclusively by build_continuous_plan_for_feature_orders.
+    // It selects the same template for every arity using these three inputs.
+    // As in Core significance, use the planner's selector directly. Optional
+    // raw ABI shape hints never enter this validated path.
+    let bins =
+        select_adaptive_mi_bins_for_backend(plan.backend_kind(), matrix.rows(), config.mi_bins);
     // Preparation validated every arity, span, feature ID and MI template.
     // Borrow the existing descriptors and keep only scratch and a score-width
     // maximum per parallel fold, without a family-sized score or sort buffer.
@@ -50,10 +60,6 @@ pub(super) fn reduce<T: HostSignificanceScalar + Send + Sync>(
         let arity = chunk.arity as usize;
         let start = chunk.descriptor_offset as usize;
         let combos = &descriptors[start..start + chunk.combo_count as usize * arity];
-        // SAFETY: the immutable prepared plan owns the shape-hint array and
-        // validated this index. Copy only its scalar before entering Rayon.
-        let bins =
-            unsafe { (*protocol.shape_hints.add(chunk.shape_hint_index as usize)).vendor_hint };
         let partial = combos
             .par_chunks_exact(arity)
             .try_fold(
