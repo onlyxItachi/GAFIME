@@ -264,6 +264,17 @@ screening pass to unary candidates. That internal restriction cannot lift
 a caller's default 1,024-column limit. The time-series source screen uses
 the same prefix rule.
 
+A compiled generated family retains the acquired host features. During
+target replacement it pairs those features with the staged target and
+prepares the replacement before committing that target. A synchronous
+source screen can borrow both buffers. Core builds its own resident
+columns and target. A GPU screen completes its upload before releasing
+the borrow. Each GPU decision-path permutation owns its shuffled target
+and borrows the original features until expansion. These internal borrows
+do not extend the caller's buffer lifetime or promise zero-copy ingestion.
+See the [allocation studies](evidence/v1.1-generated-source-ownership/README.md)
+for the measured limits.
+
 For decision-path maxT, keep the seeded candidate pool fixed and recompute
 its strengths, ordering, splits, memberships and expanded family on every
 null. Even a shortlist that includes every source can change order. CART
