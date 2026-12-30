@@ -7,6 +7,7 @@ find_package(Threads REQUIRED)
 option(GAFIME_CUDA_ENABLE_OPTIX_RT "Build primary CUDA payload with OptiX RT-core support (legacy; prefer GAFIME_CUDA_RT_BUILD_MODE=on|both)" OFF)
 option(GAFIME_CUDA_BUILD_TESTS "Build CUDA payload ABI and RT lifecycle regression fixtures" OFF)
 option(GAFIME_CUDA_BUILD_BENCHMARKS "Build benchmark-only native timing helpers (never added to CTest)" OFF)
+option(GAFIME_CUDA_LOCAL_MI_COUNT_RATIO "Enable the local MI count-probability experiment" OFF)
 option(GAFIME_CUDA_LOCAL_RECIPE_APPLY "Enable the local CUDA resident recipe experiment" OFF)
 option(GAFIME_CUDA_LOCAL_RECIPE_UNARY "Specialize local FP32-storage square and softplus apply" OFF)
 option(GAFIME_CUDA_LOCAL_RECIPE_PEARSON "Enable local CUDA resident recipe Pearson scoring" OFF)
@@ -110,6 +111,15 @@ function(gafime_cuda_add_v1_target target_name output_name enable_optix_rt)
         ${CMAKE_CURRENT_LIST_DIR}
         ${CMAKE_CURRENT_LIST_DIR}/../common
     )
+    if(GAFIME_CUDA_LOCAL_MI_COUNT_RATIO)
+        set(ratio_dir "${CMAKE_CURRENT_LIST_DIR}/../../tests/gpu/experiments")
+        if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT GAFIME_CUDA_RT_BUILD_MODE STREQUAL "off"
+           OR NOT EXISTS "${ratio_dir}/mi_count_ratio.cuh")
+            message(FATAL_ERROR "The local MI ratio experiment requires a Linux non-RT repository build")
+        endif()
+        target_include_directories(${target_name} PRIVATE "${ratio_dir}")
+        target_compile_definitions(${target_name} PRIVATE GAFIME_CUDA_LOCAL_MI_COUNT_RATIO=1)
+    endif()
     target_link_libraries(${target_name} PRIVATE CUDA::cudart Threads::Threads)
     if(UNIX AND NOT APPLE)
         set(gafime_cuda_exports_map
