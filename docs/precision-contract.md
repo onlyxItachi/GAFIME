@@ -223,6 +223,17 @@ can use one stripe directly over the paired slices instead of copying
 them. A changed target uses its own facts. See the [installed unary
 comparisons](evidence/v1.1-unary-facts/README.md).
 
+For complete unary FP32 storage (including mixed), Core can accumulate
+only the joint cells across stripes and recover both marginals once.
+Each pair contributes one count to each axis. On the narrow route every
+partial sum is bounded by the row count, so summing either axis gives
+the exact same population as summing the joint table. Global bin mapping,
+estimator arithmetic and inclusive significance comparisons stay unchanged.
+The current optimization requires the AVX2 mapper, more than 16,384 rows
+and at least eight samples per allocated cell on average at the selected
+bin count. See the [dense unary measurements](evidence/v1.1-dense-unary-mi/README.md)
+for scalar regressions and replacement costs.
+
 Core budgets 16 MiB per request for retained feature and target orders
 used in numerical scoring. A separate 64 KiB limit covers the optional
 [adaptive screening schedule](eager-resident-compiled-execution.md).
