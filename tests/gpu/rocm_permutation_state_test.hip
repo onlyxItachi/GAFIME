@@ -218,6 +218,15 @@ int main() {
     check_invalid();
     reload();
     p.partial_update = false;
+    // Native implicit seed 4 swaps these two rows on both draws. Restarting
+    // from the first draw instead of the original would deliver [2, 7] on
+    // the second update, so the injected [7, 2] rejection would never fire.
+    base.permutations.target_offsets = {};
+    base.permutations.seed = 4;
+    p.updates = p.scores = 0;
+    CHECK(call() == score_error && p.updates == 3 && p.scores == 1 && value == -1);
+    CHECK(require_valid_matrix_content(matrix) == ok);
+    CHECK(p.target_host_f32[0] == 2 && p.target_host_f32[1] == 7);
     p.reject_draw = 0;
     constexpr uint64_t bad_tail[]{1, 0, 1, 2};
     base.permutations.target_offsets = {bad_tail, 4};

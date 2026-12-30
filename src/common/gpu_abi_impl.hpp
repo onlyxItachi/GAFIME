@@ -63,6 +63,40 @@ inline bool fits_host_bytes(uint64_t element_count, size_t element_size) {
         element_count <= static_cast<uint64_t>(std::numeric_limits<size_t>::max() / element_size);
 }
 
+inline uint64_t permutation_splitmix64_next(uint64_t* state) {
+    uint64_t value = (*state += 0x9E3779B97F4A7C15ull);
+    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ull;
+    value = (value ^ (value >> 27)) * 0x94D049BB133111EBull;
+    return value ^ (value >> 31);
+}
+
+inline uint64_t precision_permutation_seed(uint64_t base_seed, uint64_t permutation_index) {
+    return base_seed ^ permutation_index * 0xD1B54A32D192ED03ull ^
+        0xA5A5A5A59E3779B9ull;
+}
+
+// Callers own disjoint, size-checked buffers for rows elements. Start each
+// implicit draw from the original bytes. Each Fisher-Yates transposition
+// then moves precisely the values an index shuffle followed by gather would
+// select. Consume self-swaps too, but never memcpy overlapping regions.
+template <typename Storage>
+inline void shuffle_permutation_target(
+    Storage* out, const Storage* original, uint64_t rows, uint64_t state
+) {
+    static_assert(std::is_same_v<Storage, float> || std::is_same_v<Storage, double>);
+    if (rows == 0) return;
+    std::memcpy(out, original, static_cast<size_t>(rows) * sizeof(Storage));
+    for (uint64_t remaining = rows; remaining > 1; --remaining) {
+        const uint64_t other = permutation_splitmix64_next(&state) % remaining;
+        const uint64_t last = remaining - 1;
+        if (other == last) continue;
+        unsigned char bytes[sizeof(Storage)];
+        std::memcpy(bytes, out + last, sizeof(Storage));
+        std::memcpy(out + last, out + other, sizeof(Storage));
+        std::memcpy(out + other, bytes, sizeof(Storage));
+    }
+}
+
 // Match Core on positive schedules. Each corrected count can reach 2^32.
 // Round the operands separately before dividing in the result precision.
 template <typename Result>
