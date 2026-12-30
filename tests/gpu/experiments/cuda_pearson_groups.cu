@@ -2,6 +2,7 @@
 // Generate pearson_groups_fixture.cuh with pearson_groups.py --header.
 // Compile with CUDA C++17, --prec-div=true --prec-sqrt=true --ftz=false.
 #include <cuda_runtime.h>
+#include <new>
 
 #include "pearson_group_fixture.hpp"
 
@@ -91,17 +92,21 @@ struct Work {
     }
 
     template <bool Audit>
-    void launch(Arm arm, unsigned draws, Plan p, unsigned index = 0) {
+    void issue(Arm arm, unsigned draws, Plan p, Result* out, cudaStream_t stream) {
         const dim3 grid(kGroups, draws);
         const unsigned threads = 32 * ((p.width + kGroups - 1) / kGroups);
-        Result* out = output.data + index;
         Trace* proof = Audit ? trace.data : nullptr;
         switch (arm) {
-        case Cell: decide<Cell, Audit><<<grid, threads>>>(x.data, y.data, p, out, proof); break;
-        case Group: decide<Group, Audit><<<grid, threads>>>(x.data, y.data, p, out, proof); break;
-        case Cut: decide<Cut, Audit><<<grid, threads>>>(x.data, y.data, p, out, proof); break;
+        case Cell: decide<Cell, Audit><<<grid, threads, 0, stream>>>(x.data, y.data, p, out, proof); break;
+        case Group: decide<Group, Audit><<<grid, threads, 0, stream>>>(x.data, y.data, p, out, proof); break;
+        case Cut: decide<Cut, Audit><<<grid, threads, 0, stream>>>(x.data, y.data, p, out, proof); break;
         }
         checked(cudaGetLastError());
+    }
+
+    template <bool Audit>
+    void launch(Arm arm, unsigned draws, Plan p, unsigned index = 0) {
+        issue<Audit>(arm, draws, p, output.data + index, nullptr);
     }
 
     void poison() {
@@ -229,13 +234,16 @@ void bench(Work& w, const Supports& supports) {
     checked(cudaEventDestroy(stop));
     checked(cudaEventDestroy(start));
 }
+
+#include "cuda_pearson_transport.cuh"
 }  // namespace
 
 int main(int argc, char** argv) try {
     if (argc != 2) return 2;
     const std::string_view mode(argv[1]);
-    if (mode != "verify" && mode != "bench") return 2;
+    if (mode != "verify" && mode != "bench" && mode != "transport") return 2;
     const auto supports = validate();
+    if (mode == "transport") checked(cudaSetDeviceFlags(cudaDeviceMapHost));
     checked(cudaSetDevice(0));
     cudaDeviceProp properties{};
     checked(cudaGetDeviceProperties(&properties, 0));
@@ -243,6 +251,7 @@ int main(int argc, char** argv) try {
     Work work;
     verify(work, supports);
     if (mode == "bench") bench(work, supports);
+    if (mode == "transport") transport(work, supports, properties.canMapHostMemory != 0);
     checked(cudaDeviceSynchronize());
     return std::fflush(stdout) == 0 && std::ferror(stdout) == 0 ? 0 : 1;
 } catch (const std::exception& error) {
