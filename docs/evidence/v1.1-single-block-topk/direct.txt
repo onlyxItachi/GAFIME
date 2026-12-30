@@ -1,0 +1,3 @@
+fp32 observed direct scratch evidence=3395
+mixed observed direct scratch evidence=3395
+fp64 observed direct scratch evidence=3395

@@ -57,6 +57,8 @@ hipError_t metric(
     hipStream_t stream
 );
 
+uint32_t topk_blocks(uint32_t candidates, uint32_t top_k);
+
 hipError_t ranking_topk(
     uint32_t profile,
     const void* metric_values,

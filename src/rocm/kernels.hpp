@@ -3,6 +3,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <cstdint>
 
 #include "precision.hpp"
@@ -19,6 +20,21 @@ constexpr uint32_t kMaxMutualInfoBins = 96;
 constexpr uint64_t kSpearmanTargetRankCacheMinSamples = 128;
 constexpr uint64_t kSpearmanTargetRankCacheMaxSamples = 4096;
 constexpr uint64_t kSpearmanTargetRankCacheMinUnaryCandidates = 2;
+
+// The direct lane links kernels without the launcher. It needs the product's
+// grid cap and whether a single block already writes the final indices.
+#define GAFIME_ROCM_HAS_DIRECT_TOPK 1
+constexpr uint32_t topk_partial_block_count(uint64_t row_count, uint64_t top_k) {
+    if (row_count == 0 || top_k == 0) {
+        return 0;
+    }
+    const uint64_t target_blocks = 1 + (row_count - 1) / kTopKThreadsPerBlock;
+    const uint64_t storage_blocks = 1 + (row_count - 1) / top_k;
+    return static_cast<uint32_t>(std::min<uint64_t>(
+        std::min(target_blocks, storage_blocks),
+        kTopKMaxPartialBlocks
+    ));
+}
 
 // The direct benchmark links this header without the product launcher.
 // Earlier split kernels had the same signature but different short grids.

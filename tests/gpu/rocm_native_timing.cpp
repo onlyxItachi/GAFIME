@@ -3230,8 +3230,8 @@ void run_internal_profile(
         ? sizeof(float) : sizeof(double);
     const size_t rank_size = route.result_dtype == GAFIME_DTYPE_F32
         ? sizeof(float) : sizeof(double);
-    const uint32_t partial_blocks = std::max<uint32_t>(
-        1u, static_cast<uint32_t>((options.candidates + 256u - 1u) / 256u));
+    const uint32_t partial_blocks =
+        gafime_rocm_native_direct::topk_blocks(options.candidates, options.top_k);
     const size_t partial_count = static_cast<size_t>(partial_blocks) * options.top_k;
 
     void* device_features = nullptr;

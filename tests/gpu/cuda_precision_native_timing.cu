@@ -3835,7 +3835,7 @@ void write_json(
            << "\",\n"
            << "    \"planning\": \"host combination descriptor generation\",\n"
            << "    \"candidate_materialization\": \"supplemental direct kernel; synchronized event region; not a production payload launch\",\n"
-           << "    \"ranking\": \"actual device top-k partial selection and merge\",\n"
+           << "    \"ranking\": \"actual device top-k partial selection with a merge for multiple blocks\",\n"
            << "    \"selected_row_gather\": \"device gather of selected metric rows\",\n"
            << "    \"d2h\": \"synchronized metric, selected-index, and selected-row copies\"\n"
            << "  },\n"

@@ -47,3 +47,7 @@ docs/evidence/v1.1-midrank-pairs/*.json.xz binary
 docs/evidence/v1.1-midrank-installed/replay.py text eol=lf
 docs/evidence/v1.1-compact-installed/*.json.xz binary
 docs/evidence/v1.1-indexed-installed/*.json.xz binary
+# Preserve the ranked row, probe and acquisition digests.
+docs/evidence/v1.1-single-block-topk/* text eol=lf
+docs/evidence/v1.1-single-block-topk/*.json.xz binary !eol
+docs/evidence/v1.1-single-block-topk/*.txt.gz binary !eol

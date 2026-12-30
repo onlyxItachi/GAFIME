@@ -24,7 +24,7 @@ without adding a dtype branch inside a row hot loop. CUDA therefore emits:
 - mutual information route specializations crossed with bins
   `2,4,8,12,16,24,32,48,64,96`, with shared arity dispatch,
 - Spearman route/cached-target specializations with shared arity dispatch,
-- top-k rank direction with block-local partial selection plus a final merge.
+- top-k rank direction with block-local selection and a multi-block merge.
 
 The HIP/ROCm payload now emits compile-time specialized kernels for:
 
@@ -32,7 +32,7 @@ The HIP/ROCm payload now emits compile-time specialized kernels for:
 - mutual information arity `1..5` crossed with bins
   `2,4,8,12,16,24,32,48,64,96`,
 - Spearman arity `1..5`,
-- top-k rank direction with block-local partial selection, final merge, and
+- top-k rank direction with block-local selection, multi-block merge, and
   selected metric-row gather.
 
 ROCm placement detection now uses HIP's `hipDeviceProp_t.integrated` capability
@@ -147,20 +147,35 @@ because the 96-bin wave path did not produce a repeatable positive result.
 
 ## Top-K Policy
 
-CUDA, HIP, and Metal ranked execution now use a two-stage device selector:
+CUDA, HIP, and Metal rank rows on the device.
 
 - up to `4096` partial blocks scan disjoint grid-stride portions of the metric
   table and emit block-local top-k scores/indices,
 - the block count is also capped by `ceil(candidate_count / top_k)`, keeping
   partial score/index storage below roughly twice the candidate row count,
-- a final merge kernel selects the requested global top-k from the compact
-  partial list,
+- a merge kernel selects the global top-k from the compact partial list on
+  Metal and on CUDA and HIP when there are multiple partial blocks,
 - only selected metric rows are gathered back for host result materialization.
 
-This removes the previous single-block top-k bottleneck where one block scanned
-every candidate row once per requested rank. CUDA and HIP trim invalid sentinel
-indices before selected-row gather; Metal guards sentinel/out-of-range indices
-inside the gather kernel and trims the host-visible row list after completion.
+For one partial block, CUDA and HIP write indices directly to the selected
+buffer. Its grid-stride scan covers all rows, even when requesting the full
+table takes more than one stride. Each rank takes the best remaining finite
+score with the lowest original row index breaking ties. Exhausted ranks emit
+`UINT32_MAX`. Merging that one already ordered list gives the same indices
+in either direction. The launchers check the partial launch before returning
+and keep the same scratch reservations and completion fences.
+The [paired physical checks](evidence/v1.1-single-block-topk/README.md)
+cover rank IDs, cutoff ties, graph controls and signed selection launches.
+
+The supplemental HIP timing wrapper reads the grid and single-block policy
+from the linked product header. Earlier headers keep the historical direct
+lane's thread-count grid and two launches. For those revisions the standalone
+grid may differ from the ABI, especially at large k. Compare installed or ABI
+execution for product claims.
+
+CUDA and HIP trim invalid sentinel indices before selected-row gather. Metal
+guards sentinel/out-of-range indices inside the gather kernel and trims the
+host-visible row list after completion.
 Each stage advances from the immediately previous `(score, index)` cutoff rather
 than rescanning all earlier winners, reducing selection from
 `O(candidate_count * top_k^2)` to `O(candidate_count * top_k)` while preserving
