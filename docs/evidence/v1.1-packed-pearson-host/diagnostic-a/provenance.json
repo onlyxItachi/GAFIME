@@ -1,0 +1,483 @@
+{
+  "role": "diagnostic",
+  "commit": "2fa522eff6150fe2164151802890d8cbf5d31add",
+  "tree": "a07f70116b88b0535691d6d9d63059bb17ea7d1d",
+  "archive_sha256": "8c6e4d09f59886d6326f266edbdf054effe29212e9c946a5e491b7a8d2d2db63",
+  "build_sha256": "541348c2e9d7478086d5d8a162ab8e610098c5e74ea3e63ee5d48045df5663e4",
+  "protocol_sha256": "03c1a71ccbd2d1b4a8bbfe51e33860cbb1e971a5daea4d0ff0bad1a26dfe5c73",
+  "control_sha256": {
+    "ops/cg31time.sh": "8239db35e10b5106fa64f06fb372e912c9c3745fb99876ff9a11040af2c67808",
+    "ops/cg31-protocol.md": "03c1a71ccbd2d1b4a8bbfe51e33860cbb1e971a5daea4d0ff0bad1a26dfe5c73",
+    "ops/cg31build.sh": "b67caab7de8516c2a4f3703363277822ffb41ca949b6a4dec0d1b20372803121"
+  },
+  "compile": {
+    "start_utc": "2026-12-30T00:34:26+00:00",
+    "end_utc": "2026-12-30T00:34:28+00:00",
+    "log_sha256": "a21ba5e2b013cf401de4420bbf6e015f9eddf124de7286a0f736559f432bd127"
+  },
+  "compilers": {
+    "gcc": {
+      "version": "g++-15 (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+      "compiler_sha256": "e6718f7e0c7d057c3ff77b550c603da9bc4030e3ede3c053705acce1293dbe4d",
+      "command": "g++-15 -O3 -DNDEBUG -std=c++17 -march=x86-64 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -I . tests/gpu/experiments/host_pearson_groups.cpp -o cpu-gcc",
+      "verify": "PASS 640 joint counts and signed scores, 52 decisions"
+    },
+    "clang": {
+      "version": "Ubuntu clang version 22.1.6 (++20260516103140+fc4aad7b5db3-1~exp1~20260516103204.74)",
+      "compiler_sha256": "271764e9b47729e011b19740b79022842f1158dcfea1ff29336968738c909551",
+      "command": "clang++ -O3 -DNDEBUG -std=c++17 -march=x86-64 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -I . tests/gpu/experiments/host_pearson_groups.cpp -o cpu-clang",
+      "verify": "PASS 640 joint counts and signed scores, 52 decisions"
+    },
+    "sanit": {
+      "version": "Ubuntu clang version 22.1.6 (++20260516103140+fc4aad7b5db3-1~exp1~20260516103204.74)",
+      "compiler_sha256": "271764e9b47729e011b19740b79022842f1158dcfea1ff29336968738c909551",
+      "command": "clang++ -O2 -DNDEBUG -fsanitize=address,undefined -fno-omit-frame-pointer -std=c++17 -march=x86-64 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -I . tests/gpu/experiments/host_pearson_groups.cpp -o cpu-sanit",
+      "verify": "PASS 640 joint counts and signed scores, 52 decisions"
+    }
+  },
+  "timing": {
+    "start_utc": "2026-12-30T00:35:26+00:00",
+    "end_utc": "2026-12-30T00:35:26+00:00",
+    "log_sha256": "e3a60a61c579eab3065092ccbc80995d44775080fd8a7114eaa6c4ad1886acff"
+  },
+  "topology": {
+    "Architecture": "x86_64",
+    "Model name": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "CPU family": "26",
+    "Core(s) per socket": "12",
+    "Stepping": "0",
+    "cpu2": {
+      "topology/thread_siblings_list": "2,14",
+      "cache/index3/shared_cpu_list": "0-3,12-15",
+      "cache/index3/size": "16384K",
+      "cpufreq/scaling_governor": "performance",
+      "cpufreq/cpuinfo_max_freq": "5157895"
+    },
+    "cpu8": {
+      "topology/thread_siblings_list": "8,20",
+      "cache/index3/shared_cpu_list": "4-11,16-23",
+      "cache/index3/size": "8192K",
+      "cpufreq/scaling_governor": "performance",
+      "cpufreq/cpuinfo_max_freq": "3289474"
+    }
+  },
+  "raw_sha256": "09554865b7afd594b2f4fe7f12565b020ed310eb0cffe0b02e4ffd9d0e2c43f0",
+  "workers": [
+    {
+      "name": "2-gcc-0.jsonl",
+      "utc": "2026-12-30T00:35:26.142917515Z",
+      "offset": 0,
+      "bytes": 22244,
+      "sha256": "86ede28eb8a556f688492650312c73f72641bca26abfeebcdd5c212f9ee77289",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-gcc-0.jsonl",
+      "utc": "2026-12-30T00:35:26.154407209Z",
+      "offset": 22244,
+      "bytes": 22292,
+      "sha256": "d8789be33bea82ec550e1b2cd522bee6ef860f49902538c23f766b009fb0fd9a",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-clang-0.jsonl",
+      "utc": "2026-12-30T00:35:26.166330272Z",
+      "offset": 44536,
+      "bytes": 22292,
+      "sha256": "e8a2ea13e4d897cda869c9e12b9fbe836910e0cbd62119e5c29ff306dee44a22",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-clang-0.jsonl",
+      "utc": "2026-12-30T00:35:26.178737605Z",
+      "offset": 66828,
+      "bytes": 22244,
+      "sha256": "c942e4ffb2d474797b0386da4412ba01dd5a87c4dc21562d6458736372aa169a",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-gcc-1.jsonl",
+      "utc": "2026-12-30T00:35:26.190358288Z",
+      "offset": 89072,
+      "bytes": 22292,
+      "sha256": "ab5aebca635942378b2bc376b0bac39788253a43b52ff110e9b6191fe3486c11",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-clang-1.jsonl",
+      "utc": "2026-12-30T00:35:26.201403282Z",
+      "offset": 111364,
+      "bytes": 22244,
+      "sha256": "c1271a576009c9db48433b762535c9b91aaf23dda6c6be82d1a4340640294af4",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-gcc-1.jsonl",
+      "utc": "2026-12-30T00:35:26.214420615Z",
+      "offset": 133608,
+      "bytes": 22244,
+      "sha256": "a8afcf9c7666f424b53d60385fd1fa8f7bf18d8c835edc9aa91a306ee14aeb66",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-clang-1.jsonl",
+      "utc": "2026-12-30T00:35:26.225132409Z",
+      "offset": 155852,
+      "bytes": 22292,
+      "sha256": "6afc24b28c71a3da8171956e5de573d4f887d8dbb3b39ed6c0194b94e27cb9c5",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-clang-2.jsonl",
+      "utc": "2026-12-30T00:35:26.237361162Z",
+      "offset": 178144,
+      "bytes": 22244,
+      "sha256": "ae0ff2e60e3841d3cf734955d8fd6f39320fe6e0af908dbe2af93100ad4520e9",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-clang-2.jsonl",
+      "utc": "2026-12-30T00:35:26.249871264Z",
+      "offset": 200388,
+      "bytes": 22293,
+      "sha256": "72e5c1d0e85d11e81800942143db35fe3b572f548aeb97c5d003df55267399f1",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 1,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-gcc-2.jsonl",
+      "utc": "2026-12-30T00:35:26.261584668Z",
+      "offset": 222681,
+      "bytes": 22292,
+      "sha256": "ef7355dd09be657905792e34798e3d5358c56f62f328596d80f620131935f442",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-gcc-2.jsonl",
+      "utc": "2026-12-30T00:35:26.272356322Z",
+      "offset": 244973,
+      "bytes": 22244,
+      "sha256": "c6c5130505a8fe845b88b08b5f2dce8263edf425c161048870bb2b092d7879f1",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-clang-3.jsonl",
+      "utc": "2026-12-30T00:35:26.283503045Z",
+      "offset": 267217,
+      "bytes": 22292,
+      "sha256": "ead5e05fdb98ea3af8b67acc879ef767acdbe22448376e603f9d27761c66fa41",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-gcc-3.jsonl",
+      "utc": "2026-12-30T00:35:26.293553520Z",
+      "offset": 289509,
+      "bytes": 22244,
+      "sha256": "d08764a66530ccb3e6812267250ef09e1673ec5e9e508e839315af278fd659e7",
+      "active_ticks": {
+        "cpu2": 1,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-clang-3.jsonl",
+      "utc": "2026-12-30T00:35:26.303798924Z",
+      "offset": 311753,
+      "bytes": 22244,
+      "sha256": "62ca22ce2ab8ddc532a907ccf491613ed7a5073c8bb01b2d8f0613aca57ea6ae",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-gcc-3.jsonl",
+      "utc": "2026-12-30T00:35:26.313536158Z",
+      "offset": 333997,
+      "bytes": 22292,
+      "sha256": "a95abe06c9302304637db14b04fae868e486b373ffb1c2b4990b2b24698d7179",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-clang-4.jsonl",
+      "utc": "2026-12-30T00:35:26.325112742Z",
+      "offset": 356289,
+      "bytes": 22253,
+      "sha256": "852643d5d253ee7b647f99176fce8849e4b45beb0f4a36bf06c3b2f2b214d6d4",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-clang-4.jsonl",
+      "utc": "2026-12-30T00:35:26.336505825Z",
+      "offset": 378542,
+      "bytes": 22292,
+      "sha256": "4dbc36fa2deb8d156ebbea37514a45e31bd9c9ad5cf615214de3fc39dea986a2",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-gcc-4.jsonl",
+      "utc": "2026-12-30T00:35:26.349187938Z",
+      "offset": 400834,
+      "bytes": 22292,
+      "sha256": "e6101bd9f373c75ca797214da2ebd0cdbc78e4f17c0075890eba81d94fa906a9",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 1,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-gcc-4.jsonl",
+      "utc": "2026-12-30T00:35:26.361278201Z",
+      "offset": 423126,
+      "bytes": 22264,
+      "sha256": "2961b0b172a3a43bcfa1ef09a6d8de9d5999ce3d6c82032816c77446164ab2a4",
+      "active_ticks": {
+        "cpu2": 1,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-clang-5.jsonl",
+      "utc": "2026-12-30T00:35:26.374639494Z",
+      "offset": 445390,
+      "bytes": 22292,
+      "sha256": "2431dfcbb877878fd258ccb9d2d44d60262a168c601e4e517bbbda55695591f8",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-gcc-5.jsonl",
+      "utc": "2026-12-30T00:35:26.385229948Z",
+      "offset": 467682,
+      "bytes": 22245,
+      "sha256": "37683fa2816c4584579c62ed79652b6e20a3c3b01e28de7065dc26adfffeae6b",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-clang-5.jsonl",
+      "utc": "2026-12-30T00:35:26.395079262Z",
+      "offset": 489927,
+      "bytes": 22244,
+      "sha256": "918a1a5c5335c7bd0ff0d133934191b6a6fe34d24fc43d29d9355c3a081f5b08",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-gcc-5.jsonl",
+      "utc": "2026-12-30T00:35:26.405676346Z",
+      "offset": 512171,
+      "bytes": 22292,
+      "sha256": "281d7962a048d8cebeb7ba34b6cbc0b3de5f3537fd195aea0b661c4ff5532a8c",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 1,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-gcc-6.jsonl",
+      "utc": "2026-12-30T00:35:26.416556510Z",
+      "offset": 534463,
+      "bytes": 22245,
+      "sha256": "de3f4d139152e036b3ba82223e814cf47bacd0d243ff6c9b2143a47e6dda091a",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-gcc-6.jsonl",
+      "utc": "2026-12-30T00:35:26.427157504Z",
+      "offset": 556708,
+      "bytes": 22292,
+      "sha256": "0bbc80821dd1ef1ec0c041571f01d7bf31a1be8e216ad6a2a8accc8b43798c4f",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-clang-6.jsonl",
+      "utc": "2026-12-30T00:35:26.436863299Z",
+      "offset": 579000,
+      "bytes": 22292,
+      "sha256": "fad63c9d78504bd7171e8797d8ff2e94c0c99caa24d890169c4f1c7a2b18d7ea",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-clang-6.jsonl",
+      "utc": "2026-12-30T00:35:26.447919602Z",
+      "offset": 601292,
+      "bytes": 22244,
+      "sha256": "cde872aa94e75e26341cbbe8ee65a1c5df4d548e5659e4cdc0ef28681a5a12cc",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-gcc-7.jsonl",
+      "utc": "2026-12-30T00:35:26.458612036Z",
+      "offset": 623536,
+      "bytes": 22292,
+      "sha256": "3d0ee46948ef36aa83abc0bd4b530ee5b42e379b3ffed6ec55d403b9c4f63480",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-clang-7.jsonl",
+      "utc": "2026-12-30T00:35:26.468308291Z",
+      "offset": 645828,
+      "bytes": 22244,
+      "sha256": "c072dbf0fe0b50b0eef49bb63132fdb479f85dc24ec7862b8aae33d579352ddf",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "2-gcc-7.jsonl",
+      "utc": "2026-12-30T00:35:26.478296315Z",
+      "offset": 668072,
+      "bytes": 22244,
+      "sha256": "3771833012d57d3e8a49fe3f2388e66fc58ee349af614c72ae34a0f48b544147",
+      "active_ticks": {
+        "cpu2": 1,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    },
+    {
+      "name": "8-clang-7.jsonl",
+      "utc": "2026-12-30T00:35:26.489973528Z",
+      "offset": 690316,
+      "bytes": 22292,
+      "sha256": "5a65a1edd90593d7e9a4057218c6f29648636d41a08f53396be5acb176166119",
+      "active_ticks": {
+        "cpu2": 0,
+        "cpu8": 0,
+        "cpu14": 0,
+        "cpu20": 0
+      }
+    }
+  ]
+}
