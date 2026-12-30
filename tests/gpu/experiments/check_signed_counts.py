@@ -21,6 +21,7 @@ import sys
 import check_signed_pearson as controls
 import check_signed_pearson_device as device
 from permutation_pearson_oracle import cuda_order
+import signed_envelope as lattice
 import signed_pearson as model
 
 
@@ -30,6 +31,7 @@ def require(ok, why):
 
 
 def fixtures():
+    yield from lattice.lattice_controls()
     # Reuse the original ABI controls, including the paired lane-drift cases.
     # Here even the seed-201 draws travel as explicit, validated row indices.
     for name, xs, y, orders, _seeded, reports in device.fixtures():
@@ -157,7 +159,21 @@ def prepare(selection, threads):
             counts = Counter(map(int, x))
             mode = min(counts, key=lambda v: (-counts[v], v))
             levels.append([mode, len(x) - counts[mode]])
-        expected[name] = (trial, binary, hashlib.sha256(block).hexdigest(), levels)
+        verdicts, live = lattice.outcomes(xs, y, trial)
+        if name in ("lattice-open", "lattice-hit"):
+            flag = name == "lattice-open"
+            require(verdicts == [[lattice.OPEN if flag else lattice.HIT]] and live == int(flag),
+                    "endpoint gap")
+            require([row["H"] for row in trial["draws"]] == [[1], [2], [1048577]] and
+                    [row["replay"] for row in trial["draws"]] == [[], [0] if flag else [], []],
+                    "lattice draws")
+        if name == "lattice-hidden":
+            require(live == 3 and any(
+                row["K"] == [8192, 8192] and row["replay"] == [0, 1]
+                and abs(float.fromhex(row["scores"][0])) < .125 <= abs(float.fromhex(row["scores"][1]))
+                for row in trial["draws"]
+            ), "hidden lattice competitor")
+        expected[name] = trial, binary, hashlib.sha256(block).hexdigest(), levels, verdicts, live
         if selection is not None:
             break
     require(expected, "unknown or empty case selection")
@@ -196,8 +212,12 @@ def compare_words(actual, expected, where):
                 f"{where}[{i}] got {value!r}, expected {word}")
 
 
-def check_case(name, actual, trial, binary, digest, levels):
-    fields(actual, "n width binary sparse denominators observed draws", name)
+def check_case(name, actual, trial, binary, digest, levels, verdicts, live):
+    fields(actual, "n width binary sparse envelope live denominators observed draws", name)
+    require(actual["envelope"] == verdicts and all(
+        type(v) is int for row in actual["envelope"] for v in row
+    ), f"{name} envelope")
+    require(type(actual["live"]) is int and actual["live"] == live, f"{name} active features")
     require(actual["sparse"] == levels and all(type(v) is int for pair in actual["sparse"]
                                                 for v in pair), f"{name} mode and support")
     for key, expected in (("n", trial["n"]), ("width", len(trial["denominators"]))):
@@ -210,7 +230,12 @@ def check_case(name, actual, trial, binary, digest, levels):
     counts = [0] * len(actual["observed"])
     for i, (row, ref) in enumerate(zip(rows, trial["draws"], strict=True)):
         where = f"{name} draw {i}"
-        fields(row, "H K replay hits scores", where)
+        fields(row, "H K unresolved replay hits scores", where)
+        masks = [0 if "1" in state else sum(
+            1 << j for j, v in enumerate(state) if v == "?"
+        ) for state in ref["refined"]]
+        require(row["unresolved"] == masks and all(type(v) is int for v in row["unresolved"]),
+                f"{where} pending per report")
         for key in ("H", "K", "replay", "hits"):
             kind = bool if key == "hits" else int
             require(row[key] == ref[key] and all(type(v) is kind for v in row[key]),
@@ -267,11 +292,12 @@ def main():
         for (name, reference), line in zip(expected.items(), lines[1:], strict=True)
     ]
     emit(dict(
-        schema="gafime.signed-counts.device.v2", governing_source=controls.SOURCE,
+        schema="gafime.signed-counts.device.v3", governing_source=controls.SOURCE,
         payload_sha256=args.sha256, wire_sha256=hashlib.sha256(wire).hexdigest(),
         stdout_sha256=hashlib.sha256(child.stdout).hexdigest(),
         runner_lf_sha256=controls.digest(Path(__file__)),
         oracle_lf_sha256=controls.digest(Path(model.__file__)),
+        envelope_lf_sha256=controls.digest(Path(lattice.__file__)),
         fixtures_lf_sha256=controls.digest(Path(device.__file__)), header=header,
         python=sys.version.split()[0], fused=True, selection=args.case,
     ))

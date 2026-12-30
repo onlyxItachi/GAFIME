@@ -55,7 +55,6 @@ inline Packed pack(const std::vector<std::int8_t>& x, int n, const std::vector<A
     // unused slot outside every range, with all logical offsets still zero.
     result.entries.reserve(std::max(1, layout.offset[width]));
     for (int f = 0; f < width; ++f) {
-        if (layout.offset[f] == layout.offset[f + 1]) continue;
         const auto* column = x.data() + f * n;
         for (int i = 0; i < n; ++i) {
             const int delta = int(column[i]) - int(layout.mode[f]);
@@ -64,8 +63,9 @@ inline Packed pack(const std::vector<std::int8_t>& x, int n, const std::vector<A
                 result.entries.push_back({(code << row_bits) | static_cast<std::uint32_t>(i)});
             }
         }
+        check(result.entries.size() == static_cast<std::size_t>(layout.offset[f + 1]),
+              "sparse column support");
     }
-    check(result.entries.size() == static_cast<std::size_t>(layout.offset[width]), "sparse offsets");
     if (result.entries.empty()) result.entries.push_back({0});
     return result;
 }
@@ -78,7 +78,7 @@ inline Packed pack(const std::vector<std::int8_t>& x, int n, const std::vector<A
 // the launch parameters instead of copying it onto every thread's stack.
 __global__ void dots(const Entry* entries, const std::int8_t* z,
                      const __grid_constant__ Layout layout, int draws,
-                     std::int64_t total_y, std::int64_t* out) {
+                     std::int64_t total_y, std::uint32_t active, std::int64_t* out) {
     static_assert(sizeof(int) == 4, "requires 32-bit CUDA int");
     const int n = layout.n, width = layout.width;
     if (n < 3 || n > max_rows || width < 1 || width > 8 || draws < 1 || draws > 25 ||
@@ -88,7 +88,7 @@ __global__ void dots(const Entry* entries, const std::int8_t* z,
         return;
     }
     const int f = static_cast<int>(threadIdx.x / 32);
-    if (f >= width) return;
+    if (f >= width || !(active & (1u << f))) return;
     const int lane = static_cast<int>(threadIdx.x % 32);
     const int draw = static_cast<int>(blockIdx.x);
     const int begin = layout.offset[f], end = layout.offset[f + 1];

@@ -5,6 +5,7 @@
 #include "s61_cut.hpp"
 #include "s61_counts.cuh"
 #include "s61_sparse.cuh"
+#include "s65_envelope.hpp"
 
 #include <array>
 #include <cfenv>
@@ -137,6 +138,7 @@ struct Plan {
     Pair pair[8];
     Cut cut[8][8];
     int n, width, reports;
+    Word live, fixed_hits, pending[8];
 };
 
 struct Decision {
@@ -145,12 +147,17 @@ struct Decision {
     Word hits, replay;
 };
 
+template<bool Pruned>
 __global__ void decide(const I* values, const Plan* plan, bool binary, Decision* output, int draws) {
     int j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= draws) return;
     Decision& row = output[j];
     const int w = plan->width;
     for (int i = 0; i < w; ++i) {
+        if (Pruned && !(plan->live & (1u << i))) {
+            row.h[i] = row.k[i] = 0;
+            continue;
+        }
         const Pair& p = plan->pair[i];
         I v = values[j * w + i];
         if (binary ? (v < 0 || v > plan->n) : (v < -(I{1} << 32) || v > (I{1} << 32)))
@@ -160,11 +167,12 @@ __global__ void decide(const I* values, const Plan* plan, bool binary, Decision*
         row.h[i] = h;
         row.k[i] = signed_k < 0 ? -signed_k : signed_k;
     }
-    Word hits = 0, replay = 0;
+    Word hits = Pruned ? plan->fixed_hits : 0, replay = 0;
     for (int r = 0; r < plan->reports; ++r) {
         Word missing = 0;
         bool hit = false;
         for (int i = 0; i < w; ++i) {
+            if (Pruned && !(plan->pending[r] & (1u << i))) continue;
             I k = row.k[i];
             const Cut& cut = plan->cut[r][i];
             if (k < cut.lo) continue;
@@ -199,7 +207,7 @@ std::vector<Word> packed(const std::vector<Byte>& values, int n, const std::vect
     return result;
 }
 
-template<class Launch>
+template<bool Pruned = false, class Launch>
 std::vector<Decision> filtered(const Trial& a, const Buffer<Plan>& p, bool binary,
                                const std::vector<I>& expected, Launch launch) {
     Buffer<I> values(expected.size());
@@ -207,7 +215,7 @@ std::vector<Decision> filtered(const Trial& a, const Buffer<Plan>& p, bool binar
     values.send(std::vector<I>(expected.size(), std::numeric_limits<I>::min()));
     launch(values.get());
     ok(cudaGetLastError());
-    decide<<<1, 32>>>(values.get(), p.get(), binary, decisions.get(), a.draws);
+    decide<Pruned><<<1, 32>>>(values.get(), p.get(), binary, decisions.get(), a.draws);
     ok(cudaGetLastError());
     auto result = decisions.fetch();
     check(values.fetch() == expected, "raw count");
@@ -280,10 +288,12 @@ void verify(const Trial& a, gpu::CudaKernelLaunchPolicy launch) {
     plan.reports = r;
     Axis y = axis(a.y.data(), n);
     std::vector<Axis> xs;
+    xs.reserve(w);
+    Verdict outcomes[8][8]{};
     bool binary = y.binary;
     for (int i = 0; i < w; ++i) {
-        Axis x = axis(a.x.data() + i * n, n);
-        xs.push_back(x);
+        xs.push_back(axis(a.x.data() + i * n, n));
+        const Axis& x = xs.back();
         binary &= x.binary;
         // Each operand has <= 8 significant magnitude bits; form all
         // products with row counts explicitly in int64.
@@ -291,8 +301,18 @@ void verify(const Trial& a, gpu::CudaKernelLaunchPolicy launch) {
         I offset = I{n} * x.low * y.low + dx * x.high_count * y.low + dy * y.high_count * x.low;
         plan.pair[i] = {x.total * y.total, certified_through(bound(x, n), bound(y, n), n), offset, dx * dy};
         check((native.ds[i] == 0) == (x.low == x.high || y.low == y.high), "constant axis");
-        for (int k = 0; k < r; ++k)
+        const Envelope e = envelope(x, y, n);
+        for (int k = 0; k < r; ++k) {
             plan.cut[k][i] = make_cut(n, native.ds[i], std::abs(observations[k]));
+            outcomes[k][i] = classify(e, plan.cut[k][i], plan.pair[i].cap);
+            if (outcomes[k][i] == Verdict::hit) plan.fixed_hits |= 1u << k;
+            if (outcomes[k][i] == Verdict::pending) plan.pending[k] |= 1u << i;
+        }
+    }
+    for (int k = 0; k < r; ++k) {
+        // Every descriptor competes, even when absent from the reports.
+        if (plan.fixed_hits & (1u << k)) plan.pending[k] = 0;
+        plan.live |= plan.pending[k];
     }
 
     // Independent CPU check, including the constants and final word.
@@ -320,8 +340,25 @@ void verify(const Trial& a, gpu::CudaKernelLaunchPolicy launch) {
     Buffer<sparse::Entry> entries(packed_x.entries);
     Buffer<Byte> targets(a.z);
     auto sparse_rows = filtered(a, cfg, false, h, [&](I* out) {
-        sparse::dots<<<m, 256>>>(entries.get(), targets.get(), packed_x.layout, m, y.total, out);
+        sparse::dots<<<m, 256>>>(entries.get(), targets.get(), packed_x.layout,
+                                 m, y.total, (1u << w) - 1, out);
     });
+    // A second, actually pruned path. Leave a sentinel at every suppressed
+    // location. If the entire family is settled, issue neither kernel.
+    std::vector<Decision> pruned;
+    if (plan.live) {
+        auto active = h;
+        for (int j = 0; j < m; ++j)
+            for (int i = 0; i < w; ++i)
+                if (!(plan.live & (1u << i))) active[j * w + i] = std::numeric_limits<I>::min();
+        pruned = filtered<true>(a, cfg, false, active, [&](I* out) {
+            sparse::dots<<<m, 256>>>(entries.get(), targets.get(), packed_x.layout,
+                                     m, y.total, plan.live, out);
+        });
+    } else {
+        pruned.resize(m, Decision{});
+        for (auto& row : pruned) row.hits = plan.fixed_hits;
+    }
     std::vector<Decision> bits;
     if (binary) {
         Buffer<Word> x1(packed(a.x, n, xs, true)), z1(packed(a.z, n, {y}, true));
@@ -338,7 +375,14 @@ void verify(const Trial& a, gpu::CudaKernelLaunchPolicy launch) {
         std::cout << '[' << int(layout.mode[i]) << ','
                   << layout.offset[i + 1] - layout.offset[i] << ']';
     }
-    std::cout << "],\"denominators\":";
+    std::cout << "],\"envelope\":[";
+    for (int k = 0; k < r; ++k) {
+        int codes[8]{};
+        for (int i = 0; i < w; ++i) codes[i] = int(outcomes[k][i]);
+        if (k) std::cout << ',';
+        emit(codes, w);
+    }
+    std::cout << "],\"live\":" << plan.live << ",\"denominators\":";
     emit(native.ds.data(), w);
     std::cout << ",\"observed\":";
     emit(observations.data(), r);
@@ -353,6 +397,15 @@ void verify(const Trial& a, gpu::CudaKernelLaunchPolicy launch) {
         same(scalar[j]);
         same(sparse_rows[j]);
         if (binary) same(bits[j]);
+        const Decision& kept = pruned[j];
+        check(kept.hits == row.hits && kept.replay == row.replay &&
+              std::equal(kept.unresolved, kept.unresolved+r, row.unresolved),
+              "pruned decision");
+        for (int i = 0; i < w; ++i) {
+            const bool live = plan.live & (1u << i);
+            check(kept.h[i] == (live ? row.h[i] : 0) && kept.k[i] == (live ? row.k[i] : 0),
+                  "pruned moment");
+        }
         check(row.replay < (1u << w) && row.hits < (1u << r), "mask");
         const double* target = native.z.get() + j * n;
         std::vector<Word> ids;
@@ -383,6 +436,8 @@ void verify(const Trial& a, gpu::CudaKernelLaunchPolicy launch) {
         emit(row.h, w);
         std::cout << ",\"K\":";
         emit(row.k, w);
+        std::cout << ",\"unresolved\":";
+        emit(kept.unresolved, r);
         std::cout << ",\"replay\":";
         emit(ids.data(), int(ids.size()));
         std::cout << ",\"hits\":";

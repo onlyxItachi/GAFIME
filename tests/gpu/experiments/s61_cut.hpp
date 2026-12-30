@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <numeric>
@@ -24,11 +25,12 @@ struct Axis {
     int low = 127, high = -128;
     int mode = 0, mode_count = 0;
     bool binary = true;
+    std::array<int, 256> counts{};
 };
 
 inline Axis axis(const std::int8_t* v, int n) {
     Axis a;
-    int counts[256]{};
+    auto& counts = a.counts;
     for (int i = 0; i < n; ++i) {
         int x = v[i];
         ++counts[x + 128];
@@ -38,8 +40,8 @@ inline Axis axis(const std::int8_t* v, int n) {
         a.high = std::max(a.high, x);
     }
     // The first maximum breaks ties toward the smaller signed byte.
-    const auto* peak = std::max_element(counts, counts + 256);
-    a.mode = static_cast<int>(peak - counts) - 128;
+    const auto* peak = std::max_element(counts.begin(), counts.end());
+    a.mode = static_cast<int>(peak - counts.begin()) - 128;
     a.mode_count = *peak;
     a.high_count = counts[a.high + 128];
     a.binary = a.high == a.low || a.high_count + counts[a.low + 128] == n;
@@ -51,7 +53,7 @@ struct Bound {
     U weight;
 };
 
-inline Bound bound(Axis a, int n) {
+inline Bound bound(const Axis& a, int n) {
     const I g = std::gcd(a.total, I{n});
     I scale = n / g;
     if (scale & (scale - 1)) return {0, 0};
