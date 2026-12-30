@@ -240,6 +240,138 @@ fn warm_ranks_do_not_escape_to_a_permuted_or_filtered_population() {
 }
 
 #[test]
+fn observed_workers_share_only_complete_target_ranks_within_one_execution() {
+    use MetricKernel::{MutualInfo, Spearman};
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let huge = if profile == PrecisionProfile::Fp64 {
+            1e200
+        } else {
+            1e21
+        };
+        let features = [
+            [-0.0, 0.0, 0.0],
+            [0.0, f64::NAN, huge],
+            [2.0, 1.0, 1.0],
+            [3.0, 2.0, -huge],
+        ]
+        .concat();
+        let mut matrix = CpuPrecisionMatrix::from_row_major_f64(
+            profile,
+            4,
+            3,
+            features,
+            vec![-0.0, 0.0, 2.0, 3.0],
+        )
+        .unwrap();
+        for sign in [1.0, -1.0] {
+            if sign < 0.0 {
+                matrix
+                    .replace_target_f64(vec![0.0, -0.0, -2.0, -3.0])
+                    .unwrap();
+            }
+            let fixed = sign < 0.0;
+            let metrics: &[_] = if fixed {
+                &[Spearman, MutualInfo]
+            } else {
+                &[Spearman]
+            };
+            let scorer = ObservedScorer::new(&matrix, metrics, fixed, true);
+            let slot = scorer.ranks.as_ref().unwrap();
+            let score = |combo: &[u32]| {
+                let mut scratch = PrecisionScoreScratch::new(profile);
+                match scorer.score(combo, 2, &mut scratch).unwrap() {
+                    CpuPrecisionSlice::F32(row) => f64::from(row[0]),
+                    CpuPrecisionSlice::F64(row) => row[0],
+                }
+            };
+
+            // Dropping row 1 splits the zero tie. Slicing the global ranks
+            // would give [0.5, 2, 3] instead of [0, 1, 2] for the first Y.
+            // Squaring column 2 overflows on rows 1 and 3 in every profile.
+            assert_eq!(score(&[1]), sign);
+            assert_eq!(score(&[2, 2]), sign);
+            assert!(slot.get().is_none());
+            pool.broadcast(|_| {
+                assert_eq!(score(&[0]), sign);
+                assert_eq!(score(&[1]), sign);
+                assert_eq!(score(&[2, 2]), sign);
+            });
+            assert!(scorer
+                .score(&[0, 3], 2, &mut PrecisionScoreScratch::new(profile))
+                .is_err());
+            let expected = if sign > 0.0 {
+                [0.5, 0.5, 2.0, 3.0]
+            } else {
+                [2.5, 2.5, 1.0, 0.0]
+            };
+            match (profile, slot.get().unwrap()) {
+                (PrecisionProfile::Fp32, AdaptiveTarget::F32(axis)) => {
+                    assert_eq!(axis.ranks, expected.map(|rank| rank as f32));
+                }
+                (PrecisionProfile::Mixed | PrecisionProfile::Fp64, AdaptiveTarget::F64(axis)) => {
+                    assert_eq!(axis.ranks, expected);
+                }
+                _ => panic!("wrong observed target rank width"),
+            }
+            assert!(matrix.adaptive_target().get().is_none());
+        }
+    }
+}
+
+#[test]
+fn observed_order_respects_payload_and_resident_ownership() {
+    use MetricKernel::{MutualInfo, Pearson, Spearman};
+
+    for (profile, bytes) in [
+        (PrecisionProfile::Fp32, 4),
+        (PrecisionProfile::Mixed, 8),
+        (PrecisionProfile::Fp64, 8),
+    ] {
+        let limit = (MAX_TARGET_ORDER_BYTES / bytes) as u64;
+        assert!(fits_observed_ranks(profile, limit));
+        assert!(!fits_observed_ranks(profile, limit + 1));
+        assert!(!fits_observed_ranks(profile, u64::MAX));
+    }
+    let y = vec![0.0, 1.0, 2.0, 3.0];
+    let mut matrix =
+        CpuPrecisionMatrix::from_row_major_f64(PrecisionProfile::Fp64, 4, 1, y.clone(), y).unwrap();
+    assert!(ObservedScorer::new(&matrix, &[Spearman], false, false)
+        .ranks
+        .is_none());
+    assert!(ObservedScorer::new(&matrix, &[Pearson], false, true)
+        .ranks
+        .is_none());
+    assert!(
+        ObservedScorer::new(&matrix, &[Spearman, MutualInfo], false, true)
+            .ranks
+            .is_none()
+    );
+    for metrics in [&[MutualInfo][..], &[Spearman, MutualInfo]] {
+        let warm = matrix.clone();
+        score_precision_continuous_combo(&warm, &[0], metrics, 2, false).unwrap();
+        assert!(warm.adaptive_target().get().is_some());
+        assert!(ObservedScorer::new(&warm, &[Spearman], false, true)
+            .ranks
+            .is_none());
+    }
+    matrix
+        .replace_target_f64(vec![0.0, f64::NAN, 2.0, 3.0])
+        .unwrap();
+    assert!(ObservedScorer::new(&matrix, &[Spearman], false, true)
+        .ranks
+        .is_none());
+}
+
+#[test]
 fn repeated_standalone_or_fallback_spearman_reduces_once() {
     use std::cell::Cell;
     use MetricKernel::{MutualInfo, Spearman};

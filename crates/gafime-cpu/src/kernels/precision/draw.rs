@@ -412,10 +412,10 @@ impl<'a> UnaryOrders<'a> {
         match slot.get_or_init(|| {
             ColumnOrder::Native(match self.matrix.target() {
                 CpuPrecisionSlice::F32(y) if self.matrix.profile() == PrecisionProfile::Fp32 => {
-                    AdaptiveTarget::F32(ranks_only(y))
+                    AdaptiveTarget::F32(ranks_only(y, &mut Vec::new()))
                 }
-                CpuPrecisionSlice::F32(y) => AdaptiveTarget::F64(ranks_only(y)),
-                CpuPrecisionSlice::F64(y) => AdaptiveTarget::F64(ranks_only(y)),
+                CpuPrecisionSlice::F32(y) => AdaptiveTarget::F64(ranks_only(y, &mut Vec::new())),
+                CpuPrecisionSlice::F64(y) => AdaptiveTarget::F64(ranks_only(y, &mut Vec::new())),
             })
         }) {
             ColumnOrder::Native(axis) => Some(axis),
@@ -486,21 +486,8 @@ pub(crate) fn build_precision_interaction_f64_into(
     Ok(())
 }
 
-fn ranks_only<T: PartialOrd, R: RankValue>(values: &[T]) -> AdaptiveAxis<R> {
-    AdaptiveAxis {
-        template: 0,
-        labels: Vec::new(),
-        occupied: 0,
-        ranks: rank_axis(values, &mut Vec::new()),
-    }
-}
-
 fn row_bytes(profile: PrecisionProfile, ranks: bool, labels: bool) -> usize {
-    let rank_bytes = match profile {
-        PrecisionProfile::Fp32 => size_of::<f32>(),
-        PrecisionProfile::Mixed | PrecisionProfile::Fp64 => size_of::<f64>(),
-    };
-    usize::from(labels) + if ranks { rank_bytes } else { 0 }
+    usize::from(labels) + if ranks { rank_bytes(profile) } else { 0 }
 }
 
 struct Lease<'a>(&'a AtomicUsize);
@@ -860,7 +847,7 @@ impl<'a> PermutationTarget<'a> {
         if let Some(template) = self.template {
             ordered_axis(values, template, self.with_ranks)
         } else {
-            ranks_only(values)
+            ranks_only(values, &mut Vec::new())
         }
     }
 

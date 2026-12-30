@@ -6,7 +6,7 @@
 //! after its f32 interaction vector has been materialized.
 
 use core::cmp::Ordering;
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::OnceLock};
 
 use gafime_orchestrator::{
     plan::combos::{
@@ -160,17 +160,98 @@ pub fn materialize_precision_combo(
     }
 }
 
+/// Shared by the ranked or unranked workers of one observed execution.
+/// A rank-only order must not claim the matrix's adaptive MI slot. Bind
+/// it to the matrix borrow so it cannot survive a target replacement.
+pub(crate) struct ObservedScorer<'a> {
+    matrix: &'a CpuPrecisionMatrix,
+    metrics: &'a [MetricKernel],
+    mi_approximate: bool,
+    ranks: Option<OnceLock<AdaptiveTarget>>,
+}
+
+impl<'a> ObservedScorer<'a> {
+    pub(crate) fn new(
+        matrix: &'a CpuPrecisionMatrix,
+        metrics: &'a [MetricKernel],
+        mi_approximate: bool,
+        multiple_candidates: bool,
+    ) -> Self {
+        let share = multiple_candidates
+            && metrics.contains(&MetricKernel::Spearman)
+            && (mi_approximate || !metrics.contains(&MetricKernel::MutualInfo))
+            && !matrix.target_has_nonfinite()
+            && matrix.adaptive_target().get().is_none()
+            && fits_observed_ranks(matrix.profile(), matrix.rows());
+        Self {
+            matrix,
+            metrics,
+            mi_approximate,
+            ranks: share.then(OnceLock::new),
+        }
+    }
+
+    pub(crate) fn metric_count(&self) -> OrchestratorResult<usize> {
+        if self.metrics.is_empty() {
+            return Err(OrchestratorError::InvalidPlan(
+                "precision execution requires at least one metric",
+            ));
+        }
+        Ok(self.metrics.len())
+    }
+
+    pub(crate) fn profile(&self) -> PrecisionProfile {
+        self.matrix.profile()
+    }
+
+    pub(crate) fn score<'s>(
+        &self,
+        combo: &[u32],
+        mi_bins: u32,
+        scratch: &'s mut PrecisionScoreScratch,
+    ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
+        score_combo_into(
+            self.matrix,
+            combo,
+            self.metrics,
+            mi_bins,
+            self.mi_approximate,
+            self.ranks.as_ref(),
+            scratch,
+        )
+    }
+}
+
 /// Score one continuous candidate using caller-owned, profile-fixed scratch.
 ///
 /// The returned slice borrows `scratch`, allowing an executor to write it into
 /// a same-typed result table without an intermediate f32/f64 conversion.
-#[allow(clippy::too_many_arguments)]
 pub fn score_precision_continuous_combo_into<'a>(
     matrix: &CpuPrecisionMatrix,
     combo: &[u32],
     metrics: &[MetricKernel],
     mi_bins: u32,
     mi_approximate: bool,
+    scratch: &'a mut PrecisionScoreScratch,
+) -> OrchestratorResult<CpuPrecisionSlice<'a>> {
+    score_combo_into(
+        matrix,
+        combo,
+        metrics,
+        mi_bins,
+        mi_approximate,
+        None,
+        scratch,
+    )
+}
+
+fn score_combo_into<'a>(
+    matrix: &CpuPrecisionMatrix,
+    combo: &[u32],
+    metrics: &[MetricKernel],
+    mi_bins: u32,
+    mi_approximate: bool,
+    ranks: Option<&OnceLock<AdaptiveTarget>>,
     scratch: &'a mut PrecisionScoreScratch,
 ) -> OrchestratorResult<CpuPrecisionSlice<'a>> {
     if combo.is_empty() {
@@ -189,7 +270,7 @@ pub fn score_precision_continuous_combo_into<'a>(
     let mi = MiInput {
         bins: mi_bins,
         approximate: mi_approximate,
-        owner: Some(TargetOwner::Resident(matrix)),
+        owner: Some(TargetOwner::Resident(matrix, ranks)),
         unary_column: (combo.len() == 1).then_some(combo[0] as usize),
     };
     // Profile selection occurs once per candidate.  The individual calls only
@@ -328,7 +409,7 @@ pub(crate) fn score_resident_signal_metrics_into<'a>(
     let mi = MiInput {
         bins: mi_bins,
         approximate: mi_approximate,
-        owner: Some(TargetOwner::Resident(matrix)),
+        owner: Some(TargetOwner::Resident(matrix, None)),
         unary_column: None,
     };
     score_signal_metrics_into(
@@ -558,7 +639,7 @@ fn build_interaction_f64(
 // Its OnceCell contains a lease and cannot shorten the data lifetime.
 #[derive(Clone, Copy)]
 enum TargetOwner<'a, 'data> {
-    Resident(&'a CpuPrecisionMatrix),
+    Resident(&'a CpuPrecisionMatrix, Option<&'a OnceLock<AdaptiveTarget>>),
     Draw(&'a PermutationTarget<'data>, Option<draw::SignalOrder>),
 }
 
@@ -581,7 +662,7 @@ struct MiInput<'a, 'data> {
 impl<'a> MiInput<'a, '_> {
     fn unary(self) -> Option<(&'a CpuPrecisionMatrix, usize)> {
         match self.owner? {
-            TargetOwner::Resident(matrix) => Some((matrix, self.unary_column?)),
+            TargetOwner::Resident(matrix, _) => Some((matrix, self.unary_column?)),
             TargetOwner::Draw(draw, _) => Some((draw.source()?, self.unary_column?)),
         }
     }
@@ -800,7 +881,7 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         return R::default();
     }
     let complete = match owner {
-        Some(TargetOwner::Resident(matrix)) => {
+        Some(TargetOwner::Resident(matrix, _)) => {
             !matrix.target_has_nonfinite()
                 && match unary_column {
                     Some(col) => !matrix.column_has_nonfinite(col),
@@ -818,7 +899,7 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         // Ranks are independent of the MI template. Never claim an empty
         // resident cache here. A draw already knows its full metric set.
         let axis = match owner {
-            Some(TargetOwner::Resident(matrix)) => {
+            Some(TargetOwner::Resident(matrix, _)) => {
                 matrix.adaptive_target().get().and_then(R::borrow_axis)
             }
             Some(TargetOwner::Draw(draw, _)) => draw.axis(y),
@@ -842,11 +923,33 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
     }
     let mut order = Vec::with_capacity(x.len());
     let x_ranks = rank_axis::<_, R>(x, &mut order);
+    // Sort X before joining another worker's initialization. The first
+    // complete candidate reuses its index buffer to order Y. A filtered
+    // candidate must recompute both axes on its own surviving rows.
+    let cached = cached.or_else(|| match owner {
+        Some(TargetOwner::Resident(_, Some(slot))) if complete => {
+            let axis = slot.get_or_init(|| R::store_axis(ranks_only(y, &mut order)));
+            Some(R::borrow_axis(axis)?.ranks.as_slice())
+        }
+        _ => None,
+    });
     let y_ranks: Cow<'_, [R]> = match cached {
         Some(ranks) => Cow::Borrowed(ranks),
         None => Cow::Owned(rank_axis(y, &mut order)),
     };
     R::rank_correlation(&x_ranks, &y_ranks)
+}
+
+fn ranks_only<T: PartialOrd, R: RankValue>(
+    values: &[T],
+    order: &mut Vec<usize>,
+) -> AdaptiveAxis<R> {
+    AdaptiveAxis {
+        template: 0,
+        labels: Vec::new(),
+        occupied: 0,
+        ranks: rank_axis(values, order),
+    }
 }
 
 fn rank_axis<T: PartialOrd, R: RankValue>(values: &[T], order: &mut Vec<usize>) -> Vec<R> {
@@ -976,10 +1079,21 @@ struct AdaptiveScores<R> {
     spearman: Option<R>,
 }
 
-// Bound the retained vector payload per resident matrix. A separate
-// allowance of the same size covers one simultaneous maxT draw batch.
+// Bound the retained vector payload per resident matrix. The same limit
+// bounds the temporary observed order or one simultaneous maxT draw batch.
 // Larger populations keep the ordinary per-candidate temporaries.
 const MAX_TARGET_ORDER_BYTES: usize = 16 * 1024 * 1024;
+
+fn rank_bytes(profile: PrecisionProfile) -> usize {
+    match profile {
+        PrecisionProfile::Fp32 => size_of::<f32>(),
+        PrecisionProfile::Mixed | PrecisionProfile::Fp64 => size_of::<f64>(),
+    }
+}
+
+fn fits_observed_ranks(profile: PrecisionProfile, rows: u64) -> bool {
+    rows > 1 && rows <= (MAX_TARGET_ORDER_BYTES / rank_bytes(profile)) as u64
+}
 
 fn fits_target_order<R: Reduction>(rows: usize, with_spearman: bool) -> bool {
     let bytes = size_of::<u8>() + if with_spearman { size_of::<R>() } else { 0 };
@@ -1127,7 +1241,7 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
         (labels, occupied, ColumnRanks::Native(ranks))
     });
     let cached = match owner {
-        Some(TargetOwner::Resident(matrix)) => {
+        Some(TargetOwner::Resident(matrix, _)) => {
             resident_target_order::<_, R>(matrix, y, bins, with_spearman)
         }
         Some(TargetOwner::Draw(draw, _)) => draw.axis::<_, R>(y),
