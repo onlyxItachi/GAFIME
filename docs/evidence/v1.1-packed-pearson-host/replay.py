@@ -14,7 +14,13 @@ from pathlib import Path
 from statistics import median
 
 ROOT = Path(__file__).resolve().parent
-RUNS = {"primary": ("", "9b397ff69ff5e84dba23796637d37f0a3b15eb014d5f310042de26b198c1c364"), "diagnostic": ("diagnostic-a/", "c13ef67233d51bc6a1dbde9a0e128da6a518bce3f6f37abe2ac69fa80a861970")}
+RUNS = {
+    "primary": ("", "9b397ff69ff5e84dba23796637d37f0a3b15eb014d5f310042de26b198c1c364"),
+    "diagnostic": (
+        "diagnostic-a/",
+        "c13ef67233d51bc6a1dbde9a0e128da6a518bce3f6f37abe2ac69fa80a861970",
+    ),
+}
 ARMS = ("cell", "cut", "direct", "stripe")
 STRATA = ((2, "gcc"), (8, "gcc"), (2, "clang"), (8, "clang"))
 ORDERS = ((0, 1, 3, 2), (1, 2, 0, 3), (2, 3, 1, 0), (3, 0, 2, 1))
@@ -389,21 +395,48 @@ def tables(files):
             lines.append(f"| {cc} | `{name}` | {pop} | {vec} |")
         if primary:
             answer = expand(files[f"answer-{cc}.txt.xz"], meta["answer_sha256"][cc])
-            checks = [
-                ("490f", "47e8", "47fc", "4914"),
-                ("41d5", "469f", "46af", "41da"),
-            ]
-            call, div, ret, stop = checks[cc == "clang"]
+            caller = expand(
+                files[f"caller-{cc}.txt.xz"],
+                {
+                    "gcc": "c0bd99c3218ef70a4fd93bd570b2ec10045f007c1d05bf17f3d7b40ff59f004b",
+                    "clang": "e63fea3af7884f863870192e03972da487de360318b32bd32bde024949c92707",
+                }[cc],
+            )
 
             def at(code, pc, op):
                 need(
                     re.search(rf"(?m)^\s*{pc}:\s+.*\b{op}", code.decode()), f"{cc} {pc}"
                 )
 
-            at(assembly, call, r"call.*::answer\(")
+            clock = r"call.*steady_clock::now\("
+            if cc == "gcc":
+                # GCC inlined the timed paths. The out-of-line clone runs at warmup.
+                path = caller
+                layout = ("4e0c", "4e28", "4e2d")
+                sites = [
+                    ("50a9", "50cd", "50d2", "5116", "512a", "512f"),
+                    ("537c", "53a0", "53a5", "53e9", "53fd", "5402"),
+                ]
+                target, div, ret = "4720", "47e8", "47fc"
+            else:
+                path = assembly
+                layout = ("2d17", "2d26", "2d2b")
+                sites = [("4172", "418f", "4194", "41c7", "41d5", "41da")]
+                target, div, ret = "45e0", "469f", "46af"
+                for pc in ("2ed0", "2ee9", "2f05", "2f35", "2f4e", "2f6a", "2f80"):
+                    at(caller, pc, r"call\s+40d0 .*::request\(")
+            at(caller, layout[0], clock)
+            at(caller, layout[1], r"call.*::stripe\(")
+            at(caller, layout[2], clock)
+            for begin, prepare, nested, kernel, call, stop in sites:
+                at(path, begin, clock)
+                at(path, prepare, r"call.*::prepare\(")
+                at(path, nested, clock)
+                at(path, kernel, r"call\s+(r9|QWORD PTR)")
+                at(path, call, rf"call\s+{target} .*::answer\(")
+                at(path, stop, clock)
             at(answer, div, r"divsd\b")
             at(answer, ret, r"ret\b")
-            at(assembly, stop, r"call.*steady_clock::now\(")
         elif cc == "clang":
             need(
                 re.search(rb"3a0e:.*steady_clock::now\(", assembly)
@@ -447,7 +480,8 @@ def main():
             "TIMINGS.md",
         }
         if role == "primary":
-            nameset.update({"answer-gcc.txt.xz", "answer-clang.txt.xz"})
+            for cc in ("gcc", "clang"):
+                nameset.update({f"answer-{cc}.txt.xz", f"caller-{cc}.txt.xz"})
         files = {name: read(folder / name) for name in nameset}
         need(
             sha(files["provenance.json"]) == digest
