@@ -28,7 +28,9 @@ struct CountProbability<double> {
     double reciprocal;
 
     __device__ __forceinline__ explicit CountProbability(double n)
-        : total(n), reciprocal(__ddiv_rn(1.0, n)) {}
+        : total(n) {
+        reciprocal = __ddiv_rn(1.0, n);
+    }
 
     __device__ __forceinline__ double operator()(uint32_t count) const {
         // The residual requires a *single* rounding. See mi_count_ratio.md
