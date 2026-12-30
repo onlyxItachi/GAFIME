@@ -344,9 +344,17 @@ pub fn build_continuous_plan_for_feature_orders(
         } else {
             higher_features
         };
-        let planned_count = binomial_saturating_u128(feature_order.len() as u64, arity as u64);
-        let limit = saturating_u64_offset(planned_count).min(request.max_combinations_per_arity);
+        let limit = capped_binomial(
+            feature_order.len() as u64,
+            u64::from(arity),
+            request.max_combinations_per_arity,
+        );
         if limit == 0 {
+            // Only unaries have a separate feature order. Once a higher
+            // arity is impossible, all larger ones are impossible too.
+            if arity > 1 {
+                break;
+            }
             continue;
         }
         let descriptor_offset = total_descriptor_words;
@@ -480,17 +488,45 @@ fn validate_feature_order(features: &[u32], n_features: u32) -> OrchestratorResu
     Ok(())
 }
 
+pub(super) fn capped_binomial(n: u64, k: u64, cap: u64) -> u64 {
+    binomial_to_limit(n, k, u128::from(cap)) as u64
+}
+
+/// Exact combination count, saturated at the result width.
 pub fn binomial_saturating_u128(n: u64, k: u64) -> u128 {
+    binomial_to_limit(n, k, u128::MAX)
+}
+
+// After symmetry, n - k >= k. At step i the prefix C(n - k + i, i)
+// is at least C(2i, i). Even a u64::MAX limit stops within 34 steps,
+// and its intermediate products fit u128. Every prefix at least doubles.
+fn binomial_to_limit(n: u64, k: u64, cap: u128) -> u128 {
     if k > n {
         return 0;
     }
-    let k = k.min(n - k);
-    let mut result = 1u128;
-    for i in 1..=k {
-        let numerator = (n - k + i) as u128;
-        result = result.saturating_mul(numerator) / i as u128;
+    if cap <= 1 {
+        return cap;
     }
-    result
+    let k = k.min(n - k);
+    let mut count = 1u128;
+    for i in 1..=k {
+        let numerator = u128::from(n - k + i);
+        let divisor = u128::from(i);
+        count = if let Some(product) = count.checked_mul(numerator) {
+            product / divisor
+        } else {
+            // For the full-width API, saturating before division can
+            // undercount even an exactly representable coefficient.
+            // Split count = q*i + r. Both r and numerator fit u64.
+            let whole = count / divisor;
+            let tail = (count % divisor) * numerator / divisor;
+            whole.saturating_mul(numerator).saturating_add(tail)
+        };
+        if count >= cap {
+            return cap;
+        }
+    }
+    count
 }
 
 pub fn saturating_u64_offset(value: u128) -> u64 {
@@ -505,6 +541,10 @@ fn generate_combinations_from_features_limited(
 ) -> u64 {
     if arity == 0 || arity > features.len() || limit == 0 {
         return 0;
+    }
+    if limit == 1 || arity == features.len() {
+        out.extend_from_slice(&features[..arity]);
+        return 1;
     }
     let mut combo: Vec<usize> = (0..arity).collect();
     let mut generated = 0u64;
@@ -545,6 +585,116 @@ mod tests {
         assert_eq!(binomial_saturating_u128(5, 2), 10);
         assert_eq!(binomial_saturating_u128(1_000_000, 0), 1);
         assert_eq!(saturating_u64_offset(u128::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn single_combination_appends_the_ordered_prefix() {
+        for (arity, cap, expected) in [
+            (0, 1, &[][..]),
+            (2, 0, &[]),
+            (2, 1, &[5, 1]),
+            (2, 2, &[5, 1, 5, 7]),
+            (3, 1, &[5, 1, 7]),
+            (3, u64::MAX, &[5, 1, 7]),
+            (4, 1, &[]),
+        ] {
+            let mut out = vec![9];
+            let n = generate_combinations_from_features_limited(&[5, 1, 7], arity, cap, &mut out);
+            assert_eq!(out[0], 9);
+            assert_eq!(&out[1..], expected);
+            assert_eq!(n as usize * arity, expected.len());
+        }
+    }
+
+    #[test]
+    fn capped_counts_match_pascal_across_both_widths() {
+        // Independent addition recurrence, including intermediate
+        // product overflow, final saturation and the far edge of each row.
+        let mut row = [0u128; 142];
+        row[0] = 1;
+        for n in 0..=140 {
+            for (k, &exact) in row[..=n + 1].iter().enumerate() {
+                assert_eq!(binomial_saturating_u128(n as u64, k as u64), exact);
+                let boundary = saturating_u64_offset(exact);
+                for cap in [
+                    0,
+                    1,
+                    13,
+                    boundary.saturating_sub(1),
+                    boundary,
+                    boundary.saturating_add(1),
+                    u64::MAX,
+                ] {
+                    let count = capped_binomial(n as u64, k as u64, cap);
+                    assert_eq!(u128::from(count), exact.min(u128::from(cap)));
+                }
+            }
+            for k in (1..=n + 1).rev() {
+                let previous = row[k - 1];
+                row[k] = row[k].saturating_add(previous);
+            }
+        }
+        assert_eq!(capped_binomial(u64::MAX, 2, u64::MAX), u64::MAX);
+        assert_eq!(capped_binomial(u64::MAX, u64::MAX, u64::MAX), 1);
+        assert_eq!(binomial_saturating_u128(u64::MAX, u64::MAX / 2), u128::MAX);
+    }
+
+    fn extreme_request(cap: u64) -> ContinuousPlanRequest {
+        ContinuousPlanRequest {
+            precision: PrecisionProfile::Mixed,
+            backend_kind: GAFIME_BACKEND_CPU,
+            n_samples: 8,
+            n_features: u32::MAX,
+            max_arity: u32::MAX,
+            max_combinations_per_arity: cap,
+            metric_ids: vec![GAFIME_METRIC_PEARSON],
+            mi_bins: 4,
+            rank: GafimeRankSpec::default(),
+        }
+    }
+
+    #[test]
+    fn extreme_arity_keeps_each_feature_order_and_validates_before_stopping() {
+        let build = |cap, unary: &[u32], higher: &[u32]| {
+            build_continuous_plan_for_feature_orders(extreme_request(cap), unary, higher, true)
+        };
+        let plan = build(2, &[], &[5, 1, 7]).unwrap();
+        plan.validate().unwrap();
+        assert_eq!(plan.combo_indices(), &[5, 1, 5, 7, 5, 1, 7]);
+        assert_eq!(plan.max_arity(), 3);
+        assert_eq!(build(2, &[7], &[]).unwrap().combo_indices(), &[7]);
+        assert_eq!(
+            build(0, &[7], &[5, 1, 7]).unwrap_err(),
+            OrchestratorError::InvalidPlan("continuous plan generated no chunks")
+        );
+        assert_eq!(
+            build(0, &[7], &[5, u32::MAX]).unwrap_err(),
+            OrchestratorError::InvalidPlan(
+                "continuous feature order references an unknown feature"
+            )
+        );
+    }
+
+    #[test]
+    fn one_row_per_arity_still_validates_the_last_generated_chunk() {
+        let mut request = extreme_request(1);
+        request.rank.top_k = 1;
+        request.rank.primary_metric = GAFIME_METRIC_PEARSON;
+        let order = (0..1_500).collect::<Vec<_>>();
+        let mut plan =
+            build_continuous_plan_for_feature_orders(request, &order, &order, true).unwrap();
+        assert!(plan.uses_generated_descriptors());
+        assert_eq!(plan.planned_row_count(), 1_500);
+        assert_eq!(plan.logical_descriptor_words(), 1_125_750);
+        plan.validate().unwrap();
+        let last = plan.chunks.last_mut().unwrap();
+        last.combo_count = 2;
+        last.descriptor_count = 2;
+        assert_eq!(
+            plan.validate().unwrap_err(),
+            OrchestratorError::InvalidPlan("generated chunk exceeds its combination family")
+        );
+        assert_eq!(plan.materialized_descriptor_words(), 0);
     }
 
     #[test]

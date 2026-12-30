@@ -693,8 +693,9 @@ impl CompiledPlan {
                 }
             } else if let DescriptorStorage::Generated { source, .. } = &self.descriptors {
                 let feature_count = source.features_for_arity(chunk.arity).len() as u64;
-                let available = combos::binomial_saturating_u128(feature_count, chunk.arity as u64);
-                if u128::from(chunk.combo_count) > available {
+                let k = u64::from(chunk.arity);
+                let available = combos::capped_binomial(feature_count, k, chunk.combo_count);
+                if chunk.combo_count > available {
                     return Err(OrchestratorError::InvalidPlan(
                         "generated chunk exceeds its combination family",
                     ));

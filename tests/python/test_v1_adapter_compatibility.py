@@ -203,6 +203,31 @@ def _config(
     )
 
 
+def test_cap_warning_interval_matches_independent_combination_counts():
+    # Include the central boundary, equality at either end, and budgets
+    # that truncate the ascending or descending half of the row.
+    for cols in (1, 2, 3, 4, 5, 8, 13, 24, 67):
+        middle = math.comb(cols, cols // 2)
+        for cap in (1, 2, cols, cols + 1, middle - 1, middle, middle + 1, 2**64 - 1):
+            for top in (2, 7, cols):
+                for limit in (2, 3, max(2, cols // 2), cols, cols + 1):
+                    budget = ComputeBudget(
+                        max_comb_size=limit,
+                        max_feature_candidate=None,
+                        max_combinations_per_k=cap,
+                        top_features_for_higher_k=top,
+                    )
+                    actual = v1_adapter._continuous_cap_warnings(
+                        EngineConfig(budget=budget), cols
+                    )
+                    n = min(cols, top, cap)
+                    assert [line for line in actual if line.startswith("k=")] == [
+                        f"k={k} combinations capped by max_combinations_per_k."
+                        for k in range(2, min(n, limit) + 1)
+                        if math.comb(n, k) >= cap
+                    ]
+
+
 def test_compute_budget_preserves_first_six_positional_fields():
     budget = ComputeBudget(
         3,
