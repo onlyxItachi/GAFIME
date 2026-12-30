@@ -22,7 +22,7 @@ toolkit on the executable and runtime library paths, run
 set -euo pipefail
 p=tests/gpu/experiments
 cmake -S src/cuda -B "$build/lib" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_CUDA_ARCHITECTURES=89-real -DGAFIME_CUDA_RT_BUILD_MODE=off
+    -DGAFIME_CUDA_ARCHITECTURES=89-real -DGAFIME_CUDA_RT_BUILD_MODE=off
 cmake --build "$build/lib" --target gafime_cuda_v1 -j1
 so="$build/lib/libgafime_cuda_v1.so"
 sha=$(sha256sum "$so" | cut -c1-64)
@@ -51,7 +51,9 @@ checks and no sanitizer errors or leaks. The reference used a release
 library built at `47491853` with the same runtime inputs. Record fresh
 binary identities for a new build. The emitter verifies the parent
 histogram source and extracts its established reduction. Keep its
-byte checks intact.
+byte checks intact. The reference run checked driver and library bytes
+at both ends of each eight-process block. For new runs the wrapper above
+also checks the library around each invocation.
 
 ## Timed panels
 

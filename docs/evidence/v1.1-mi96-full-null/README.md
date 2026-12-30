@@ -47,7 +47,12 @@ absolute difference against the independent host histogram reference
 was 3.113 × 10⁻¹⁶ or less. Private scores and corrected decisions were
 checked against the ABI **by representation**, independently of that
 reference tolerance. Instrumented paired histogram fingerprints and
-active counts also guard cases where estimator correction gives zero.
+active counts check the instrumented path where correction gives zero.
+In `five_dense` and `five_wide` all 288 observed scores and 1,344 null
+scores combined were zero. Every p-value was one. These panels measure
+cost but cannot distinguish many incorrect rankings. Histogram checks
+in a separate run do not certify every intermediate of every timed arm.
+The tall panel and planted controls exercise nonzero five-way scores.
 
 The 20-draw unary and five-way witnesses return **1/21** with one
 competitor. Adding a hidden competitor that ties the observed score on
@@ -68,7 +73,8 @@ the driver revision. Compute Sanitizer memcheck reported no errors or
 leaked bytes and reproduced the check stream. The earlier standalone
 tag study also reproduced its 19-line check stream after header extraction.
 
-Eight balanced blocks per panel used alternating visiting orders. The
+The driver and library digests were checked before and after each
+eight-worker block. Eight blocks per panel used alternating orders. The
 [predeclared design](protocol.md) retains all slow intervals. Workers
 share a laptop, desktop activity, clocks and thermal history. A rise in
 system swap usage preceded the final block. Swap usage was stable across
