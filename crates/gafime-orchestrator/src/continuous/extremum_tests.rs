@@ -73,6 +73,7 @@ fn prepared_with_metrics(
 struct Probe {
     kind: BackendKind,
     queries: Vec<u64>,
+    last_peak: Option<GafimeLaunchProtocol>,
     launches: Vec<(Vec<u32>, u64)>,
     projected_peak: u64,
     full_peak: u64,
@@ -102,6 +103,10 @@ impl Probe {
             )
         };
         assert_eq!(base.rank.top_k, 1);
+        if let Some(peak) = self.last_peak {
+            // Compare the synchronous views only. Never dereference a saved pointer.
+            assert_eq!(peak, *base, "launch changed after memory preflight");
+        }
         if base.reserved[0] == 0 {
             assert_eq!(base.flags & GAFIME_LAUNCH_FLAG_GRAPH, 0);
         }
@@ -163,7 +168,9 @@ impl PrecisionComputeBackend for Probe {
         typed: &GafimePrecisionLaunchProtocol,
     ) -> OrchestratorResult<Option<u64>> {
         // SAFETY: the prepared launch owns its live base protocol.
-        let count = unsafe { (*typed.base).metric_ids.len };
+        let base = unsafe { *typed.base };
+        self.last_peak = Some(base);
+        let count = base.metric_ids.len;
         self.queries.push(count);
         if self.fail_query {
             return Err(OrchestratorError::Unsupported("peak failed"));
@@ -348,7 +355,15 @@ fn extrema_match_full_rank_and_do_not_rebind_the_prepared_generation() {
                 for descending in [true, false] {
                     let rank = rank(metric, descending);
                     let actual = query(&plan, &mut probe, rank, true).unwrap();
-                    assert_eq!(probe.launches, vec![(vec![metric], 0); batches]);
+                    let token = probe.launches[0].1;
+                    if !streamed && matches!(metric, GAFIME_METRIC_PEARSON | GAFIME_METRIC_SPEARMAN)
+                    {
+                        assert_ne!(token, 0);
+                        assert_ne!(token, plan.descriptor_generation);
+                    } else {
+                        assert_eq!(token, 0);
+                    }
+                    assert_eq!(probe.launches, vec![(vec![metric], token); batches]);
                     assert_eq!(probe.queries, vec![1; batches]);
                     probe.launches.clear();
                     probe.queries.clear();
@@ -389,6 +404,156 @@ fn extrema_match_full_rank_and_do_not_rebind_the_prepared_generation() {
             }
         }
     }
+}
+
+#[test]
+fn signed_projections_borrow_the_prepared_axis_and_identify_each_plan_and_metric() {
+    let ids = [
+        GAFIME_METRIC_R2,
+        GAFIME_METRIC_SPEARMAN,
+        GAFIME_METRIC_MUTUAL_INFO,
+        GAFIME_METRIC_PEARSON,
+        GAFIME_METRIC_SPEARMAN,
+    ];
+    let mut generations = std::collections::BTreeSet::new();
+    for kind in [GAFIME_BACKEND_CUDA, GAFIME_BACKEND_ROCM] {
+        for profile in [
+            PrecisionProfile::Fp32,
+            PrecisionProfile::Mixed,
+            PrecisionProfile::Fp64,
+        ] {
+            let mut probe = Probe {
+                kind,
+                ..Default::default()
+            };
+            let config = EngineConfig {
+                backend_kind: kind,
+                precision: profile,
+                metric_ids: ids.to_vec(),
+                permutation_tests: 7,
+                ..Default::default()
+            };
+            // Reordering the same columns changes the words without changing the shape.
+            for order in [[0, 1, 2], [2, 0, 1]] {
+                let plan = prepare_continuous_execution_for_feature_orders(
+                    &config, 128, 3, &order, &order, true, true,
+                )
+                .unwrap();
+                assert_eq!(&plan.plan.combo_indices()[..3], &order);
+                let original = plan.launch_protocol();
+                assert_ne!(original.reserved[0], 0);
+                assert!(generations.insert(original.reserved[0]));
+                assert!(plan.pearson_generation.get().is_none());
+                assert!(plan.spearman_generation.get().is_none());
+                for column in [3, 1] {
+                    let metric = ids[column];
+                    let phases = [rank(metric, true), rank(metric, false)];
+                    let mut expected = original;
+                    expected.metric_ids = GafimeSliceU32 {
+                        ptr: &plan.plan.metric_ids()[column],
+                        len: 1,
+                    };
+                    expected.permutations = GafimePermutationSchedule::default();
+                    expected.flags &= !GAFIME_LAUNCH_FLAG_GRAPH;
+                    let mut winners = Vec::new();
+                    for spec in phases {
+                        winners.push(query(&plan, &mut probe, spec, true).unwrap());
+                        let token = probe.launches.last().unwrap().1;
+                        if spec.descending != 0 {
+                            assert_ne!(token, 0);
+                            assert!(generations.insert(token));
+                            expected.reserved[0] = token;
+                        }
+                        expected.rank = spec;
+                        assert_eq!(probe.last_peak, Some(expected));
+                    }
+                    assert_ne!(winners[0], winners[1]);
+                    for (spec, actual) in phases.into_iter().zip(winners) {
+                        assert_eq!(query(&plan, &mut probe, spec, false), Ok(actual));
+                        let mut full = original;
+                        full.rank = spec;
+                        full.permutations = GafimePermutationSchedule::default();
+                        assert_eq!(probe.last_peak, Some(full));
+                    }
+                }
+                assert_eq!(plan.launch_protocol(), original);
+            }
+        }
+    }
+}
+
+#[test]
+fn opposite_rank_rechecks_budget_and_propagates_failures_before_retry() {
+    for (kind, profile) in [
+        (GAFIME_BACKEND_CUDA, PrecisionProfile::Fp32),
+        (GAFIME_BACKEND_ROCM, PrecisionProfile::Mixed),
+    ] {
+        let mut plan = prepared(kind, profile, false);
+        let high = rank(GAFIME_METRIC_PEARSON, true);
+        let low = rank(GAFIME_METRIC_PEARSON, false);
+        let budget =
+            continuous_plan_device_footprint_bytes_for_rank(128, 3, plan.plan(), profile, high);
+        plan.device_budget_bytes = Some(budget);
+        let mut probe = Probe {
+            kind,
+            projected_peak: budget,
+            ..Default::default()
+        };
+        assert_eq!(query(&plan, &mut probe, high, true), Ok(Some((0, 3.0))));
+        let token = probe.launches[0].1;
+        assert_ne!(token, 0);
+        probe.projected_peak += 1;
+        assert!(matches!(
+            query(&plan, &mut probe, low, true),
+            Err(OrchestratorError::Unsupported(_))
+        ));
+        assert_eq!(probe.last_peak.unwrap().reserved[0], token);
+        probe.projected_peak = budget;
+        probe.fail_query = true;
+        assert_eq!(
+            query(&plan, &mut probe, low, true),
+            Err(OrchestratorError::Unsupported("peak failed"))
+        );
+        assert_eq!(probe.launches.len(), 1);
+        probe.fail_query = false;
+        probe.fail_at = Some(2);
+        assert_eq!(
+            query(&plan, &mut probe, low, true),
+            Err(OrchestratorError::Unsupported("launch failed"))
+        );
+        assert_eq!(query(&plan, &mut probe, low, true), Ok(Some((5, -3.0))));
+        assert_eq!(probe.queries, [1; 5]);
+        assert_eq!(
+            probe.launches,
+            vec![(vec![GAFIME_METRIC_PEARSON], token); 3]
+        );
+    }
+}
+
+#[test]
+fn exhausted_generations_leave_full_and_projected_descriptors_uncached() {
+    let counter = AtomicU64::new(u64::MAX - 1);
+    assert_eq!(take_generation(&counter), u64::MAX - 1);
+    assert_eq!(take_generation(&counter), u64::MAX);
+    let kind = GAFIME_BACKEND_ROCM;
+    let mut plan = prepared(kind, PrecisionProfile::Fp64, false);
+    plan.descriptor_generation = take_generation(&counter);
+    plan.pearson_generation
+        .set(take_generation(&counter))
+        .unwrap();
+    assert_eq!(counter.load(Ordering::Relaxed), 0);
+    let full = plan.launch_protocol();
+    assert_eq!(full.reserved[0], 0);
+    assert_eq!(full.flags & GAFIME_LAUNCH_FLAG_IMMUTABLE_PROTOCOL, 0);
+    let mut probe = Probe {
+        kind,
+        ..Default::default()
+    };
+    let low = rank(GAFIME_METRIC_PEARSON, false);
+    assert_eq!(query(&plan, &mut probe, low, true), Ok(Some((5, -3.0))));
+    assert_eq!(query(&plan, &mut probe, low, false), Ok(Some((5, -3.0))));
+    assert_eq!(probe.queries, [1, 4]);
+    assert!(probe.launches.iter().all(|(_, token)| *token == 0));
 }
 
 #[test]
@@ -500,12 +665,13 @@ fn materialized_observation_keeps_its_graph_when_maxima_run_eagerly() {
     for ids in [&METRICS[..], &[GAFIME_METRIC_PEARSON]] {
         let mut plan = prepared_with_metrics(kind, PrecisionProfile::Mixed, false, ids);
         plan.plan = plan.plan.with_flags(GAFIME_LAUNCH_FLAG_GRAPH);
-        let generation = if ids.len() == 1 {
-            plan.descriptor_generation
-        } else {
-            0
-        };
         assert_eq!(query(&plan, &mut probe, rank, true), Ok(Some((5, -3.0))));
+        let generation = probe.launches[0].1;
+        assert_ne!(generation, 0);
+        assert_eq!(generation == plan.descriptor_generation, ids.len() == 1);
+        if ids.len() > 1 {
+            assert_eq!(probe.last_peak.unwrap().flags & GAFIME_LAUNCH_FLAG_GRAPH, 0);
+        }
         assert_eq!(probe.launches, [(vec![GAFIME_METRIC_PEARSON], generation)]);
         assert_ne!(plan.plan.flags() & GAFIME_LAUNCH_FLAG_GRAPH, 0);
         probe.launches.clear();
@@ -632,7 +798,7 @@ fn extrema_reject_inconsistent_or_multiple_winners_before_reading_scores() {
             ..Default::default()
         };
         assert_eq!(
-            extremum_column(&prepared.plan, rank, stats, rows),
+            extremum_column(prepared.plan.metric_ids(), rank, stats, rows),
             Err(OrchestratorError::InvalidPlan(
                 "backend returned an invalid metric extremum count"
             ))

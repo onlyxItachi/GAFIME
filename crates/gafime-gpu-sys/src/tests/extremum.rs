@@ -228,6 +228,25 @@ fn assert_extrema(backend: &mut GpuBackend, precision: PrecisionProfile) {
                 if signed {
                     assert_eq!(selected.combo, [0, 1, 2, 3, if positive { 4 } else { 5 }]);
                     assert_eq!(f64::from_bits(selected.bits).is_sign_positive(), descending);
+                    if descending
+                        && matches!(
+                            backend.backend_kind(),
+                            GAFIME_BACKEND_CUDA | GAFIME_BACKEND_ROCM
+                        )
+                    {
+                        // Issue the opposite projection before any intervening
+                        // descriptor upload, then restore the full-width query.
+                        let low = GafimeRankSpec {
+                            descending: 0,
+                            ..rank
+                        };
+                        let (adjacent, _) = first_row(backend, &matrix, &all, low, true);
+                        let (reference, _) = first_row(backend, &matrix, &all, low, false);
+                        assert_eq!(
+                            adjacent, reference,
+                            "{precision:?} phase={phase} rank={low:?}"
+                        );
+                    }
                 }
                 if metric == GAFIME_METRIC_SPEARMAN {
                     // Removing the unary chunk makes the target cache ineligible.
