@@ -24,6 +24,7 @@ struct Data {
 
 // Disjoint axis tags and witnesses for exactly one immutable case. The
 // target bank stores the actual post-gather values, including repetitions.
+template<bool marginal>
 __global__ void prepare(Shape g, Data p) {
     const unsigned a = blockIdx.x;
     const bool feature = a < g.count;
@@ -54,7 +55,9 @@ __global__ void prepare(Shape g, Data p) {
         hi[warp] = high;
         count[warp] = n;
     }
-    if (i < bins) hist[i] = 0;
+    if constexpr (marginal) {
+        if (i < bins) hist[i] = 0;
+    }
     if (!i) first_lo = first_hi = g.rows;
     __syncthreads();
     if (!warp) {
@@ -78,7 +81,7 @@ __global__ void prepare(Shape g, Data p) {
             tag = varying ? native::fixed_mi_bin(v, lo[0], scale, bins) : 0u;
             if (v == lo[0] && left == g.rows) left = r;
             if (v == hi[0] && right == g.rows) right = r;
-            atomicAdd(&hist[tag], 1u);
+            if constexpr (marginal) atomicAdd(&hist[tag], 1u);
         }
         p.tags[a * g.rows + r] = tag;
     }
@@ -90,7 +93,9 @@ __global__ void prepare(Shape g, Data p) {
     }
     __syncthreads();
     Axis& axis = p.axes[a];
-    if (i < bins) axis.hist[i] = hist[i];
+    if constexpr (marginal) {
+        if (i < bins) axis.hist[i] = hist[i];
+    }
     if (!i) {
         axis.n = count[0];
         axis.first_lo = first_lo;

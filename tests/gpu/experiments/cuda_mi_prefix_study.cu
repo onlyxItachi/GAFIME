@@ -1,0 +1,147 @@
+// Fixed-family MI96 maxT. Separate public DSO calls and private null banks.
+// Compile only for the bounded experiment in cuda_mi_prefix.md.
+#include "cuda_mi_prefix_workspace.cuh"
+#include "cuda_mi_tag_oracle.hpp"
+
+namespace tag_study::prefix {
+namespace {
+
+template<class T>
+std::uint64_t digest(const std::vector<T>& data) {
+    const auto* p = reinterpret_cast<const unsigned char*>(data.data());
+    auto h = basis;
+    for (std::size_t i = 0; i < data.size() * sizeof(T); ++i) h = (h ^ p[i]) * prime;
+    return h;
+}
+
+template<class T>
+void emit(const std::vector<T>& v) {
+    std::cout << "[";
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (i) std::cout << ",";
+        if constexpr (std::is_same_v<T, double>) {
+            std::cout << std::bit_cast<std::uint64_t>(v[i]);
+        } else std::cout << v[i];
+    }
+    std::cout << "]";
+}
+
+void identify(const Case& data, const Resident& r, const Workspace& w) {
+    const auto g = data.shape;
+    std::cout << "{\"fixture\":" << std::quoted(data.name)
+              << ",\"shape\":[" << g.rows << "," << g.cols << "," << g.arity << ","
+              << g.count << "," << (g.draws-1) << "],\"seed\":" << seed
+              << ",\"dso_forecast\":" << r.forecast
+              << ",\"pinned_bytes\":" << w.pinned_bytes()
+              << ",\"private_device_bytes\":" << w.device_bytes()
+              << ",\"label_bytes\":" << w.label_bytes()
+              << ",\"fnv\":[" << digest(data.x) << "," << digest(data.targets)
+              << "," << digest(data.means) << "," << digest(data.combos)
+              << "," << digest(r.scores) << "],\"ids\":";
+    emit(r.ids);
+    std::cout << ",\"hits\":"; emit(r.hits);
+    std::cout << ",\"corrected\":"; emit(r.p);
+}
+
+void gate(const Case& data, Resident& r, Workspace& w) {
+    r.gate();  // two public paths, every prefix, all members of the fixed family
+    if (data.name == "tie") {
+        std::vector<std::uint64_t> offsets(std::size_t(data.shape.rows)*3, 0);
+        bool rejected = false;
+        try {
+            w.run(Lean, true, {offsets.data(), offsets.size()});
+        } catch (const std::runtime_error& ex) {
+            rejected = std::string(ex.what()) == "private schedule excludes explicit offsets";
+        }
+        check(rejected, "private repeated gather");
+        r.repeated_control();
+        r.gate();
+    }
+    for (unsigned a = Native; a < arms; ++a) w.run(Arm(a), true);
+    const auto ref = reference(data);
+    const auto width = data.shape.count;
+    double error = 0.;
+    for (std::size_t i = 0; i < ref.scores.size(); ++i) {
+        const double expected = i < width ? r.observed[i] : r.scores.at(i - width);
+        const double e = std::abs(expected - ref.scores.at(i));
+        check(std::isfinite(e) && e <= 2e-13, "independent global histogram");
+        error = std::max(error, e);
+    }
+    r.restore_check();
+    identify(data, r, w);
+    std::cout << ",\"max_abs_host\":" << error << ",\"observed\":";
+    emit(r.observed);
+    std::cout << ",\"nulls\":"; emit(r.scores);
+    std::cout << ",\"maxima\":"; emit(r.maxima);
+    std::cout << "}\n";
+}
+
+void bench(const Case& data, Resident& r, Workspace& w, unsigned launch) {
+    constexpr std::array<unsigned, arms> order{0, 1, 7, 2, 6, 3, 5, 4};
+    for (unsigned a = 0; a < arms; ++a) w.run(Arm((a + launch) % arms), true);
+    r.restore_check();
+    identify(data, r, w);
+    std::cout << ",\"launch\":" << launch << ",\"samples\":[";
+    // Each arm visits every position. Every distinct directed predecessor
+    // pair occurs once within the eight rows of this Williams design.
+    for (unsigned row = 0; row < arms; ++row) {
+        for (unsigned col = 0; col < arms; ++col) {
+            const unsigned j = launch % 2 ? arms - 1 - col : col;
+            const unsigned arm = (order[j] + row + launch * 3) % arms;
+            const auto v = w.run(Arm(arm), false);
+            if (row || col) std::cout << ",";
+            std::cout << "[" << std::quoted(names[arm]) << ","
+                      << v.request_ns << "," << v.shuffle_ns << "]";
+        }
+        r.restore_check();
+    }
+    std::cout << "]}\n";
+}
+
+void study(Library& lib, Policy policy, const std::string& name, int launch) {
+    const auto data = fixture(name);
+    const auto ids = name == "tie" ? detail::Ids{0} : detail::Ids{};
+    Resident r(lib, data, seed, ids);
+    Workspace w(data, r, policy);
+    if (launch < 0) gate(data, r, w);
+    else bench(data, r, w, unsigned(launch));
+    w.close();
+    r.close();
+}
+
+int driver(int argc, char** argv) {
+    std::cout << std::setprecision(17);
+    check(argc == 4 || argc == 6, "prefix DSO DIGEST check|bench [LAUNCH PANEL]");
+    const std::string mode(argv[3]);
+    check((mode == "check" && argc == 4) || (mode == "bench" && argc == 6), "mode");
+    cu(cudaSetDevice(0));
+    const auto policy = device();
+    int id = -1;
+    cudaDeviceProp props{};
+    cu(cudaGetDevice(&id));
+    cu(cudaGetDeviceProperties(&props, id));
+    check(id == 0 && props.major == 8 && props.minor == 9, "sm89 control");
+    Library lib(argv[1], argv[2]);
+    std::cout << "{\"dso\":" << std::quoted(lib.sha) << ",\"mode\":" << std::quoted(mode) << "}\n";
+    if (mode == "check") {
+        study(lib, policy, "tie", -1);
+        for (const auto* key : panels) study(lib, policy, key, -1);
+    } else {
+        const std::string number(argv[4]), name(argv[5]);
+        check(number.size() == 1 && number[0] >= '0' && number[0] <= '7', "launch");
+        check(std::find(panels.begin(), panels.end(), name) != panels.end(), "fixture");
+        study(lib, policy, name, number[0]-'0');
+    }
+    lib.close();
+    return std::cout.flush() ? 0 : 1;
+}
+
+}  // namespace
+}  // namespace tag_study::prefix
+
+int main(int argc, char** argv) try {
+    return tag_study::prefix::driver(argc, argv);
+} catch (const std::exception& error) {
+    std::cerr << "MI96 null bank: " << error.what() << '\n';
+    return 1;
+}
