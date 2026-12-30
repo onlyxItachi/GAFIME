@@ -1,0 +1,96 @@
+{
+  "controls": {
+    "TG33_DROP": {
+      "exit": 1,
+      "stderr": "MI96 delivery: returned maxima",
+      "stdout_prefix_lines": 2,
+      "stdout_sha256": "bbeb899eba40c26ccbcdb2802ed4f371a80df08344ce67b7de666798edeb0e14"
+    },
+    "TG33_STALE": {
+      "exit": 1,
+      "stderr": "MI96 delivery: hit vector",
+      "stdout_prefix_lines": 2,
+      "stdout_sha256": "bbeb899eba40c26ccbcdb2802ed4f371a80df08344ce67b7de666798edeb0e14"
+    }
+  },
+  "dso_sha256": "45fc45ec8b5d72f04cfff9367deb87eacb86c8d5801c2af8015d9533448854ac",
+  "mutation": "--- a/tests/gpu/experiments/cuda_mi_prefix_delivery.cuh\n+++ b/tests/gpu/experiments/cuda_mi_prefix_delivery.cuh\n@@ -1,3 +1,4 @@\n+#include <cstdlib>\n // TG33. Warm transport experiment, bounded to TG31's mixed MI96 fixtures.\n #pragma once\n #include \"cuda_mi_prefix_workspace.cuh\"\n@@ -122,14 +123,14 @@\n         __asm__ __volatile__(\"\" : : \"r\"(w.bank.p) : \"memory\");\n         const auto ready = Clock::now();\n         if (device) {\n-            w.observations.put(r.thresholds);\n+            w.observations.put(std::getenv(\"TG33_STALE\") ? states[0].oracle.thresholds : r.thresholds);\n             cu(cudaMemsetAsync(w.counts.p, 0, w.counts.bytes(), nullptr));\n         }\n         cu(cudaMemcpyAsync(w.targets.p, w.bank.p, w.targets.bytes(), cudaMemcpyHostToDevice, nullptr));\n         w.score(LeanSwap);\n         for (unsigned d = 0; d < draws; ++d) {\n             cu(w.k->selected_metric_max(w.result.p + d*w.g.count, w.g.count, w.metric.p, 1,\n-                                        out + d, w.policy, nullptr));\n+                   (std::getenv(\"TG33_DROP\") && via == Via::Mapped && d == 0 ? w.maxima.p : out+d), w.policy, nullptr));\n             if (device) {\n                 cu(w.k->accumulate_exceedances(out + d, w.metric.p, 1, w.observations.p,\n                                                w.observations.n, w.counts.p, w.policy, nullptr));\n",
+  "published_gate_source": "28ba1065a7fb331ceebf3fa1f0e66e4a01d83504",
+  "runs": {
+    "delivery": {
+      "binary_sha256": "2cf1777b8fba1d3cc80133eb08336e2507aea5a9ae6cf3ce13d6dba32ad5e5c7",
+      "build": {
+        "capture_sha256": "9d84b3497f77643dec131e5c5faa6c5f6af2b06b891ce570f83546d5e92a00ab",
+        "end": "2026-12-30T01:46:01+00:00",
+        "rc": 0,
+        "start": "2026-12-30T01:45:49+00:00"
+      },
+      "capture": {
+        "capture_sha256": "1b901b696fb21a246b7e6022f0b14f0ab8ce3bdfde92f8a5d57dd64f2b482a10",
+        "end": "2026-12-30T01:46:25+00:00",
+        "rc": 0,
+        "start": "2026-12-30T01:46:19+00:00"
+      },
+      "gate_lines": 7,
+      "gate_sha256": "c1f04f0c8ecba08039ffab6830e369992360470beef6ff2633678a4b4d0f3720",
+      "git_archive_sha256": "305393e44b2bde98e4aaea785454bafe6827b1588890bf51b8fc56e4394a3370",
+      "manifest_difference": [
+        "tests/gpu/experiments/cuda_mi_prefix_delivery.cuh"
+      ],
+      "manifest_sha256": "1764df139b074a6f8c1b09d62f35a71957c7fdbf6474e753c73b63ea9d7a8aeb",
+      "source_manifest_sha256": "75ae4f9205fd7706f3cd4802d41ed79c483b2b951d56b17a7b2c17a4d5712535"
+    },
+    "draw-lanes": {
+      "binary_sha256": "197d1c94e60f8779c378e32205da6c29f9da1b5790a4e28f3bd97c53fee2ef72",
+      "build": {
+        "capture_sha256": "85d9da2a27d26ee54f552fbac7ccb0740aed4eb42fc565455bf818fc0dcd8c75",
+        "end": "2026-12-30T01:42:33+00:00",
+        "rc": 0,
+        "start": "2026-12-30T01:42:20+00:00"
+      },
+      "capture": {
+        "capture_sha256": "675bc62e664523cced4367925320f63ab87e06717df5aacd633260a2abb76f96",
+        "end": "2026-12-30T01:46:19+00:00",
+        "rc": 0,
+        "start": "2026-12-30T01:46:14+00:00"
+      },
+      "gate_lines": 15,
+      "gate_sha256": "fc91b211bf115f123b25eb91417b9c28d0ee4bd5c854b7a27ef6662621296e07",
+      "git_archive_sha256": "faa6654a59d0266d880119feade77c012cce5cd1ab39cbfb89f9fe0b1e5c916a",
+      "manifest_difference": [
+        "tests/gpu/experiments/cuda_mi_prefix_delivery.cu",
+        "tests/gpu/experiments/cuda_mi_prefix_delivery.cuh",
+        "tests/gpu/experiments/cuda_mi_prefix_delivery.md"
+      ],
+      "manifest_sha256": "33071d13649e0a6e1ba66a33b03868b688c5f9b7fb6607ccd273a70ab52c27c3",
+      "source_manifest_sha256": "886b62ed7b40e04edb305dc56a8f6413f612285cf8ca496857bdfe461986d3d0"
+    },
+    "full-null": {
+      "binary_sha256": "00665874d159327effed592ed15339df046de1923e1e4e7e457385c883e171b7",
+      "build": {
+        "capture_sha256": "c551720f3238c70dbe50d1fb3b2ce0bbbf79011544d027c21d18c06dbd6b97b9",
+        "end": "2026-12-30T01:42:20+00:00",
+        "rc": 0,
+        "start": "2026-12-30T01:42:08+00:00"
+      },
+      "capture": {
+        "capture_sha256": "dbfa0ed7ab1b9d48a7baa2358234784feeb06455698e3f593a650cd58ed88bac",
+        "end": "2026-12-30T01:46:14+00:00",
+        "rc": 0,
+        "start": "2026-12-30T01:46:09+00:00"
+      },
+      "gate_lines": 15,
+      "gate_sha256": "79d8193a12e094ec3d51e3f10667851309e87907524b3bd2f63ca76702592f25",
+      "git_archive_sha256": "faa6654a59d0266d880119feade77c012cce5cd1ab39cbfb89f9fe0b1e5c916a",
+      "manifest_difference": [
+        "tests/gpu/experiments/cuda_mi_prefix_delivery.cu",
+        "tests/gpu/experiments/cuda_mi_prefix_delivery.cuh",
+        "tests/gpu/experiments/cuda_mi_prefix_delivery.md"
+      ],
+      "manifest_sha256": "c6c6d38f11d388170da89d0e1faaf12572bcf5fea8f61baf8dc8c12c669f13f8",
+      "source_manifest_sha256": "886b62ed7b40e04edb305dc56a8f6413f612285cf8ca496857bdfe461986d3d0"
+    }
+  },
+  "source": "1a1fcf8a1579f45c7d3f6d2c8b95ebb5b13a667e",
+  "tree": "345eccafa3f3e9128181edcbdc6dac7d1cf17b6f"
+}
