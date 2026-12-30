@@ -84,3 +84,8 @@ cost, full estimator parity, performance, graph behavior or significance
 decisions. Use matched ordinary and experimental libraries for those
 questions. Do not install the experimental payload in a standard package.
 Rollback consists of rebuilding with the option off.
+
+The [Ada evidence](../../../docs/evidence/v1.1-cuda-mi-count-ratio/README.md)
+records both failed shortcuts, the installed-library comparisons, maxT
+decision checks and an offline replay. No latency claim follows from the
+static instruction counts.
