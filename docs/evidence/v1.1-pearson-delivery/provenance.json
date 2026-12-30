@@ -1,0 +1,56 @@
+{
+  "batch": [
+    {
+      "batch": 0,
+      "ended_utc": "2026-12-30T00:55:15+00:00",
+      "exit": 0,
+      "final_compute_clients": 0,
+      "guard_elapsed_s": 2.567,
+      "initial_compute_clients": 0,
+      "started_utc": "2026-12-30T00:55:12+00:00"
+    },
+    {
+      "batch": 1,
+      "ended_utc": "2026-12-30T00:57:33+00:00",
+      "exit": 0,
+      "final_compute_clients": 0,
+      "guard_elapsed_s": 2.563,
+      "initial_compute_clients": 0,
+      "started_utc": "2026-12-30T00:57:31+00:00"
+    }
+  ],
+  "commands": {
+    "compile": "nvcc --threads 1 -ccbin /usr/bin/g++ -std=c++17 -O3 -arch=sm_89 --prec-div=true --prec-sqrt=true --ftz=false -Xcompiler=-fno-fast-math\\,-ffp-contract=off -Xptxas=-v -I . tests/gpu/experiments/cuda_pearson_groups.cu -o groups"
+  },
+  "compiler_binaries_sha256": {
+    "nvcc": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+    "x86_64-linux-gnu-g++-15": "e6718f7e0c7d057c3ff77b550c603da9bc4030e3ede3c053705acce1293dbe4d"
+  },
+  "control_sha256": {
+    "bench.jsonl": "086ab416fcbb4dd08110c463d8ebef28c3bd78291ced4380e6ae694548833b4a",
+    "check.jsonl": "edf4321a5d4888ccda66a70917dc69231d7fa0072d50bf1666e0018aab6e1f41",
+    "memcheck.jsonl": "a9e04d029aea54d2389c1980f1d43ce04657cae658007f310fb7ac5327520b29",
+    "synccheck.jsonl": "79a891364e1071cbd00def2b3e58d3bef97c9b2b950e2d54f3bbeaae506da5c9",
+    "verify.jsonl": "85d22b9454b6f21d9645b165c2d834fe65f0b84055f05078e5db3fd7accd1158"
+  },
+  "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "driver": "620.70.10",
+  "execution_script_sha256": {
+    "gp-time31.sh": "0c6123fe518e302ca785394c039b3c9263c29365b992f2112ad1eb2b342e72aa",
+    "gp31build.sh": "0a9c471aa74d7b8f917dbe6ce7dbeec286dc678adcc474b748a721297e665b92",
+    "gp31gate.sh": "71bde35fcf48bc1ed4dd9f5963ee4f835c030b8cdee2756e87e758fee4621902",
+    "guard.py": "879188503a374490c1c6cc4c0afa38daabf221c376e699df51b955b59efe57af",
+    "quietRam30.py": "10272dd3ef3be1d7c25d5946f90287839f122c6118f89e0841fea03da7d5de91"
+  },
+  "host": "GCC 15.2.0",
+  "host_clock": "steady_clock",
+  "manifest_sha256": "bd0819f6cdc9c6fe61e1cf5ae63fcbe17722f415af09762aed09cfb01c9eed98",
+  "nvcc": "13.5.37",
+  "order": "twelve independent processes in two blocks of six",
+  "sanitizer": "2026.2.1.0",
+  "sm": 89,
+  "source": "954c62706fd6f02b43ff5eab54abc14a3dacd1e9",
+  "timing_unit": "ns",
+  "tree": "92a86058227df645322f682224052b712ee2dfdd",
+  "workload": "fixed Pearson, binary 1024 rows, 8 then 32 columns, 20 draws, seed 201"
+}
