@@ -1,0 +1,132 @@
+{
+  "abi_payload_sha256": "990a3c3411a582978078ad52a78e0265885eccd352823c338c8c851b7abc32b4",
+  "historical": {
+    "historical": {
+      "hits": [
+        25,
+        0,
+        0
+      ],
+      "n": 517,
+      "p": [
+        "0x1.0000000000000p+0",
+        "0x1.3b13b13b13b14p-5",
+        "0x1.3b13b13b13b14p-5"
+      ]
+    },
+    "historical-1023": {
+      "hits": [
+        15,
+        6,
+        6
+      ],
+      "n": 1023,
+      "p": [
+        "0x1.0000000000000p+0",
+        "0x1.c000000000000p-2",
+        "0x1.c000000000000p-2"
+      ]
+    },
+    "historical-255": {
+      "hits": [
+        15,
+        4,
+        4
+      ],
+      "n": 255,
+      "p": [
+        "0x1.0000000000000p+0",
+        "0x1.4000000000000p-2",
+        "0x1.4000000000000p-2"
+      ]
+    },
+    "historical-257": {
+      "hits": [
+        15,
+        2,
+        2
+      ],
+      "n": 257,
+      "p": [
+        "0x1.0000000000000p+0",
+        "0x1.8000000000000p-3",
+        "0x1.8000000000000p-3"
+      ]
+    },
+    "historical-513": {
+      "hits": [
+        15,
+        6,
+        6
+      ],
+      "n": 513,
+      "p": [
+        "0x1.0000000000000p+0",
+        "0x1.c000000000000p-2",
+        "0x1.c000000000000p-2"
+      ]
+    }
+  },
+  "numeric_abi": {
+    "collection_restoration_checkpoints_per_mode": 108,
+    "modes": [
+      "eager",
+      "graph_requested"
+    ],
+    "per_mode": {
+      "adjacent_pairs": 269,
+      "cases": 13,
+      "explicit_prefixes": 95,
+      "implicit_prefixes": 87,
+      "selected_zero_prefixes": 2
+    }
+  },
+  "standalone": {
+    "all": {
+      "ambiguous_pairs": 316,
+      "avoided_dots": 100,
+      "avoided_replay_draws": 84,
+      "avoided_replay_scores": 258,
+      "cases": 30,
+      "draws": 138,
+      "live_dots": 281,
+      "no_live_cases": 6,
+      "oracle_draw_exact_scores": 3,
+      "oracle_exact_scores": 10,
+      "replay_draws": 54,
+      "replay_scores": 123,
+      "scores": 381
+    },
+    "binary": {
+      "ambiguous_pairs": 303,
+      "avoided_dots": 92,
+      "avoided_replay_draws": 67,
+      "avoided_replay_scores": 220,
+      "cases": 22,
+      "draws": 118,
+      "live_dots": 247,
+      "no_live_cases": 3,
+      "oracle_draw_exact_scores": 1,
+      "oracle_exact_scores": 5,
+      "replay_draws": 51,
+      "replay_scores": 119,
+      "scores": 339
+    },
+    "multilevel": {
+      "ambiguous_pairs": 13,
+      "avoided_dots": 8,
+      "avoided_replay_draws": 17,
+      "avoided_replay_scores": 38,
+      "cases": 8,
+      "draws": 20,
+      "live_dots": 34,
+      "no_live_cases": 3,
+      "oracle_draw_exact_scores": 2,
+      "oracle_exact_scores": 5,
+      "replay_draws": 3,
+      "replay_scores": 4,
+      "scores": 42
+    }
+  },
+  "standalone_payload_sha256": "f30c65c0a67a1b36dcd7cdd357bd0ced53db0e452b425a7526fe30bc7b69cf33"
+}

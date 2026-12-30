@@ -54,3 +54,11 @@ docs/evidence/v1.1-single-block-topk/*.txt.gz binary !eol
 # Preserve typed rank counters and wheel digests.
 docs/evidence/v1.1-observed-target-ranks/* text eol=lf
 docs/evidence/v1.1-observed-target-ranks/*.json.xz binary !eol
+# Preserve the signed permutation controls and recorded digest inputs.
+docs/evidence/v1.1-signed-permutation/* text eol=lf
+tests/gpu/experiments/s61_* text eol=lf
+tests/gpu/experiments/s65_envelope.hpp text eol=lf
+tests/gpu/experiments/check_signed*.py text eol=lf
+tests/gpu/experiments/signed_*.py text eol=lf
+tests/gpu/experiments/cuda_signed_counts.cu text eol=lf
+tests/gpu/experiments/signed_cuts.cpp text eol=lf
