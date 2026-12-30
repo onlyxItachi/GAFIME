@@ -29,6 +29,12 @@
 #ifndef GAFIME_GPU_MI_ACCUMULATION_FP64
 #define GAFIME_GPU_MI_ACCUMULATION_FP64 0
 #endif
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+#if defined(GAFIME_ROCM_LOCAL_RECIPE_APPLY) || defined(GAFIME_ROCM_LOCAL_RECIPE_PEARSON)
+#error "Local signed replay is scoped to the ordinary payload only"
+#endif
+#include "../../tests/gpu/experiments/local_signed_replay.hpp"
+#endif
 
 namespace gafime_rocm_v1 {
 
@@ -861,6 +867,9 @@ struct PrecisionHipMatrix : HipMatrixHeader {
     bool spearman_target_ranks_ready;
     void* metric_values;
     uint64_t metric_value_capacity;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    gafime_gpu::SignedReplay signed_replay;
+#endif
     uint32_t* combo_indices;
     uint64_t combo_capacity;
     uint32_t* metric_ids;
@@ -1595,6 +1604,9 @@ void precision_invalidate_descriptor_cache(PrecisionHipMatrix* matrix) {
     if (matrix == nullptr) {
         return;
     }
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     matrix->descriptor_generation = 0;
     matrix->descriptor_combo_len = 0;
     matrix->descriptor_metric_id_len = 0;
@@ -2919,39 +2931,62 @@ int precision_execute_typed(
     if (!checked_mul_u64(total_rows, protocol->metric_ids.len, &metric_value_count)) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
-    void* previous_metric_values = matrix->metric_values;
-    status = ensure_precision_device_capacity(
-        &matrix->metric_values, &matrix->metric_value_capacity, metric_value_count,
-        sizeof(ResultT), matrix->unified_memory);
-    if (status != GAFIME_STATUS_OK) {
-        return status;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    const auto replay = matrix->signed_replay.begin(*matrix, *protocol, total_rows, result->capacity, [&] {
+        return precision_descriptors_resident(matrix, protocol) &&
+            precision_covariance_layout_matches(matrix, protocol);
+    });
+    if (!replay.reuse) {
+#endif
+        void* previous_metric_values = matrix->metric_values;
+        status = ensure_precision_device_capacity(
+            &matrix->metric_values, &matrix->metric_value_capacity, metric_value_count,
+            sizeof(ResultT), matrix->unified_memory);
+        if (status != GAFIME_STATUS_OK) {
+            return status;
+        }
+        if (previous_metric_values != matrix->metric_values) {
+            precision_destroy_graph_cache(matrix);
+        }
+        status = precision_prepare_descriptors(matrix, protocol);
+        if (status != GAFIME_STATUS_OK) {
+            return status;
+        }
+        // Build the target-rank cache before optional graph capture.  Cache
+        // construction is a lifecycle operation, not a host branch inside the
+        // captured or replayed hot-loop dispatch.
+        if (matrix->legacy_abi10) {
+            status = precision_prepare_spearman_target_rank_cache<float, double>(
+                matrix, protocol);
+        } else {
+            status = precision_prepare_spearman_target_rank_cache<StorageT, AccumT>(
+                matrix, protocol);
+        }
+        if (status != GAFIME_STATUS_OK) {
+            return status;
+        }
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
     }
-    if (previous_metric_values != matrix->metric_values) {
-        precision_destroy_graph_cache(matrix);
-    }
-    status = precision_prepare_descriptors(matrix, protocol);
-    if (status != GAFIME_STATUS_OK) {
-        return status;
-    }
-    // Build the target-rank cache before optional graph capture.  Cache
-    // construction is a lifecycle operation, not a host branch inside the
-    // captured or replayed hot-loop dispatch.
-    if (matrix->legacy_abi10) {
-        status = precision_prepare_spearman_target_rank_cache<float, double>(
-            matrix, protocol);
-    } else {
-        status = precision_prepare_spearman_target_rank_cache<StorageT, AccumT>(
-            matrix, protocol);
-    }
-    if (status != GAFIME_STATUS_OK) {
-        return status;
-    }
+#endif
     bool graph_replayed = false;
-    status = precision_execute_score_kernels<StorageT, AccumT, ResultT>(
-        matrix, protocol, metric_value_count, &graph_replayed);
-    if (status != GAFIME_STATUS_OK) {
-        return status;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    if (!replay.reuse) {
+#endif
+        status = precision_execute_score_kernels<StorageT, AccumT, ResultT>(
+            matrix, protocol, metric_value_count, &graph_replayed);
+        if (status != GAFIME_STATUS_OK) {
+            return status;
+        }
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    } else {
+        // Preserve the eager score boundary even on a hit, including its
+        // error observation before launching either top-one selector.
+        status = hip_status(hipDeviceSynchronize());
+        if (status != GAFIME_STATUS_OK) {
+            return status;
+        }
     }
+#endif
     size_t metric_value_bytes = 0;
     if (!checked_allocation_bytes(metric_value_count, sizeof(ResultT), &metric_value_bytes)) {
         return GAFIME_STATUS_OUT_OF_MEMORY;
@@ -3024,6 +3059,9 @@ int precision_execute_typed(
     if (selected_count == 0) {
         *result->row_count = 0;
         *result->flags &= ~GAFIME_RESULT_FLAG_GRAPH_REPLAYED;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+        matrix->signed_replay.finish(*matrix, replay, GAFIME_STATUS_OK);
+#endif
         return GAFIME_STATUS_OK;
     }
     uint64_t selected_metric_count = 0;
@@ -3071,6 +3109,9 @@ int precision_execute_typed(
     if (status == GAFIME_STATUS_OK) {
         *result->flags &= ~GAFIME_RESULT_FLAG_GRAPH_REPLAYED;
     }
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.finish(*matrix, replay, status);
+#endif
     return status;
 } catch (const std::bad_alloc&) {
     return GAFIME_STATUS_OUT_OF_MEMORY;
@@ -3870,6 +3911,9 @@ GAFIME_GPU_API int gafime_gpu_matrix_upload_v2(
     if (!execution_guard.acquired()) return GAFIME_STATUS_DEVICE_ERROR;
     PrecisionHipMatrix* matrix = precision_matrix_from_handle(matrix_handle);
     if (matrix == nullptr || matrix->legacy_abi10) return GAFIME_STATUS_INVALID_ARGUMENT;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     int status = gafime_gpu_abi::validate_numeric_route(route);
     if (status != GAFIME_STATUS_OK) return status;
     if (route->profile != matrix->profile || rows != matrix->rows || cols != matrix->cols) {
@@ -3912,6 +3956,9 @@ GAFIME_GPU_API int gafime_gpu_matrix_update_target_v2(
     if (!execution_guard.acquired()) return GAFIME_STATUS_DEVICE_ERROR;
     PrecisionHipMatrix* matrix = precision_matrix_from_handle(matrix_handle);
     if (matrix == nullptr || matrix->legacy_abi10) return GAFIME_STATUS_INVALID_ARGUMENT;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     int status = gafime_gpu_abi::validate_numeric_route(route);
     if (status != GAFIME_STATUS_OK) return status;
     if (route->profile != matrix->profile || rows != matrix->rows) {
@@ -3939,6 +3986,10 @@ GAFIME_GPU_API int gafime_gpu_execute_v2(
     if (!execution_guard.acquired()) return GAFIME_STATUS_DEVICE_ERROR;
     PrecisionHipMatrix* matrix = precision_matrix_from_handle(matrix_handle);
     if (matrix == nullptr || matrix->legacy_abi10) return GAFIME_STATUS_INVALID_ARGUMENT;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    gafime_gpu::SignedReplay::Execution replay_call(
+        matrix->signed_replay, matrix->dispatch == precision_dispatch_for_profile(matrix->profile));
+#endif
     int status = gafime_gpu_abi::validate_numeric_launch_protocol(protocol, matrix->profile);
     if (status != GAFIME_STATUS_OK) return status;
     status = gafime_gpu_abi::validate_numeric_result_table(
@@ -4047,6 +4098,9 @@ GAFIME_GPU_API int gafime_gpu_permutation_pvalues_v2(
     if (!execution_guard.acquired()) return GAFIME_STATUS_DEVICE_ERROR;
     PrecisionHipMatrix* matrix = precision_matrix_from_handle(matrix_handle);
     if (matrix == nullptr || matrix->legacy_abi10) return GAFIME_STATUS_INVALID_ARGUMENT;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     int status = gafime_gpu_abi::validate_numeric_launch_protocol(protocol, matrix->profile);
     if (status != GAFIME_STATUS_OK || !matrix->content_valid) {
         return status == GAFIME_STATUS_OK ? GAFIME_STATUS_INVALID_ARGUMENT : status;
@@ -4101,6 +4155,9 @@ GAFIME_GPU_API int gafime_gpu_interaction_diagnostics_v2(
     if (!execution_guard.acquired()) return GAFIME_STATUS_DEVICE_ERROR;
     PrecisionHipMatrix* matrix = precision_matrix_from_handle(matrix_handle);
     if (matrix == nullptr || matrix->legacy_abi10) return GAFIME_STATUS_INVALID_ARGUMENT;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     int status = gafime_gpu_abi::validate_numeric_diagnostics(diagnostics, matrix->profile);
     if (status != GAFIME_STATUS_OK) return status;
     GafimeInteractionDiagnosticBatch internal{};
