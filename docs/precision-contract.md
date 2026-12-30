@@ -551,6 +551,25 @@ before FP32 conversion gives the nearest FP32 value to 0.05. Rounding
 first gives the next larger FP32 value. At 53,687,093 hits in
 1,073,741,824 draws the change goes in the opposite direction.
 
+#### Core temporal null draws
+
+After selection and generation for **this** permuted target, a validated
+Core plan with materialized descriptors and no rank limit can collect
+all metric extremes in one scoring pass. Screened unaries can contribute
+their existing score table. Each remaining descriptor enters the same
+typed scorer, including its selected MI template. Reduce absolute finite
+Pearson and Spearman scores and the ordinary one-sided MI and R² scores.
+Only the family maximum contributes to the comparison, so multiple
+winners at the same extreme still count as a single hit per draw.
+Full-family rank admission, observed ranking and bootstrap calculations
+are unchanged. Other routes retain their existing draw execution.
+
+A lag's missing prefix can make its whole-column center nonfinite.
+The lag can still score as a unary. A centered product including that
+lag then has no finite pairs. This differs from trimming all input
+columns before computing the centers. See the
+[temporal measurements and five-row examples](evidence/v1.1-temporal-maxima/README.md).
+
 #### Implicit CUDA and ROCm draws
 
 On the native precision routes each draw starts from the original host

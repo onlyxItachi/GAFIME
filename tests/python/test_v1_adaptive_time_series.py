@@ -223,6 +223,77 @@ def test_time_series_maxt_matches_independent_adaptive_reference(
         )
 
 
+@pytest.mark.skipif(_BACKEND != "core", reason="Core temporal draw reduction")
+@pytest.mark.parametrize(
+    "precision,approximate", [("fp32", True), ("mixed", False), ("fp64", False)]
+)
+def test_screened_maxt_matches_full_public_draws_and_preserves_bootstrap(
+    precision, approximate
+):
+    """Use fresh ordinary reports as a full-family oracle for the reduction."""
+    X, target = _fixture()
+    config = _config(
+        precision,
+        metric_names=("pearson", "spearman", "mutual_info", "r2"),
+        mi_approximate=approximate,
+        permutation_tests=6,
+        num_repeats=3,
+        significance_top_n=1,
+        permutation_p_threshold=0.5,
+        stability_std_threshold=0.25,
+    )
+    config = replace(
+        config,
+        budget=replace(
+            config.budget,
+            max_comb_size=2,
+            top_features_for_higher_k=5,
+            max_combinations_per_k=11,
+        ),
+    )
+    report = GafimeEngine(config).analyze(X, target)
+    stable = GafimeEngine(replace(config, permutation_tests=0)).analyze(X, target)
+    assert list(report.stability) == list(stable.stability)
+    (result,) = report.permutations
+    (bootstrap,) = report.stability
+    assert result.candidate_id == bootstrap.candidate_id
+    observed = {row.candidate_id: row.metrics for row in report.interactions}
+    observed = observed[result.candidate_id]
+
+    def extreme(name, value):
+        if not math.isfinite(value):
+            return -math.inf
+        return abs(value) if name in ("pearson", "spearman") else value
+
+    replay = replace(config, permutation_tests=0, num_repeats=1)
+    hits = dict.fromkeys(config.metric_names, 0)
+    changed = False
+    for index in range(config.permutation_tests):
+        shuffled = _permuted(target, config.random_seed, index)
+        draw = GafimeEngine(replay).analyze(X, shuffled)
+        changed |= draw.feature_names != report.feature_names
+        rows = list(draw.interactions)
+        assert len(rows) == 21  # 11 admitted unaries and all 10 screened pairs
+        for name in hits:
+            maximum = max(extreme(name, row.metrics[name]) for row in rows)
+            hits[name] += maximum >= extreme(name, observed[name])
+    assert changed
+    cast = _f32 if precision == "fp32" else float
+    expected = {
+        name: cast((count + 1) / (config.permutation_tests + 1))
+        for name, count in hits.items()
+    }
+    assert result.p_values == expected
+    assert report.decision.signal_detected == any(
+        expected[name] <= config.permutation_p_threshold
+        and math.isfinite(observed[name])
+        and observed[name] != 0
+        and bootstrap.metrics_mean[name] != 0
+        and bootstrap.metrics_std[name] <= config.stability_std_threshold
+        for name in expected
+    )
+
+
 @pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
 @pytest.mark.parametrize("generated_cap", [1, 6])
 def test_time_series_update_reselects_sources_and_matches_fresh_compile(
