@@ -272,6 +272,68 @@ mod screened_device {
         }
     }
 
+    // Two feature-only and two target-only sentinels leave both feature
+    // means zero and both resident magnitude bounds at 1. The 64 paired
+    // rows have independent signs. The first unary has r = -1. The pair
+    // has zero covariance, but the product of its two positive sums of
+    // squares rounds to zero in the narrow lane. Its rank must be empty,
+    // not a finite zero and not an instruction to erase the unary maximum.
+    fn higher_only_empty_rank(backend_kind: u32, precision: PrecisionProfile) {
+        let mut cfg = EngineConfig {
+            backend_kind,
+            precision,
+            permutation_tests: 1,
+            metric_ids: vec![GAFIME_METRIC_PEARSON, GAFIME_METRIC_R2],
+            ..Default::default()
+        };
+        cfg.budget.max_comb_size = 2;
+        cfg.budget.max_combinations_per_k = 2;
+        cfg.budget.top_features_for_higher_k = 2;
+        let mut x = vec![1., 1., -1., -1., f64::NAN, f64::NAN, f64::NAN, f64::NAN];
+        let mut y = vec![f64::NAN, f64::NAN, 1., -1.];
+        // Pair denominator squared is 2^-154 in the FP32 storage case.
+        // Mixed accumulation retains it. For FP64 construct 2^-1128.
+        let (sx, sy) = match precision {
+            PrecisionProfile::Fp64 => (2.0_f64.powi(-180), 2.0_f64.powi(-210)),
+            _ => (2.0_f64.powi(-20), 2.0_f64.powi(-43)),
+        };
+        for i in 0..64 {
+            let a = if i & 1 == 0 { -1. } else { 1. };
+            let b = if i & 2 == 0 { -1. } else { 1. };
+            x.extend([a * sx, b * sx]);
+            y.push(-a * sy);
+        }
+        let draw = state(&cfg, &x, &y);
+        let full = draw.complete_family().unwrap();
+        let split = reusable_generated_screen(&draw, full, &cfg.metric_ids).unwrap();
+        assert_eq!(split.higher.plan().planned_row_count(), 1);
+        let rank = extremum_rank(GAFIME_METRIC_PEARSON, true);
+        let mut result = PrecisionOwnedResultTable::new(
+            precision,
+            split.higher.ranked_result_capacity(rank).unwrap(),
+            split.higher.result_max_arity(),
+            split.higher.result_metric_count(),
+        );
+        execute_extremum_into(&draw.backend, &split.higher, rank, &mut result).unwrap();
+        assert_eq!(
+            result.row_count(),
+            usize::from(precision == PrecisionProfile::Mixed)
+        );
+        match precision {
+            PrecisionProfile::Fp32 => {
+                compare(&draw, &cfg, |v| v.as_f32());
+                let maxima = generated_draw_maxima(&draw, &cfg, |v| v.as_f32()).unwrap();
+                assert_eq!(precision_values_slice(&maxima).as_f32().unwrap(), &[1., 1.]);
+            }
+            _ => {
+                compare(&draw, &cfg, |v| v.as_f64());
+                let maxima = generated_draw_maxima(&draw, &cfg, |v| v.as_f64()).unwrap();
+                assert_eq!(precision_values_slice(&maxima).as_f64().unwrap(), &[1., 1.]);
+            }
+        }
+        eprintln!("screened {backend_kind} {precision:?} higher-only underflow passed");
+    }
+
     #[test]
     #[ignore = "requires GAFIME_DRAW_BACKEND with the explicit CUDA or ROCm ABI 1.1 payload"]
     fn generated_screen_matches_ranked_and_complete_tables() {
@@ -281,6 +343,7 @@ mod screened_device {
             _ => panic!("expected cuda or rocm"),
         };
         for precision in PROFILES {
+            higher_only_empty_rank(backend_kind, precision);
             for (rows, missing, bins, cap) in [
                 (32, false, 2, 8),
                 (127, false, 96, 6),
