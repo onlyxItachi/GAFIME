@@ -1893,17 +1893,27 @@ fn update_draw_maxima<T: HostSignificanceScalar>(
     metric_ids: &[u32],
     maxima: &mut [T],
 ) -> Result<(), PyBoundaryError> {
-    let plan = if let Some(screened) = &draw.screened {
-        update_table_maxima::<T>(&screened.unary_table, metric_ids, maxima)?;
-        &screened.higher
-    } else {
-        draw.primary.as_ref().ok_or_else(|| {
-            PyBoundaryError::InvalidInput(
-                "adaptive GPU significance did not produce a draw plan".to_string(),
-            )
-        })?
-    };
-    update_ranked_plan_maxima::<T>(backend, plan, metric_ids, maxima)
+    if let Some(screened) = &draw.screened {
+        return update_screened_maxima(backend, screened, metric_ids, maxima);
+    }
+    let plan = draw.primary.as_ref().ok_or_else(|| {
+        PyBoundaryError::InvalidInput(
+            "adaptive GPU significance did not produce a draw plan".to_string(),
+        )
+    })?;
+    update_ranked_plan_maxima(backend, plan, metric_ids, maxima)
+}
+
+// Both parts belong to the same matrix and draw. Never reuse a screen
+// computed against another target, even if its shortlist happens to agree.
+fn update_screened_maxima<T: HostSignificanceScalar>(
+    backend: &CompiledContinuousBackend,
+    screened: &ScreenedContinuousExecution,
+    metric_ids: &[u32],
+    maxima: &mut [T],
+) -> Result<(), PyBoundaryError> {
+    update_table_maxima(&screened.unary_table, metric_ids, maxima)?;
+    update_ranked_plan_maxima(backend, &screened.higher, metric_ids, maxima)
 }
 
 pub(crate) fn execute_device_decision_path_null_maxima(
@@ -1931,7 +1941,8 @@ pub(crate) fn execute_device_decision_path_null_maxima(
 /// The host selects and materializes the generated family for this target.
 /// Core folds each admitted materialized row once, reusing the unary scores
 /// from screening when available. Devices rank the complete family through
-/// bounded `top_k=1` queries. Both routes retain complete-family admission
+/// bounded `top_k=1` queries by default. The local screen experiment reuses
+/// the current draw's device unaries. Both routes retain complete-family admission
 /// because the selected higher-order descriptors can change on every draw.
 pub(crate) fn execute_generated_null_maxima(
     config: &EngineConfig,
@@ -1983,8 +1994,41 @@ fn generated_draw_maxima<T: HostSignificanceScalar + Send + Sync>(
             return Ok(T::into_precision_values(maxima));
         }
     }
+    #[cfg(feature = "local-screened-device-maxima")]
+    if let Some(screened) = reusable_generated_screen(state, complete, metric_ids) {
+        // Keep the complete, full-width ranked admission. The actual native
+        // peak queries still precede every higher-order ranking. A smaller
+        // launch can fit without the growth a combined launch would require.
+        for &metric in metric_ids {
+            complete.ranked_result_capacity(extremum_rank(metric, true))?;
+        }
+        update_screened_maxima(&state.backend, screened, metric_ids, &mut maxima)?;
+        return Ok(T::into_precision_values(maxima));
+    }
     update_ranked_plan_maxima(&state.backend, complete, metric_ids, &mut maxima)?;
     Ok(T::into_precision_values(maxima))
+}
+
+#[cfg(feature = "local-screened-device-maxima")]
+fn reusable_generated_screen<'a>(
+    state: &'a ContinuousRunState,
+    complete: &PreparedContinuousExecution,
+    metric_ids: &[u32],
+) -> Option<&'a ScreenedContinuousExecution> {
+    let screened = state.screened.as_ref()?;
+    let higher = screened.higher.plan();
+    let full = complete.plan();
+    let unary = &screened.unary_table;
+    let eligible = matches!(
+        &state.backend,
+        CompiledContinuousBackend::Cuda { .. } | CompiledContinuousBackend::Rocm { .. }
+    ) && [full, higher].iter().all(|p| {
+        p.rank().top_k == 0 && !p.uses_generated_descriptors() && p.metric_ids() == metric_ids
+    }) && higher.planned_row_count() != 0
+        && unary.metric_count() == metric_ids.len()
+        && (unary.row_count() as u64).checked_add(higher.planned_row_count())
+            == Some(full.planned_row_count());
+    eligible.then_some(screened)
 }
 
 fn update_row_maxima<T: HostSignificanceScalar>(
