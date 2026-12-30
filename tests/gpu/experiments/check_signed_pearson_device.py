@@ -4,7 +4,7 @@ Run with Python 3.11+ from this checkout and supply --backend cuda --library
 /absolute/path/to/libgafime_cuda.so --sha256 EXPECTED. Only a complete JSONL
 stream ending in the verified footer is evidence. The caller must independently
 bind the library digest to its build. The reference revision identifies the
-CPU oracle and launcher sources, not the provenance of a user-supplied DSO.
+CPU oracle. The source revision identifies the pinned CUDA implementation.
 
 Adapted from a8814286:tests/gpu/experiments/check_permutation_cut.py. Never
 refresh Y statistics by uploading shuffled labels. Probe each null magnitude
@@ -37,6 +37,10 @@ U, L, D = C.c_uint32, C.c_uint64, C.c_double
 ref = C.byref
 GRAPH = 1
 SEED = 201
+ARCHIVED_CASES = {
+    "historical": (517, 25),
+    **{f"historical-{n}": (n, 15) for n in controls.TIE_HITS},
+}
 
 
 class Significance(C.Structure):
@@ -138,11 +142,11 @@ def fixtures():
     levels = [(1, -math.nextafter(0.125, math.inf)), (1, -0.125)]
     yield "adjacent", x, y, [orders[1]] * 2, False, levels
 
-    n = 517
-    hot = [float(i == 0) for i in range(n)]
-    x = [[5.0] * n, hot, [-v for v in hot]]
-    y = [float(i < n // 3) for i in range(n)]
-    yield "historical", x, y, [cuda_order(n, j) for j in range(25)], True, None
+    for name, (n, draws) in ARCHIVED_CASES.items():
+        hot = [float(i == 0) for i in range(n)]
+        x = [[5.0] * n, hot, [-v for v in hot]]
+        y = [float(i < n // 3) for i in range(n)]
+        yield name, x, y, [cuda_order(n, j) for j in range(draws)], True, None
 
     n = 16384
     x = [0.0] * 8193 + [127.0] * 8191
@@ -185,6 +189,13 @@ def control(name, xs, y, orders, reports):
             and trial["replay_scores"] == 16,
             "historical prefix control",
         )
+    elif name in ARCHIVED_CASES:
+        n, draws = ARCHIVED_CASES[name]
+        hits = controls.TIE_HITS[n][-1]
+        require(
+            len(y) == n and len(orders) == draws and trial["counts"] == [draws, hits, hits],
+            f"native T256 model at {n}",
+        )
     elif name.startswith("mass-"):
         shifted = name == "mass-shifted"
         require(
@@ -221,7 +232,7 @@ def control(name, xs, y, orders, reports):
     return full["observed"], trial
 
 
-def measure(f, route, name, xs, y, orders, implicit, reports):
+def measure(f, route, name, xs, y, orders, implicit, reports, *, receipt):
     reference, trial = control(name, xs, y, orders, reports)
     n, width = len(y), len(xs)
     family = tuple(range(width))
@@ -383,6 +394,12 @@ def measure(f, route, name, xs, y, orders, implicit, reports):
             verify_restored()
             rows.append(row)
         require(rows[-1]["explicit"] == trial["p"], "final p-values")
+        if name in ARCHIVED_CASES:
+            require(implicit and (n, len(rows)) == ARCHIVED_CASES[name], "archive shape")
+            for schedule in ("explicit", "implicit"):
+                controls.check_archived(
+                    receipt, n, len(rows), words(observed), rows[-1][schedule]
+                )
         return dict(observed=words(observed), prefixes=rows)
 
     ok(f["alloc"](0, ref(desc), ref(handle)), "alloc")
@@ -424,6 +441,20 @@ def emit(row):
     )
 
 
+def checked_sources():
+    receipt = controls.controls()
+    require(
+        controls.digest(API)
+        == "dc1d39259d740601aa8a09488adb9b221ce6b1e5076e93f4f660745ddaf4a053"
+        and controls.digest(Path(model.__file__))
+        == "76286a8eb34373091028dab5dc949f09fcbb1400dd7e5b8d8eab86321ecb4c1c"
+        and controls.digest(Path(controls.__file__))
+        == "220c063dfb787d7c96ba0b7d00b34efe1ae3c7ce4806a232402e5faf8081bec2",
+        "reference identity",
+    )
+    return receipt
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("cuda",), required=True)
@@ -433,16 +464,7 @@ def main():
     require(args.library.is_absolute(), "absolute library path required")
     path = args.library.resolve(strict=True)
     require(path.is_file() and api._sha256(path) == args.sha256, "payload SHA-256")
-    controls.controls()
-    require(
-        controls.digest(API)
-        == "dc1d39259d740601aa8a09488adb9b221ce6b1e5076e93f4f660745ddaf4a053"
-        and controls.digest(Path(model.__file__))
-        == "76286a8eb34373091028dab5dc949f09fcbb1400dd7e5b8d8eab86321ecb4c1c"
-        and controls.digest(Path(controls.__file__))
-        == "dd4086ff28e49f47bfd64154adeda1e568a09e3a7ff31e48f3ae5859fe261f5a",
-        "reference identity",
-    )
+    receipt = checked_sources()
     lib = C.CDLL(str(path), mode=os.RTLD_NOW | os.RTLD_LOCAL)
     f, route, device = bind(lib)
     emit(
@@ -450,6 +472,8 @@ def main():
             schema="gafime.signed-pearson.device.v1",
             reference=REFERENCE,
             source=controls.SOURCE,
+            **controls.provenance(receipt),
+            controls_lf_sha256=controls.digest(Path(controls.__file__)),
             backend=args.backend,
             device=device,
             profile="fp64",
@@ -466,9 +490,10 @@ def main():
     )
     complete = []
     for spec in fixtures():
-        record = measure(f, route, *spec)
+        record = measure(f, route, *spec, receipt=receipt)
         emit(record)
         complete.append(record["case"])
+    require(set(ARCHIVED_CASES).issubset(complete), "missing archived CUDA control")
     require(
         args.library.resolve(strict=True) == path and api._sha256(path) == args.sha256,
         "payload changed",

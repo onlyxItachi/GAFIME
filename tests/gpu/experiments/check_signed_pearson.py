@@ -1,6 +1,7 @@
 """Bounded CPU controls for signed_pearson.py. No GPU or installed GAFIME required."""
 
 import argparse
+import csv
 import hashlib
 import itertools
 import json
@@ -14,16 +15,29 @@ import replay_pearson_routes as routes
 import signed_pearson as model
 
 
-SOURCE = "18624e9a5aa48257295791962ab651b742b9ec90"
+# The original proof used PROOF_BASE. At SOURCE only launch_select_topk_erased
+# changed in the pinned CUDA files. Neither the unranked scores nor maxT use it.
+PROOF_BASE = "18624e9a5aa48257295791962ab651b742b9ec90"
+SOURCE = "7b556406f06b8905f00d3582d712fdaa54910050"
 RECEIPT = "docs/evidence/v1.1-pearson-ties/main-cuda.json"
+MMA_LEDGER = "docs/evidence/v1.1-cuda-permutation-ties.csv"
+# Each tuple gives 15-draw hits per nonconstant column in the order
+# ideal, warp, DMMA, native CUDA T256. Only the last governs T256 replay.
+TIE_HITS = {
+    255: (5, 4, 5, 4),
+    257: (5, 3, 5, 2),
+    513: (6, 6, 0, 6),
+    1023: (6, 6, 0, 6),
+}
 PINS = {
     "src/cuda/precision_launcher.cu": "ce6560e3aaeffff52b5e70b8639a884ba349dae41940da4c6cf55aa9e4d7a75b",
-    "src/cuda/precision_kernels.cu": "be2d9ada7b4edb72ef67d1b18582c547784104a5c0f42a55aaac20ec95543541",
+    "src/cuda/precision_kernels.cu": "fa2c1c8de245260b9d3417ac5b8503216cd30c75c73efafb28b3f3dec2ed2d59",
     "src/cuda/kernels.cuh": "46177a39384cd9f00240c61c2cf1db746fdd039675e1e0ec8e073e60ff5fdb7c",
     "src/common/gpu_abi_impl.hpp": "cb859ff3b93fc0bc5978d5295c21c65173ee07b6e1ddd2b03ac40a5d7a362924",
     "tests/gpu/experiments/permutation_pearson_oracle.py": "646b54f7c1e5a09fb62f33c8207950e04cb5ef2627fec6fa9e389af0953d01a7",
     "tests/gpu/experiments/replay_pearson_routes.py": "8b6d89b933c0bfb832d9cddc93dcbd7d56cba91c0cac636446033e249c93045a",
     RECEIPT: "252a7044e065c8342f4f80eaa67c48ce1ee6ea2e5222d9470d31125cbf8eea26",
+    MMA_LEDGER: "deafc5598110b26d6672dcebcabda3a8517a9b54483073c039b7c6007521c581",
 }
 
 
@@ -34,6 +48,16 @@ def check(ok, message):
 
 def digest(path):
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def provenance(receipt):
+    return dict(
+        proof_base=PROOF_BASE,
+        kernels_lf_sha256=PINS["src/cuda/precision_kernels.cu"],
+        archive=receipt["source"],
+        archive_lf_sha256=PINS[RECEIPT],
+        mma_ledger_lf_sha256=PINS[MMA_LEDGER],
+    )
 
 
 def controls():
@@ -60,7 +84,60 @@ def controls():
         == ["0", "?", "?", "1"],
         "endpoints",
     )
-    return json.loads((root / RECEIPT).read_bytes())
+    receipt = json.loads((root / RECEIPT).read_bytes())
+    check(
+        receipt["source"] == "875ee932b1e4b4e512ac75aa9124225648e81770"
+        and receipt["backend"] == "cuda",
+        "native archive identity",
+    )
+    with (root / MMA_LEDGER).open(encoding="ascii", newline="") as stream:
+        ledger = {(int(r["rows"]), r["route"]): r for r in csv.DictReader(stream)}
+    failures = {
+        n for (n, _), row in ledger.items() if row["actual_hits"] != row["oracle_hits"]
+    }
+    check(failures == set(TIE_HITS), "all historical failure lengths")
+    for n, (ideal, warp, dmma, native) in TIE_HITS.items():
+        for route, hits in (("warp", warp), ("dmma", dmma)):
+            row = ledger[n, route]
+            check(
+                row["permutations"] == "15"
+                and row["oracle_hits"] == f"15|{ideal}|{ideal}"
+                and row["actual_hits"] == f"15|{hits}|{hits}",
+                f"historical {route} decisions at {n}",
+            )
+        check(
+            archived(receipt, n, 15)["observed"]["hits"] == native,
+            f"native CUDA decisions at {n}",
+        )
+    return receipt
+
+
+def archived(receipt, n, draws):
+    (record,) = [
+        r for r in receipt["records"] if r["rows"] == n and r["draws"] == draws
+    ]
+    return record
+
+
+def check_archived(receipt, n, draws, observed, p, counts=None):
+    """Check a T256 one-hot family directly against the installed CUDA record."""
+    record = archived(receipt, n, draws)
+    original = record["observed"]
+    hits, score = original["hits"], original["r"]
+    check(
+        observed == [0.0.hex(), score, (-float.fromhex(score)).hex()],
+        f"archived signed observations at {n}",
+    )
+    if counts is not None:
+        check(counts == [draws, hits, hits], f"archived hits at {n}")
+    # The numeric ABI exposes p only. The corrected values are distinct for
+    # all hit counts here, so the exact p word also checks the archived count.
+    corrected = ((hits + 1) / (draws + 1)).hex()
+    check(
+        corrected == original["p"] and p == [1.0.hex(), corrected, corrected],
+        f"archived corrected p at {n}",
+    )
+    return record
 
 
 def refusals():
@@ -241,24 +318,20 @@ def small():
 
 
 def historical(receipt):
-    for n in (15, 255, 257, 513, 517, 1023):
+    for n in sorted((15, 517, *TIE_HITS)):
         draws = 25 if n == 517 else 15
         x = [float(i == 0) for i in range(n)]
         y = [float(i < n // 3) for i in range(n)]
         trial = scheduled([[5.0] * n, x, [-v for v in x]], y, draws)
-        (archived,) = [
-            r for r in receipt["records"] if r["rows"] == n and r["draws"] == draws
-        ]
-        original = archived["observed"]
-        check(trial["observed"][1] == original["r"], "observed bits")
-        check(
-            trial["counts"] == [draws, original["hits"], original["hits"]],
-            "historical hit count",
+        record = check_archived(
+            receipt, n, draws, trial["observed"], trial["p"], trial["counts"]
         )
-        check(trial["p"][1] == original["p"], "corrected p")
+        if n in TIE_HITS:
+            ideal = TIE_HITS[n][0]
+            check(trial["ideal_counts"] == [draws, ideal, ideal], f"ideal ties at {n}")
         if n == 517:
             bits = "".join(str(int(draw["hits"][1])) for draw in trial["draws"])
-            check(bits == archived["prefix"] == "0" * 25, "prefix decisions")
+            check(bits == record["prefix"] == "0" * 25, "prefix decisions")
             check(trial["ideal_counts"] == [25, 8, 8], "ideal ties")
             check(
                 trial["replay_draws"] == 8 and trial["replay_scores"] == 16,
@@ -413,8 +486,8 @@ if __name__ == "__main__":
         json.dumps(
             dict(
                 source=SOURCE,
+                **provenance(receipt),
                 mode="CPU model",
-                archive=receipt["source"],
                 oracle=digest(Path(model.__file__)),
                 runner=digest(Path(__file__)),
             )

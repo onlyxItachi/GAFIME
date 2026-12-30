@@ -177,6 +177,8 @@ def prepare(selection, threads):
         if selection is not None:
             break
     require(expected, "unknown or empty case selection")
+    if selection is None:
+        require(set(device.ARCHIVED_CASES).issubset(expected), "missing archived CUDA control")
     struct.pack_into("<I", wire, 0, len(expected))
     return wire, expected
 
@@ -275,7 +277,7 @@ def main():
     args = parser.parse_args()
     path = args.binary
     require(payload_digest(path) == args.sha256, "binary SHA-256")
-    controls.controls()
+    receipt = device.checked_sources()
     wire, expected = prepare(args.case, args.threads)
     require(payload_digest(path) == args.sha256, "binary changed before execution")
     child = subprocess.run([str(path)], input=wire, stdout=subprocess.PIPE, check=True)
@@ -291,8 +293,24 @@ def main():
         check_case(name, parse(line), *reference)
         for (name, reference), line in zip(expected.items(), lines[1:], strict=True)
     ]
+    # The installed archive used T256. A T128 run retains the full matching
+    # geometry checks above and makes no comparison to the T256 hit counts.
+    archive_checked = []
+    if header["threads"] == 256:
+        for row in rows:
+            name, actual = row["case"], row["device"]
+            if name in device.ARCHIVED_CASES:
+                n, draws = device.ARCHIVED_CASES[name]
+                require(actual["n"] == n and len(actual["draws"]) == draws, "archive shape")
+                controls.check_archived(
+                    receipt, n, draws, [float(v).hex() for v in actual["observed"]],
+                    row["p"], row["counts"],
+                )
+                archive_checked.append(name)
     emit(dict(
         schema="gafime.signed-counts.device.v3", governing_source=controls.SOURCE,
+        **controls.provenance(receipt),
+        controls_lf_sha256=controls.digest(Path(controls.__file__)),
         payload_sha256=args.sha256, wire_sha256=hashlib.sha256(wire).hexdigest(),
         stdout_sha256=hashlib.sha256(child.stdout).hexdigest(),
         runner_lf_sha256=controls.digest(Path(__file__)),
@@ -305,6 +323,7 @@ def main():
         emit(row)
     emit(dict(
         verified=list(expected), draws=sum(len(r["device"]["draws"]) for r in rows),
+        archive_checked=archive_checked,
         scores=sum(r["device"]["width"] * len(r["device"]["draws"]) for r in rows),
         replay_scores=sum(r["replay_scores"] for r in rows),
         payload_sha256=args.sha256,
