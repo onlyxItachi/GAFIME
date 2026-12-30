@@ -67,6 +67,7 @@ void gate(const Case& data, Resident& r, Workspace& w) {
     }
     for (unsigned a = Native; a < arms; ++a) w.run(Arm(a), true);
     const auto ref = reference(data);
+    const auto audit = w.audit_lean(ref.audit);
     const auto width = data.shape.count;
     double error = 0.;
     for (std::size_t i = 0; i < ref.scores.size(); ++i) {
@@ -77,7 +78,7 @@ void gate(const Case& data, Resident& r, Workspace& w) {
     }
     r.restore_check();
     identify(data, r, w);
-    std::cout << ",\"max_abs_host\":" << error << ",\"observed\":";
+    std::cout << ",\"joint_fnv\":" << audit << ",\"max_abs_host\":" << error << ",\"observed\":";
     emit(r.observed);
     std::cout << ",\"nulls\":"; emit(r.scores);
     std::cout << ",\"maxima\":"; emit(r.maxima);

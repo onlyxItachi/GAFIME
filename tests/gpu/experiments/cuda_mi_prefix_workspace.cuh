@@ -141,6 +141,35 @@ public:
             metric.bytes() + counts.bytes() + observations.bytes() + result.bytes() +
             maxima.bytes() + label_bytes();
     }
+    // Even when estimator correction floors every score to zero, check
+    // the paired counts in an instrumented specialization outside timing.
+    // 'expected' includes the observation, while the private bank does not.
+    std::uint64_t audit_lean(const std::vector<Audit>& expected) {
+        Buffer<Audit> records(result.n);
+        std::vector<Audit> actual(result.n);
+        records.fill(255);
+        run(Lean, true);
+        Data traced = buffers;
+        traced.audit = records.p;
+        result.fill(255);
+        scores<true, true, true><<<dim3(g.count, g.draws), threads>>>(g, traced);
+        cu(cudaGetLastError());
+        result.get(score_copy);
+        records.get(actual);
+        records.release();
+        detail::same(score_copy, r.scores, "instrumented lean scores");
+        std::uint64_t hash = basis;
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            const auto& v = actual[i];
+            const auto& e = expected.at(g.count + i);
+            check(v.route == e.route && v.paired == e.paired &&
+                  v.x_active == e.x_active && v.y_active == e.y_active &&
+                  v.joint == e.joint, "instrumented lean counts");
+            hash = (hash ^ v.joint) * prime;
+        }
+        return hash;
+    }
+
     void close() {
         cu(cudaDeviceSynchronize());
         bank.close();
