@@ -111,6 +111,20 @@ python3 -EsB "$p/check_signed_cuts.py" --binary "$out/cuts" --sha256 "$sha"
 
 ## Reproduce
 
+The replay pins the original CUDA sources, including the full launcher
+and precision kernel files. For example, the later
+[signed replay experiment](../v1.1-signed-maxima/README.md) changes
+the launcher. To reproduce the historical control after such changes,
+start in the repository root with an empty scratch directory and run
+the commands below inside the extracted tree.
+
+```sh
+original=3d625d7b34857f22c3af2a111a2b5a3e4b725aa0
+scratch=$(mktemp -d)
+git archive "$original" | tar -xf - -C "$scratch"
+cd "$scratch"
+```
+
 From a trusted checkout, run the following on a CPU. The offline
 reader verifies the original file hashes and source identities,
 regenerates the fixtures and decisions, and checks the ABI prefixes.
