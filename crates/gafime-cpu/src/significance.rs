@@ -3900,11 +3900,9 @@ pub fn evaluate_precision_with_adaptive_search(
         &mut Vec::new(),
     )?;
     validate_precision_adaptive_search(matrix, search)?;
-    let pairs = if search.max_arity >= 2 && search.top_features_for_higher_arity >= 2 {
-        PairOrders::Screened
-    } else {
-        PairOrders::None
-    };
+    // The validated screen admits pairs and draws both axes from
+    // unary_features. A fixed plan need not satisfy this restriction.
+    let pairs = PairOrders::Screened;
     // Re-screening can visit unaries absent from the observed shortlist.
     let mut eligible = candidate_columns(
         matrix,

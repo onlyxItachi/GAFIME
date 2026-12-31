@@ -792,11 +792,12 @@ impl<'a> PermutationTarget<'a> {
             }
         }
         if product_shortcut(matrix, combo, self.metrics).is_some_and(|proof| {
-            // A complete tied product can still publish a Spearman order.
-            // Preserve its existing lease and replay behavior, including
-            // the ordinary fallback when the target lease is exhausted.
+            // Keep the existing physical Spearman slot behavior. The
+            // projected extension must not turn a proven zero into a
+            // full product and rank reduction merely to populate a slot.
             proof == ProductShortcut::Empty
                 || !self.with_ranks
+                || !self.order.budget.planned_columns.is_empty()
                 || key
                     .and_then(|key| self.order.unary?.signal_slot(key, self.order.budget))
                     .is_none()
