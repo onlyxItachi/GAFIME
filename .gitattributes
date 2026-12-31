@@ -88,3 +88,7 @@ docs/evidence/v1.1-observed-unary-facts/*.json.xz binary !eol
 
 docs/evidence/v1.1-complete-adaptive-pairs/* text eol=lf
 docs/evidence/v1.1-complete-adaptive-pairs/*.json.xz binary !eol
+
+tests/gpu/experiments/cuda_spearman/** text eol=lf
+docs/evidence/v1.1-cuda-spearman/* text eol=lf
+docs/evidence/v1.1-cuda-spearman/*.xz binary !eol
