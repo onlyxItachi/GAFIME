@@ -1,0 +1,396 @@
+{
+  "build": {
+    "1before": {
+      "cmake": "cmake version 4.5.1",
+      "compiler": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)",
+      "exports": "010fed23925ebc3283ac5b135f1789eb7027645f6c6041c7de9276b417f2eebb",
+      "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+      "object": "7f331b00f0e1df7ada27700709bc483bb0aa1784eccbac072b3d671052326259",
+      "source_tar": "5c4d5667331b789997be292bbc9969ae71ff3d9e925f97c9e22e0e5ed3e56c43"
+    },
+    "1off": {
+      "cmake": "cmake version 4.5.1",
+      "compiler": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)",
+      "exports": "010fed23925ebc3283ac5b135f1789eb7027645f6c6041c7de9276b417f2eebb",
+      "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+      "object": "61e6ab13df7656958b92a3e5ae29acbc4eac388c55671c86c07c193467e0aa51",
+      "source_tar": "1615359302b4e50165ae0b9752fa8b9f5a606fb6fb970386e07af741476e6c89"
+    },
+    "1on": {
+      "cmake": "cmake version 4.5.1",
+      "compiler": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)",
+      "exports": "010fed23925ebc3283ac5b135f1789eb7027645f6c6041c7de9276b417f2eebb",
+      "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+      "object": "090fe54db30fc56d08506d1022babaf2dadb4e271005130d71cb6974992a387f",
+      "source_tar": "1615359302b4e50165ae0b9752fa8b9f5a606fb6fb970386e07af741476e6c89"
+    },
+    "3before": {
+      "cmake": "cmake version 4.5.1",
+      "compiler": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)",
+      "exports": "010fed23925ebc3283ac5b135f1789eb7027645f6c6041c7de9276b417f2eebb",
+      "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+      "object": "38e39c589c7bbc00a01a42af0c85b4e3044116dafc029aa55d14c3842c7a7b9e",
+      "source_tar": "5c4d5667331b789997be292bbc9969ae71ff3d9e925f97c9e22e0e5ed3e56c43"
+    },
+    "3off": {
+      "cmake": "cmake version 4.5.1",
+      "compiler": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)",
+      "exports": "010fed23925ebc3283ac5b135f1789eb7027645f6c6041c7de9276b417f2eebb",
+      "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+      "object": "f3594ef26eb65ca3efae1c3df9a6da7ecb11d8a99ac2f79e60dec191c132f78e",
+      "source_tar": "1615359302b4e50165ae0b9752fa8b9f5a606fb6fb970386e07af741476e6c89"
+    },
+    "3on": {
+      "cmake": "cmake version 4.5.1",
+      "compiler": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)",
+      "exports": "010fed23925ebc3283ac5b135f1789eb7027645f6c6041c7de9276b417f2eebb",
+      "ninja": "1.13.2.git.kitware.jobserver-pipe-1",
+      "object": "09c6b756debbe7772b1278ddd6fcd7d57165dd6666da14263f623b6ec08a6a4c",
+      "source_tar": "1615359302b4e50165ae0b9752fa8b9f5a606fb6fb970386e07af741476e6c89"
+    }
+  },
+  "comparisons": {
+    "1": {
+      "before": {
+        "code_object": "898f99c9b74890649ac43eb98cb19613e3cefe64793ce2eaea6559e6e1fcc88d",
+        "dso": "8ba5f96f28976d0b7d278699d2361ec1ca3b098aedd6f1a23769e5e2a11939b7",
+        "dso_bytes": 2813032,
+        "kernels": {
+          "dense1": {
+            "group": 47896,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 7924,
+            "text": "b0a193387484d9b72121e6dbf3e8b506cff8f7244b9dac2627cc350f9b494516",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          },
+          "dense2": {
+            "group": 47896,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 8116,
+            "text": "cbb86e35c88cbfead1f9d5c49e7c9bd4a14e16d581f3811be66e4a0168fae5d2",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          }
+        },
+        "n": 256,
+        "text": "7b72cb8df71fba16704dbc8ac2d8c126ce79186f91dd50908eb2ffa12dcbc924"
+      },
+      "off": {
+        "changed": {},
+        "code_object": "9ac96c88996540f6ca382237f6e54325166976af011949ee063e754203fd1240",
+        "dso": "6163ce27bc913c9463d8cc3c7db78ce38357a177d683d541ed68906d60cf264d",
+        "dso_bytes": 2812984,
+        "kernels": {
+          "dense1": {
+            "group": 47896,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 7924,
+            "text": "b0a193387484d9b72121e6dbf3e8b506cff8f7244b9dac2627cc350f9b494516",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          },
+          "dense2": {
+            "group": 47896,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 8116,
+            "text": "cbb86e35c88cbfead1f9d5c49e7c9bd4a14e16d581f3811be66e4a0168fae5d2",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          }
+        },
+        "n": 256,
+        "text": "7b72cb8df71fba16704dbc8ac2d8c126ce79186f91dd50908eb2ffa12dcbc924"
+      },
+      "on": {
+        "changed": {},
+        "code_object": "fe562708d70f5347433edda8d9738a4186fb4b33a6e3eb49409147b6e9e6e5cc",
+        "dso": "ee449a0aca761ae48e6030cb503413b1c6da4ff195ba172c689d20e4d4a4b63d",
+        "dso_bytes": 2842344,
+        "kernels": {
+          "dense1": {
+            "group": 47896,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 7924,
+            "text": "b0a193387484d9b72121e6dbf3e8b506cff8f7244b9dac2627cc350f9b494516",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          },
+          "dense2": {
+            "group": 47896,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 8116,
+            "text": "cbb86e35c88cbfead1f9d5c49e7c9bd4a14e16d581f3811be66e4a0168fae5d2",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          },
+          "packed1": {
+            "group": 20256,
+            "private": 0,
+            "sgpr": 42,
+            "sgpr_spill": 0,
+            "size": 10760,
+            "text": "23826ad79476ed4166d29ac7fef86e47a5a7156715eb0d23a3226dca6eb860b8",
+            "vgpr": 35,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          },
+          "packed2": {
+            "group": 20256,
+            "private": 0,
+            "sgpr": 42,
+            "sgpr_spill": 0,
+            "size": 11016,
+            "text": "6b8be6387d4a3e732eea37b6e3a286d20946c29478c16806f4206e20026af9ea",
+            "vgpr": 35,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          }
+        },
+        "n": 258,
+        "text": "356aa9e18c9f1b460a279220f0e4b4989f3ac5b04427bc6dfadb5bb0b6e3f946"
+      }
+    },
+    "3": {
+      "before": {
+        "code_object": "7017e9b541a71ad73227757730d2791841735bf6614c48be7f21bdd3b3b948a6",
+        "dso": "6ffafec3a4b4ece0c426e0d7daebd411f59fbbc0ce19580642da7db7a453fffe",
+        "dso_bytes": 2842728,
+        "kernels": {
+          "dense1": {
+            "group": 39960,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 9704,
+            "text": "41f6717503f00b456ebbcbfb4930305db0a94e132245170b37a08349e04b2614",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          },
+          "dense2": {
+            "group": 39960,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 9896,
+            "text": "162eb7e1e89b0584b07b38fe24251fae5b8ed17feb1707aedd874c5a74b874cd",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          }
+        },
+        "n": 256,
+        "text": "63805c1b6d7d77d98f3ac45c28379c9ec25d04c279fdfbb7f4898e629300b0a7"
+      },
+      "off": {
+        "changed": {},
+        "code_object": "e31307711e0bf8f05960ecc5dfb69b190395b809b442019eced2e5d29f7ac905",
+        "dso": "17f67c6371b57abf72550d0ee0d7cd900857c922fa042275b7cd63f05f0f4ca3",
+        "dso_bytes": 2842680,
+        "kernels": {
+          "dense1": {
+            "group": 39960,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 9704,
+            "text": "41f6717503f00b456ebbcbfb4930305db0a94e132245170b37a08349e04b2614",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          },
+          "dense2": {
+            "group": 39960,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 9896,
+            "text": "162eb7e1e89b0584b07b38fe24251fae5b8ed17feb1707aedd874c5a74b874cd",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          }
+        },
+        "n": 256,
+        "text": "63805c1b6d7d77d98f3ac45c28379c9ec25d04c279fdfbb7f4898e629300b0a7"
+      },
+      "on": {
+        "changed": {},
+        "code_object": "f68dfed102dec9bb3ac124e101f00400661b2bd8f5d1ae18664836dc0e9a6a4b",
+        "dso": "ce4f3094782022a184d3e09002ddd8ac29582195e8a2e430e9f280f2d137b586",
+        "dso_bytes": 2872552,
+        "kernels": {
+          "dense1": {
+            "group": 39960,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 9704,
+            "text": "41f6717503f00b456ebbcbfb4930305db0a94e132245170b37a08349e04b2614",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          },
+          "dense2": {
+            "group": 39960,
+            "private": 0,
+            "sgpr": 31,
+            "sgpr_spill": 0,
+            "size": 9896,
+            "text": "162eb7e1e89b0584b07b38fe24251fae5b8ed17feb1707aedd874c5a74b874cd",
+            "vgpr": 52,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          },
+          "packed1": {
+            "group": 20448,
+            "private": 0,
+            "sgpr": 34,
+            "sgpr_spill": 0,
+            "size": 11132,
+            "text": "e32affe348d9a5bf28011a7a0230ac851775879fbb06503d974952f37a589821",
+            "vgpr": 51,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          },
+          "packed2": {
+            "group": 20448,
+            "private": 0,
+            "sgpr": 34,
+            "sgpr_spill": 0,
+            "size": 11384,
+            "text": "fa2b1321a8dc481d78b210e926341e2342077019c91a7d91c8582aa7a2f2d8fc",
+            "vgpr": 51,
+            "vgpr_spill": 0,
+            "wavefront": 32
+          }
+        },
+        "n": 258,
+        "text": "3617320c599e5245994e32bc2b54173cfe52817a6131ef25306f2b6ecc72db0e"
+      }
+    }
+  },
+  "compiler_driver": "72967e6bb7977da4df0963b395dcbb875d772252f3b72a7a8bb58e754221b280",
+  "dispatch_sha256": "d33776d3a21cabc361462d9e7cfb3e20b40015bf39fee9f65e078ec9db897c72",
+  "executables": {
+    "1decisions": "cc950ab3a12c186b413384e457ba1546438afe4afc1a89aec7797c69bd38ea05",
+    "1packed": "beada167015dee6e4cbabe49ac7c8ca806904d6d4426ea46f2d283de51186465",
+    "1stock": "fbdb6b19765183a5294b5dfe432de07c9f823813fdbb2c2e8f085c4355cdb7a4",
+    "3decisions": "a03b73fb78335ec76b5e9ffd85654e4038272fd607b8f4390de4d8ac78146086",
+    "3packed": "138d44209a7d9a526d80cb2298ae0e56baba1a496f8dd1762bbd94b4d651fc9f",
+    "3stock": "f472948f6626805ffe34012f251f0de6dfd619a6f162c736fba6fcadc8dd3462",
+    "counts": "0349440930126ff99dbb805ab0068d876ae74d742f0717d064627bae78229f58"
+  },
+  "inputs": {
+    "counts.hip": "6b618050d095e23efb3c1faa150045626c54363fab061a94a81e09ba1063ea0d",
+    "decisions.hip": "6d33e367bf61fcb7510bf01d53f8dc3100c7e3f9926917cb01970a1298fed952",
+    "installed.py": "711bbebb902d998270898868abfbe11ec30b3b7725d40999ba3c46fc7c39fc6e",
+    "linked.py": "569e6747ac2dd5b8bb77ec7414697c89a2be9bd4c700233d990f02bc33c2b373",
+    "packed_mi_dispatch.cpp": "f2c320e5a0b6792bcba48fa34f63fb2a1619bdad2509a31b2479e052ba2dd1fa",
+    "packed_mi_dispatch.py": "6f6cc8cbe49373c47bb04077fe02b75c2bacd75ec6005715bf70ee3e36a7ca60",
+    "src/rocm/CMakeLists.txt": "b9d4958effe663ea1fd399cc71706e2528dfa4bc519a40c661d5e482738d01f8",
+    "src/rocm/kernels.hip": "95e6f0b426e8e937cc1bb7a1193e1551be0c72970e6b4733533a730ef860bbe4",
+    "src/rocm/kernels.hpp": "e1dc28c3409c8550c6015d95fdd46b6d567b8b85d265f1a388832d32131bee86",
+    "src/rocm/launcher.hip": "b1fcf4eb21752260f8bea244f37bc13708d7e46068847cdbb31d3f194081d534",
+    "tests/gpu/experiments/rocm_packed_mi96.hpp": "892bd954b1a0c673d06a37be25f7b1c83728740b2dc3fd021587cdf6493132c9",
+    "tests/release_measure/gpu_static_kernel_report.py": "ee01cf6483d73a886bc1b8819e118d3d91b34b74440afec6cb76e6f6f2ac70dd"
+  },
+  "ledger": [
+    "DEVICE,gfx1150,32",
+    "REFUSE,1,zero,0",
+    "REFUSE,1,limit,33554432",
+    "REFUSE,1,wide,4294967297",
+    "OK,1,one,1,0,0",
+    "OK,1,below,131070,0,0",
+    "OK,1,both,131071,1,1",
+    "OK,1,split,131071,1,2",
+    "OK,1,race,131071,1,2",
+    "OK,1,seams,2752665,18,42",
+    "OK,1,max_keys,33554431,511,512",
+    "OK,1,hot,33553921,1,512",
+    "OK,1,spread,25000000,0,0",
+    "REFUSE,2,zero,0",
+    "REFUSE,2,limit,33554432",
+    "REFUSE,2,wide,4294967297",
+    "OK,2,one,1,0,0",
+    "OK,2,below,131070,0,0",
+    "OK,2,both,131071,1,1",
+    "OK,2,split,131071,1,2",
+    "OK,2,race,131071,1,2",
+    "OK,2,seams,2752665,18,42",
+    "OK,2,max_keys,33554431,511,512",
+    "OK,2,hot,33554431,1,512",
+    "OK,2,spread,25000000,0,0",
+    "PASS,18,6"
+  ],
+  "metrics": {
+    "1": [
+      "device,AMD Radeon 890M Graphics,gfx1150,8,32,71726434,71726434",
+      "resource,dense,1,47896,52,0,2",
+      "resource,packed,1,20256,35,0,6",
+      "resource,dense,2,47896,52,0,2",
+      "resource,packed,2,20256,35,0,6",
+      "tie,1,73744,3fefffd6f8e50687,3fefffd6f8e50687",
+      "tie,2,73744,3fefffd6f8e50687,3fefffd6f8e50687",
+      "wave_first_host,3fefffd6f8e50688,3fefffd6f8e50687",
+      "finite,1,262153,0000000000000000,3feffffa0f83e8df",
+      "finite,2,262153,3feffff9f4b352f1,3feffffa0f83e8df",
+      "constant,2,262153,0000000000000000,0000000000000000",
+      "missing,1,262153,0000000000000000,0000000000000000",
+      "single,1,262153,0000000000000000,0000000000000000",
+      "PASS"
+    ],
+    "3": [
+      "device,AMD Radeon 890M Graphics,gfx1150,8,32,71726434,71726434",
+      "resource,dense,1,39960,52,0,3",
+      "resource,packed,1,20448,51,0,6",
+      "resource,dense,2,39960,52,0,3",
+      "resource,packed,2,20448,51,0,6",
+      "tie,1,73744,3fefffd6f8e50687,3fefffd6f8e50687",
+      "tie,2,73744,3fefffd6f8e50687,3fefffd6f8e50687",
+      "wave_first_host,3fefffd6f8e50688,3fefffd6f8e50687",
+      "finite,1,262153,0000000000000000,3feffffa0f83e8df",
+      "finite,2,262153,3feffff9f4b352f1,3feffffa0f83e8df",
+      "constant,2,262153,0000000000000000,0000000000000000",
+      "missing,1,262153,0000000000000000,0000000000000000",
+      "single,1,262153,0000000000000000,0000000000000000",
+      "PASS"
+    ]
+  },
+  "python_stdout_sha256": {
+    "1off": "c2808caff0052264de0ca732f34b9b64ddfb6bed72d0a65fd186828dc6eb311b",
+    "1on": "943c2e819f3cf0a350589e4f2630b8b33f09ef6da92c637f8891b3475e0eec04",
+    "3off": "fcf1c3deb50edb42416797bdfe38ae7a9e0823e750e6d10e5b7c4116cf9795c6",
+    "3on": "d6cc1d95e898b5f4f64b7a44934c0440f5dc4fd1e137e86ef893e6489c3a21b6"
+  },
+  "sources": {
+    "device": "c6cb44caa636fb6f709c600e3670ff800742e8cf",
+    "device_tree": "2d265b0623740cba7fc19e5465518dd24f601f38",
+    "filename": "gafime-1.0.0-cp315-cp315-manylinux_2_34_x86_64.whl",
+    "stock": "7e300f87be9aff0effc20e9c3efc00ac6284de55",
+    "stock_tree": "e513f385b7ac5a042889f897c761c6e1da3fe838",
+    "wheel": "cef60087efee3b669c21c6e8d2897c52d3aba1fa",
+    "wheel_sha256": "74e769140ee528f603bfe5e5b618c16e3708324564330cebc297697866ca88b6",
+    "wheel_tree": "5c012e65980346558b16808269e77bcfd5adf84e"
+  },
+  "target": "gfx1150"
+}
