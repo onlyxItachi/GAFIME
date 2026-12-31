@@ -421,6 +421,19 @@ Indexed screened pairs retain the shortcut on proven zeros, even when
 a slot is available. Diagnostics, bootstrap materialization and feature
 delivery keep their existing rules.
 
+Core can score a matrix-bound unary as positive zero up to 2²⁹ rows
+when the stored finite endpoints coincide and the request consists of
+MI, Spearman or, in mixed precision only, Pearson and R². Either MI
+estimator qualifies. Unaries use the uncentered input, so deleting any
+subset of rows leaves at most one distinct finite value. Signed zeros
+compare equal. In mixed Pearson and R² a sum of up to 2²⁹ copies of the
+same finite binary32 number needs at most 53 significant bits. Every
+partial sum is exact in binary64 and division recovers that number.
+If there is no finite value at all, the paired population is empty for
+every metric and row count. The usual MI lookup of complete unary ranges
+still warms the resident target range when applicable. The shortcut
+creates no target ordering. See the [unary proof and controls](evidence/v1.1-observed-unary-facts/README.md).
+
 Only a complete finite population from the same immutable matrix can
 share ranks or adaptive MI labels. Once the directed pair's order is
 available, a draw scoring only Spearman, adaptive MI or both may omit
