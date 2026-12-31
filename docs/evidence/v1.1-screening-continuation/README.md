@@ -14,7 +14,7 @@ The installed test uses 64 rows of balanced Walsh features. Nonconstant columns 
 
 ## Mechanism
 
-For a 32,768-wide pool, cap 32, top 10 and seed `2**130 + 5`, generation followed by selection needs one seed instead of two, 32,776 bounded draws instead of 65,543 and 45,509 MT words instead of 91,007. The first shuffle alone used 45,498 words for 32,767 swaps, with 12,731 rejected draws. These counts describe work in an extracted planner. They say nothing about elapsed latency, other seed lengths or the cost of scoring a candidate. A large share of real analyses use a cached or supplied schedule or pay most of their cost in scoring.
+For a 32,768-wide pool, cap 32, top 10 and seed `2**130 + 5`, generation followed by selection needs one seed instead of two, 32,776 bounded draws instead of 65,543 and 45,509 MT words instead of 91,007. The first shuffle alone used 45,498 words for 32,767 swaps, with 12,731 rejected draws. These counts describe work in an extracted planner. They say nothing about elapsed latency, other seed lengths or the cost of scoring a candidate. Analyses can also reuse a cached or supplied schedule or spend most of their time scoring.
 
 ## Installed evidence
 
