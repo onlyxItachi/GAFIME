@@ -8,8 +8,16 @@
 
 #include "precision.hpp"
 
-#if defined(GAFIME_ROCM_LOCAL_PACKED_MI) && GAFIME_ROCM_LOCAL_PACKED_MI != 1
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+#if GAFIME_ROCM_LOCAL_PACKED_MI != 1
 #error "Omit GAFIME_ROCM_LOCAL_PACKED_MI for dense MI or use 1 for the local fixture"
+#endif
+#if !defined(__HIP_DEVICE_COMPILE__) && !defined(__linux__)
+#error "The local packed MI96 fixture requires a Linux host"
+#endif
+#if defined(GAFIME_ROCM_LOCAL_RECIPE_APPLY) || defined(GAFIME_ROCM_LOCAL_RECIPE_PEARSON)
+#error "Local recipe payloads cannot be combined with packed MI96"
+#endif
 #endif
 
 namespace gafime_rocm_v1 {
