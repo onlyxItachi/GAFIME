@@ -38,7 +38,9 @@ directory outside any Git worktree. No installation is required.
 
 Set absolute paths `KIT` to this directory, `REPO` to a repository with
 the pinned commit, `CUDA_HOME` to the toolkit and `OUT` to existing,
-private, empty external storage. Use the following Bash commands for
+private, empty external storage. The shared libraries require `libcudart.so.13`.
+For a private toolkit, make its runtime visible to the dynamic loader
+in this shell before launching the client. Use the following Bash commands for
 each `ARM` in `stock split1 split2 split4 fused1 fused2 fused4`. Build
 one at a time. Each gets a fresh export and a separate process per mode.
 Use the [bank instructions](bank/README.md) for its independent executable.
@@ -54,7 +56,7 @@ case "${ARM:?}" in
   *) exit 2 ;;
 esac
 rev=3fa430e4574f223c90c76cd2130e3f2a8de59937
-test "$(git -C "$REPO" rev-parse "$rev^{tree}")" = 668c5863a3796c2139d8a59b420e73f27fe542e7
+test "$(git --no-replace-objects -C "$REPO" rev-parse "$rev^{tree}")" = 668c5863a3796c2139d8a59b420e73f27fe542e7
 d="$OUT/$ARM"
 mkdir -m 700 "$d"
 git --no-replace-objects -C "$REPO" archive "$rev" -- src/common src/cuda | tar xf - -C "$d"
@@ -74,7 +76,7 @@ cmake -S src/cuda -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build -j1 --verbose > compile.log
 so="$d/build/libgafime_cuda_v1.so"
 nm -D --defined-only --format=posix "$so" | cut -d' ' -f1,2 | sort > exports
-cuobjdump --dump-resource-usage "$so" > resources
+"$CUDA_HOME/bin/cuobjdump" --dump-resource-usage "$so" > resources
 sha256sum probe100 "$so" src/cuda/precision_{launcher,kernels}.cu > identities
 nvidia-smi --query-gpu=name,driver_version,compute_cap,memory.total --format=csv > device
 for mode in all census cap; do

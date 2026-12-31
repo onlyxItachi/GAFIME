@@ -48,10 +48,10 @@ with the intended SM and strict host arithmetic. For sm_89 in Bash,
 set -euo pipefail
 umask 077
 ulimit -c 0
-kit="${KIT:?}/pearson98"
+kit="${KIT:?}/bank"
 cc="${CUDA_HOME:?}/bin/nvcc"
 mkdir -m 700 "${out:?}"
-git -C "${REPO:?}" archive 3fa430e4574f223c90c76cd2130e3f2a8de59937 \
+git --no-replace-objects -C "${REPO:?}" archive 3fa430e4574f223c90c76cd2130e3f2a8de59937 \
   -- src/common src/cuda | tar xf - -C "$out"
 cd "$out"
 export TMPDIR="$out"
