@@ -220,12 +220,15 @@ impl<'a> ScreeningOrder<'a> {
         }
     }
 
-    fn after_unary(&self) -> PythonRandom {
-        let mut random = PythonRandom::from_seed_words(self.seed);
-        if u64::from(self.width) > self.cap {
-            random.advance_shuffle(self.width);
+    // Keep the fallback generator in its own frame. Returning it by
+    // value can reserve a second MT state even when a continuation exists.
+    #[inline(never)]
+    fn shuffle_after_unary(width: u32, cap: u64, seed: &[u32], selected: &mut [u32]) {
+        let mut random = PythonRandom::from_seed_words(seed);
+        if u64::from(width) > cap {
+            random.advance_shuffle(width);
         }
-        random
+        random.shuffle(selected);
     }
 
     // At most 64 KiB of optional schedule words per call, including any
@@ -249,7 +252,7 @@ impl<'a> ScreeningOrder<'a> {
     /// its cap. The planning stream still depends on the original width.
     pub fn for_replay(mut self, pool_len: usize) -> Self {
         if self.prepare_positions(pool_len, 0) {
-            self.after_unary().shuffle(&mut self.positions);
+            Self::shuffle_after_unary(self.width, self.cap, self.seed, &mut self.positions);
         }
         self
     }
@@ -328,7 +331,7 @@ impl<'a> ScreeningOrder<'a> {
         if retained > 1 {
             match after_unary {
                 Some(random) => random.shuffle(&mut selected),
-                None => self.after_unary().shuffle(&mut selected),
+                None => Self::shuffle_after_unary(self.width, self.cap, self.seed, &mut selected),
             }
         }
         selected
