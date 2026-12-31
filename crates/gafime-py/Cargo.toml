@@ -14,6 +14,8 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []
+# Isolated comparison for materialized CUDA/ROCm generated null draws.
+local-screened-device-maxima = []
 local-cmake-experiment = [
     "gafime-gpu-sys/local-cmake-experiment",
     "gafime-types/local-cmake-experiment",

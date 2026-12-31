@@ -41,6 +41,13 @@
 #ifndef GAFIME_CUDA_LOCAL_DEVICE_FLAGS
 #define GAFIME_CUDA_LOCAL_DEVICE_FLAGS 0u
 #endif
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+#if GAFIME_CUDA_LOCAL_DEVICE_FLAGS != 0 || defined(GAFIME_CUDA_LOCAL_RECIPE_APPLY) || \
+    defined(GAFIME_CUDA_LOCAL_RECIPE_PEARSON) || defined(GAFIME_CUDA_LOCAL_RECIPE_DEVICE_EXPORT)
+#error "Local signed replay is scoped to the ordinary payload only"
+#endif
+#include "../../tests/gpu/experiments/local_signed_replay.hpp"
+#endif
 
 namespace {
 
@@ -126,6 +133,9 @@ struct PrecisionCudaMatrix {
 
     void* metric_values;
     uint64_t metric_value_capacity;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    gafime_gpu::SignedReplay signed_replay;
+#endif
     uint32_t* selected_indices;
     uint64_t selected_index_capacity;
     void* selected_metric_values;
@@ -163,6 +173,9 @@ struct PrecisionCudaMatrix {
 };
 
 void begin_precision_target_mutation(PrecisionCudaMatrix* matrix) {
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     matrix->content_valid = false;
 #ifdef GAFIME_CUDA_LOCAL_RECIPE_PEARSON_TARGET_CACHE
     matrix->recipe_target_cache.invalidate();
@@ -463,6 +476,9 @@ void destroy_precision_graph(PrecisionCudaMatrix* matrix) {
 }
 
 void invalidate_precision_descriptors(PrecisionCudaMatrix* matrix) {
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     matrix->descriptor_generation = 0;
     matrix->descriptor_combo_len = 0;
     matrix->descriptor_metric_id_len = 0;
@@ -813,6 +829,11 @@ int prepare_precision_buffers(
     const GafimePrecisionLaunchProtocol* protocol,
     uint64_t metric_value_count
 ) {
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    // Also called by native permutations before any target mutation.
+    // Even a failed preparation can replace or zero the score allocation.
+    matrix->signed_replay.invalidate();
+#endif
     int status = ensure_device_buffer(
         &matrix->metric_values, &matrix->metric_value_capacity, metric_value_count,
         matrix->kernels->result_bytes);
@@ -1361,7 +1382,13 @@ int execute_precision(
     // every validated destination, capacity and control field stable until the
     // two scalar completion fields are committed back to the caller.
     ResultTable result_snapshot = *result;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    gafime_gpu::SignedReplay::Attempt replay{};
+#endif
     const auto commit_result = [&](int result_status) {
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+        matrix->signed_replay.finish(*matrix, replay, result_status);
+#endif
         if (result_status == GAFIME_STATUS_OK) {
             result->flags = result_snapshot.flags;
             result->row_count = result_snapshot.row_count;
@@ -1383,12 +1410,32 @@ int execute_precision(
     if (!checked_mul(total_rows, base->metric_ids.len, &metric_value_count)) {
         return GAFIME_STATUS_OUT_OF_MEMORY;
     }
-    status = prepare_precision_buffers(matrix, protocol, metric_value_count);
-    if (status != GAFIME_STATUS_OK) return status;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    replay = matrix->signed_replay.begin(*matrix, *base, total_rows, result_snapshot.capacity, [&] {
+        return descriptors_resident(matrix, protocol) && covariance_layout_matches(matrix, base);
+    });
+    if (!replay.reuse) {
+#endif
+        status = prepare_precision_buffers(matrix, protocol, metric_value_count);
+        if (status != GAFIME_STATUS_OK) return status;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    }
+#endif
 
     bool graph_replayed = false;
-    status = execute_precision_score_kernels(matrix, protocol, metric_value_count, &graph_replayed);
-    if (status != GAFIME_STATUS_OK) return status;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    if (!replay.reuse) {
+#endif
+        status = execute_precision_score_kernels(matrix, protocol, metric_value_count, &graph_replayed);
+        if (status != GAFIME_STATUS_OK) return status;
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    } else {
+        // A cached column skips the score kernels, not the eager error
+        // boundary. Observe pending device work before selecting a row.
+        status = finish_eager_batch(GAFIME_STATUS_OK);
+        if (status != GAFIME_STATUS_OK) return status;
+    }
+#endif
     if (base->rank.top_k == 0) {
         std::vector<Result> scores(static_cast<size_t>(metric_value_count), static_cast<Result>(0));
         status = cuda_status(cudaMemcpy(
@@ -2880,6 +2927,9 @@ GAFIME_GPU_API int gafime_gpu_matrix_upload_v2(
     if (matrix == nullptr || matrix->magic != kPrecisionCudaMatrixMagic || matrix->legacy_abi10) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     int status = gafime_gpu_abi::validate_numeric_route(route);
     if (status != GAFIME_STATUS_OK) return status;
     if (route->profile != matrix->profile || rows != matrix->rows || cols != matrix->cols) {
@@ -2924,6 +2974,9 @@ GAFIME_GPU_API int gafime_gpu_matrix_update_target_v2(
     if (matrix == nullptr || matrix->magic != kPrecisionCudaMatrixMagic || matrix->legacy_abi10) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     int status = gafime_gpu_abi::validate_numeric_route(route);
     if (status != GAFIME_STATUS_OK) return status;
     if (route->profile != matrix->profile || rows != matrix->rows) {
@@ -2953,6 +3006,11 @@ GAFIME_GPU_API int gafime_gpu_execute_v2(
     if (matrix == nullptr || matrix->magic != kPrecisionCudaMatrixMagic || matrix->legacy_abi10) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    gafime_gpu::SignedReplay::Execution replay_call(
+        matrix->signed_replay, matrix->host_ops == precision_host_ops(matrix->profile) &&
+        matrix->kernels == gafime_cuda_v1::cuda_precision_kernel_set(matrix->profile));
+#endif
     int status = gafime_gpu_abi::validate_numeric_launch_protocol(protocol, matrix->profile);
     if (status != GAFIME_STATUS_OK) return status;
     status = gafime_gpu_abi::validate_numeric_result_table(
@@ -3056,6 +3114,9 @@ GAFIME_GPU_API int gafime_gpu_permutation_pvalues_v2(
     if (matrix == nullptr || matrix->magic != kPrecisionCudaMatrixMagic || matrix->legacy_abi10) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     int status = gafime_gpu_abi::validate_numeric_launch_protocol(protocol, matrix->profile);
     if (status != GAFIME_STATUS_OK) return status;
     status = gafime_gpu_abi::validate_numeric_significance_table(
@@ -3102,6 +3163,9 @@ GAFIME_GPU_API int gafime_gpu_interaction_diagnostics_v2(
     if (matrix == nullptr || matrix->magic != kPrecisionCudaMatrixMagic || matrix->legacy_abi10) {
         return GAFIME_STATUS_INVALID_ARGUMENT;
     }
+#if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+    matrix->signed_replay.invalidate();
+#endif
     int status = gafime_gpu_abi::validate_numeric_diagnostics(diagnostics, matrix->profile);
     if (status != GAFIME_STATUS_OK) return status;
     GafimeInteractionDiagnosticBatch internal{};

@@ -104,6 +104,30 @@ def test_release_gate_accepts_canonical_regular_archive_members(tmp_path: Path) 
     assert "gafime/__init__.py" in read_release_wheel(wheel).members
 
 
+@pytest.mark.parametrize(
+    "local_source",
+    [
+        "crates/gafime-py/src/continuous/local_screened_device_maxima.rs",
+        "crates/gafime-py/src/continuous/temporal_maxima_tests/screened_device.rs",
+        "crates/gafime-gpu-sys/src/resident_recipe/nested/dispatch.rs",
+    ],
+)
+def test_core_sdist_excludes_local_experiments(tmp_path: Path, local_source: str) -> None:
+    files = [
+        _tar_file("gafime-1.0.0/PKG-INFO", METADATA),
+        *[
+            _tar_file(f"gafime-1.0.0/{name}", b"")
+            for name in ("Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "pyproject.toml")
+        ],
+        _tar_file("gafime-1.0.0/crates/gafime-py/src/continuous.rs", b""),
+    ]
+    check = ARTIFACT_GATE["_assert_core_sdist"]
+    check(read_release_sdist(_write_sdist(tmp_path, files)), tmp_path)
+    files.append(_tar_file(f"gafime-1.0.0/{local_source}", b""))
+    with pytest.raises(AssertionError, match="local experiment sources"):
+        check(read_release_sdist(_write_sdist(tmp_path, files)), tmp_path)
+
+
 def test_release_gate_accepts_pax_metadata_through_bounded_stream(
     tmp_path: Path,
 ) -> None:

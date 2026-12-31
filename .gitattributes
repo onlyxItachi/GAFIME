@@ -62,3 +62,6 @@ tests/gpu/experiments/check_signed*.py text eol=lf
 tests/gpu/experiments/signed_*.py text eol=lf
 tests/gpu/experiments/cuda_signed_counts.cu text eol=lf
 tests/gpu/experiments/signed_cuts.cpp text eol=lf
+# Preserve both signed maximum panels and the offline comparison.
+docs/evidence/v1.1-signed-maxima/* text eol=lf
+docs/evidence/v1.1-signed-maxima/*.json.xz binary !eol

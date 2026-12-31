@@ -31,6 +31,8 @@ use crate::common::{
 };
 use crate::runtime::RuntimeCacheCounters;
 
+#[cfg(feature = "local-screened-device-maxima")]
+mod local_screened_device_maxima;
 mod temporal_maxima;
 
 /// Typed resident values for the additive profile-aware Core convenience API.
@@ -1893,17 +1895,27 @@ fn update_draw_maxima<T: HostSignificanceScalar>(
     metric_ids: &[u32],
     maxima: &mut [T],
 ) -> Result<(), PyBoundaryError> {
-    let plan = if let Some(screened) = &draw.screened {
-        update_table_maxima::<T>(&screened.unary_table, metric_ids, maxima)?;
-        &screened.higher
-    } else {
-        draw.primary.as_ref().ok_or_else(|| {
-            PyBoundaryError::InvalidInput(
-                "adaptive GPU significance did not produce a draw plan".to_string(),
-            )
-        })?
-    };
-    update_ranked_plan_maxima::<T>(backend, plan, metric_ids, maxima)
+    if let Some(screened) = &draw.screened {
+        return update_screened_maxima(backend, screened, metric_ids, maxima);
+    }
+    let plan = draw.primary.as_ref().ok_or_else(|| {
+        PyBoundaryError::InvalidInput(
+            "adaptive GPU significance did not produce a draw plan".to_string(),
+        )
+    })?;
+    update_ranked_plan_maxima(backend, plan, metric_ids, maxima)
+}
+
+// Both parts belong to the same matrix and draw. Never reuse a screen
+// computed against another target, even if its shortlist happens to agree.
+fn update_screened_maxima<T: HostSignificanceScalar>(
+    backend: &CompiledContinuousBackend,
+    screened: &ScreenedContinuousExecution,
+    metric_ids: &[u32],
+    maxima: &mut [T],
+) -> Result<(), PyBoundaryError> {
+    update_table_maxima(&screened.unary_table, metric_ids, maxima)?;
+    update_ranked_plan_maxima(backend, &screened.higher, metric_ids, maxima)
 }
 
 pub(crate) fn execute_device_decision_path_null_maxima(
@@ -1931,7 +1943,8 @@ pub(crate) fn execute_device_decision_path_null_maxima(
 /// The host selects and materializes the generated family for this target.
 /// Core folds each admitted materialized row once, reusing the unary scores
 /// from screening when available. Devices rank the complete family through
-/// bounded `top_k=1` queries. Both routes retain complete-family admission
+/// bounded `top_k=1` queries by default. The local screen experiment reuses
+/// the current draw's device unaries. Both routes retain complete-family admission
 /// because the selected higher-order descriptors can change on every draw.
 pub(crate) fn execute_generated_null_maxima(
     config: &EngineConfig,
@@ -1982,6 +1995,10 @@ fn generated_draw_maxima<T: HostSignificanceScalar + Send + Sync>(
             temporal_maxima::reduce(matrix, remaining, config, &mut maxima, scores)?;
             return Ok(T::into_precision_values(maxima));
         }
+    }
+    #[cfg(feature = "local-screened-device-maxima")]
+    if local_screened_device_maxima::try_update(state, complete, metric_ids, &mut maxima)? {
+        return Ok(T::into_precision_values(maxima));
     }
     update_ranked_plan_maxima(&state.backend, complete, metric_ids, &mut maxima)?;
     Ok(T::into_precision_values(maxima))

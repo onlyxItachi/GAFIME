@@ -210,3 +210,6 @@ fn empty_pairs_and_constant_zero_are_distinct_from_failed_score_lanes() {
         }
     }
 }
+
+#[cfg(feature = "local-screened-device-maxima")]
+mod screened_device;

@@ -97,6 +97,8 @@ exclude = [
     { path = "crates/gafime-py/src/resident_recipe/gpu.rs", format = "sdist" },
     { path = "crates/gafime-py/src/resident_recipe/gpu/**", format = "sdist" },
     { path = "crates/gafime-py/src/cuda_recipe_dlpack.rs", format = "sdist" },
+    { path = "crates/gafime-py/src/continuous/local_screened_device_maxima.rs", format = "sdist" },
+    { path = "crates/gafime-py/src/continuous/temporal_maxima_tests/screened_device.rs", format = "sdist" },
 ]
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
