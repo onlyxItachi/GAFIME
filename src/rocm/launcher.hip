@@ -236,6 +236,9 @@ hipError_t launch_precision_continuous(
 constexpr bool packed_96_rows(uint64_t rows) {
     return rows > 0 && rows < (uint64_t{1} << 25);
 }
+static_assert(!packed_96_rows(0) && packed_96_rows(1));
+static_assert(packed_96_rows((uint64_t{1} << 25) - 1));
+static_assert(!packed_96_rows(uint64_t{1} << 25));
 
 template <uint32_t Arity>
 hipError_t launch_packed_96(

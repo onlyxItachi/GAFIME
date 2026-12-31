@@ -8,6 +8,10 @@
 
 #include "precision.hpp"
 
+#if defined(GAFIME_ROCM_LOCAL_PACKED_MI) && GAFIME_ROCM_LOCAL_PACKED_MI != 1
+#error "Omit GAFIME_ROCM_LOCAL_PACKED_MI for dense MI or use 1 for the local fixture"
+#endif
+
 namespace gafime_rocm_v1 {
 
 constexpr int kThreadsPerBlock = 256;

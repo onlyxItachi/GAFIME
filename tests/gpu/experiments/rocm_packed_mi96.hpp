@@ -24,7 +24,6 @@ struct Mixed96 {
     static_assert(Arity == 1 || Arity == 2);
     using U = std::uint32_t;
     static constexpr U bins = 96, threads = 256;
-    static constexpr bool packed = true;
 
     U hist_x[bins], hist_y[bins];
     U joint[bins * bins / 2];  // range planes, then packed counts, then tree

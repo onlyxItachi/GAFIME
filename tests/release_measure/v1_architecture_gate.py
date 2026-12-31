@@ -2558,15 +2558,23 @@ def check_native_kernel_structure() -> None:
     assert "using Storage = float;" in rocm_mixed_traits
     assert "using Accumulator = double;" in rocm_mixed_traits
     rocm_precision_kernels = rocm_kernels.split("namespace precision_kernel {", 1)[1]
-    rocm_mi_body = rocm_precision_kernels.split(
-        "GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(", 1
-    )[1].split("__global__ void score_mutual_info_chunk_kernel_static(", 1)[0]
-    assert "const StorageT inv_x" in rocm_mi_body
-    assert "const StorageT inv_y" in rocm_mi_body
-    assert rocm_mi_body.count("precision_fixed_mi_bin<StorageT>(") >= 2
-    assert "x, min_x, inv_x, Bins" in rocm_mi_body
-    assert "y, min_y, inv_y, Bins" in rocm_mi_body
-    assert "precision_fixed_mi_bin<AccumT>" not in rocm_mi_body
+    rocm_mi_kernels = rocm_precision_kernels.split(
+        "__global__ void score_mutual_info_chunk_kernel_static(", 1
+    )[1].split("__global__ void score_spearman_chunk_kernel_static(", 1)[0]
+    dense, packed = rocm_mi_kernels.split("__global__ void score_mi_packed_96(", 1)
+    for rocm_mi_body in (dense, packed):
+        assert "const StorageT inv_x" in rocm_mi_body
+        assert "const StorageT inv_y" in rocm_mi_body
+        assert rocm_mi_body.count("precision_fixed_mi_bin<StorageT>(") >= 2
+        assert "x, min_x, inv_x, Bins" in rocm_mi_body
+        assert "y, min_y, inv_y, Bins" in rocm_mi_body
+        assert "precision_fixed_mi_bin<AccumT>" not in rocm_mi_body
+        assert rocm_mi_body.count("precision_isfinite(x) && precision_isfinite(y)") >= 2
+        assert "mi_add(local_mi, total, count, count_x, count_y)" in rocm_mi_body
+        assert "mi_bias(total," in rocm_mi_body
+        assert "mi_normalized<ResultT>(" in rocm_mi_body
+    assert "counts.fold(local_mi, local_active_x, local_active_y)" in packed
+    assert "reduce_mi[threadIdx.x] += reduce_mi[threadIdx.x + stride]" in dense
     assert (
         "GAFIME_HIP_INSTANTIATE_PRECISION_PROFILE(float, float, float)" in rocm_kernels
     )

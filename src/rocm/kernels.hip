@@ -1379,39 +1379,92 @@ __global__ void score_continuous_chunk_kernel_static(
     }
 }
 
-template <uint32_t Bins>
-struct DenseMiCounts {
-    static constexpr bool packed = false;
-    uint32_t (&hist_x)[Bins];
-    uint32_t (&hist_y)[Bins];
-    uint32_t (&joint)[Bins * Bins];
+// The serial, dense parallel and local packed estimators use the same
+// arithmetic. Keep the active-axis guard before subtracting one in mi_bias.
+template <typename AccumT>
+GAFIME_HIP_FORCEINLINE AccumT mi_add(
+    AccumT sum, AccumT total, uint32_t count, uint32_t count_x, uint32_t count_y
+) {
+    const AccumT pxy = static_cast<AccumT>(count) / total;
+    const AccumT ratio =
+        (static_cast<AccumT>(count) * total) /
+        (static_cast<AccumT>(count_x) * static_cast<AccumT>(count_y));
+    return sum + pxy * precision_log(ratio);
+}
 
-    GAFIME_HIP_FORCEINLINE void clear() {
-        for (uint32_t i = threadIdx.x; i < Bins; i += blockDim.x) {
-            hist_x[i] = 0;
-            hist_y[i] = 0;
-        }
-        for (uint32_t i = threadIdx.x; i < Bins * Bins; i += blockDim.x) {
-            joint[i] = 0;
-        }
-        __syncthreads();
+template <typename AccumT>
+GAFIME_HIP_FORCEINLINE AccumT mi_bias(
+    AccumT total, uint32_t active_x, uint32_t active_y
+) {
+    return (static_cast<AccumT>(active_x - 1) * static_cast<AccumT>(active_y - 1)) /
+        (static_cast<AccumT>(2) * total);
+}
+
+template <typename ResultT, typename AccumT>
+GAFIME_HIP_FORCEINLINE ResultT mi_normalized(
+    AccumT mi, AccumT correction, uint32_t active_x, uint32_t active_y
+) {
+    const AccumT corrected = precision_max(static_cast<AccumT>(0), mi - correction);
+    const uint32_t normalizer_bins = active_x < active_y ? active_x : active_y;
+    const AccumT normalizer = normalizer_bins > 1
+        ? precision_log(static_cast<AccumT>(normalizer_bins))
+        : static_cast<AccumT>(0);
+    return normalizer > static_cast<AccumT>(0)
+        ? static_cast<ResultT>(corrected / normalizer)
+        : static_cast<ResultT>(0);
+}
+
+template <typename StorageT>
+GAFIME_HIP_FORCEINLINE void mi_wave_range(
+    StorageT local_min_x, StorageT local_max_x, StorageT local_min_y, StorageT local_max_y,
+    uint64_t local_count, StorageT& min_x, StorageT& max_x,
+    StorageT& min_y, StorageT& max_y, uint64_t& valid_count,
+    StorageT* wave_storage0, StorageT* wave_storage1, StorageT* wave_storage2,
+    StorageT* wave_storage3, uint64_t* wave_count_values
+) {
+    const uint32_t lane = threadIdx.x % warpSize;
+    const uint32_t wave = threadIdx.x / warpSize;
+    const uint32_t wave_count = (blockDim.x + warpSize - 1) / warpSize;
+    local_min_x = precision_wave_reduce_min(local_min_x);
+    local_max_x = precision_wave_reduce_max(local_max_x);
+    local_min_y = precision_wave_reduce_min(local_min_y);
+    local_max_y = precision_wave_reduce_max(local_max_y);
+    local_count = precision_wave_reduce_sum_u64(local_count);
+    if (lane == 0) {
+        wave_storage0[wave] = local_min_x;
+        wave_storage1[wave] = local_max_x;
+        wave_storage2[wave] = local_min_y;
+        wave_storage3[wave] = local_max_y;
+        wave_count_values[wave] = local_count;
     }
-
-    GAFIME_HIP_FORCEINLINE void add(uint32_t x, uint32_t y) {
-        atomicAdd(&hist_x[x], 1u);
-        atomicAdd(&hist_y[y], 1u);
-        atomicAdd(&joint[x * Bins + y], 1u);
+    __syncthreads();
+    if (wave == 0) {
+        StorageT block_min_x = lane < wave_count
+            ? wave_storage0[lane] : static_cast<StorageT>(INFINITY);
+        StorageT block_max_x = lane < wave_count
+            ? wave_storage1[lane] : static_cast<StorageT>(-INFINITY);
+        StorageT block_min_y = lane < wave_count
+            ? wave_storage2[lane] : static_cast<StorageT>(INFINITY);
+        StorageT block_max_y = lane < wave_count
+            ? wave_storage3[lane] : static_cast<StorageT>(-INFINITY);
+        uint64_t block_count = lane < wave_count ? wave_count_values[lane] : 0;
+        block_min_x = precision_wave_reduce_min(block_min_x);
+        block_max_x = precision_wave_reduce_max(block_max_x);
+        block_min_y = precision_wave_reduce_min(block_min_y);
+        block_max_y = precision_wave_reduce_max(block_max_y);
+        block_count = precision_wave_reduce_sum_u64(block_count);
+        if (lane == 0) {
+            min_x = block_min_x;
+            max_x = block_max_x;
+            min_y = block_min_y;
+            max_y = block_max_y;
+            valid_count = block_count;
+        }
     }
+}
 
-    GAFIME_HIP_FORCEINLINE void finish() { __syncthreads(); }
-    GAFIME_HIP_FORCEINLINE uint32_t cell(uint32_t i) const { return joint[i]; }
-};
-
-// Both layouts share feature arithmetic, paired validity, bin mapping and the
-// complete estimator. Storage reuse must preserve the lane reduction tree.
-template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity, uint32_t Bins,
-          typename Counts>
-GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(
+template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity, uint32_t Bins>
+__global__ void score_mutual_info_chunk_kernel_static(
     const StorageT* features,
     const StorageT* target,
     const AccumT* column_means,
@@ -1421,8 +1474,7 @@ GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(
     uint64_t combo_count,
     uint32_t metric_count,
     uint32_t metric_index,
-    ResultT* metric_values,
-    Counts& counts
+    ResultT* metric_values
 ) {
     static_assert(Bins >= 2 && Bins <= kMaxMutualInfoBins);
     const uint64_t combo_row = blockIdx.x;
@@ -1436,6 +1488,9 @@ GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(
     __shared__ StorageT min_y;
     __shared__ StorageT max_y;
     __shared__ uint64_t valid_count;
+    __shared__ uint32_t hist_x[Bins];
+    __shared__ uint32_t hist_y[Bins];
+    __shared__ uint32_t joint[Bins * Bins];
     __shared__ StorageT reduce_storage0[kMiThreadsPerBlock];
     __shared__ StorageT reduce_storage1[kMiThreadsPerBlock];
     __shared__ StorageT reduce_storage2[kMiThreadsPerBlock];
@@ -1474,45 +1529,11 @@ GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(
     const uint32_t wave = threadIdx.x / warpSize;
     const uint32_t wave_count = (blockDim.x + warpSize - 1) / warpSize;
     if constexpr (kUseHipWaveMi<Bins>) {
-        local_min_x = precision_wave_reduce_min(local_min_x);
-        local_max_x = precision_wave_reduce_max(local_max_x);
-        local_min_y = precision_wave_reduce_min(local_min_y);
-        local_max_y = precision_wave_reduce_max(local_max_y);
-        local_count = precision_wave_reduce_sum_u64(local_count);
-        if (lane == 0) {
-            wave_storage0[wave] = local_min_x;
-            wave_storage1[wave] = local_max_x;
-            wave_storage2[wave] = local_min_y;
-            wave_storage3[wave] = local_max_y;
-            wave_count_values[wave] = local_count;
-        }
-        __syncthreads();
-        if (wave == 0) {
-            StorageT block_min_x = lane < wave_count
-                ? wave_storage0[lane] : static_cast<StorageT>(INFINITY);
-            StorageT block_max_x = lane < wave_count
-                ? wave_storage1[lane] : static_cast<StorageT>(-INFINITY);
-            StorageT block_min_y = lane < wave_count
-                ? wave_storage2[lane] : static_cast<StorageT>(INFINITY);
-            StorageT block_max_y = lane < wave_count
-                ? wave_storage3[lane] : static_cast<StorageT>(-INFINITY);
-            uint64_t block_count = lane < wave_count ? wave_count_values[lane] : 0;
-            block_min_x = precision_wave_reduce_min(block_min_x);
-            block_max_x = precision_wave_reduce_max(block_max_x);
-            block_min_y = precision_wave_reduce_min(block_min_y);
-            block_max_y = precision_wave_reduce_max(block_max_y);
-            block_count = precision_wave_reduce_sum_u64(block_count);
-            if (lane == 0) {
-                min_x = block_min_x;
-                max_x = block_max_x;
-                min_y = block_min_y;
-                max_y = block_max_y;
-                valid_count = block_count;
-            }
-        }
-    } else if constexpr (Counts::packed) {
-        counts.range(local_min_x, local_max_x, local_min_y, local_max_y, local_count,
-                     min_x, max_x, min_y, max_y, valid_count);
+        mi_wave_range(
+            local_min_x, local_max_x, local_min_y, local_max_y, local_count,
+            min_x, max_x, min_y, max_y, valid_count,
+            wave_storage0, wave_storage1, wave_storage2, wave_storage3, wave_count_values
+        );
     } else {
         reduce_storage0[threadIdx.x] = local_min_x;
         reduce_storage1[threadIdx.x] = local_max_x;
@@ -1543,6 +1564,215 @@ GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(
         }
     }
 
+    for (uint32_t idx = threadIdx.x; idx < Bins; idx += blockDim.x) {
+        hist_x[idx] = 0;
+        hist_y[idx] = 0;
+    }
+    for (uint32_t idx = threadIdx.x; idx < Bins * Bins; idx += blockDim.x) {
+        joint[idx] = 0;
+    }
+    __syncthreads();
+    if (valid_count <= 1 || !(max_x > min_x) || !(max_y > min_y)) {
+        if (threadIdx.x == 0) {
+            metric_values[combo_row * metric_count + metric_index] = static_cast<ResultT>(0);
+        }
+        return;
+    }
+    const StorageT inv_x = static_cast<StorageT>(Bins) / (max_x - min_x);
+    const StorageT inv_y = static_cast<StorageT>(Bins) / (max_y - min_y);
+    for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
+        const StorageT x = precision_interaction_value<StorageT, AccumT, Arity>(
+            features, column_means, row, n_samples, combo);
+        const StorageT y = target[row];
+        if (precision_isfinite(x) && precision_isfinite(y)) {
+            const uint32_t bin_x = precision_fixed_mi_bin<StorageT>(
+                x, min_x, inv_x, Bins);
+            const uint32_t bin_y = precision_fixed_mi_bin<StorageT>(
+                y, min_y, inv_y, Bins);
+            atomicAdd(&hist_x[bin_x], 1u);
+            atomicAdd(&hist_y[bin_y], 1u);
+            atomicAdd(&joint[bin_x * Bins + bin_y], 1u);
+        }
+    }
+    __syncthreads();
+
+    const AccumT total = static_cast<AccumT>(valid_count);
+    if constexpr (Bins <= 4) {
+        if (threadIdx.x == 0) {
+            AccumT mi = static_cast<AccumT>(0);
+            uint32_t active_x = 0;
+            uint32_t active_y = 0;
+#pragma unroll
+            for (uint32_t bin_x = 0; bin_x < Bins; ++bin_x) {
+                if (hist_x[bin_x] == 0) {
+                    continue;
+                }
+                ++active_x;
+#pragma unroll
+                for (uint32_t bin_y = 0; bin_y < Bins; ++bin_y) {
+                    const uint32_t count = joint[bin_x * Bins + bin_y];
+                    const uint32_t count_y = hist_y[bin_y];
+                    if (count == 0 || count_y == 0) {
+                        continue;
+                    }
+                    mi = mi_add(mi, total, count, hist_x[bin_x], count_y);
+                }
+            }
+#pragma unroll
+            for (uint32_t bin_y = 0; bin_y < Bins; ++bin_y) {
+                active_y += hist_y[bin_y] != 0 ? 1u : 0u;
+            }
+            const AccumT correction = active_x > 0 && active_y > 0
+                ? mi_bias(total, active_x, active_y)
+                : static_cast<AccumT>(0);
+            metric_values[combo_row * metric_count + metric_index] =
+                mi_normalized<ResultT>(mi, correction, active_x, active_y);
+        }
+        return;
+    }
+
+    AccumT local_mi = static_cast<AccumT>(0);
+    uint32_t local_active_x = 0;
+    uint32_t local_active_y = 0;
+    for (uint32_t idx = threadIdx.x; idx < Bins * Bins; idx += blockDim.x) {
+        const uint32_t bin_x = idx / Bins;
+        const uint32_t bin_y = idx - bin_x * Bins;
+        const uint32_t count = joint[idx];
+        const uint32_t count_x = hist_x[bin_x];
+        const uint32_t count_y = hist_y[bin_y];
+        if (count == 0 || count_x == 0 || count_y == 0) {
+            continue;
+        }
+        local_mi = mi_add(local_mi, total, count, count_x, count_y);
+    }
+    for (uint32_t bin_x = threadIdx.x; bin_x < Bins; bin_x += blockDim.x) {
+        local_active_x += hist_x[bin_x] != 0 ? 1u : 0u;
+    }
+    for (uint32_t bin_y = threadIdx.x; bin_y < Bins; bin_y += blockDim.x) {
+        local_active_y += hist_y[bin_y] != 0 ? 1u : 0u;
+    }
+
+    reduce_mi[threadIdx.x] = local_mi;
+    if constexpr (kUseHipWaveMi<Bins>) {
+        local_active_x = wave_reduce_sum_uint(local_active_x);
+        local_active_y = wave_reduce_sum_uint(local_active_y);
+        if (lane == 0) {
+            wave_active_x[wave] = local_active_x;
+            wave_active_y[wave] = local_active_y;
+        }
+    } else {
+        reduce_active_x[threadIdx.x] = local_active_x;
+        reduce_active_y[threadIdx.x] = local_active_y;
+    }
+    __syncthreads();
+
+    if constexpr (kUseHipWaveMi<Bins>) {
+        if (wave == 0) {
+            uint32_t block_active_x = lane < wave_count ? wave_active_x[lane] : 0;
+            uint32_t block_active_y = lane < wave_count ? wave_active_y[lane] : 0;
+            block_active_x = wave_reduce_sum_uint(block_active_x);
+            block_active_y = wave_reduce_sum_uint(block_active_y);
+            if (lane == 0) {
+                wave_active_x[0] = block_active_x;
+                wave_active_y[0] = block_active_y;
+            }
+        }
+    }
+
+    for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+        if (threadIdx.x < stride) {
+            reduce_mi[threadIdx.x] += reduce_mi[threadIdx.x + stride];
+            if constexpr (!kUseHipWaveMi<Bins>) {
+                reduce_active_x[threadIdx.x] += reduce_active_x[threadIdx.x + stride];
+                reduce_active_y[threadIdx.x] += reduce_active_y[threadIdx.x + stride];
+            }
+        }
+        __syncthreads();
+    }
+
+    if (threadIdx.x == 0) {
+        const uint32_t active_x = kUseHipWaveMi<Bins>
+            ? wave_active_x[0] : reduce_active_x[0];
+        const uint32_t active_y = kUseHipWaveMi<Bins>
+            ? wave_active_y[0] : reduce_active_y[0];
+        const AccumT correction = active_x > 0 && active_y > 0
+            ? mi_bias(total, active_x, active_y)
+            : static_cast<AccumT>(0);
+        metric_values[combo_row * metric_count + metric_index] =
+            mi_normalized<ResultT>(reduce_mi[0], correction, active_x, active_y);
+    }
+}
+
+
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+// The ledger reuses its joint storage for extrema and the original MI
+// reduction tree. Block shape, lane order and bin arithmetic stay fixed.
+template <uint32_t Arity>
+__global__ void score_mi_packed_96(
+    const float* features,
+    const float* target,
+    const double* column_means,
+    const uint32_t* combo_indices,
+    uint64_t n_samples,
+    uint64_t descriptor_offset,
+    uint64_t combo_count,
+    uint32_t metric_count,
+    uint32_t metric_index,
+    double* metric_values
+) {
+    using StorageT = float;
+    using AccumT = double;
+    using ResultT = double;
+    constexpr uint32_t Bins = 96;
+    static_assert(kMiThreadsPerBlock == 256);
+    static_assert(Arity == 1 || Arity == 2);
+    const uint64_t combo_row = blockIdx.x;
+    if (combo_row >= combo_count) {
+        return;
+    }
+    const uint32_t* combo = combo_indices + descriptor_offset + combo_row * Arity;
+
+    __shared__ StorageT min_x;
+    __shared__ StorageT max_x;
+    __shared__ StorageT min_y;
+    __shared__ StorageT max_y;
+    __shared__ uint64_t valid_count;
+    __shared__ packed_mi::Mixed96<Arity> counts;
+    __shared__ StorageT wave_storage0[kMiMaxWavesPerBlock];
+    __shared__ StorageT wave_storage1[kMiMaxWavesPerBlock];
+    __shared__ StorageT wave_storage2[kMiMaxWavesPerBlock];
+    __shared__ StorageT wave_storage3[kMiMaxWavesPerBlock];
+    __shared__ uint64_t wave_count_values[kMiMaxWavesPerBlock];
+
+    StorageT local_min_x = static_cast<StorageT>(INFINITY);
+    StorageT local_max_x = static_cast<StorageT>(-INFINITY);
+    StorageT local_min_y = static_cast<StorageT>(INFINITY);
+    StorageT local_max_y = static_cast<StorageT>(-INFINITY);
+    uint64_t local_count = 0;
+    for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
+        const StorageT x = precision_interaction_value<StorageT, AccumT, Arity>(
+            features, column_means, row, n_samples, combo);
+        const StorageT y = target[row];
+        if (precision_isfinite(x) && precision_isfinite(y)) {
+            local_min_x = precision_min(local_min_x, x);
+            local_max_x = precision_max(local_max_x, x);
+            local_min_y = precision_min(local_min_y, y);
+            local_max_y = precision_max(local_max_y, y);
+            ++local_count;
+        }
+    }
+
+    if constexpr (kUseHipWaveMi<Bins>) {
+        mi_wave_range(
+            local_min_x, local_max_x, local_min_y, local_max_y, local_count,
+            min_x, max_x, min_y, max_y, valid_count,
+            wave_storage0, wave_storage1, wave_storage2, wave_storage3, wave_count_values
+        );
+    } else {
+        counts.range(local_min_x, local_max_x, local_min_y, local_max_y, local_count,
+                     min_x, max_x, min_y, max_y, valid_count);
+    }
+
     counts.clear();
     if (valid_count <= 1 || !(max_x > min_x) || !(max_y > min_y)) {
         if (threadIdx.x == 0) {
@@ -1567,51 +1797,6 @@ GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(
     counts.finish();
 
     const AccumT total = static_cast<AccumT>(valid_count);
-    if constexpr (Bins <= 4) {
-        if (threadIdx.x == 0) {
-            AccumT mi = static_cast<AccumT>(0);
-            uint32_t active_x = 0;
-            uint32_t active_y = 0;
-#pragma unroll
-            for (uint32_t bin_x = 0; bin_x < Bins; ++bin_x) {
-                if (counts.hist_x[bin_x] == 0) {
-                    continue;
-                }
-                ++active_x;
-#pragma unroll
-                for (uint32_t bin_y = 0; bin_y < Bins; ++bin_y) {
-                    const uint32_t count = counts.cell(bin_x * Bins + bin_y);
-                    const uint32_t count_y = counts.hist_y[bin_y];
-                    if (count == 0 || count_y == 0) {
-                        continue;
-                    }
-                    const AccumT pxy = static_cast<AccumT>(count) / total;
-                    const AccumT ratio =
-                        (static_cast<AccumT>(count) * total) /
-                        (static_cast<AccumT>(counts.hist_x[bin_x]) * static_cast<AccumT>(count_y));
-                    mi += pxy * precision_log(ratio);
-                }
-            }
-#pragma unroll
-            for (uint32_t bin_y = 0; bin_y < Bins; ++bin_y) {
-                active_y += counts.hist_y[bin_y] != 0 ? 1u : 0u;
-            }
-            const AccumT correction = active_x > 0 && active_y > 0
-                ? (static_cast<AccumT>(active_x - 1) * static_cast<AccumT>(active_y - 1)) /
-                    (static_cast<AccumT>(2) * total)
-                : static_cast<AccumT>(0);
-            const AccumT corrected = precision_max(static_cast<AccumT>(0), mi - correction);
-            const uint32_t normalizer_bins = active_x < active_y ? active_x : active_y;
-            const AccumT normalizer = normalizer_bins > 1
-                ? precision_log(static_cast<AccumT>(normalizer_bins))
-                : static_cast<AccumT>(0);
-            metric_values[combo_row * metric_count + metric_index] =
-                normalizer > static_cast<AccumT>(0)
-                    ? static_cast<ResultT>(corrected / normalizer)
-                    : static_cast<ResultT>(0);
-        }
-        return;
-    }
 
     AccumT local_mi = static_cast<AccumT>(0);
     uint32_t local_active_x = 0;
@@ -1625,11 +1810,7 @@ GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(
         if (count == 0 || count_x == 0 || count_y == 0) {
             continue;
         }
-        const AccumT pxy = static_cast<AccumT>(count) / total;
-        const AccumT ratio =
-            (static_cast<AccumT>(count) * total) /
-            (static_cast<AccumT>(count_x) * static_cast<AccumT>(count_y));
-        local_mi += pxy * precision_log(ratio);
+        local_mi = mi_add(local_mi, total, count, count_x, count_y);
     }
     for (uint32_t bin_x = threadIdx.x; bin_x < Bins; bin_x += blockDim.x) {
         local_active_x += counts.hist_x[bin_x] != 0 ? 1u : 0u;
@@ -1638,120 +1819,16 @@ GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(
         local_active_y += counts.hist_y[bin_y] != 0 ? 1u : 0u;
     }
 
-    if constexpr (Counts::packed) {
-        counts.fold(local_mi, local_active_x, local_active_y);
-    } else {
-        reduce_mi[threadIdx.x] = local_mi;
-        if constexpr (kUseHipWaveMi<Bins>) {
-            local_active_x = wave_reduce_sum_uint(local_active_x);
-            local_active_y = wave_reduce_sum_uint(local_active_y);
-            if (lane == 0) {
-                wave_active_x[wave] = local_active_x;
-                wave_active_y[wave] = local_active_y;
-            }
-        } else {
-            reduce_active_x[threadIdx.x] = local_active_x;
-            reduce_active_y[threadIdx.x] = local_active_y;
-        }
-        __syncthreads();
-
-        if constexpr (kUseHipWaveMi<Bins>) {
-            if (wave == 0) {
-                uint32_t block_active_x = lane < wave_count ? wave_active_x[lane] : 0;
-                uint32_t block_active_y = lane < wave_count ? wave_active_y[lane] : 0;
-                block_active_x = wave_reduce_sum_uint(block_active_x);
-                block_active_y = wave_reduce_sum_uint(block_active_y);
-                if (lane == 0) {
-                    wave_active_x[0] = block_active_x;
-                    wave_active_y[0] = block_active_y;
-                }
-            }
-        }
-
-        for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-            if (threadIdx.x < stride) {
-                reduce_mi[threadIdx.x] += reduce_mi[threadIdx.x + stride];
-                if constexpr (!kUseHipWaveMi<Bins>) {
-                    reduce_active_x[threadIdx.x] += reduce_active_x[threadIdx.x + stride];
-                    reduce_active_y[threadIdx.x] += reduce_active_y[threadIdx.x + stride];
-                }
-            }
-            __syncthreads();
-        }
-
-        if (threadIdx.x == 0) {
-            local_mi = reduce_mi[0];
-            local_active_x = kUseHipWaveMi<Bins> ? wave_active_x[0] : reduce_active_x[0];
-            local_active_y = kUseHipWaveMi<Bins> ? wave_active_y[0] : reduce_active_y[0];
-        }
-    }
-
+    counts.fold(local_mi, local_active_x, local_active_y);
     if (threadIdx.x == 0) {
-        const uint32_t active_x = local_active_x;
-        const uint32_t active_y = local_active_y;
-        const AccumT correction = active_x > 0 && active_y > 0
-            ? (static_cast<AccumT>(active_x - 1) * static_cast<AccumT>(active_y - 1)) /
-                (static_cast<AccumT>(2) * total)
-            : static_cast<AccumT>(0);
-        const AccumT corrected = precision_max(
-            static_cast<AccumT>(0), local_mi - correction);
-        const uint32_t normalizer_bins = active_x < active_y ? active_x : active_y;
-        const AccumT normalizer = normalizer_bins > 1
-            ? precision_log(static_cast<AccumT>(normalizer_bins))
+        const AccumT correction = local_active_x > 0 && local_active_y > 0
+            ? mi_bias(total, local_active_x, local_active_y)
             : static_cast<AccumT>(0);
         metric_values[combo_row * metric_count + metric_index] =
-            normalizer > static_cast<AccumT>(0)
-                ? static_cast<ResultT>(corrected / normalizer)
-                : static_cast<ResultT>(0);
+            mi_normalized<ResultT>(local_mi, correction, local_active_x, local_active_y);
     }
 }
-
-template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity, uint32_t Bins>
-__global__ void score_mutual_info_chunk_kernel_static(
-    const StorageT* features,
-    const StorageT* target,
-    const AccumT* column_means,
-    const uint32_t* combo_indices,
-    uint64_t n_samples,
-    uint64_t descriptor_offset,
-    uint64_t combo_count,
-    uint32_t metric_count,
-    uint32_t metric_index,
-    ResultT* metric_values
-) {
-    __shared__ uint32_t hist_x[Bins];
-    __shared__ uint32_t hist_y[Bins];
-    __shared__ uint32_t joint[Bins * Bins];
-    DenseMiCounts<Bins> counts{hist_x, hist_y, joint};
-    score_mutual_info_chunk_body<StorageT, AccumT, ResultT, Arity, Bins>(
-        features, target, column_means, combo_indices, n_samples,
-        descriptor_offset, combo_count, metric_count, metric_index, metric_values, counts
-    );
-}
-
-#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
-template <uint32_t Arity>
-__global__ void score_mi_packed_96(
-    const float* features,
-    const float* target,
-    const double* column_means,
-    const uint32_t* combo_indices,
-    uint64_t n_samples,
-    uint64_t descriptor_offset,
-    uint64_t combo_count,
-    uint32_t metric_count,
-    uint32_t metric_index,
-    double* metric_values
-) {
-    static_assert(kMiThreadsPerBlock == 256);
-    __shared__ packed_mi::Mixed96<Arity> counts;
-    score_mutual_info_chunk_body<float, double, double, Arity, 96>(
-        features, target, column_means, combo_indices, n_samples,
-        descriptor_offset, combo_count, metric_count, metric_index, metric_values, counts
-    );
-}
 #endif
-
 template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity,
           typename MeanT>
 __global__ void score_spearman_chunk_kernel_static(
