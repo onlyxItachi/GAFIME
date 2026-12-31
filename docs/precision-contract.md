@@ -434,6 +434,16 @@ every metric and row count. The usual MI lookup of complete unary ranges
 still warms the resident target range when applicable. The shortcut
 creates no target ordering. See the [unary proof and controls](evidence/v1.1-observed-unary-facts/README.md).
 
+For observed Core adaptive MI, a successful native fit or a normal
+upper bound on a centered interaction can establish that every signal
+row is finite. The latter requires all rounded prefix bounds in descriptor
+order at pointwise width to remain finite. Only with a complete current
+target and matching resident lengths may the estimator borrow these
+pairs directly. It still checks constancy and computes labels and ranks
+from the same values in the same order. Arbitrary slices and inconclusive
+products retain ordinary handling. See the [proof and paired-filter
+measurements](evidence/v1.1-complete-adaptive-pairs/README.md).
+
 Only a complete finite population from the same immutable matrix can
 share ranks or adaptive MI labels. Once the directed pair's order is
 available, a draw scoring only Spearman, adaptive MI or both may omit
