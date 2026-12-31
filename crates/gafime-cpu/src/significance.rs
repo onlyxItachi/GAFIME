@@ -7609,8 +7609,12 @@ mod tests {
                     assert_eq!(reduce(word) as u64, word % d, "{rows} rows, word {word}");
                 }
                 let mut serial = state;
-                for actual in bootstrap_rows(rows, state).take(17) {
-                    assert_eq!(actual as u64, splitmix64(&mut serial) % d);
+                let mut draws = bootstrap_rows(rows, state);
+                for _ in 0..rows.min(17) {
+                    assert_eq!(draws.next(), Some((splitmix64(&mut serial) % d) as usize));
+                }
+                if rows <= 17 {
+                    assert_eq!(draws.next(), None);
                 }
             }
         }

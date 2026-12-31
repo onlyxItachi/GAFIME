@@ -1,0 +1,352 @@
+[
+  {
+    "bodies": {
+      "order32": {
+        "address": "0x21e4e0",
+        "paths": {
+          "ordered": {
+            "backedges": [
+              "0xddd",
+              "0xf7b"
+            ],
+            "bounds": [
+              "0xdc3",
+              "0xdf0",
+              "0xe90",
+              "0xf68"
+            ],
+            "bytes": 591,
+            "draw": [
+              "0xdb2",
+              "div %rsi"
+            ],
+            "instructions": 119,
+            "push": [
+              "0xea4",
+              "0xf7b"
+            ],
+            "reserve": [
+              "0xe11",
+              "0xef3"
+            ],
+            "span": [
+              "0xd32",
+              "0xf81"
+            ]
+          }
+        },
+        "setup_div": null,
+        "symbol_bytes": 6218
+      },
+      "order64": {
+        "address": "0x1ff530",
+        "paths": {
+          "ordered": {
+            "backedges": [
+              "0x1a4",
+              "0x328"
+            ],
+            "bounds": [
+              "0x18e",
+              "0x1a9",
+              "0x259",
+              "0x319"
+            ],
+            "bytes": 526,
+            "draw": [
+              "0x184",
+              "div %rdi"
+            ],
+            "instructions": 125,
+            "push": [
+              "0x269",
+              "0x328"
+            ],
+            "reserve": [
+              "0x1bf",
+              "0x285"
+            ],
+            "span": [
+              "0x120",
+              "0x32e"
+            ]
+          }
+        },
+        "setup_div": null,
+        "symbol_bytes": 1812
+      },
+      "pair32": {
+        "address": "0x200f40",
+        "paths": {
+          "push": {
+            "backedges": [
+              "0xff"
+            ],
+            "bounds": [],
+            "bytes": 113,
+            "draw": [
+              "0xd4",
+              "div %r12"
+            ],
+            "instructions": 31,
+            "push": [
+              "0xe3",
+              "0xff"
+            ],
+            "reserve": [],
+            "span": [
+              "0x90",
+              "0x101"
+            ]
+          }
+        },
+        "setup_div": null,
+        "symbol_bytes": 646
+      },
+      "pair64": {
+        "address": "0x20fd70",
+        "paths": {
+          "push": {
+            "backedges": [
+              "0x95c"
+            ],
+            "bounds": [],
+            "bytes": 226,
+            "draw": [
+              "0x8f0",
+              "div %r15"
+            ],
+            "instructions": 43,
+            "push": [
+              "0x90b",
+              "0x95c"
+            ],
+            "reserve": [],
+            "span": [
+              "0x880",
+              "0x962"
+            ]
+          }
+        },
+        "setup_div": null,
+        "symbol_bytes": 4267
+      }
+    },
+    "calls": {
+      "fp32_pair_caller": [
+        "0x21de6d",
+        "pair32"
+      ],
+      "fp64_order_caller": [
+        "0x2119da",
+        "order64"
+      ],
+      "mixed_order_caller": [
+        "0x2192a1",
+        "order64"
+      ],
+      "mixed_pair_caller": [
+        "0x21807d",
+        "pair32"
+      ]
+    },
+    "sha256": "3030a4b7700c4703c4468dbeebf05247013b5385cbeb4d81e2b7f9a6d1528c71"
+  },
+  {
+    "bodies": {
+      "order32": {
+        "address": "0x21e810",
+        "paths": {
+          "ordered": {
+            "backedges": [
+              "0xdde",
+              "0xf76"
+            ],
+            "bounds": [
+              "0xdc4",
+              "0xdf1",
+              "0xe8e",
+              "0xf63"
+            ],
+            "bytes": 610,
+            "draw": [
+              "0xd9b",
+              "mulq 0x208(%rsp)"
+            ],
+            "instructions": 124,
+            "push": [
+              "0xea2",
+              "0xf76"
+            ],
+            "reserve": [
+              "0xe12",
+              "0xef1"
+            ],
+            "span": [
+              "0xd1a",
+              "0xf7c"
+            ]
+          }
+        },
+        "setup_div": "0xce3",
+        "symbol_bytes": 6186
+      },
+      "order64": {
+        "address": "0x1ff510",
+        "paths": {
+          "ordered": {
+            "backedges": [
+              "0x1cc",
+              "0x348"
+            ],
+            "bounds": [
+              "0x1b7",
+              "0x1d7",
+              "0x289",
+              "0x339"
+            ],
+            "bytes": 542,
+            "draw": [
+              "0x195",
+              "mulq 0x50(%rsp)"
+            ],
+            "instructions": 129,
+            "push": [
+              "0x298",
+              "0x348"
+            ],
+            "reserve": [
+              "0x1ed",
+              "0x2b4"
+            ],
+            "span": [
+              "0x130",
+              "0x34e"
+            ]
+          }
+        },
+        "setup_div": "0x10b",
+        "symbol_bytes": 1816
+      },
+      "pair32": {
+        "address": "0x200f20",
+        "paths": {
+          "overwrite": {
+            "backedges": [
+              "0x126"
+            ],
+            "bounds": [
+              "0xf7"
+            ],
+            "bytes": 120,
+            "draw": [
+              "0xd9",
+              "mulq 0x20(%rsp)"
+            ],
+            "instructions": 31,
+            "push": [],
+            "reserve": [],
+            "span": [
+              "0xb0",
+              "0x128"
+            ]
+          },
+          "push": {
+            "backedges": [
+              "0x249"
+            ],
+            "bounds": [
+              "0x21c"
+            ],
+            "bytes": 159,
+            "draw": [
+              "0x200",
+              "mul %r8"
+            ],
+            "instructions": 39,
+            "push": [
+              "0x22b",
+              "0x249"
+            ],
+            "reserve": [],
+            "span": [
+              "0x1b0",
+              "0x24f"
+            ]
+          }
+        },
+        "setup_div": "0x41",
+        "symbol_bytes": 1009
+      },
+      "pair64": {
+        "address": "0x20fec0",
+        "paths": {
+          "overwrite": {
+            "backedges": [
+              "0x8f7"
+            ],
+            "bounds": [
+              "0x8bb"
+            ],
+            "bytes": 157,
+            "draw": [
+              "0x89d",
+              "mulq 0x10(%rsp)"
+            ],
+            "instructions": 34,
+            "push": [],
+            "reserve": [],
+            "span": [
+              "0x860",
+              "0x8fd"
+            ]
+          },
+          "push": {
+            "backedges": [
+              "0xa67"
+            ],
+            "bounds": [
+              "0xa06"
+            ],
+            "bytes": 253,
+            "draw": [
+              "0x9e8",
+              "mulq 0x10(%rsp)"
+            ],
+            "instructions": 51,
+            "push": [
+              "0xa24",
+              "0xa67"
+            ],
+            "reserve": [],
+            "span": [
+              "0x970",
+              "0xa6d"
+            ]
+          }
+        },
+        "setup_div": "0x814",
+        "symbol_bytes": 4749
+      }
+    },
+    "calls": {
+      "fp32_pair_caller": [
+        "0x21e19d",
+        "pair32"
+      ],
+      "fp64_order_caller": [
+        "0x211d0a",
+        "order64"
+      ],
+      "mixed_order_caller": [
+        "0x2195d1",
+        "order64"
+      ],
+      "mixed_pair_caller": [
+        "0x2183ad",
+        "pair32"
+      ]
+    },
+    "sha256": "add07cb731ad7b693cdd0487b869262f25d9ecf4be9da654bb19372df8643bab"
+  }
+]
