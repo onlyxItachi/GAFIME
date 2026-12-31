@@ -986,7 +986,7 @@ pub fn mutual_info_f64(x: &[f64], y: &[f64], max_bins: u32) -> f64 {
 
 // A position is an integer in half-rank units until a precision route
 // requests its numerical value. Compact positions never act as reducers.
-trait RankValue: Copy + Default {
+pub(crate) trait RankValue: Copy + Default {
     fn from_twice_rank(position: u64) -> Self;
 }
 
@@ -1008,12 +1008,30 @@ impl RankValue for u32 {
     }
 }
 
+/// Inputs must be complete zero-based midranks of exactly the same
+/// paired population, in the same row order. Bootstrap draws rebuild
+/// those ranks after resampling and paired filtering.
+pub(crate) trait Midrank: RankValue {
+    fn rank_correlation(x: &[Self], y: &[Self]) -> Self;
+}
+
+impl Midrank for f32 {
+    fn rank_correlation(x: &[Self], y: &[Self]) -> Self {
+        pearson_f32(x, y)
+    }
+}
+
+impl Midrank for f64 {
+    fn rank_correlation(x: &[Self], y: &[Self]) -> Self {
+        crate::simd::midrank_corr_f64(x, y)
+    }
+}
+
 /// Statistical work uses f64 for both mixed and fp64 inputs. In
 /// particular, mixed converts the exact rank directly to f64 here.
-trait Reduction: RankValue {
+trait Reduction: Midrank {
     fn store_axis(axis: AdaptiveAxis<Self>) -> AdaptiveTarget;
     fn borrow_axis(target: &AdaptiveTarget) -> Option<&AdaptiveAxis<Self>>;
-    fn rank_correlation(x: &[Self], y: &[Self]) -> Self;
     fn compact_correlation(_x: &[u32], _y: &[Self]) -> Option<Self> {
         None
     }
@@ -1031,10 +1049,6 @@ impl Reduction for f32 {
             AdaptiveTarget::F32(axis) => Some(axis),
             _ => None,
         }
-    }
-
-    fn rank_correlation(x: &[Self], y: &[Self]) -> Self {
-        pearson_f32(x, y)
     }
 
     fn r2(correlation: Self) -> Self {
@@ -1056,10 +1070,6 @@ impl Reduction for f64 {
             AdaptiveTarget::F64(axis) => Some(axis),
             _ => None,
         }
-    }
-
-    fn rank_correlation(x: &[Self], y: &[Self]) -> Self {
-        crate::simd::midrank_corr_f64(x, y)
     }
 
     fn compact_correlation(x: &[u32], y: &[Self]) -> Option<Self> {

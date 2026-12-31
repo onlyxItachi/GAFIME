@@ -2397,6 +2397,8 @@ struct OrderFamily {
     pairs: bool,
 }
 
+mod bootstrap_order;
+
 /// Resolve a candidate once, before its serial repeat loop. Existing path and
 /// signal callers supply materialized slices. Continuous families have already
 /// validated the selected descriptors and own the observed metric values, so
@@ -2581,6 +2583,16 @@ fn prepare_bootstrap_buffer<T>(buffer: &mut Vec<T>, required: usize) -> Orchestr
     Ok(())
 }
 
+#[inline]
+fn bootstrap_seed(random_seed: u64, candidate_id: u64, repeat: usize) -> u64 {
+    mix_seed(random_seed, 0xB007_57A9 ^ candidate_id, repeat as u64)
+}
+
+#[inline]
+fn bootstrap_rows(rows: usize, mut state: u64) -> impl Iterator<Item = usize> {
+    (0..rows).map(move |_| (splitmix64(&mut state) % rows as u64) as usize)
+}
+
 // Draw a row once and copy both resident values in draw order. Filtering
 // belongs to the scorer: even a nonfinite pair consumes exactly one draw.
 // Typed workers retain two sample vectors, saving rows * size_of::<usize>()
@@ -2588,7 +2600,7 @@ fn prepare_bootstrap_buffer<T>(buffer: &mut Vec<T>, required: usize) -> Orchestr
 fn bootstrap_pair_into<T: Copy>(
     signal: &[T],
     target: &[T],
-    mut state: u64,
+    state: u64,
     sampled_signal: &mut Vec<T>,
     sampled_target: &mut Vec<T>,
 ) -> OrchestratorResult<()> {
@@ -2600,8 +2612,7 @@ fn bootstrap_pair_into<T: Copy>(
     }
     prepare_bootstrap_buffer(sampled_signal, rows)?;
     prepare_bootstrap_buffer(sampled_target, rows)?;
-    for _ in 0..rows {
-        let index = (splitmix64(&mut state) % rows as u64) as usize;
+    for index in bootstrap_rows(rows, state) {
         sampled_signal.push(signal[index]);
         sampled_target.push(target[index]);
     }
@@ -2662,6 +2673,18 @@ fn bootstrap_all_f32<S: BootstrapSignals<f32> + ?Sized>(
             .map(|_| (vec![f32::NAN; metrics.len()], vec![f32::NAN; metrics.len()]))
             .collect());
     }
+    if profile == PrecisionProfile::Fp32
+        && bootstrap_order::eligible(params, metrics, target.len(), candidate_ids)
+    {
+        return bootstrap_order::ordered(
+            signals,
+            target,
+            params,
+            candidate_ids,
+            f32::is_finite,
+            mean_std_f32,
+        );
+    }
     candidate_ids
         .par_iter()
         .enumerate()
@@ -2674,11 +2697,7 @@ fn bootstrap_all_f32<S: BootstrapSignals<f32> + ?Sized>(
                     bootstrap_pair_into(
                         signal,
                         target,
-                        mix_seed(
-                            params.random_seed,
-                            0xB007_57A9 ^ candidate_id,
-                            repeat as u64,
-                        ),
+                        bootstrap_seed(params.random_seed, candidate_id, repeat),
                         &mut scratch.signal,
                         &mut scratch.target,
                     )?;
@@ -2716,6 +2735,18 @@ fn bootstrap_all_f64_from_f32<S: BootstrapSignals<f32> + ?Sized>(
             .map(|_| (vec![f64::NAN; metrics.len()], vec![f64::NAN; metrics.len()]))
             .collect());
     }
+    if profile == PrecisionProfile::Mixed
+        && bootstrap_order::eligible(params, metrics, target.len(), candidate_ids)
+    {
+        return bootstrap_order::ordered(
+            signals,
+            target,
+            params,
+            candidate_ids,
+            f32::is_finite,
+            mean_std_f64,
+        );
+    }
     candidate_ids
         .par_iter()
         .enumerate()
@@ -2728,11 +2759,7 @@ fn bootstrap_all_f64_from_f32<S: BootstrapSignals<f32> + ?Sized>(
                     bootstrap_pair_into(
                         signal,
                         target,
-                        mix_seed(
-                            params.random_seed,
-                            0xB007_57A9 ^ candidate_id,
-                            repeat as u64,
-                        ),
+                        bootstrap_seed(params.random_seed, candidate_id, repeat),
                         &mut scratch.signal,
                         &mut scratch.target,
                     )?;
@@ -2770,6 +2797,18 @@ fn bootstrap_all_f64<S: BootstrapSignals<f64> + ?Sized>(
             .map(|_| (vec![f64::NAN; metrics.len()], vec![f64::NAN; metrics.len()]))
             .collect());
     }
+    if profile == PrecisionProfile::Fp64
+        && bootstrap_order::eligible(params, metrics, target.len(), candidate_ids)
+    {
+        return bootstrap_order::ordered(
+            signals,
+            target,
+            params,
+            candidate_ids,
+            f64::is_finite,
+            mean_std_f64,
+        );
+    }
     candidate_ids
         .par_iter()
         .enumerate()
@@ -2782,11 +2821,7 @@ fn bootstrap_all_f64<S: BootstrapSignals<f64> + ?Sized>(
                     bootstrap_pair_into(
                         signal,
                         target,
-                        mix_seed(
-                            params.random_seed,
-                            0xB007_57A9 ^ candidate_id,
-                            repeat as u64,
-                        ),
+                        bootstrap_seed(params.random_seed, candidate_id, repeat),
                         &mut scratch.signal,
                         &mut scratch.target,
                     )?;
@@ -7574,12 +7609,56 @@ mod tests {
             vec![f32::NAN; target.len()],
             vec![1.0; target.len()],
         ];
+        check_masked_bootstrap(signals, target, metrics, ids);
+    }
+
+    #[test]
+    fn spearman_bootstrap_spans_degenerate_masked_and_shared_targets() {
+        let target: [f32; 257] = std::array::from_fn(|i| i as f32);
+        let descending: Vec<_> = target.iter().map(|v| -v).collect();
+        let signals = [
+            descending.clone(),
+            vec![f32::NAN; 257],
+            (0..257)
+                .map(|i| if i % 2 == 0 { 0.0 } else { -0.0 })
+                .collect(),
+            (0..257)
+                .map(|i| {
+                    if i % 17 == 0 {
+                        (i % 7) as f32
+                    } else {
+                        f32::INFINITY
+                    }
+                })
+                .collect(),
+            descending,
+        ];
+        check_masked_bootstrap(
+            signals,
+            target,
+            [MetricKernel::Spearman],
+            [91, 16, 7, u64::MAX, 63],
+        );
+    }
+
+    fn check_masked_bootstrap<const K: usize, const N: usize, const M: usize>(
+        signals: [Vec<f32>; K],
+        target: [f32; N],
+        metrics: [MetricKernel; M],
+        ids: [u64; K],
+    ) {
         let target64 = target.map(f64::from);
         let mut signals64 = signals
             .each_ref()
             .map(|s| s.iter().copied().map(f64::from).collect::<Vec<_>>());
-        signals64[0][4] += f64::EPSILON;
-        for (num_repeats, mi_approximate) in [(1, false), (2, true), (5, false)] {
+        if M == 1 {
+            signals64[0][4] = signals64[0][3].next_down();
+            assert_ne!(signals64[0][3], signals64[0][4]);
+            assert_eq!(signals64[0][3] as f32, signals64[0][4] as f32);
+        } else {
+            signals64[0][4] += f64::EPSILON;
+        }
+        for (num_repeats, mi_approximate) in [(1, false), (2, true), (3, true), (5, false)] {
             let params = SignificanceParams {
                 num_repeats,
                 mi_approximate,
@@ -7627,9 +7706,12 @@ mod tests {
 
     #[test]
     fn candidate_parallel_bootstrap_matches_serial_repeat_order_bitwise() {
-        const ROWS: usize = 19;
+        check_bootstrap_repeats::<19, 4>(precision_parity_metrics());
+        check_bootstrap_repeats::<257, 1>([MetricKernel::Spearman]);
+    }
+
+    fn check_bootstrap_repeats<const ROWS: usize, const N: usize>(metrics: [MetricKernel; N]) {
         const COLS: usize = 4;
-        let metrics = precision_parity_metrics();
         let params = SignificanceParams {
             num_repeats: 7,
             ..precision_parity_params()

@@ -59,8 +59,9 @@ fn exact_midrank_mean(n: usize) -> Option<f64> {
 }
 
 /// Both inputs must be complete zero-based midrank vectors on the same
-/// paired population. Only the rank constructor and its permutation replay
-/// establish this invariant. Raw features still require Pearson's first pass.
+/// paired population. The rank constructor, permutation replay and
+/// multiplicity-based bootstrap reranking establish this invariant.
+/// Raw features still require Pearson's first pass.
 #[inline]
 pub(crate) fn midrank_corr_f64(x: &[f64], y: &[f64]) -> f64 {
     let Some(mean) = exact_midrank_mean(x.len()) else {
