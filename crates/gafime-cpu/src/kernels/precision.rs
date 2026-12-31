@@ -472,7 +472,7 @@ fn skip_zero_unary(matrix: &CpuPrecisionMatrix, col: usize, metrics: &[MetricKer
     let Some([lo, hi]) = facts.finite_range else {
         return true; // No finite X, even before pairing.
     };
-    if lo != hi || !zero_score_schedule(matrix.profile(), matrix.rows(), metrics) {
+    if lo != hi || !zero_unary_schedule(matrix.profile(), matrix.rows(), metrics) {
         return false;
     }
     // Both MI estimators normally request the target range even on a
@@ -583,24 +583,34 @@ fn product_shortcut(
     zero.then_some(ProductShortcut::ZeroOnFiniteRows)
 }
 
+// Leave the existing product and draw admission bound independent of
+// observed unaries. Other proofs for those schedules rely on this limit.
 fn zero_score_schedule(profile: PrecisionProfile, rows: u64, metrics: &[MetricKernel]) -> bool {
-    // Both MI estimators exit on constant X. Tied X ranks are constant,
-    // even when summing that repeated rank would round: fp32 explicitly
-    // detects a constant axis. Binary64 uses the exact midrank mean or
-    // its constant-axis fallback. For n <= 2^21, even a row fold amplifies
-    // absolute sums by < 2 under binary32 rounding. Ranks <= 2^21 give
-    // sums < 2^43 and squared-deviation sums < 2^111, well inside fp32.
-    // For mixed Pearson each partial sum of k identical finite f32 values
-    // (k <= 2^21) needs at most 24 + 21 significant bits. Every grouping
-    // sums exactly in f64, so division by the paired count recovers X
-    // exactly and its variance is zero. Finite f32 Y gives sums < 2^150
-    // and squared-deviation sums < 2^325. All give +0, including no pairs.
-    // Raw fp32/fp64 Y variance can overflow before the zero-variance check.
-    rows <= 1 << 21
-        && metrics.iter().all(|metric| match metric {
-            MetricKernel::Spearman | MetricKernel::MutualInfo => true,
-            MetricKernel::Pearson | MetricKernel::R2 => profile == PrecisionProfile::Mixed,
-        })
+    rows <= 1 << 21 && constant_axis_metrics(profile, metrics)
+}
+
+fn zero_unary_schedule(profile: PrecisionProfile, rows: u64, metrics: &[MetricKernel]) -> bool {
+    // Every sum of k identical finite f32 values (k <= 2^29) needs
+    // at most 24 + 29 bits. Mixed Pearson widens before adding, so
+    // grouping is immaterial and division recovers X exactly. Finite
+    // f32 Y gives |mean| <= 2^128 and squared deviations sum <= 2^287.
+    //
+    // Tied X gives constant midranks. The binary64 reducer uses the
+    // exact midrank mean or constant-axis fallback. In the fp32 fallback
+    // Y ranks lie in [0, 2^29]. Their scalar sum is at most n*2^29 for
+    // n <= 2^24 (that upper envelope is exact), and never exceeds 2^53:
+    // at that point even +2^29 rounds back to even. Thus mean <= 2^29.
+    // The same argument caps the sum of squares (each <= 2^58) at 2^82.
+    rows <= 1 << 29 && constant_axis_metrics(profile, metrics)
+}
+
+fn constant_axis_metrics(profile: PrecisionProfile, metrics: &[MetricKernel]) -> bool {
+    // Both MI estimators exit on constant X. Raw fp32/fp64 Pearson
+    // can overflow on the other axis before checking for zero variance.
+    metrics.iter().all(|metric| match metric {
+        MetricKernel::Spearman | MetricKernel::MutualInfo => true,
+        MetricKernel::Pearson | MetricKernel::R2 => profile == PrecisionProfile::Mixed,
+    })
 }
 
 // Keep the ordinary typed empty-population scorer. Its results also
