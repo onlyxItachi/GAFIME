@@ -2559,8 +2559,8 @@ def check_native_kernel_structure() -> None:
     assert "using Accumulator = double;" in rocm_mixed_traits
     rocm_precision_kernels = rocm_kernels.split("namespace precision_kernel {", 1)[1]
     rocm_mi_body = rocm_precision_kernels.split(
-        "__global__ void score_mutual_info_chunk_kernel_static(", 1
-    )[1].split("__global__ void score_spearman_chunk_kernel_static(", 1)[0]
+        "GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(", 1
+    )[1].split("__global__ void score_mutual_info_chunk_kernel_static(", 1)[0]
     assert "const StorageT inv_x" in rocm_mi_body
     assert "const StorageT inv_y" in rocm_mi_body
     assert rocm_mi_body.count("precision_fixed_mi_bin<StorageT>(") >= 2

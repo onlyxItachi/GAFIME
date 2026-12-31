@@ -168,6 +168,22 @@ __global__ void score_mutual_info_chunk_kernel_static(
     ResultT* metric_values
 );
 
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+template <uint32_t Arity>
+__global__ void score_mi_packed_96(
+    const float* features,
+    const float* target,
+    const double* column_means,
+    const uint32_t* combo_indices,
+    uint64_t n_samples,
+    uint64_t descriptor_offset,
+    uint64_t combo_count,
+    uint32_t metric_count,
+    uint32_t metric_index,
+    double* metric_values
+);
+#endif
+
 template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity,
           typename MeanT = AccumT>
 __global__ void score_spearman_chunk_kernel_static(
