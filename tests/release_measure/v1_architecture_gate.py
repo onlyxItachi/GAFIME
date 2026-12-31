@@ -2199,8 +2199,15 @@ def check_native_kernel_structure() -> None:
     assert "__ockl_wfred_add_u32" in rocm_kernels
     assert "reduce_mi[threadIdx.x] += reduce_mi[threadIdx.x + stride]" in rocm_kernels
     assert "by_storage = 1 + (row_count - 1) / top_k" in cuda_launcher
-    for launcher_text in (rocm_launcher, metal_launcher):
-        assert "storage_blocks = 1 + (row_count - 1) / top_k" in launcher_text
+    for source, name in (
+        (rocm_header, "topk_partial_block_count"),
+        (metal_launcher, "metal_topk_partial_block_count"),
+    ):
+        body = _brace_balanced_named_function_body(source, name)
+        assert "storage_blocks = 1 + (row_count - 1) / top_k" in body
+    assert rocm_launcher.count(
+        "gafime_rocm_v1::topk_partial_block_count(total_rows, output_rows)"
+    ) >= 2
     assert "std::sort(" not in rocm_launcher
     assert "std::stable_sort(" not in metal_launcher
     assert "GAFIME_CUDA_DECISION_PATH_RT_SCORE" not in cuda_launcher
@@ -2557,24 +2564,6 @@ def check_native_kernel_structure() -> None:
     )[1].split("struct PrecisionTraits<PrecisionLane::Fp64>", 1)[0]
     assert "using Storage = float;" in rocm_mixed_traits
     assert "using Accumulator = double;" in rocm_mixed_traits
-    rocm_precision_kernels = rocm_kernels.split("namespace precision_kernel {", 1)[1]
-    rocm_mi_kernels = rocm_precision_kernels.split(
-        "__global__ void score_mutual_info_chunk_kernel_static(", 1
-    )[1].split("__global__ void score_spearman_chunk_kernel_static(", 1)[0]
-    dense, packed = rocm_mi_kernels.split("__global__ void score_mi_packed_96(", 1)
-    for rocm_mi_body in (dense, packed):
-        assert "const StorageT inv_x" in rocm_mi_body
-        assert "const StorageT inv_y" in rocm_mi_body
-        assert rocm_mi_body.count("precision_fixed_mi_bin<StorageT>(") >= 2
-        assert "x, min_x, inv_x, Bins" in rocm_mi_body
-        assert "y, min_y, inv_y, Bins" in rocm_mi_body
-        assert "precision_fixed_mi_bin<AccumT>" not in rocm_mi_body
-        assert rocm_mi_body.count("precision_isfinite(x) && precision_isfinite(y)") >= 2
-        assert "mi_add(local_mi, total, count, count_x, count_y)" in rocm_mi_body
-        assert "mi_bias(total," in rocm_mi_body
-        assert "mi_normalized<ResultT>(" in rocm_mi_body
-    assert "counts.fold(local_mi, local_active_x, local_active_y)" in packed
-    assert "reduce_mi[threadIdx.x] += reduce_mi[threadIdx.x + stride]" in dense
     assert (
         "GAFIME_HIP_INSTANTIATE_PRECISION_PROFILE(float, float, float)" in rocm_kernels
     )
@@ -3210,6 +3199,45 @@ def _check_short_covariance_topology(
     )
 
 
+def _check_rocm_mi_topology(rocm_kernels: str) -> None:
+    kernels = rocm_kernels.split("namespace precision_kernel {", 1)[1]
+    _require_function_markers(
+        kernels,
+        "mi_wave_range",
+        "local_min_x = precision_wave_reduce_min(",
+        "local_max_y = precision_wave_reduce_max(",
+        "block_count = precision_wave_reduce_sum_u64(",
+    )
+    for kernel, update, fold in (
+        (
+            "score_mutual_info_chunk_kernel_static",
+            "atomicAdd(&hist_x",
+            "reduce_mi[threadIdx.x] += reduce_mi[threadIdx.x + stride]",
+        ),
+        ("score_mi_packed_96", "counts.add(bin_x, bin_y)", "counts.fold(local_mi,"),
+    ):
+        assert f"__global__ void {kernel}(" in kernels
+        body = _require_function_markers(
+            kernels,
+            kernel,
+            "const uint64_t combo_row = blockIdx.x;",
+            "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)",
+            "mi_wave_range(",
+            "const StorageT inv_x",
+            "const StorageT inv_y",
+            "x, min_x, inv_x, Bins",
+            "y, min_y, inv_y, Bins",
+            update,
+            "mi_add(local_mi, total, count, count_x, count_y)",
+            fold,
+            "mi_bias(total,",
+            "mi_normalized<ResultT>(",
+        )
+        assert body.count("precision_fixed_mi_bin<StorageT>(") >= 2
+        assert "precision_fixed_mi_bin<AccumT>" not in body
+        assert body.count("precision_isfinite(x) && precision_isfinite(y)") >= 2
+
+
 def check_gpu_precision_execution_topology(
     cuda_kernels: str,
     cuda_launcher: str,
@@ -3408,14 +3436,7 @@ def check_gpu_precision_execution_topology(
         "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)",
         "__shared__ AccumT sxy[kThreadsPerBlock]",
     )
-    _require_function_markers(
-        rocm_kernels,
-        "score_mutual_info_chunk_kernel_static",
-        "const uint64_t combo_row = blockIdx.x;",
-        "for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x)",
-        "atomicAdd(&hist_x",
-        "precision_wave_reduce",
-    )
+    _check_rocm_mi_topology(rocm_kernels)
     _require_function_markers(
         rocm_kernels,
         "score_spearman_chunk_kernel_static",
@@ -3426,6 +3447,7 @@ def check_gpu_precision_execution_topology(
     for function, threads in (
         ("launch_precision_continuous_unary_all_finite", "kThreadsPerBlock"),
         ("launch_precision_mutual_info_static", "kMiThreadsPerBlock"),
+        ("launch_packed_96", "kMiThreadsPerBlock"),
         ("launch_precision_spearman_static", "kThreadsPerBlock"),
     ):
         _require_function_markers(
