@@ -1,0 +1,42 @@
+{
+  "cmd": " nvcc --threads 1 -ccbin /usr/bin/g++ -std=c++20 -O3 -arch=sm_89 --prec-div=true --prec-sqrt=true --ftz=false -Xcompiler=-Wall\\,-Wextra\\,-Werror\\,-fno-fast-math -Xptxas=-v tests/gpu/experiments/cuda_mi_count_ratio.cu -o probe",
+  "collector": "01d26c496a706dd78a600a4bf6fd32e758e42df2c55ea0c02f10843a15889e65",
+  "commit": "3cee39fc1296963c113774c8704e0c2b18bddf9d\n2d4b1617458932b7aa0a0cd922bdad6b6eb522fe\nCuda compilation tools, release 13.5, V13.5.37\nBuild cuda_13.5.r13.5/compiler.39125733_0\ng++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0\n",
+  "compile": "ptxas info    : 0 bytes gmem\nptxas info    : Compiling entry function '_ZN51_GLOBAL__N__106aae37_22_cuda_mi_count_ratio_cu_main7compareEPKNS_6SampleEPNS_4BitsEj' for 'sm_89'\nptxas info    : Function properties for _ZN51_GLOBAL__N__106aae37_22_cuda_mi_count_ratio_cu_main7compareEPKNS_6SampleEPNS_4BitsEj\n    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\nptxas info    : Used 30 registers, used 0 barriers, 372 bytes cmem[0]\nptxas info    : Compile time = 7.107 ms\n",
+  "inputs": "dd9bb7d51c6b0700511a9c4aff0923b985e4478385065356b43ae2b556c6002d  probe\n8eed19bce1f6ac0ab560f070f32dfad9bf8fe847c8f5c0194f9e6ab875459333  compile\ndcfe7a4764e32b7a0cba3eea67c4ad3b97db88e678f605b8936b3f6beabe00a6  commit\n32e30d1d0f501887c435a8d0181012d94dba7f96bc36503948aafc6fe8a0bab4  sass.txt\n2c8a3ea89e47305c501b730776fa11f3d6b65d379987bef8b715da09c754ffaa  cmd\nfcecac7fba0d4905badd1c5efbecb40d856dfad65216ed28704caadba0644224  tests/gpu/experiments/cuda_mi_count_ratio.cu\ncb37bf6a505c2a006f2f733adc43d289d6dafb12e76b4d4e2427b12ab70dec43  tests/gpu/experiments/mi_count_ratio.cuh\n",
+  "memlog": "========= COMPUTE-SANITIZER\n========= ERROR SUMMARY: 0 errors\n",
+  "off": {
+    "archive": "c37cf9caaaaca3a095ae4edaf5699d085c01ea64672e7b0605d2985b04304d5d",
+    "build": "c5247c0966bcf3b66de3daa118df8a0b3c8545d0590dc7af47e2204bd80cfbfa",
+    "files": {
+      "CMakeCache.txt": "da1f4d7ab3ed3040127578fdbbb36c434224bf3625946f5f4f52e942e2dc314a",
+      "build.ninja": "ebcea18274238c1f2d86a8de8812a95f2da1c180fd1af544dd0a7e0fdcb2937d",
+      "compile_commands.json": "9e892582797c81e290b477accece42b10edc040cd87f4fc30282bcce73fe80c8",
+      "exports": "988851441db8559f000df138949dc90f388408b37997a1b0217dd56688f59d99",
+      "libgafime_cuda_v1.so": "265453d8d75c7b9f02436e541fc22216e16bf6a37b514b4783e4ae9781d237fc",
+      "resources": "7b5487582cc21676d7aaea222e161c39f5c7b93b930d944525ed1de26a65bc6e"
+    },
+    "nvcc_sha256": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+    "ptxas_sha256": "b3e295413e9628ee261a63ea3f70ec5af20988c9809214c064661662206574a3",
+    "source": "3cee39fc1296963c113774c8704e0c2b18bddf9d",
+    "tree": "2d4b1617458932b7aa0a0cd922bdad6b6eb522fe"
+  },
+  "on": {
+    "archive": "c37cf9caaaaca3a095ae4edaf5699d085c01ea64672e7b0605d2985b04304d5d",
+    "build": "14fb2361aa9e808771d736a343d1ca4a96e9fff3716e68d2044b92d6e4041fee",
+    "files": {
+      "CMakeCache.txt": "80f98ba5b825e26e175b2a2a622648e62b0a1bf372543d73e7ca2a786ae03dcb",
+      "build.ninja": "e465163268fc1ee2ee5356fbd50db09a32c300e8cfe5791f0910a80f1f908bc1",
+      "compile_commands.json": "bbd5dbb2e0fd5de75d28a694fa592d8ae19055aada90fe735c67fa9d4fc1d54b",
+      "exports": "988851441db8559f000df138949dc90f388408b37997a1b0217dd56688f59d99",
+      "libgafime_cuda_v1.so": "face2c3171806431f97239a53540b11c584ced8a166f1235156c41b96ac5d6c6",
+      "resources": "7b5487582cc21676d7aaea222e161c39f5c7b93b930d944525ed1de26a65bc6e"
+    },
+    "nvcc_sha256": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+    "ptxas_sha256": "b3e295413e9628ee261a63ea3f70ec5af20988c9809214c064661662206574a3",
+    "source": "3cee39fc1296963c113774c8704e0c2b18bddf9d",
+    "tree": "2d4b1617458932b7aa0a0cd922bdad6b6eb522fe"
+  },
+  "receipts": "device,NVIDIA GeForce RTX 4060 Laptop GPU,sm_89\nchecked,791511,bare_disagreements,204813,split_disagreements,84553\n",
+  "static_report": "02373507db066a4c05a575c3cbc217939c2f4386759f67319d2c6a9149e63fe0"
+}

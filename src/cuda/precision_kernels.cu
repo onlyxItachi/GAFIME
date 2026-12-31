@@ -1,5 +1,8 @@
 #include "precision_kernels.cuh"
 #include "../common/covariance_policy.hpp"
+#if defined(GAFIME_CUDA_LOCAL_MI_COUNT_RATIO)
+#include "mi_count_ratio.cuh"
+#endif
 
 #include <cmath>
 #include <cstdint>
@@ -1031,6 +1034,9 @@ __global__ void mutual_info_kernel(
                     : static_cast<Result>(0);
         }
     } else {
+#if defined(GAFIME_CUDA_LOCAL_MI_COUNT_RATIO)
+        const experiment::CountProbability<Accumulation> probability(total);
+#endif
         Accumulation local_mi = static_cast<Accumulation>(0);
         uint32_t local_active_x = 0;
         uint32_t local_active_y = 0;
@@ -1041,9 +1047,15 @@ __global__ void mutual_info_kernel(
             if (count == 0 || hist_x[x_bin] == 0 || hist_y[y_bin] == 0) {
                 continue;
             }
+#if defined(GAFIME_CUDA_LOCAL_MI_COUNT_RATIO)
+            const Accumulation pxy = probability(count);
+            const Accumulation px = probability(hist_x[x_bin]);
+            const Accumulation py = probability(hist_y[y_bin]);
+#else
             const Accumulation pxy = static_cast<Accumulation>(count) / total;
             const Accumulation px = static_cast<Accumulation>(hist_x[x_bin]) / total;
             const Accumulation py = static_cast<Accumulation>(hist_y[y_bin]) / total;
+#endif
             local_mi += pxy * device_log(pxy / (px * py));
         }
         for (uint32_t x_bin = threadIdx.x; x_bin < effective_bins; x_bin += blockDim.x) {
