@@ -1382,9 +1382,9 @@ __global__ void score_continuous_chunk_kernel_static(
 template <uint32_t Bins>
 struct DenseMiCounts {
     static constexpr bool packed = false;
-    uint32_t hist_x[Bins];
-    uint32_t hist_y[Bins];
-    uint32_t joint[Bins * Bins];
+    uint32_t (&hist_x)[Bins];
+    uint32_t (&hist_y)[Bins];
+    uint32_t (&joint)[Bins * Bins];
 
     GAFIME_HIP_FORCEINLINE void clear() {
         for (uint32_t i = threadIdx.x; i < Bins; i += blockDim.x) {
@@ -1421,7 +1421,8 @@ GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(
     uint64_t combo_count,
     uint32_t metric_count,
     uint32_t metric_index,
-    ResultT* metric_values
+    ResultT* metric_values,
+    Counts& counts
 ) {
     static_assert(Bins >= 2 && Bins <= kMaxMutualInfoBins);
     const uint64_t combo_row = blockIdx.x;
@@ -1435,7 +1436,6 @@ GAFIME_HIP_FORCEINLINE void score_mutual_info_chunk_body(
     __shared__ StorageT min_y;
     __shared__ StorageT max_y;
     __shared__ uint64_t valid_count;
-    __shared__ Counts counts;
     __shared__ StorageT reduce_storage0[kMiThreadsPerBlock];
     __shared__ StorageT reduce_storage1[kMiThreadsPerBlock];
     __shared__ StorageT reduce_storage2[kMiThreadsPerBlock];
@@ -1719,9 +1719,13 @@ __global__ void score_mutual_info_chunk_kernel_static(
     uint32_t metric_index,
     ResultT* metric_values
 ) {
-    score_mutual_info_chunk_body<StorageT, AccumT, ResultT, Arity, Bins, DenseMiCounts<Bins>>(
+    __shared__ uint32_t hist_x[Bins];
+    __shared__ uint32_t hist_y[Bins];
+    __shared__ uint32_t joint[Bins * Bins];
+    DenseMiCounts<Bins> counts{hist_x, hist_y, joint};
+    score_mutual_info_chunk_body<StorageT, AccumT, ResultT, Arity, Bins>(
         features, target, column_means, combo_indices, n_samples,
-        descriptor_offset, combo_count, metric_count, metric_index, metric_values
+        descriptor_offset, combo_count, metric_count, metric_index, metric_values, counts
     );
 }
 
@@ -1740,9 +1744,10 @@ __global__ void score_mi_packed_96(
     double* metric_values
 ) {
     static_assert(kMiThreadsPerBlock == 256);
-    score_mutual_info_chunk_body<float, double, double, Arity, 96, packed_mi::Mixed96<Arity>>(
+    __shared__ packed_mi::Mixed96<Arity> counts;
+    score_mutual_info_chunk_body<float, double, double, Arity, 96>(
         features, target, column_means, combo_indices, n_samples,
-        descriptor_offset, combo_count, metric_count, metric_index, metric_values
+        descriptor_offset, combo_count, metric_count, metric_index, metric_values, counts
     );
 }
 #endif
