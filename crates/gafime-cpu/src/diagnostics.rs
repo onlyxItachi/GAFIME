@@ -136,7 +136,7 @@ fn diagnose_precision_combo_f32(
         bad_feature |= matrix.column_has_nonfinite(col) || !mean.is_finite();
     }
     let source_nonfinite = matrix.target_has_nonfinite() || bad_feature;
-    if combo.len() == 1 || bad_feature || prefix_product_is_precision_f32_bounded(matrix, combo)? {
+    if combo.len() == 1 || bad_feature || prefix_product_bound_f32(matrix, combo)?.is_finite() {
         return Ok(InteractionDiagnostic {
             overflow_row_count: 0,
             source_nonfinite,
@@ -186,7 +186,7 @@ fn diagnose_precision_combo_f64(
         bad_feature |= matrix.column_has_nonfinite(col) || !mean.is_finite();
     }
     let source_nonfinite = matrix.target_has_nonfinite() || bad_feature;
-    if combo.len() == 1 || bad_feature || prefix_product_is_precision_f64_bounded(matrix, combo)? {
+    if combo.len() == 1 || bad_feature || prefix_product_bound_f64(matrix, combo)?.is_finite() {
         return Ok(InteractionDiagnostic {
             overflow_row_count: 0,
             source_nonfinite,
@@ -220,10 +220,14 @@ fn diagnose_precision_combo_f64(
     })
 }
 
-fn prefix_product_is_precision_f32_bounded(
+// Return the first nonfinite prefix, or the final absolute upper bound.
+// Each factor uses the stored mean and rounded pointwise subtraction.
+// Multiplication of magnitudes is monotone in the same precision. Preserve
+// descriptor order and rounding at every step, including for mixed.
+pub(crate) fn prefix_product_bound_f32(
     matrix: &CpuPrecisionMatrix,
     combo: &[u32],
-) -> OrchestratorResult<bool> {
+) -> OrchestratorResult<f32> {
     let mut bound = 1.0f32;
     for &feature in combo {
         let bound_component = matrix.column_centered_abs_max_f32(feature as usize).ok_or(
@@ -233,16 +237,16 @@ fn prefix_product_is_precision_f32_bounded(
         )?;
         bound *= bound_component;
         if !bound.is_finite() {
-            return Ok(false);
+            break;
         }
     }
-    Ok(true)
+    Ok(bound)
 }
 
-fn prefix_product_is_precision_f64_bounded(
+pub(crate) fn prefix_product_bound_f64(
     matrix: &CpuPrecisionMatrix,
     combo: &[u32],
-) -> OrchestratorResult<bool> {
+) -> OrchestratorResult<f64> {
     let mut bound = 1.0f64;
     for &feature in combo {
         let bound_component = matrix.column_centered_abs_max_f64(feature as usize).ok_or(
@@ -252,10 +256,10 @@ fn prefix_product_is_precision_f64_bounded(
         )?;
         bound *= bound_component;
         if !bound.is_finite() {
-            return Ok(false);
+            break;
         }
     }
-    Ok(true)
+    Ok(bound)
 }
 
 fn diagnose_combo(

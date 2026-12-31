@@ -17,6 +17,7 @@ use gafime_orchestrator::{
 use gafime_types::{PrecisionProfile, GAFIME_BACKEND_CPU};
 
 use super::MetricKernel;
+use crate::diagnostics::{prefix_product_bound_f32, prefix_product_bound_f64};
 use crate::precision::{
     AdaptiveAxis, AdaptiveTarget, CpuPrecisionMatrix, CpuPrecisionScalar, CpuPrecisionSlice,
     CpuPrecisionValues,
@@ -24,6 +25,8 @@ use crate::precision::{
 
 #[cfg(test)]
 mod adaptive_order_tests;
+#[cfg(test)]
+mod adaptive_pairs;
 mod draw;
 pub(crate) use draw::{
     build_precision_interaction_f32_into, build_precision_interaction_f64_into, DrawOrder,
@@ -197,16 +200,21 @@ impl<'a> ObservedScorer<'a> {
 
     /// Bind even a transformed signal to this execution's resident target.
     /// The separate arbitrary-slice API cannot see this order.
-    pub(crate) fn score_signal<'s>(
+    pub(crate) fn score_signal<'x, 's>(
         &self,
-        signal: CpuPrecisionSlice<'_>,
+        signal: impl Into<crate::recipes::ScoringSignal<'x>>,
         mi_bins: u32,
         scratch: &'s mut PrecisionScoreScratch,
     ) -> OrchestratorResult<CpuPrecisionSlice<'s>> {
+        let (signal, finite_signal) = signal.into().into_parts();
         let mi = MiInput {
             bins: mi_bins,
             approximate: self.mi_approximate,
-            owner: Some(TargetOwner::Resident(self.matrix, self.ranks.as_ref())),
+            owner: Some(TargetOwner::Resident {
+                matrix: self.matrix,
+                ranks: self.ranks.as_ref(),
+                finite_signal,
+            }),
             unary_column: None,
         };
         score_signal_metrics_into(
@@ -292,9 +300,17 @@ fn score_combo_into<'a>(
     }
     scratch.ensure_profile(matrix.profile())?;
 
+    // A normal bound also rules out both product shortcuts. Use this one
+    // metadata pass in their place on dense adaptive requests. A zero
+    // bound can be caused by underflow, so leave that decision unchanged.
+    let finite_signal = combo.len() > 1
+        && !mi_approximate
+        && metrics.contains(&MetricKernel::MutualInfo)
+        && !matrix.target_has_nonfinite()
+        && normal_product_bound(matrix, combo);
     let skip = match combo {
         &[col] => skip_zero_unary(matrix, col as usize, metrics),
-        _ => product_shortcut(matrix, combo, metrics).is_some(),
+        _ => !finite_signal && product_shortcut(matrix, combo, metrics).is_some(),
     };
     if skip {
         return score_empty_pairs(matrix.profile(), metrics, mi_bins, mi_approximate, scratch);
@@ -302,7 +318,11 @@ fn score_combo_into<'a>(
     let mi = MiInput {
         bins: mi_bins,
         approximate: mi_approximate,
-        owner: Some(TargetOwner::Resident(matrix, ranks)),
+        owner: Some(TargetOwner::Resident {
+            matrix,
+            ranks,
+            finite_signal,
+        }),
         unary_column: (combo.len() == 1).then_some(combo[0] as usize),
     };
     // Profile selection occurs once per candidate.  The individual calls only
@@ -489,6 +509,18 @@ fn skip_zero_unary(matrix: &CpuPrecisionMatrix, col: usize, metrics: &[MetricKer
         }
     }
     true
+}
+
+// A missing source or nonfinite stored mean cannot have a finite centered
+// bound. Earlier overflow cannot be repaired by multiplying by a later
+// small factor. An inconclusive bound says nothing about actual membership.
+fn normal_product_bound(matrix: &CpuPrecisionMatrix, combo: &[u32]) -> bool {
+    match matrix.profile() {
+        PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+            prefix_product_bound_f32(matrix, combo).is_ok_and(f32::is_normal)
+        }
+        PrecisionProfile::Fp64 => prefix_product_bound_f64(matrix, combo).is_ok_and(f64::is_normal),
+    }
 }
 
 // A nonfinite *stored* mean (including finite input sum overflow) makes
@@ -681,13 +713,17 @@ fn build_interaction_f64(
     Ok(())
 }
 
-// An unmodified resident column can reuse both ranges. Interactions
-// and fitted signals need pair filtering or a complete directed order.
+// Only an unmodified resident column can reuse both ranges. Other
+// observed signals can prove complete membership without claiming ranges.
 // The short scoring borrow is independent of the draw's data and budget.
 // Its OnceCell contains a lease and cannot shorten the data lifetime.
 #[derive(Clone, Copy)]
 enum TargetOwner<'a, 'data> {
-    Resident(&'a CpuPrecisionMatrix, Option<&'a OnceLock<AdaptiveTarget>>),
+    Resident {
+        matrix: &'a CpuPrecisionMatrix,
+        ranks: Option<&'a OnceLock<AdaptiveTarget>>,
+        finite_signal: bool,
+    },
     Draw(&'a PermutationTarget<'data>, Option<draw::SignalOrder>),
 }
 
@@ -697,6 +733,17 @@ enum TargetOwner<'a, 'data> {
 fn complete_draw_pair(owner: Option<TargetOwner<'_, '_>>, rows: usize) -> bool {
     matches!(owner, Some(TargetOwner::Draw(draw, Some(key)))
         if draw.published_pair(key, rows).is_some())
+}
+
+fn complete_adaptive_pair(owner: Option<TargetOwner<'_, '_>>, rows: usize) -> bool {
+    match owner {
+        Some(TargetOwner::Resident {
+            matrix,
+            finite_signal,
+            ..
+        }) => finite_signal && rows as u64 == matrix.rows() && !matrix.target_has_nonfinite(),
+        _ => complete_draw_pair(owner, rows),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -710,7 +757,7 @@ struct MiInput<'a, 'data> {
 impl<'a> MiInput<'a, '_> {
     fn unary(self) -> Option<(&'a CpuPrecisionMatrix, usize)> {
         match self.owner? {
-            TargetOwner::Resident(matrix, _) => Some((matrix, self.unary_column?)),
+            TargetOwner::Resident { matrix, .. } => Some((matrix, self.unary_column?)),
             TargetOwner::Draw(draw, _) => Some((draw.source()?, self.unary_column?)),
         }
     }
@@ -901,7 +948,7 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         return R::default();
     }
     let complete = match owner {
-        Some(TargetOwner::Resident(matrix, _)) => {
+        Some(TargetOwner::Resident { matrix, .. }) => {
             !matrix.target_has_nonfinite()
                 && match unary_column {
                     Some(col) => !matrix.column_has_nonfinite(col),
@@ -919,7 +966,7 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         // Ranks are independent of the MI template. Never claim an empty
         // resident cache here. A draw already knows its full metric set.
         let axis = match owner {
-            Some(TargetOwner::Resident(matrix, _)) => {
+            Some(TargetOwner::Resident { matrix, .. }) => {
                 matrix.adaptive_target().get().and_then(R::borrow_axis)
             }
             Some(TargetOwner::Draw(draw, _)) => draw.axis(y),
@@ -954,7 +1001,9 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
     // X never rejects a finite Y. Equal lengths of two partial masks do
     // not suffice. The resident adaptive cache remains full-domain only.
     let cached = cached.or_else(|| match owner {
-        Some(TargetOwner::Resident(_, Some(slot))) if share_ranks => {
+        Some(TargetOwner::Resident {
+            ranks: Some(slot), ..
+        }) if share_ranks => {
             let axis = slot.get_or_init(|| R::store_axis(ranks_only(y, &mut order)));
             Some(R::borrow_axis(axis)?.ranks.as_slice())
         }
@@ -1256,7 +1305,7 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
         }
         (x, y)
     } else {
-        let (x, y) = if x.len() == y.len() && complete_draw_pair(owner, x.len()) {
+        let (x, y) = if x.len() == y.len() && complete_adaptive_pair(owner, x.len()) {
             (x, y)
         } else {
             filtered = finite_pairs(x, y);
@@ -1278,7 +1327,7 @@ fn adaptive_scores<T: PartialOrd + Copy, R: Reduction>(
         (labels, occupied, ColumnRanks::Native(ranks))
     });
     let cached = match owner {
-        Some(TargetOwner::Resident(matrix, _)) => {
+        Some(TargetOwner::Resident { matrix, .. }) => {
             resident_target_order::<_, R>(matrix, y, bins, with_spearman)
         }
         Some(TargetOwner::Draw(draw, _)) => draw.axis::<_, R>(y),
