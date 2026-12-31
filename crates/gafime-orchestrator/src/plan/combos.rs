@@ -198,13 +198,13 @@ pub struct ScreeningOrder<'a> {
 /// Never retain live generator state in the reusable replay schedule.
 pub struct ScreeningSelection<'a> {
     order: &'a ScreeningOrder<'a>,
-    after_unary: Option<PythonRandom>,
+    after_unary: Option<&'a mut PythonRandom>,
 }
 
 impl ScreeningSelection<'_> {
     /// Consume the continuation once, after scoring the associated unary pool.
-    pub fn select<T: PartialOrd>(mut self, strengths: &mut [(u32, T)]) -> Vec<u32> {
-        self.order.select_with(strengths, self.after_unary.as_mut())
+    pub fn select<T: PartialOrd>(self, strengths: &mut [(u32, T)]) -> Vec<u32> {
+        self.order.select_with(strengths, self.after_unary)
     }
 }
 
@@ -274,22 +274,25 @@ impl<'a> ScreeningOrder<'a> {
         }
     }
 
-    /// Begin both screening stages. A capped, uncached pool already
-    /// consumed every rejected draw of the width-sized shuffle. Keep that
-    /// exact state until the strengths arrive rather than replaying it.
-    pub fn begin_generated(&self) -> (Cow<'_, [u32]>, ScreeningSelection<'_>) {
-        let mut selection = ScreeningSelection {
-            order: self,
-            after_unary: None,
+    /// A capped, uncached pool already consumed every rejected draw
+    /// of the width-sized shuffle. Lend that stream to the selection step
+    /// without copying its 624 state words or retaining it between draws.
+    pub fn with_generated<R>(&self, score: impl FnOnce(&[u32], ScreeningSelection<'_>) -> R) -> R {
+        let mut random;
+        let (ids, after_unary) = if self.unary.is_none() && u64::from(self.width) > self.cap {
+            random = PythonRandom::from_seed_words(self.seed);
+            let ids = capped_unary_order(self.width, self.cap, &mut random);
+            (Cow::Owned(ids), Some(&mut random))
+        } else {
+            (self.unary_features(), None)
         };
-        if self.unary.is_some() || u64::from(self.width) <= self.cap {
-            return (self.unary_features(), selection);
-        }
-        let random = selection
-            .after_unary
-            .insert(PythonRandom::from_seed_words(self.seed));
-        let features = capped_unary_order(self.width, self.cap, random);
-        (Cow::Owned(features), selection)
+        score(
+            &ids,
+            ScreeningSelection {
+                order: self,
+                after_unary,
+            },
+        )
     }
 
     /// Rank every supplied strength in its original precision. Equal
@@ -1392,18 +1395,19 @@ mod tests {
         let seed = [5, 0, 0, 0, 4];
         let order = ScreeningOrder::new(32_768, 32, 8, &seed);
         for _ in 0..2 {
-            let (ids, selection) = order.begin_generated();
-            assert!(selection.after_unary.is_some());
-            assert_eq!(ids.len(), 32);
-            assert_eq!(
-                &ids[..8],
-                &[12433, 10425, 28449, 15628, 22234, 22623, 27975, 27667]
-            );
-            let mut tied = ids.iter().map(|&id| (id, 0.0_f32)).collect::<Vec<_>>();
-            assert_eq!(
-                selection.select(&mut tied),
-                [22623, 10425, 27975, 15628, 12433, 27667, 22234, 28449]
-            );
+            order.with_generated(|ids, selection| {
+                assert!(selection.after_unary.is_some());
+                assert_eq!(ids.len(), 32);
+                assert_eq!(
+                    &ids[..8],
+                    &[12433, 10425, 28449, 15628, 22234, 22623, 27975, 27667]
+                );
+                let mut tied = ids.iter().map(|&id| (id, 0.0_f32)).collect::<Vec<_>>();
+                assert_eq!(
+                    selection.select(&mut tied),
+                    [22623, 10425, 27975, 15628, 12433, 27667, 22234, 28449]
+                );
+            });
         }
     }
 
@@ -1426,30 +1430,33 @@ mod tests {
             let expected = direct.unary_features();
             for order in [new(), new().for_generated_replay(), new().for_replay(3)] {
                 for len in [expected.len(), expected.len().min(3)] {
-                    let (ids, selection) = order.begin_generated();
-                    assert_eq!(ids, expected);
-                    assert_eq!(matches!(ids, Cow::Borrowed(_)), order.unary.is_some());
-                    assert_eq!(
-                        selection.after_unary.is_some(),
-                        order.unary.is_none() && u64::from(width) > cap
-                    );
-                    let mut strengths = ids[..len]
-                        .iter()
-                        .map(|&id| {
-                            let x = match id % 4 {
-                                0 => f64::NEG_INFINITY,
-                                1 => 1.0 + f64::EPSILON,
-                                _ => 1.0,
-                            };
-                            (id, x)
-                        })
-                        .collect::<Vec<_>>();
-                    let mut control = strengths.clone();
-                    assert_eq!(
-                        selection.select(&mut strengths),
-                        direct.select(&mut control)
-                    );
-                    assert_eq!(strengths, control);
+                    order.with_generated(|ids, selection| {
+                        assert_eq!(ids, expected.as_ref());
+                        if let Some(cached) = &order.unary {
+                            assert!(std::ptr::eq(ids, &**cached));
+                        }
+                        assert_eq!(
+                            selection.after_unary.is_some(),
+                            order.unary.is_none() && u64::from(width) > cap
+                        );
+                        let mut strengths = ids[..len]
+                            .iter()
+                            .map(|&id| {
+                                let x = match id % 4 {
+                                    0 => f64::NEG_INFINITY,
+                                    1 => 1.0 + f64::EPSILON,
+                                    _ => 1.0,
+                                };
+                                (id, x)
+                            })
+                            .collect::<Vec<_>>();
+                        let mut control = strengths.clone();
+                        assert_eq!(
+                            selection.select(&mut strengths),
+                            direct.select(&mut control)
+                        );
+                        assert_eq!(strengths, control);
+                    });
                 }
             }
         }

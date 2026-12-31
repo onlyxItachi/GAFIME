@@ -13,7 +13,8 @@ use gafime_orchestrator::{
     continuous::continuous_matrix_device_footprint_bytes,
     continuous_staged_device_footprint_bytes,
     plan::combos::{
-        legacy_unary_feature_order, ScreeningOrder, DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES,
+        legacy_unary_feature_order, ScreeningOrder, ScreeningSelection,
+        DEFAULT_UNRANKED_HOST_STORAGE_BUDGET_BYTES,
     },
     prepare_continuous_execution_for_feature_orders, OrchestratorError,
     PreparedContinuousExecution,
@@ -948,7 +949,19 @@ fn prepare_screened_in_order(
     if config.effective_feature_candidate_count(cols) == 0 {
         return Ok(PreparedContinuousRun::empty(config.metric_ids.len()));
     }
-    let (unary_features, selection) = order.begin_generated();
+    order.with_generated(|unary_features, selection| {
+        prepare_screened_pool(config, rows, cols, backend, unary_features, selection)
+    })
+}
+
+fn prepare_screened_pool(
+    config: &EngineConfig,
+    rows: u64,
+    cols: u32,
+    backend: &CompiledContinuousBackend,
+    unary_features: &[u32],
+    selection: ScreeningSelection<'_>,
+) -> Result<PreparedContinuousRun, PyBoundaryError> {
     let needs_screening = config.budget.max_comb_size >= 2
         && config.budget.top_features_for_higher_k >= 2
         && unary_features.len() >= 2;
@@ -957,7 +970,7 @@ fn prepare_screened_in_order(
             config,
             rows,
             cols,
-            &unary_features,
+            unary_features,
             &[],
             true,
             true,
@@ -969,14 +982,14 @@ fn prepare_screened_in_order(
         config,
         rows,
         cols,
-        &unary_features,
+        unary_features,
         &[],
         true,
         false,
     )?;
     let unary_table = execute_prepared_continuous(backend, &unary_prepared)?;
     let mut unary_strengths =
-        unary_strengths_from_table(&unary_table, &unary_features, &config.metric_ids)?;
+        unary_strengths_from_table(&unary_table, unary_features, &config.metric_ids)?;
     if config.backend_kind == GAFIME_BACKEND_CPU {
         // Published Core inserted scheduler results by ascending feature ID,
         // while GPU mappings retained unary-plan order. Stable score sorting
@@ -992,7 +1005,7 @@ fn prepare_screened_in_order(
             config,
             rows,
             cols,
-            &unary_features,
+            unary_features,
             &higher_features,
             true,
             true,
@@ -1043,7 +1056,7 @@ fn prepare_screened_in_order(
             config,
             rows,
             cols,
-            &unary_features,
+            unary_features,
             &higher_features,
             true,
             true,
@@ -1055,7 +1068,7 @@ fn prepare_screened_in_order(
             config,
             rows,
             cols,
-            &unary_features,
+            unary_features,
             &higher_features,
             true,
             true,
