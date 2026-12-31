@@ -293,9 +293,10 @@ The indexed plan pays for its vector header and entire reserved ID
 capacity, including duplicate and filtered positions. It must improve
 on the physical plan in order of priority by covering more eligible
 columns, retaining the cold target source, using more full-width
-columns or allowing more simultaneously live target orders. Otherwise
-the physical plan stays in effect. A failed index reservation also
-keeps the physical plan. The [installed comparisons](evidence/v1.1-indexed-installed/README.md)
+columns or allowing more simultaneously live target orders. On a tie
+only an adaptive screen can win, by covering strictly more useful
+directed pair keys as defined below. A failed index reservation keeps
+the physical plan. The [installed comparisons](evidence/v1.1-indexed-installed/README.md)
 include both cache misses and cases where the index saves no sorts.
 
 For `mixed` and `fp64` Spearman, a column may store each doubled
@@ -364,19 +365,32 @@ including on early exit. Nested work cannot exceed the limit.
 
 Fixed and adaptively screened maxT families that can generate pairs
 may spend residual capacity on full-width orders for centered products.
-The physical table must already cover every column at full width and
-reserve every target in the largest draw window. A sparse index, a
-compact column or a reduced window disables this extension. No pair
-can displace a column, an original target order or a draw reservation.
-The same 16 MiB and 4,096-slot limits apply, including the extra count
-and each slot header. If the larger reservation fails, Core retries the
-original table.
+All columns in the chosen table must fit at full width and the entire
+draw window must be reserved. No pair can displace a column, an
+original target order or a draw reservation. The same 16 MiB and
+4,096-slot limits apply, including the extra count, the index when
+present and each slot header.
 
-Keys follow physical column order, with the first feature varying
-slowest and the diagonal omitted. Only the longest prefix that fits
-is eligible. Reversing a pair changes the key. Core forms the typed
-product in descriptor order. A nonfinite stored center rules out a
-finite product on every row, even when another factor is zero.
+A fixed family may contain pairs outside its unary pool. Only its
+physical table admits pair slots. Adaptive screening draws both
+operands from the screen's inputs. Its indexed table may also admit
+pairs, restricted to the sorted distinct physical IDs of complete
+screening columns. A missing value prevents full-pair publication.
+Every candidate still competes, including those with no slot.
+
+Keys follow lexicographic order, first feature varying slowest and
+diagonal omitted. Reversing a pair changes the key. Only the longest
+prefix that fits is eligible. Restricting the physical prefix to the
+indexed IDs retains a prefix in that same order. To break a unary
+planning tie, the last proposed indexed key must therefore be beyond
+the physical cutoff. In this case a failed slot reservation keeps the
+physical layout. Otherwise a failed extension retries just the column
+table. The [screened-pair checks](evidence/v1.1-screened-pair-orders/README.md)
+cover these planning boundaries and the costs of reuse.
+
+Core forms the typed product in descriptor order. A nonfinite stored
+center rules out a finite product on every row, even when another
+factor is zero.
 After validating all feature indices, a score-only call for arity two
 or higher may then score the empty paired population in the requested
 precision. Unaries, signal materialization and diagnostics retain
@@ -395,9 +409,11 @@ for that signal, including an empty population. Mixed Pearson and R² can
 also use this shortcut because sums and squared deviations of finite
 binary32 targets remain bounded in binary64. A request including raw FP32
 or FP64 Pearson or R² retains ordinary evaluation since opposite-axis
-variance can overflow before a zero-variance check. The shortcut neither
-publishes an order nor replaces an admitted Spearman pair slot. Keep
-diagnostics, bootstrap materialization and feature delivery unchanged.
+variance can overflow before a zero-variance check. The shortcut never
+publishes an order. It leaves physical Spearman pair slots alone.
+Indexed screened pairs retain the shortcut on proven zeros, even when
+a slot is available. Diagnostics, bootstrap materialization and feature
+delivery keep their existing rules.
 
 Only a complete finite population from the same immutable matrix can
 share ranks or adaptive MI labels. Once the directed pair's order is

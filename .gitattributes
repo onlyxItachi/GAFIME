@@ -71,3 +71,6 @@ docs/evidence/v1.1-bootstrap-groups/*.json.xz binary !eol
 # Preserve sampled draw traces and the linked-loop audit.
 docs/evidence/v1.1-bootstrap-remainder/* text eol=lf
 docs/evidence/v1.1-bootstrap-remainder/*.json.xz binary !eol
+# Preserve native draw traces and installed panel identities.
+docs/evidence/v1.1-screened-pair-orders/* text eol=lf
+docs/evidence/v1.1-screened-pair-orders/*.json.xz binary !eol
