@@ -1,0 +1,9 @@
+device,0,NVIDIA GeForce RTX 4060 Laptop GPU,sm_89,runtime=13050,driver=13050,parent=b9fd8b98,current=02c795fe
+saturation,axis=4,joint=2,pushes=18
+case,fp32,checkpoint,threads=128,arity=1,bins=96,static=0/96,rows=6147,finite=830/830/830,max_abs=2.9306e-08,modes=02689,parent_bits=000000003b343ddd/000000003b343ddd/000000003b343ddd,device_bytes=248996
+case,fp32,checkpoint,threads=256,arity=1,bins=96,static=0/96,rows=12291,finite=830/830/830,max_abs=2.9306e-08,modes=02689,parent_bits=000000003b343ddd/000000003b343ddd/000000003b343ddd,device_bytes=347300
+case,mixed,checkpoint,threads=128,arity=1,bins=96,static=0/96,rows=6147,finite=830/830/830,max_abs=1.3203e-16,modes=02689,parent_bits=3f6687abe4351c11/3f6687abe4351c11/3f6687abe4351c11,device_bytes=249052
+case,mixed,checkpoint,threads=256,arity=1,bins=96,static=0/96,rows=12291,finite=830/830/830,max_abs=1.3203e-16,modes=02689,parent_bits=3f6687abe4351c11/3f6687abe4351c11/3f6687abe4351c11,device_bytes=347356
+case,fp64,checkpoint,threads=128,arity=1,bins=96,static=0/96,rows=6147,finite=830/830/830,max_abs=1.3203e-16,modes=02689,parent_bits=3f6687abe4351c11/3f6687abe4351c11/3f6687abe4351c11,device_bytes=347416
+case,fp64,checkpoint,threads=256,arity=1,bins=96,static=0/96,rows=12291,finite=830/830/830,max_abs=1.3203e-16,modes=02689,parent_bits=3f6687abe4351c11/3f6687abe4351c11/3f6687abe4351c11,device_bytes=544024
+PASS,checkpoint,cases=6,mi_launches=66,scores=198,observed_launches=30,observed_tables=90,observed_cells=846720,early_returns=0,max_abs=2.9306e-08

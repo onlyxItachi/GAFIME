@@ -1,0 +1,323 @@
+{
+  "device": {
+    "carry": {
+      "build_manifest": "a91913519e8f466abd62068c616a9371efd3d7497b64f3f9c708243fccf19231",
+      "compiler": "NVCC 13.5.37 / GCC 15.2.0",
+      "executable": "69e80c00c4c9a32746a678b18a57fd54146ac157b1c34b1b90df40fc8390a763",
+      "flags": [
+        "--threads",
+        "1",
+        "--split-compile",
+        "1",
+        "-Xptxas=-v",
+        "-Werror=all-warnings",
+        "-std=c++20",
+        "-O3",
+        "-DNDEBUG",
+        "-DGAFIME_GPU_BUILDING_DLL",
+        "--generate-code=arch=compute_89,code=sm_89",
+        "--ftz=false",
+        "--prec-div=true",
+        "-Xcompiler=-ffp-contract=off",
+        "-Isrc/cuda",
+        "-Isrc/common"
+      ],
+      "identities": [
+        [
+          "02c795fe0021d28f63f424e4656c93588470cb1e",
+          "edcc0100336424656346d614dfb48acc962ac187"
+        ]
+      ],
+      "invocations": [
+        {
+          "plan": "ddfdefa2e5db08862715dfb7cc9b260893eef801685eceff763fb651a77dee42",
+          "receipt": "f27b505bb6b2e23665556a34241e20f978ec56478affcabdc01f0138a64fe714",
+          "selector": "all",
+          "table": "7a192fa26db37cd9c8a3adc0297f5b37c0f0b450c0dafb92dea8756b6c7cce67",
+          "tool": "normal"
+        },
+        {
+          "plan": "585dbb1a8617dd0da0c4218ccf2da4b971f4e69de87c7d85be625fb944334b47",
+          "receipt": "80598ac37308701b58649c908863549625b088f7a60a23452746a499f410cb1e",
+          "selector": "small",
+          "table": "890b9848bd331ba96ec59ccab3a4eacaf62af5de4fdaee09788e64f6737ccdb8",
+          "tool": "normal"
+        },
+        {
+          "log": "be43266a7d902f3876c503fc344bb7ca8b0dc750da7ca06ce64389b6b8a019db",
+          "plan": "8c1b9b8c125a22b065f8c9116bf1ed755afdf2ce8336bccec2f6c1bf1c88aa3c",
+          "receipt": "80598ac37308701b58649c908863549625b088f7a60a23452746a499f410cb1e",
+          "selector": "small",
+          "table": "890b9848bd331ba96ec59ccab3a4eacaf62af5de4fdaee09788e64f6737ccdb8",
+          "tool": "memcheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        },
+        {
+          "log": "a9d061cee538182f762e132abeea7bac7bddb844338f25751bbbb043f242c425",
+          "plan": "856df63c20c66c40d1a0d910502b31740383d90185e810526f8772fb1f78d50b",
+          "receipt": "80598ac37308701b58649c908863549625b088f7a60a23452746a499f410cb1e",
+          "selector": "small",
+          "table": "890b9848bd331ba96ec59ccab3a4eacaf62af5de4fdaee09788e64f6737ccdb8",
+          "tool": "synccheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        },
+        {
+          "log": "a9d061cee538182f762e132abeea7bac7bddb844338f25751bbbb043f242c425",
+          "plan": "a37d26ab7e8c9c929171760be07755f66f11295624f41c786f5234d10354492f",
+          "receipt": "80598ac37308701b58649c908863549625b088f7a60a23452746a499f410cb1e",
+          "selector": "small",
+          "table": "890b9848bd331ba96ec59ccab3a4eacaf62af5de4fdaee09788e64f6737ccdb8",
+          "tool": "initcheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        }
+      ],
+      "launcher": "e9e8440afcdca25388f01b1d1b2cd07f34ee9cb6163b1353a25a65357d2f8a06",
+      "sources": {
+        "carry78-extract.py": "2831be2edd5f2e58ad8bb9a42d370f17fc2c4e3e9a64ad23d96b026a9575a83e",
+        "carry78.cu": "6115b4d61b84c1e20a6dec90a528959b19786061db8997de5333c6761c43f299",
+        "carry78host.hpp": "8276134b46c926418ee10d919e606307ab385aecdaac1af086e1193e33dbfc17",
+        "src/common/covariance_policy.hpp": "fb17b2b504e8adb2c9f8e2b0c70a52c198598310767f1e65b96d9046e460873c",
+        "src/common/gafime_gpu_abi.hpp": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+        "src/cuda/carry78.cuh": "05a4f3ddcbb74361da85dea78932aa21349d9f2ad3d4d3512cbaa4548acb59a8",
+        "src/cuda/cuda_api.hpp": "ce8a94248124c4ec9b83bd8c1007eebcfb6473f540f3445c34ecc02a63a0efa2",
+        "src/cuda/kernels.cuh": "46177a39384cd9f00240c61c2cf1db746fdd039675e1e0ec8e073e60ff5fdb7c",
+        "src/cuda/precision_kernels.cu": "e79484bdfc4fa4cca1b33868f43b10b5a8709b396f0cce23e23a0fc929fa836f",
+        "src/cuda/precision_kernels.cuh": "1c469db8567347c51bdc49b2286e8bbcd1dad46d02926e84f1a844e9f2aced96"
+      }
+    },
+    "oracle": {
+      "build_manifest": "3d6ff9d3f8674139fcf74cbcb18f70c90aab35973e75ef2a206205cbe55cc45f",
+      "compiler": "NVCC 13.5.37 / GCC 15.2.0",
+      "executable": "a32f55de4d2b0f6f77cf82d826f940010839047203b95250009073ab6bb3e02d",
+      "flags": [
+        "--threads",
+        "1",
+        "-std=c++20",
+        "-O3",
+        "-DNDEBUG",
+        "-DGAFIME_GPU_BUILDING_DLL",
+        "--generate-code=arch=compute_89,code=sm_89",
+        "--ftz=false",
+        "--prec-div=true",
+        "-Xcompiler=-ffp-contract=off",
+        "-Isrc/cuda",
+        "-Isrc/common"
+      ],
+      "identities": [
+        [
+          "b9fd8b988457cd5d0dc2d22cc6b95e32736768e4",
+          "43783e47d50af15aa42b0b50085074a46d61d7dc"
+        ],
+        [
+          "02c795fe0021d28f63f424e4656c93588470cb1e",
+          "edcc0100336424656346d614dfb48acc962ac187"
+        ]
+      ],
+      "invocations": [
+        {
+          "plan": "07f7bd3b8d6dbebe84f6bcabca78935dd6334287c733043836336a981737f758",
+          "receipt": "f2d5b3f9c2c2773e544d98e5aa57cddf304da2186fa7aa49b850d48a46c6404f",
+          "selector": "all",
+          "table": "fc55068ce2bba0f3acc9fca85029bffb82b9858d0b0c73392e6959e4e954af90",
+          "tool": "normal"
+        },
+        {
+          "plan": "317577f84938ad750395e2acbfa85cb14ded658b26648b2db51d9a21512d6917",
+          "receipt": "2796a5388dfde31d847ba379edadd0b8fc18380091282f0845ccd0bc0f3e3271",
+          "selector": "small",
+          "table": "05902b2bd335412f87f2525ae124afa3f5f0f716ff4a8c6d96a2a3ecbec8c7f4",
+          "tool": "normal"
+        },
+        {
+          "log": "be43266a7d902f3876c503fc344bb7ca8b0dc750da7ca06ce64389b6b8a019db",
+          "plan": "e449c9d59e4635b8809b06e029a164a45ecc01aaa6b9d20188a880a90fa2456b",
+          "receipt": "2796a5388dfde31d847ba379edadd0b8fc18380091282f0845ccd0bc0f3e3271",
+          "selector": "small",
+          "table": "05902b2bd335412f87f2525ae124afa3f5f0f716ff4a8c6d96a2a3ecbec8c7f4",
+          "tool": "memcheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        },
+        {
+          "log": "a9d061cee538182f762e132abeea7bac7bddb844338f25751bbbb043f242c425",
+          "plan": "a9759d05d999de76fbf954ea77004fac22bac1dbc83d3cac6b688c2b0d25f56f",
+          "receipt": "2796a5388dfde31d847ba379edadd0b8fc18380091282f0845ccd0bc0f3e3271",
+          "selector": "small",
+          "table": "05902b2bd335412f87f2525ae124afa3f5f0f716ff4a8c6d96a2a3ecbec8c7f4",
+          "tool": "synccheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        },
+        {
+          "log": "a9d061cee538182f762e132abeea7bac7bddb844338f25751bbbb043f242c425",
+          "plan": "90096c76e70dd3872be7554f1d86047fda4e9edf2e12b009cbc82439b3221c96",
+          "receipt": "2796a5388dfde31d847ba379edadd0b8fc18380091282f0845ccd0bc0f3e3271",
+          "selector": "small",
+          "table": "05902b2bd335412f87f2525ae124afa3f5f0f716ff4a8c6d96a2a3ecbec8c7f4",
+          "tool": "initcheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        },
+        {
+          "plan": "b9861aa5e515da32d4ef222df6ea6112b5bde15963f9917273b1ae73c7a5cc5a",
+          "receipt": "ca8fbe9b2cb55553a8c77a7844dfd629049f67d7886e9ec5ae12f4446e5bd85e",
+          "selector": "checkpoint",
+          "table": "429d69c90222ddfe08577f920aacaa6e343e1f7cded92a4b29d859a501ce7554",
+          "tool": "normal"
+        },
+        {
+          "log": "be43266a7d902f3876c503fc344bb7ca8b0dc750da7ca06ce64389b6b8a019db",
+          "plan": "220565c30c5b1d5eb2dc57c8b02332d6081df6f555be307dea1bf3cfd779f59e",
+          "receipt": "ca8fbe9b2cb55553a8c77a7844dfd629049f67d7886e9ec5ae12f4446e5bd85e",
+          "selector": "checkpoint",
+          "table": "429d69c90222ddfe08577f920aacaa6e343e1f7cded92a4b29d859a501ce7554",
+          "tool": "memcheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        },
+        {
+          "log": "a9d061cee538182f762e132abeea7bac7bddb844338f25751bbbb043f242c425",
+          "plan": "d63d670618af408fcbc2e71517aa0b35aef93307efd3942d733af64b73f71304",
+          "receipt": "ca8fbe9b2cb55553a8c77a7844dfd629049f67d7886e9ec5ae12f4446e5bd85e",
+          "selector": "checkpoint",
+          "table": "429d69c90222ddfe08577f920aacaa6e343e1f7cded92a4b29d859a501ce7554",
+          "tool": "synccheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        },
+        {
+          "log": "a9d061cee538182f762e132abeea7bac7bddb844338f25751bbbb043f242c425",
+          "plan": "18918a38a3173514fa219b2449cfd804d0064a2053617929898ff47764258cff",
+          "receipt": "ca8fbe9b2cb55553a8c77a7844dfd629049f67d7886e9ec5ae12f4446e5bd85e",
+          "selector": "checkpoint",
+          "table": "429d69c90222ddfe08577f920aacaa6e343e1f7cded92a4b29d859a501ce7554",
+          "tool": "initcheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        }
+      ],
+      "launcher": "59657a36cfbdede0107b5bbce2a788ed4e692ada7a203c5d83712dbcb4da2f3c",
+      "sources": {
+        "oracle80-extract.py": "ee18793f0601557997c6b971ab1a9c230870cf18fa51270eb41be2d913c5f915",
+        "oracle80.cu": "7dfe154184eb1b4646f023a933874d1b0d6cd17b6fbe971d68ded47c0f15b86d",
+        "src/common/covariance_policy.hpp": "fb17b2b504e8adb2c9f8e2b0c70a52c198598310767f1e65b96d9046e460873c",
+        "src/common/gafime_gpu_abi.hpp": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+        "src/cuda/cuda_api.hpp": "ce8a94248124c4ec9b83bd8c1007eebcfb6473f540f3445c34ecc02a63a0efa2",
+        "src/cuda/kernels.cuh": "46177a39384cd9f00240c61c2cf1db746fdd039675e1e0ec8e073e60ff5fdb7c",
+        "src/cuda/oracle80.cuh": "9b794de5794c58914f840c7e3614fb5156bc418da4d2f3fd1d68cde084769c5c",
+        "src/cuda/precision_kernels.cu": "e79484bdfc4fa4cca1b33868f43b10b5a8709b396f0cce23e23a0fc929fa836f",
+        "src/cuda/precision_kernels.cuh": "1c469db8567347c51bdc49b2286e8bbcd1dad46d02926e84f1a844e9f2aced96",
+        "src/cuda/precision_kernels.parent.cu": "fe4987705c65ccd0325ffeab642453603b928811ecbc3c66208990530151ae8c"
+      }
+    },
+    "warp": {
+      "build_manifest": "50451b5789006211212b3a9c573ec1a901ffe50dd116b6f7111b6cb785e449f6",
+      "compiler": "NVCC 13.5.37 / GCC 15.2.0",
+      "executable": "759b33176da5c11997776b2260776f0cc9e4926e78ee691cb52d3e7fae76b4df",
+      "flags": [
+        "--threads",
+        "1",
+        "-std=c++20",
+        "-O3",
+        "-DNDEBUG",
+        "-DGAFIME_GPU_BUILDING_DLL",
+        "--generate-code=arch=compute_89,code=sm_89",
+        "--ftz=false",
+        "--prec-div=true",
+        "-Xcompiler=-ffp-contract=off",
+        "-Isrc/cuda",
+        "-Isrc/common"
+      ],
+      "identities": [
+        [
+          "b9fd8b988457cd5d0dc2d22cc6b95e32736768e4",
+          "43783e47d50af15aa42b0b50085074a46d61d7dc"
+        ]
+      ],
+      "invocations": [
+        {
+          "plan": "0d2cf95c271734ce606e21aca7cfa0e388ccbbb0233765efbe0468e2ef7907be",
+          "receipt": "bf04276230b10657fd9c6d188180e865914950cf674df37a3509055ada885b96",
+          "selector": "all",
+          "table": "e86dd904e19698cf97669b92f649b5f8c16fff95365d52a8faf21f5effb5e7d9",
+          "tool": "normal"
+        },
+        {
+          "log": "be43266a7d902f3876c503fc344bb7ca8b0dc750da7ca06ce64389b6b8a019db",
+          "plan": "0e87ce9190a42a392fea53e5dbc33b2d92afdb319d5a30fbf3861bb60416cfea",
+          "receipt": "f78cb19a26e42ace14a7d93e95a8d957270180711476fb5e5184531ff971df73",
+          "selector": "small",
+          "table": "d32b32f652bde477e595ea8d2189943f1b4983fbbff33f21e2c8dd203fff6302",
+          "tool": "memcheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        },
+        {
+          "log": "a9d061cee538182f762e132abeea7bac7bddb844338f25751bbbb043f242c425",
+          "plan": "31da8d2f36049da6d35c0effd5c8bb8d3ab4045485c68963aed3fe5ac868368e",
+          "receipt": "f78cb19a26e42ace14a7d93e95a8d957270180711476fb5e5184531ff971df73",
+          "selector": "small",
+          "table": "d32b32f652bde477e595ea8d2189943f1b4983fbbff33f21e2c8dd203fff6302",
+          "tool": "synccheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        },
+        {
+          "log": "a9d061cee538182f762e132abeea7bac7bddb844338f25751bbbb043f242c425",
+          "plan": "351a8168bda93b664aadbf6a3d30f6335c4e4dc9da648f0dd4db5cb3fe0e2213",
+          "receipt": "f78cb19a26e42ace14a7d93e95a8d957270180711476fb5e5184531ff971df73",
+          "selector": "small",
+          "table": "d32b32f652bde477e595ea8d2189943f1b4983fbbff33f21e2c8dd203fff6302",
+          "tool": "initcheck",
+          "version": "923a471866f64f43d7d7cee144d869f0ad040868f2e0b21a6e0064caa242c673"
+        }
+      ],
+      "launcher": "85f5de0edb8bb8ca70d1662fbe30a0635d15153c645f4daaaae21a685c4000da",
+      "sources": {
+        "hot73.cpp": "53783daf6a9095ca1b9592b703f40548a16109952017a748a93e7a73eec58472",
+        "oracle74-extract.py": "a29d608470bfa01de599eee927c5d3af4404291578f1a0523d4cbfb4e4e31571",
+        "oracle74.cu": "67b7d478371b6cc5b003c605ca6bc8063a5b86a499b9b899b4b5bbd953cf1ab7",
+        "src/common/covariance_policy.hpp": "fb17b2b504e8adb2c9f8e2b0c70a52c198598310767f1e65b96d9046e460873c",
+        "src/common/gafime_gpu_abi.hpp": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+        "src/cuda/anchors75.inc": "a0b65845267877713068d3ff7cf8a8e3cae9f76dfac0a8684d62adc1c117d250",
+        "src/cuda/cuda_api.hpp": "ce8a94248124c4ec9b83bd8c1007eebcfb6473f540f3445c34ecc02a63a0efa2",
+        "src/cuda/generate75.inc": "f7278fd9abc1fcdea560f27890aa748032cda28804a48d4f97fd0a260d4b35f3",
+        "src/cuda/kernels.cuh": "46177a39384cd9f00240c61c2cf1db746fdd039675e1e0ec8e073e60ff5fdb7c",
+        "src/cuda/model75.hpp": "fced7e50755666aead0110087343662a056b38fc5bc8a3353f25920feaa32fc9",
+        "src/cuda/oracle74.cuh": "0878f9ddd87eff5e993d5ce6fd6ef4391b103cb12d96f6793ad4d504e3284343",
+        "src/cuda/precision_kernels.cu": "fe4987705c65ccd0325ffeab642453603b928811ecbc3c66208990530151ae8c",
+        "src/cuda/precision_kernels.cuh": "1c469db8567347c51bdc49b2286e8bbcd1dad46d02926e84f1a844e9f2aced96",
+        "src/cuda/reference75.hpp": "770578fdc9080d46f1c455bdcf45749952e8239d64b4f5334be3a8f526f9b686",
+        "src/cuda/warp75.cuh": "90b473f2e15e4d9002662085bc104120897a2d53090f4ce0600fa1aed5eb56f4",
+        "warp75-extract.py": "9c9d390e480b522a451130a3384bdce44e90d2a85de8c448b8d00e8b3253cddd",
+        "warp75.cu": "8003c593266efd26a61060014e469da7e744565d644175f063de76020d5cfe92"
+      }
+    }
+  },
+  "host": {
+    "epochs": {
+      "clang": {
+        "executable": "2932612c69d32f4c2a1f29004ab8c152df94ad28a9745bf5627f75cbcd1e8082",
+        "manifest": "578f284bbfa22f4f9e9d296c01fbd07d992b6b4f48b63ede1175a9667e0fb2f3",
+        "version": "Ubuntu clang version 22.1.6 (++20260516103140+fc4aad7b5db3-1~exp1~20260516103204.74)"
+      },
+      "gcc": {
+        "executable": "71fe259a196c91c4e1aecc6aff214c32967a8c34d92d2cacd73b15b9fb2843d0",
+        "manifest": "618ea6dbdb45b23029b5610e4fbb8b1f3a900af9b91dac3c2d52d762a252c739",
+        "version": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0"
+      }
+    },
+    "host": {
+      "clang": {
+        "executable": "916fdd7927a1415c0d89ee3dbf796f34049fd7562081ba51280492734b837ca7",
+        "manifest": "30a94d77cd45a62af4fccbea28eb8a13a17e2498a5b58fb94ee507b4e8cf643b",
+        "version": "Ubuntu clang version 22.1.6 (++20260516103140+fc4aad7b5db3-1~exp1~20260516103204.74)"
+      },
+      "gcc": {
+        "executable": "bfe144fd2978a6d7e5533fa77278291ebe7c5e90354554438dfe61c3deb28543",
+        "manifest": "a55cc4346345cca987af50feb17c51bd06417d3426d05ace22cc0509860e0389",
+        "version": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0"
+      }
+    },
+    "sources": {
+      "carry78case.cpp": "f65f50ab78387bed75c07a0d38287ba6b2a62183b9d2c8e849acb493ec4c0fad",
+      "carry78host.hpp": "8276134b46c926418ee10d919e606307ab385aecdaac1af086e1193e33dbfc17",
+      "epoch77.cpp": "6de4621176a7980096e0c77939c888994cd55e19e829d7fa441cd4089cc735ec",
+      "hot73.cpp": "53783daf6a9095ca1b9592b703f40548a16109952017a748a93e7a73eec58472",
+      "pair80.py": "bd1d4505371ee864853b695d80c0f9dc517f02963eda77f82390f788d9c5b1d3",
+      "sass80.py": "e15c81e18138b4285ce715f32f6c4f2183fdb8a14733508de6d0a390b47cc377"
+    }
+  }
+}

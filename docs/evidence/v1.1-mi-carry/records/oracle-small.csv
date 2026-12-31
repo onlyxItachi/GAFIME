@@ -1,0 +1,15 @@
+device,0,NVIDIA GeForce RTX 4060 Laptop GPU,sm_89,runtime=13050,driver=13050,parent=b9fd8b98,current=02c795fe
+saturation,axis=4,joint=2,pushes=18
+case,mixed,one-lane,threads=128,arity=1,bins=96,static=0/96,rows=1184,finite=9/9/9,max_abs=6.6299e-17,modes=02689,parent_bits=3fe0ca298418ef0c/3fe0ca298418ef0c/3fe0ca298418ef0c,device_bytes=169644
+case,mixed,gaps,threads=128,arity=5,bins=33,static=0/0,rows=3719,finite=2124/2124/2235,max_abs=1.2246e-17,modes=02689,parent_bits=3f5c96d85de0ba15/3f5c96d85de0ba15/0000000000000000,device_bytes=137724
+case,mixed,tiny,threads=128,arity=1,bins=17,static=0/0,rows=512,finite=512/512/485,max_abs=5.5077e-17,modes=02689,parent_bits=3feff4755c4d6a3f/3feff4755c4d6a3f/0000000000000000,device_bytes=13532
+case,mixed,short,threads=128,arity=1,bins=4,static=1/4,rows=17,finite=15/15/15,max_abs=0,modes=02689,parent_bits=0000000000000000/0000000000000000/0000000000000000,device_bytes=828
+case,mixed,invalid,threads=128,arity=1,bins=95,static=0/0,rows=131,finite=0/0/0,max_abs=0,modes=02689,parent_bits=0000000000000000/0000000000000000/0000000000000000,device_bytes=149708
+case,mixed,slots,threads=128,arity=1,bins=96,static=0/96,rows=1029,finite=969/969/969,max_abs=1.6249e-16,modes=02689,parent_bits=3fc4975b09cefb5d/3fc4975b09cefb5d/3fc4975b09cefb5d,device_bytes=167164
+case,mixed,one-lane,threads=256,arity=1,bins=96,static=0/96,rows=2336,finite=9/9/9,max_abs=6.6299e-17,modes=02689,parent_bits=3fe0ca298418ef0c/3fe0ca298418ef0c/3fe0ca298418ef0c,device_bytes=188076
+case,mixed,gaps,threads=256,arity=5,bins=33,static=0/0,rows=7431,finite=4248/4248/4472,max_abs=6.9901e-18,modes=02689,parent_bits=3f725ade305bc0dc/3f725ade305bc0dc/0000000000000000,device_bytes=256508
+case,mixed,tiny,threads=256,arity=1,bins=17,static=0/0,rows=512,finite=512/512/485,max_abs=5.5077e-17,modes=02689,parent_bits=3feff4755c4d6a3f/3feff4755c4d6a3f/0000000000000000,device_bytes=13532
+case,mixed,short,threads=256,arity=1,bins=4,static=1/4,rows=17,finite=15/15/15,max_abs=0,modes=02689,parent_bits=0000000000000000/0000000000000000/0000000000000000,device_bytes=828
+case,mixed,invalid,threads=256,arity=1,bins=95,static=0/0,rows=259,finite=0/0/0,max_abs=0,modes=02689,parent_bits=0000000000000000/0000000000000000/0000000000000000,device_bytes=151756
+case,mixed,slots,threads=256,arity=1,bins=96,static=0/96,rows=2053,finite=1933/1933/1933,max_abs=6.4198e-17,modes=02689,parent_bits=3fc4d683acef9686/3fc4d683acef9686/3fc4d683acef9686,device_bytes=183548
+PASS,small,cases=12,mi_launches=132,scores=396,observed_launches=60,observed_tables=150,observed_cells=609540,early_returns=30,max_abs=1.62495e-16

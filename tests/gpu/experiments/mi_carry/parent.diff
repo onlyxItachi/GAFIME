@@ -1,0 +1,204 @@
+--- precision_kernels.cu
++++ precision_kernels.cu
+@@ -842,0 +843,59 @@
++// Private tally experiment. 0 = ordinary, 1 = axis and joint runs,
++// 2 = direct joint only, 3 = joint runs only, 4 = cache lane's first key,
++// 5 = warp hot key, 6 = warp hot key with delayed cold updates,
++// 7 = mode 2 with one-pass partial marginals at static 96 bins.
++// No extra histogram storage. Only qualification-size (<= UINT32_MAX) rows.
++#ifndef GAFIME_CUDA_LOCAL_MI_RUNS
++#define GAFIME_CUDA_LOCAL_MI_RUNS 0
++#else
++static_assert(GAFIME_CUDA_LOCAL_MI_RUNS >= 0 && GAFIME_CUDA_LOCAL_MI_RUNS <= 7);
++#endif
++
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 1
++struct MiAxisRuns {
++    // Low seven bits hold the bin, upper 25 bits hold length minus one.
++    // At >=128 threads even UINT32_MAX rows fit. Split both runs before
++    // either length could overflow on a longer legacy lane.
++    static constexpr uint32_t empty = 127u;
++    static_assert(kMaxMiBins <= empty);
++    uint32_t x = empty;
++    uint32_t y = empty;
++
++    GAFIME_CUDA_PRECISION_INLINE void push(
++        uint32_t next_x, uint32_t next_y, uint32_t bins,
++        unsigned int* hist_x, unsigned int* hist_y, unsigned int* joint
++    ) {
++        const uint32_t old_x = x & empty;
++        const uint32_t old_y = y & empty;
++        const bool full = x >= ~empty || y >= ~empty;
++        const bool end_x = old_x != next_x || full;
++        const bool end_y = old_y != next_y || full;
++        if (old_x != empty && (end_x || end_y)) {
++            const uint32_t nx = (x >> 7) + 1u;
++            const uint32_t ny = (y >> 7) + 1u;
++            // In this lane's finite-pair stream the trailing joint run
++            // is the intersection of the two trailing axis runs.
++            atomicAdd(&joint[old_x * bins + old_y], nx < ny ? nx : ny);
++            if (end_x) atomicAdd(&hist_x[old_x], nx);
++            if (end_y) atomicAdd(&hist_y[old_y], ny);
++        }
++        x = end_x ? next_x : x + 128u;
++        y = end_y ? next_y : y + 128u;
++    }
++};
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 3
++struct MiJointRuns {
++    uint32_t cell = 0;
++    uint32_t length = 0;
++
++    GAFIME_CUDA_PRECISION_INLINE void push(uint32_t next, unsigned int* joint) {
++        if (cell != next || length == UINT32_MAX) {
++            if (length != 0) atomicAdd(&joint[cell], length);
++            cell = next;
++            length = 0;
++        }
++        ++length;
++    }
++};
++#endif
++
+@@ -959,0 +1019 @@
++#if GAFIME_CUDA_LOCAL_MI_RUNS < 2
+@@ -963,0 +1024,5 @@
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 7
++    if constexpr (StaticBins == 96) {
++        if (threadIdx.x < 96u) hist_y[threadIdx.x] = 0;
++    }
++#endif
+@@ -975,0 +1041,64 @@
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 1
++    MiAxisRuns runs{};
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 3
++    MiJointRuns runs{};
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 4
++    uint32_t first = UINT32_MAX;
++    uint32_t hits = 0;
++#endif
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 5 || GAFIME_CUDA_LOCAL_MI_RUNS == 6
++    // Configured CTAs are multiples of 32. The last warp round can
++    // include missing or past-end lanes. They still take every vote.
++    static_assert(kCudaWarpSize == 32);
++    constexpr uint32_t empty = UINT32_MAX;
++    constexpr uint32_t mask = 0xffffffffu;
++    uint32_t elected = empty;
++    uint32_t hits = 0;
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 6
++    uint32_t pending = empty;
++#endif
++    const uint64_t first_base = warp * kCudaWarpSize;
++    for (uint64_t base = first_base; base < n_samples; base += blockDim.x) {
++        const uint64_t row = base + lane;
++        uint32_t key = empty;
++        if (row < n_samples) {
++            const Storage x = kernel_interaction_value<StaticArity>(
++                features, column_means, row, n_samples, combo, arity);
++            const Storage y = target[row];
++            if (device_isfinite(x) && device_isfinite(y)) {
++                key = fixed_mi_bin(x, minimum_x, inverse_x, effective_bins) * effective_bins +
++                      fixed_mi_bin(y, minimum_y, inverse_y, effective_bins);
++            }
++        }
++        if (base == first_base) {
++            const uint32_t peers = __match_any_sync(mask, key);
++            const uint32_t chosen = __ballot_sync(mask, key != empty && __popc(peers) > 16);
++            if (chosen) elected = __shfl_sync(mask, key, __ffs(chosen) - 1);
++        }
++        if (elected == empty) {
++            // No strict majority in the first round. All lanes agree.
++            if (key != empty) atomicAdd(&joint[key], 1u);
++            continue;
++        }
++        hits += key == elected;
++        const bool cold = key != empty && key != elected;
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 6
++        // A single lane conflict drains every occupied slot, including
++        // lanes that have no current pair. Never overwrite a live key.
++        if (base != first_base && __any_sync(mask, cold && pending != empty)) {
++            if (pending != empty) atomicAdd(&joint[pending], 1u);
++            pending = empty;
++        }
++        if (cold) pending = key;
++#else
++        if (cold) atomicAdd(&joint[key], 1u);
++#endif
++    }
++    if (elected != empty) {
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 6
++        if (pending != empty) atomicAdd(&joint[pending], 1u);
++#endif
++        hits = warp_reduce_sum(hits);
++        if (lane == 0) atomicAdd(&joint[elected], hits);
++    }
++#else
+@@ -984,0 +1114,12 @@
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 1
++        runs.push(x_bin, y_bin, effective_bins, hist_x, hist_y, joint);
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 2 || GAFIME_CUDA_LOCAL_MI_RUNS == 7
++        atomicAdd(&joint[x_bin * effective_bins + y_bin], 1u);
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 3
++        runs.push(x_bin * effective_bins + y_bin, joint);
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 4
++        const uint32_t key = x_bin * effective_bins + y_bin;
++        if (first == UINT32_MAX) first = key;
++        if (key == first) ++hits;
++        else atomicAdd(&joint[key], 1u);
++#else
+@@ -987,0 +1129,53 @@
++#endif
++    }
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 1
++    runs.push(MiAxisRuns::empty, MiAxisRuns::empty, effective_bins, hist_x, hist_y, joint);
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 3
++    if (runs.length != 0) atomicAdd(&joint[runs.cell], runs.length);
++#elif GAFIME_CUDA_LOCAL_MI_RUNS == 4
++    if (hits != 0) atomicAdd(&joint[first], hits);
++#endif
++#endif
++    __syncthreads();
++#if GAFIME_CUDA_LOCAL_MI_RUNS >= 2
++#if GAFIME_CUDA_LOCAL_MI_RUNS == 7
++    if constexpr (StaticBins == 96) {
++        // Each lane sees three columns in every row its warp owns.
++        // Fold both axes from the same words, then merge columns.
++        static_assert(kCudaWarpSize == 32);
++        uint32_t columns[3] = {};
++        for (uint32_t i = warp; i < 96u; i += warp_count_total) {
++            uint32_t sum = 0;
++#pragma unroll
++            for (uint32_t u = 0; u < 3u; ++u) {
++                const uint32_t count = joint[i * 96u + lane + 32u * u];
++                columns[u] += count;
++                sum += count;
++            }
++            sum = warp_reduce_sum(sum);
++            if (lane == 0) hist_x[i] = sum;
++        }
++#pragma unroll
++        for (uint32_t u = 0; u < 3u; ++u) {
++            atomicAdd(&hist_y[lane + 32u * u], columns[u]);
++        }
++    } else
++#endif
++    {
++        // Each row has one full warp and each column one thread. Both walks
++        // read adjacent words across lanes, even for a 96-word row stride.
++        for (uint32_t i = warp; i < effective_bins; i += warp_count_total) {
++            uint32_t sum = 0;
++            for (uint32_t j = lane; j < effective_bins; j += kCudaWarpSize) {
++                sum += joint[i * effective_bins + j];
++            }
++            sum = warp_reduce_sum(sum);
++            if (lane == 0) hist_x[i] = sum;
++        }
++        for (uint32_t j = threadIdx.x; j < effective_bins; j += blockDim.x) {
++            uint32_t sum = 0;
++            for (uint32_t i = 0; i < effective_bins; ++i) {
++                sum += joint[i * effective_bins + j];
++            }
++            hist_y[j] = sum;
++        }
+@@ -989,0 +1184 @@
++#endif
