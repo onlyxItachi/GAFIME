@@ -440,7 +440,12 @@ For bootstrap repeats, workers borrow an available unary column or produce
 the current interaction in scratch. The general typed route draws paired
 signal and target values into two reusable buffers holding `2 × rows`
 values in the input storage type (fp32 for mixed). The scorer applies its
-finite-pair mask after sampling.
+finite-pair mask after sampling. The typed sampler consumes one full
+SplitMix64 word per draw and maps it to the exact unsigned remainder
+modulo the row count. This includes the original stream's modulo bias.
+Both values come from that same row, including on scratch reuse.
+The [draw audit](evidence/v1.1-bootstrap-remainder/README.md) covers
+the 64-bit reciprocal calculation and installed paired and rank paths.
 
 On 64-bit Core, Spearman alone with at least three bootstrap repeats and
 64 through 524,288 rows can instead use source tie groups. Group labels
