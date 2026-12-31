@@ -77,3 +77,8 @@ docs/evidence/v1.1-screened-pair-orders/*.json.xz binary !eol
 
 docs/evidence/v1.1-finite-target-orders/* text eol=lf
 docs/evidence/v1.1-finite-target-orders/*.json.xz binary !eol
+
+# Counterfactual scores, null decisions and overlay source pins.
+tests/gpu/experiments/cuda_pearson_packets/** text eol=lf
+docs/evidence/v1.1-cuda-pearson-packets/* text eol=lf
+docs/evidence/v1.1-cuda-pearson-packets/*.xz binary !eol
