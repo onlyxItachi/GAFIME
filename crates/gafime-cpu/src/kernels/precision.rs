@@ -40,6 +40,8 @@ mod resident_mi;
 mod spearman_tests;
 #[cfg(test)]
 mod streamed_mi_oracle;
+#[cfg(test)]
+mod unary_zero;
 
 /// Reusable profile-typed materialization and result buffers for a worker.
 ///
@@ -290,7 +292,11 @@ fn score_combo_into<'a>(
     }
     scratch.ensure_profile(matrix.profile())?;
 
-    if product_shortcut(matrix, combo, metrics).is_some() {
+    let skip = match combo {
+        &[col] => skip_zero_unary(matrix, col as usize, metrics),
+        _ => product_shortcut(matrix, combo, metrics).is_some(),
+    };
+    if skip {
         return score_empty_pairs(matrix.profile(), metrics, mi_bins, mi_approximate, scratch);
     }
     let mi = MiInput {
@@ -456,6 +462,35 @@ fn score_signal_metrics_into<'a>(
     }
 }
 
+// Observed unaries read X without centering. Filtering against any target
+// can remove finite X values but cannot introduce a second value. A single
+// finite value proves a constant axis without identifying the paired rows.
+fn skip_zero_unary(matrix: &CpuPrecisionMatrix, col: usize, metrics: &[MetricKernel]) -> bool {
+    let Some(facts) = matrix.column_facts(col) else {
+        return false;
+    };
+    let Some([lo, hi]) = facts.finite_range else {
+        return true; // No finite X, even before pairing.
+    };
+    if lo != hi || !zero_score_schedule(matrix.profile(), matrix.rows(), metrics) {
+        return false;
+    }
+    // Both MI estimators normally request the target range even on a
+    // constant complete column. A warm range affects projection reuse.
+    // These lookups still reject an incomplete population on either axis.
+    if metrics.contains(&MetricKernel::MutualInfo) {
+        match matrix.profile() {
+            PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+                let _ = matrix.finite_unary_ranges_f32(col);
+            }
+            PrecisionProfile::Fp64 => {
+                let _ = matrix.finite_unary_ranges_f64(col);
+            }
+        }
+    }
+    true
+}
+
 // A nonfinite *stored* mean (including finite input sum overflow) makes
 // every value-minus-mean nonfinite. No IEEE multiplication can turn that
 // into a finite product, even with a zero factor. Validate every index so
@@ -555,8 +590,11 @@ fn zero_score_schedule(profile: PrecisionProfile, rows: u64, metrics: &[MetricKe
     // its constant-axis fallback. For n <= 2^21, even a row fold amplifies
     // absolute sums by < 2 under binary32 rounding. Ranks <= 2^21 give
     // sums < 2^43 and squared-deviation sums < 2^111, well inside fp32.
-    // Mixed Pearson widens zero X and finite f32 Y to f64: sums < 2^150,
-    // squared-deviation sums < 2^325. All give +0, including no pairs.
+    // For mixed Pearson each partial sum of k identical finite f32 values
+    // (k <= 2^21) needs at most 24 + 21 significant bits. Every grouping
+    // sums exactly in f64, so division by the paired count recovers X
+    // exactly and its variance is zero. Finite f32 Y gives sums < 2^150
+    // and squared-deviation sums < 2^325. All give +0, including no pairs.
     // Raw fp32/fp64 Y variance can overflow before the zero-variance check.
     rows <= 1 << 21
         && metrics.iter().all(|metric| match metric {
@@ -566,7 +604,7 @@ fn zero_score_schedule(profile: PrecisionProfile, rows: u64, metrics: &[MetricKe
 }
 
 // Keep the ordinary typed empty-population scorer. Its results also
-// match every metric admitted by the zero-on-finite-rows proof.
+// match every metric admitted by the constant-on-finite-rows proof.
 fn score_empty_pairs<'s>(
     profile: PrecisionProfile,
     metrics: &[MetricKernel],
