@@ -376,9 +376,17 @@ fn observed_order_respects_payload_and_resident_ownership() {
     matrix
         .replace_target_f64(vec![0.0, f64::NAN, 2.0, 3.0])
         .unwrap();
-    assert!(ObservedScorer::new(&matrix, &[Spearman], false, true)
-        .ranks
-        .is_none());
+    let scorer = ObservedScorer::new(&matrix, &[Spearman], false, true);
+    let slot = scorer.ranks.as_ref().unwrap();
+    assert!(slot.get().is_none());
+    scorer
+        .score(&[0], 2, &mut PrecisionScoreScratch::new(matrix.profile()))
+        .unwrap();
+    let AdaptiveTarget::F64(axis) = slot.get().unwrap() else {
+        panic!()
+    };
+    assert_eq!(axis.ranks, [0.0, 1.0, 2.0]);
+    assert!(matrix.adaptive_target().get().is_none());
 }
 
 #[test]
@@ -402,5 +410,159 @@ fn repeated_standalone_or_fallback_spearman_reduces_once() {
         );
         assert_eq!(out, [-0.25, 0.0, -0.25]);
         assert_eq!(calls.get(), 1);
+    }
+}
+
+#[test]
+fn coverage_never_confuses_different_subsets_of_the_same_size() {
+    // Test the gather separately from the rank oracle, which also uses it.
+    for mask in 0..1024 {
+        let mut x = [-0.0f64, 0.0, 1.0, 2.0, 1.0];
+        let mut y = [9.0, -0.0, 1.0, 0.0, 0.0];
+        for i in 0..5 {
+            if mask & (1 << i) != 0 {
+                x[i] = f64::NAN;
+            }
+            if mask & (32 << i) != 0 {
+                y[i] = f64::NEG_INFINITY;
+            }
+        }
+        let (a, b, covers) = collect_finite_pairs(&x, &y, f64::is_finite);
+        let kept = (0..5).filter(|&i| x[i].is_finite() && y[i].is_finite());
+        assert!(a
+            .iter()
+            .map(|x| x.to_bits())
+            .eq(kept.clone().map(|i| x[i].to_bits())));
+        assert!(b
+            .iter()
+            .map(|x| x.to_bits())
+            .eq(kept.map(|i| y[i].to_bits())));
+        assert_eq!(
+            covers,
+            b.len() == y.iter().filter(|v| v.is_finite()).count()
+        );
+    }
+}
+
+#[test]
+fn filtered_target_order_requires_all_its_finite_values_in_source_order() {
+    use MetricKernel::{MutualInfo, Spearman};
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let mut m = CpuPrecisionMatrix::from_row_major_f64(
+            profile,
+            4,
+            3,
+            [
+                [0.0, 0.0, f64::NAN],
+                [1.0, f64::INFINITY, 1.0],
+                [2.0, 1.0, 3.0],
+                [f64::INFINITY, 2.0, 2.0],
+            ]
+            .concat(),
+            vec![f64::NAN, 1.0, 3.0, 2.0],
+        )
+        .unwrap();
+        for sign in [1.0, -1.0] {
+            let fixed = sign < 0.0;
+            if fixed {
+                m.replace_target_f64(vec![f64::NEG_INFINITY, -1.0, -3.0, -2.0])
+                    .unwrap();
+            }
+            let metrics: &[_] = if fixed {
+                &[Spearman, MutualInfo]
+            } else {
+                &[Spearman]
+            };
+            let scorer = ObservedScorer::new(&m, metrics, fixed, true);
+            let slot = scorer.ranks.as_ref().unwrap();
+            let score = |col| {
+                let mut scratch = PrecisionScoreScratch::new(profile);
+                match scorer.score(&[col], 8, &mut scratch).unwrap() {
+                    CpuPrecisionSlice::F32(s) => f64::from(s[0]),
+                    CpuPrecisionSlice::F64(s) => s[0],
+                }
+            };
+            // Both drop a finite target. Their two-row orders are opposite.
+            assert_eq!(score(0), sign);
+            assert_eq!(score(1), -sign);
+            assert!(slot.get().is_none());
+            // Column two drops only the row that was unusable anyway.
+            pool.broadcast(|_| {
+                assert_eq!(score(2), sign);
+                assert_eq!(score(1), -sign);
+                assert_eq!(score(0), sign);
+            });
+            let expected = if fixed {
+                [2.0, 0.0, 1.0]
+            } else {
+                [0.0, 2.0, 1.0]
+            };
+            match (profile, slot.get().unwrap()) {
+                (PrecisionProfile::Fp32, AdaptiveTarget::F32(axis)) => {
+                    assert_eq!(axis.ranks, expected.map(|v| v as f32))
+                }
+                (PrecisionProfile::Mixed | PrecisionProfile::Fp64, AdaptiveTarget::F64(axis)) => {
+                    assert_eq!(axis.ranks, expected)
+                }
+                _ => panic!("unexpected rank storage"),
+            }
+            assert!(m.adaptive_target().get().is_none());
+        }
+    }
+}
+
+#[test]
+fn overflow_can_only_drop_rows_already_missing_from_a_shared_target() {
+    use MetricKernel::Spearman;
+
+    for profile in [
+        PrecisionProfile::Fp32,
+        PrecisionProfile::Mixed,
+        PrecisionProfile::Fp64,
+    ] {
+        let huge = if profile == PrecisionProfile::Fp64 {
+            1e200
+        } else {
+            1e21
+        };
+        let mut m = CpuPrecisionMatrix::from_row_major_f64(
+            profile,
+            6,
+            1,
+            vec![huge, -huge, 1.0, -1.0, 2.0, -2.0],
+            vec![0.0; 6],
+        )
+        .unwrap();
+        let nan = f64::NAN;
+        let narrowed = if profile == PrecisionProfile::Fp64 {
+            f64::INFINITY
+        } else {
+            f64::MAX
+        };
+        for (target, expected, publish) in [
+            (vec![nan, 7.0, -0.0, 0.0, 1.0, 1.0], 1.0, false),
+            (vec![nan, narrowed, -0.0, 0.0, 1.0, 1.0], 1.0, true),
+            (vec![nan, nan, nan, 1.0, nan, nan], 0.0, false),
+            (vec![nan; 6], 0.0, false),
+        ] {
+            m.replace_target_f64(target).unwrap();
+            let scorer = ObservedScorer::new(&m, &[Spearman], false, true);
+            let mut scratch = PrecisionScoreScratch::new(profile);
+            let actual = match scorer.score(&[0, 0], 8, &mut scratch).unwrap() {
+                CpuPrecisionSlice::F32(s) => f64::from(s[0]),
+                CpuPrecisionSlice::F64(s) => s[0],
+            };
+            assert_eq!(actual, expected);
+            assert_eq!(scorer.ranks.as_ref().unwrap().get().is_some(), publish);
+        }
     }
 }

@@ -189,9 +189,9 @@ and range together. A rejected target leaves both intact. Permutations and
 bootstrap samples derive their own paired populations.
 
 An observed multi-candidate Core call with Spearman alone or alongside
-other metrics without adaptive MI can share the ranks of its complete,
-finite target. This includes both ranked and unranked continuous scoring
-and bounded explicit recipe scoring. The first complete score supplies
+other metrics without adaptive MI can share the ranks of its target
+on the full finite target population. This includes both ranked and unranked continuous scoring
+and bounded explicit recipe scoring. The first eligible score supplies
 the order. Native recipe groups share it across direct identities and
 successfully fitted signals. An invalid recipe cannot initialize it.
 A compatible resident rank vector takes precedence. A labels-only
@@ -204,9 +204,15 @@ of the current target. Per invocation the rank
 payload is limited to 16 MiB, independent of any resident order, concurrent
 calls and per-worker sorting scratch. At the limit this is 4,194,304 fp32
 rows or 2,097,152 mixed or fp64 rows. Larger populations and single
-candidates keep the previous calculation. Missing pairs rerank both axes
-on surviving rows, including after a nonfinite interaction. Explicit
-arbitrary-slice scoring has no access to resident or temporary ranks.
+candidates keep the previous calculation. The paired filter always ranks
+the surviving signal locally. It may use the invocation's temporary
+target ranks for two or more surviving pairs only when every finite
+target row survives in order. This includes a nonfinite interaction
+confined to rows with a nonfinite target. Losing even one finite target
+requires local target ranks. Equal surviving counts alone cannot prove
+[equal populations](evidence/v1.1-finite-target-orders/README.md).
+Filtered pairs never use resident ranks. Explicit arbitrary-slice
+scoring has no access to resident or temporary ranks.
 
 In fixed and adaptively screened continuous Core maxT, each permutation
 owns the order of its own shuffled target. The first complete candidate

@@ -217,8 +217,7 @@ fn published_product_can_borrow_the_paired_rows_even_when_raw_values_are_needed(
     let rank = standalone_spearman::<f32, f64>(
         &x,
         y,
-        |_| panic!("rescanned complete pairs"),
-        |_, _| panic!("filtered complete pairs"),
+        |_| panic!("rescanned or filtered complete pairs"),
         owner,
         None,
     );

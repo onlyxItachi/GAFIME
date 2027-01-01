@@ -180,7 +180,6 @@ impl<'a> ObservedScorer<'a> {
         let share = multiple_candidates
             && metrics.contains(&MetricKernel::Spearman)
             && (mi_approximate || !metrics.contains(&MetricKernel::MutualInfo))
-            && !matrix.target_has_nonfinite()
             && fits_observed_ranks(matrix.profile(), matrix.rows());
         Self {
             matrix,
@@ -721,16 +720,7 @@ fn score_f32(
         mi.approximate,
         out,
         || pearson_f32(signal, target),
-        || {
-            standalone_spearman(
-                signal,
-                target,
-                f32::is_finite,
-                finite_pairs_f32,
-                mi.owner,
-                mi.unary_column,
-            )
-        },
+        || standalone_spearman(signal, target, f32::is_finite, mi.owner, mi.unary_column),
         || mutual_info_fixed_f32_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary()),
         |share| {
             adaptive_scores(
@@ -760,16 +750,7 @@ fn score_mixed(
         mi.approximate,
         out,
         || pearson_mixed(signal, target),
-        || {
-            standalone_spearman(
-                signal,
-                target,
-                f32::is_finite,
-                finite_pairs_f32,
-                mi.owner,
-                mi.unary_column,
-            )
-        },
+        || standalone_spearman(signal, target, f32::is_finite, mi.owner, mi.unary_column),
         || mutual_info_fixed_mixed_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary()),
         |share| {
             adaptive_scores(
@@ -799,16 +780,7 @@ fn score_f64(
         mi.approximate,
         out,
         || pearson_f64(signal, target),
-        || {
-            standalone_spearman(
-                signal,
-                target,
-                f64::is_finite,
-                finite_pairs_f64,
-                mi.owner,
-                mi.unary_column,
-            )
-        },
+        || standalone_spearman(signal, target, f64::is_finite, mi.owner, mi.unary_column),
         || mutual_info_fixed_f64_with_scratch(signal, target, mi.bins, fixed_mi, mi.unary()),
         |share| {
             adaptive_scores(
@@ -857,15 +829,15 @@ pub fn pearson_f64(x: &[f64], y: &[f64]) -> f64 {
 }
 
 pub fn spearman_f32(x: &[f32], y: &[f32]) -> f32 {
-    standalone_spearman(x, y, f32::is_finite, finite_pairs_f32, None, None)
+    standalone_spearman(x, y, f32::is_finite, None, None)
 }
 
 pub fn spearman_mixed(x: &[f32], y: &[f32]) -> f64 {
-    standalone_spearman(x, y, f32::is_finite, finite_pairs_f32, None, None)
+    standalone_spearman(x, y, f32::is_finite, None, None)
 }
 
 pub fn spearman_f64(x: &[f64], y: &[f64]) -> f64 {
-    standalone_spearman(x, y, f64::is_finite, finite_pairs_f64, None, None)
+    standalone_spearman(x, y, f64::is_finite, None, None)
 }
 
 // Only callers bound to the matrix's own target may provide a resident owner.
@@ -874,7 +846,6 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
     x: &[T],
     y: &[T],
     finite: impl Fn(T) -> bool,
-    finite_pairs: impl FnOnce(&[T], &[T]) -> (Vec<T>, Vec<T>),
     owner: Option<TargetOwner<'_, '_>>,
     unary_column: Option<usize>,
 ) -> R {
@@ -896,7 +867,7 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         _ => x.iter().copied().all(&finite) && y.iter().copied().all(&finite),
     };
     let filtered;
-    let (x, y, cached) = if complete {
+    let (x, y, cached, share_ranks) = if complete {
         // Ranks are independent of the MI template. Never claim an empty
         // resident cache here. A draw already knows its full metric set.
         let axis = match owner {
@@ -909,13 +880,18 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
         let ranks = axis
             .map(|axis| axis.ranks.as_slice())
             .filter(|ranks| ranks.len() == y.len());
-        (x, y, ranks)
+        (x, y, ranks, true)
     } else {
-        filtered = finite_pairs(x, y);
+        filtered = collect_finite_pairs(x, y, finite);
         if filtered.0.is_empty() {
             return R::default();
         }
-        (filtered.0.as_slice(), filtered.1.as_slice(), None)
+        (
+            filtered.0.as_slice(),
+            filtered.1.as_slice(),
+            None,
+            filtered.2 && filtered.1.len() > 1,
+        )
     };
     if let (Some(y_ranks), Some(TargetOwner::Draw(draw, Some(key)))) = (cached, owner) {
         if let Some((_, _, x_ranks)) = draw.signal_axis::<_, R>(key, x) {
@@ -925,11 +901,12 @@ fn standalone_spearman<T: PartialOrd + Copy, R: Reduction>(
     let mut order = Vec::with_capacity(x.len());
     let x_ranks = rank_axis::<_, R>(x, &mut order);
     // Sort X before joining another worker's initialization. The first
-    // complete candidate reuses its index buffer to order Y unless a
-    // resident order already supplies ranks. A labels-only order remains
-    // intact. Filtered candidates rerank both axes on surviving rows.
+    // eligible worker reuses its index buffer to order Y. The forward
+    // filter preserves every finite target value in the same order iff
+    // X never rejects a finite Y. Equal lengths of two partial masks do
+    // not suffice. The resident adaptive cache remains full-domain only.
     let cached = cached.or_else(|| match owner {
-        Some(TargetOwner::Resident(_, Some(slot))) if complete => {
+        Some(TargetOwner::Resident(_, Some(slot))) if share_ranks => {
             let axis = slot.get_or_init(|| R::store_axis(ranks_only(y, &mut order)));
             Some(R::borrow_axis(axis)?.ranks.as_slice())
         }
@@ -1513,11 +1490,53 @@ fn clear_fixed_histograms(hist_x: &mut [u32], hist_y: &mut [u32], joint: &mut [u
     joint.fill(0);
 }
 
+// Preserve source order and prove coverage during the existing gather.
+// Dropping a nonfinite X matters only where Y itself is finite. No extra
+// traversal, indices or validity bitmap are needed for this proof.
+fn collect_finite_pairs<T: Copy>(
+    x: &[T],
+    y: &[T],
+    finite: impl Fn(T) -> bool,
+) -> (Vec<T>, Vec<T>, bool) {
+    let mut out_x = Vec::new();
+    let mut out_y = Vec::new();
+    let covers = finite_pairs_into(x, y, &mut out_x, &mut out_y, finite, |_, _| {});
+    (out_x, out_y, covers)
+}
+
+#[inline]
+fn finite_pairs_into<T: Copy>(
+    x: &[T],
+    y: &[T],
+    out_x: &mut Vec<T>,
+    out_y: &mut Vec<T>,
+    finite: impl Fn(T) -> bool,
+    mut observe: impl FnMut(T, T),
+) -> bool {
+    out_x.clear();
+    out_y.clear();
+    if x.len() != y.len() {
+        return false;
+    }
+    out_x.reserve(x.len());
+    out_y.reserve(y.len());
+    let mut covers = true;
+    for (&a, &b) in x.iter().zip(y) {
+        let finite_y = finite(b);
+        if finite(a) && finite_y {
+            out_x.push(a);
+            out_y.push(b);
+            observe(a, b);
+        } else if finite_y {
+            covers = false;
+        }
+    }
+    covers
+}
+
 fn finite_pairs_f32(x: &[f32], y: &[f32]) -> (Vec<f32>, Vec<f32>) {
-    let mut out_x = Vec::with_capacity(x.len());
-    let mut out_y = Vec::with_capacity(y.len());
-    finite_pairs_f32_into(x, y, &mut out_x, &mut out_y, |_, _| {});
-    (out_x, out_y)
+    let (left, right, _) = collect_finite_pairs(x, y, f32::is_finite);
+    (left, right)
 }
 
 fn finite_pairs_f32_into(
@@ -1525,22 +1544,9 @@ fn finite_pairs_f32_into(
     y: &[f32],
     out_x: &mut Vec<f32>,
     out_y: &mut Vec<f32>,
-    mut observe: impl FnMut(f32, f32),
+    observe: impl FnMut(f32, f32),
 ) {
-    out_x.clear();
-    out_y.clear();
-    if x.len() != y.len() {
-        return;
-    }
-    out_x.reserve(x.len());
-    out_y.reserve(y.len());
-    for (&x_value, &y_value) in x.iter().zip(y) {
-        if x_value.is_finite() && y_value.is_finite() {
-            out_x.push(x_value);
-            out_y.push(y_value);
-            observe(x_value, y_value);
-        }
-    }
+    finite_pairs_into(x, y, out_x, out_y, f32::is_finite, observe);
 }
 
 fn fixed_pair_ranges_f32(
@@ -1561,10 +1567,8 @@ fn fixed_pair_ranges_f32(
 }
 
 fn finite_pairs_f64(x: &[f64], y: &[f64]) -> (Vec<f64>, Vec<f64>) {
-    let mut out_x = Vec::with_capacity(x.len());
-    let mut out_y = Vec::with_capacity(y.len());
-    finite_pairs_f64_into(x, y, &mut out_x, &mut out_y, |_, _| {});
-    (out_x, out_y)
+    let (left, right, _) = collect_finite_pairs(x, y, f64::is_finite);
+    (left, right)
 }
 
 fn finite_pairs_f64_into(
@@ -1572,22 +1576,9 @@ fn finite_pairs_f64_into(
     y: &[f64],
     out_x: &mut Vec<f64>,
     out_y: &mut Vec<f64>,
-    mut observe: impl FnMut(f64, f64),
+    observe: impl FnMut(f64, f64),
 ) {
-    out_x.clear();
-    out_y.clear();
-    if x.len() != y.len() {
-        return;
-    }
-    out_x.reserve(x.len());
-    out_y.reserve(y.len());
-    for (&x_value, &y_value) in x.iter().zip(y) {
-        if x_value.is_finite() && y_value.is_finite() {
-            out_x.push(x_value);
-            out_y.push(y_value);
-            observe(x_value, y_value);
-        }
-    }
+    finite_pairs_into(x, y, out_x, out_y, f64::is_finite, observe);
 }
 
 fn fixed_pair_ranges_f64(
