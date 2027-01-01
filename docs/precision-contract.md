@@ -440,7 +440,12 @@ For bootstrap repeats, workers borrow an available unary column or produce
 the current interaction in scratch. The general typed route draws paired
 signal and target values into two reusable buffers holding `2 × rows`
 values in the input storage type (fp32 for mixed). The scorer applies its
-finite-pair mask after sampling.
+finite-pair mask after sampling. The typed sampler consumes one full
+SplitMix64 word per draw and maps it to the exact unsigned remainder
+modulo the row count. This includes the original stream's modulo bias.
+Both values come from that same row, including on scratch reuse.
+The [draw audit](evidence/v1.1-bootstrap-remainder/README.md) covers
+the 64-bit reciprocal calculation and installed paired and rank paths.
 
 On 64-bit Core, Spearman alone with at least three bootstrap repeats and
 64 through 524,288 rows can instead use source tie groups. Group labels
@@ -469,6 +474,14 @@ fp64), each bounded by the row count. That is at most 12 MiB for fp32 or
 the paired source population, capped at the full draw length. They can
 grow to the full length when sampling with replacement. A shared target
 map adds at most 2 MiB once per call.
+
+A complete paired source permits overwriting the two initialized rank
+ranges on subsequent draws of the same length. Both ranges must already
+span every source row. Draw multiplicity alone cannot prove this condition
+for a masked source. On masked inputs the worker rebuilds the two survivor
+lists in draw order. The [installed replay study](evidence/v1.1-bootstrap-replay/README.md)
+compares both paths.
+
 These payload bounds exclude allocation overhead, interactions, samples
 and results. Neither route retains a separate sampled index vector.
 Selection, candidate-based seeds, repeat order, observed scores and null

@@ -2588,9 +2588,34 @@ fn bootstrap_seed(random_seed: u64, candidate_id: u64, repeat: usize) -> u64 {
     mix_seed(random_seed, 0xB007_57A9 ^ candidate_id, repeat as u64)
 }
 
+// A typed bootstrap holds the same divisor for the whole sample. Preserve
+// the serial stream exactly, including its modulo bias and high input bits.
+#[inline]
+fn bootstrap_reducer(rows: usize) -> impl Fn(u64) -> usize {
+    let d = rows.max(1) as u64; // an empty sample never calls the reducer
+    #[cfg(target_pointer_width = "64")]
+    {
+        // With B = 2^64, m = (B-1) div d gives 1 <= B-md <= d.
+        // Thus x*m/B trails x/d by less than one for every x < B.
+        // The high word q is exact or one low, q*d <= x, and the
+        // remainder fits in u64 even when the proof bound 2*d does not.
+        let m = u64::MAX / d;
+        move |x: u64| {
+            let q = ((u128::from(x) * u128::from(m)) >> 64) as u64;
+            let r = x - q * d;
+            (if r >= d { r - d } else { r }) as usize
+        }
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        move |x: u64| (x % d) as usize
+    }
+}
+
 #[inline]
 fn bootstrap_rows(rows: usize, mut state: u64) -> impl Iterator<Item = usize> {
-    (0..rows).map(move |_| (splitmix64(&mut state) % rows as u64) as usize)
+    let reduce = bootstrap_reducer(rows);
+    (0..rows).map(move |_| reduce(splitmix64(&mut state)))
 }
 
 // Draw a row once and copy both resident values in draw order. Filtering
@@ -2610,9 +2635,17 @@ fn bootstrap_pair_into<T: Copy>(
             "bootstrap signal length does not match target",
         ));
     }
+    let draws = bootstrap_rows(rows, state);
+    if sampled_signal.len() == rows && sampled_target.len() == rows {
+        for ((x, y), index) in sampled_signal.iter_mut().zip(sampled_target).zip(draws) {
+            *x = signal[index];
+            *y = target[index];
+        }
+        return Ok(());
+    }
     prepare_bootstrap_buffer(sampled_signal, rows)?;
     prepare_bootstrap_buffer(sampled_target, rows)?;
-    for index in bootstrap_rows(rows, state) {
+    for index in draws {
         sampled_signal.push(signal[index]);
         sampled_target.push(target[index]);
     }
@@ -7537,6 +7570,71 @@ mod tests {
                 &params,
             );
             assert_eq!(result.unwrap_err(), OrchestratorError::InvalidPlan(reason));
+        }
+    }
+
+    #[test]
+    fn bootstrap_reduction_preserves_the_full_word_modulo_stream() {
+        assert_eq!(bootstrap_rows(0, u64::MAX).next(), None);
+        let mut state = 201;
+        for bits in 0..usize::BITS {
+            let power = 1usize << bits;
+            for rows in [
+                power.saturating_sub(1).max(1),
+                power,
+                power + 1,
+                usize::MAX - power,
+                0xe000_0000,
+                usize::MAX,
+            ] {
+                let reduce = bootstrap_reducer(rows);
+                let d = rows as u64;
+                let edge = (u64::MAX / d) * d;
+                for word in [
+                    0,
+                    1,
+                    d - 1,
+                    d,
+                    d.saturating_add(1),
+                    1 << 32,
+                    1 << 63,
+                    edge - 1,
+                    edge,
+                    edge.saturating_add(1),
+                    u64::MAX,
+                ]
+                .into_iter()
+                .chain((0..97).map(|_| splitmix64(&mut state)))
+                {
+                    assert_eq!(reduce(word) as u64, word % d, "{rows} rows, word {word}");
+                }
+                let mut serial = state;
+                let mut draws = bootstrap_rows(rows, state);
+                for _ in 0..rows.min(17) {
+                    assert_eq!(draws.next(), Some((splitmix64(&mut serial) % d) as usize));
+                }
+                if rows <= 17 {
+                    assert_eq!(draws.next(), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bootstrap_refills_both_buffers_after_asymmetric_reuse() {
+        let signal = [1.0f32, -0.0, f32::from_bits(0x7fc0_1234)];
+        let target = [f32::INFINITY, f32::from_bits(1), -2.0];
+        let mut sx = vec![42.0; 3];
+        let mut sy = vec![43.0; 3];
+        for (nx, ny, seed) in [(3, 3, 0), (2, 3, 1), (3, 1, 2), (3, 3, 3)] {
+            sx.truncate(nx);
+            sy.truncate(ny);
+            bootstrap_pair_into(&signal, &target, seed, &mut sx, &mut sy).unwrap();
+            assert_eq!((sx.len(), sy.len()), (3, 3));
+            for (k, row) in bootstrap_indices(3, seed).into_iter().enumerate() {
+                assert_eq!(sx[k].to_bits(), signal[row].to_bits());
+                assert_eq!(sy[k].to_bits(), target[row].to_bits());
+            }
         }
     }
 

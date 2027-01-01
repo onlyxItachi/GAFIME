@@ -1,0 +1,87 @@
+[
+  {
+    "order fp32": {
+      "hits": {
+        "order32 ordered": 268
+      },
+      "result": "a7df23c342556b2f402195b7f46a52067485c37757d0b8e4dcb3cb901e03b2c2"
+    },
+    "order fp64": {
+      "hits": {
+        "order64 ordered": 268
+      },
+      "result": "2730deb155d67716648ccd82e9422e7d7d2de7d9e7218c8a2d5b99ae85612222"
+    },
+    "order mixed": {
+      "hits": {
+        "order64 ordered": 268
+      },
+      "result": "2730deb155d67716648ccd82e9422e7d7d2de7d9e7218c8a2d5b99ae85612222"
+    },
+    "pair fp32": {
+      "hits": {
+        "pair32 push": 268
+      },
+      "result": "ad833b11a8075fdba65ff3347d103e2edf949923c0b6bd5d35f9666328a2273d"
+    },
+    "pair fp64": {
+      "hits": {
+        "pair64 push": 268
+      },
+      "result": "4ce23d53309448524158c5f6db2e25a85d897d6a3a35540b35a5623a97dcac13"
+    },
+    "pair mixed": {
+      "hits": {
+        "pair32 push": 268
+      },
+      "result": "880df1da26c43408a76393b068291c885eeabef1c474cdd7392336885cbdbae7"
+    }
+  },
+  {
+    "order fp32": {
+      "hits": {
+        "order32 ordered": 268,
+        "order32 setup": 4
+      },
+      "result": "a7df23c342556b2f402195b7f46a52067485c37757d0b8e4dcb3cb901e03b2c2"
+    },
+    "order fp64": {
+      "hits": {
+        "order64 ordered": 268,
+        "order64 setup": 4
+      },
+      "result": "2730deb155d67716648ccd82e9422e7d7d2de7d9e7218c8a2d5b99ae85612222"
+    },
+    "order mixed": {
+      "hits": {
+        "order64 ordered": 268,
+        "order64 setup": 4
+      },
+      "result": "2730deb155d67716648ccd82e9422e7d7d2de7d9e7218c8a2d5b99ae85612222"
+    },
+    "pair fp32": {
+      "hits": {
+        "pair32 overwrite": 201,
+        "pair32 push": 67,
+        "pair32 setup": 4
+      },
+      "result": "ad833b11a8075fdba65ff3347d103e2edf949923c0b6bd5d35f9666328a2273d"
+    },
+    "pair fp64": {
+      "hits": {
+        "pair64 overwrite": 201,
+        "pair64 push": 67,
+        "pair64 setup": 4
+      },
+      "result": "4ce23d53309448524158c5f6db2e25a85d897d6a3a35540b35a5623a97dcac13"
+    },
+    "pair mixed": {
+      "hits": {
+        "pair32 overwrite": 201,
+        "pair32 push": 67,
+        "pair32 setup": 4
+      },
+      "result": "880df1da26c43408a76393b068291c885eeabef1c474cdd7392336885cbdbae7"
+    }
+  }
+]

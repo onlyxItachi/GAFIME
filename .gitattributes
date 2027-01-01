@@ -68,3 +68,9 @@ docs/evidence/v1.1-signed-maxima/*.json.xz binary !eol
 # Preserve paired rank and heap diagnostics byte for byte.
 docs/evidence/v1.1-bootstrap-groups/* text eol=lf
 docs/evidence/v1.1-bootstrap-groups/*.json.xz binary !eol
+# Preserve sampled draw traces and the linked-loop audit.
+docs/evidence/v1.1-bootstrap-remainder/* text eol=lf
+docs/evidence/v1.1-bootstrap-remainder/*.json.xz binary !eol
+# Preserve the exact local sampling panels for offline replay.
+docs/evidence/v1.1-bootstrap-replay/* text eol=lf
+docs/evidence/v1.1-bootstrap-replay/*.json.xz binary !eol
