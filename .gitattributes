@@ -95,3 +95,6 @@ docs/evidence/v1.1-complete-adaptive-pairs/*.json.xz binary !eol
 tests/gpu/experiments/cuda_spearman/** text eol=lf
 docs/evidence/v1.1-cuda-spearman/* text eol=lf
 docs/evidence/v1.1-cuda-spearman/*.xz binary !eol
+
+docs/evidence/v1.1-cuda-spearman/center/* text eol=lf
+docs/evidence/v1.1-cuda-spearman/center/*.xz binary !eol

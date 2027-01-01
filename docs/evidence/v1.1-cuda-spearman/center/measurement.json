@@ -1,0 +1,122 @@
+{
+  "compiler": [
+    "Cuda compilation tools, release 13.5, V13.5.37",
+    "Build cuda_13.5.r13.5/compiler.39125733_0",
+    "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0"
+  ],
+  "device": [
+    "name, driver_version, compute_cap, memory.total [MiB]",
+    "NVIDIA GeForce RTX 4060 Laptop GPU, 620.70.10, 8.9, 8188 MiB"
+  ],
+  "experiment": {
+    "center106.cu": "de851e3c52b637827d75ea95afe20109a93fdd77f5865b7805e969269f082918",
+    "centered.cuh": "d487e18f6a5786455db1c7b9f6d7a22195c96e2ab2e8c9c5b87e9d57001b0831",
+    "check_center.py": "2f3ad5cf6748f36fad3ebe16f255ec0e7560a5a29fd60bb8c7f52dc694bfd1e1",
+    "device.cuh": "5d7932e65daf2855f1acb6ba4efb1a0a35c2bfda78c2bbf0459b91a4dbcc1020",
+    "input.hpp": "88bbf03cff87469284b6ae23265ee9813477e88d597d85d1d1865ae30514bdae",
+    "layout.py": "e9762bf7cf46b7a12017bd939eff87ce7ee6bd3fb084798f496de1ae5f5a8173",
+    "sparse.py": "560b05d1764739a7708871e0acdf0133d35f9123b0e6eedde6ca2a1a063d66fd",
+    "verify.py": "6ac810bb87d643d6154b6a95c03901ebdd9f5c02a11a479c43bcd2ad11fc70a0"
+  },
+  "image": "6998edd9077e52fd1eabcb88adcc414b5da985551dc0d4b12196f981e4759a6d",
+  "joint": "e03bf92e0345bd539e020d239884effaad1823804dcb9040ddee50f3b36aaae3",
+  "records": {
+    "full": {
+      "raw": "ce91e96c1d04778f657acc83b660369ac2cb7eedae8c480c0c6cb1f792b9f103",
+      "replay": "123c6649876f03bacc2807bb60a6efa558a92f004bc23733fc631014e881ff70",
+      "scores": 7236,
+      "xz": "b0a24c9b9f2e89dd872b9ebf3eb5bff9719dafac9aec7a3b27638336e7260f38"
+    },
+    "smoke": {
+      "raw": "603e059c3298ef28092ebd267e97716a7c16fa11c9facf894465115db986c7b0",
+      "replay": "720f9af76a7dbf992ec942fa8430956f1b1f90ebca4f392b3c04d3337efe0fba",
+      "scores": 372,
+      "xz": "0e1e9713d4f9e773e456d59abca09e1230b7776327136eb30194ddaa62b34b61"
+    },
+    "witness": {
+      "raw": "c37c5c3f3d5f97921899c56e5c774993d684c913e9f1b9e269a7e31018efc914",
+      "replay": "40f78e48cc945c3f433a03aa0cd8a5b5235bec41a17817bf2fdb73fcd282b4aa",
+      "scores": 180,
+      "xz": "7e1131b31d9bcb3ebd1681b2380111ac9e274a8d0c6cacc21934b93ac39fac83"
+    }
+  },
+  "sass": "2b0f863112ec5c0a4bb2936e795f656d36e71e25971b20df5b038bce07cc0d04",
+  "schema": 1,
+  "source": [
+    "edac659a49ec2601cef848e9675d880f56fac946",
+    "4beee6082e96d97ca61bab7c3632edcc6edd159e"
+  ],
+  "stock": {
+    "src/common/covariance_policy.hpp": "fb17b2b504e8adb2c9f8e2b0c70a52c198598310767f1e65b96d9046e460873c",
+    "src/common/feature_major.hpp": "52c52eea8587f282c92654018c5785ffa7d4193867e862c73a9390dc8814ecd8",
+    "src/common/gafime_gpu_abi.hpp": "b477aef3a43d2826fe8047a488709170104b26f4353f11ddcc102e2c3b673a10",
+    "src/common/gafime_gpu_exports.map": "7a3234f727fc7e80ae4e209e7cffa775f3efcc510c06a8e2b230973ac4ae422f",
+    "src/common/gafime_gpu_internal_abi.hpp": "20544f24e6332eb307fc8065b943fc66efc429a6b436f71f160aa6ff47ad8d7d",
+    "src/common/gpu_abi_impl.hpp": "cb859ff3b93fc0bc5978d5295c21c65173ee07b6e1ddd2b03ac40a5d7a362924",
+    "src/common/gpu_execution_gate.hpp": "e5b6b6a5f0abe0b79e0cb6d3fe7db9bc6aca267cd19834cc5a4e8a39d95d0b19",
+    "src/common/precision_abi_smoke_adapter.hpp": "80ecbf174fe290f8a71fd794f56326f67a948b87d90c27f403cc09b6e71737a4",
+    "src/common/precision_graph.hpp": "c4572d1e5384f195e088a64f413641537ff92061b1aaf69809d2aef2240391e9",
+    "src/cuda/CMakeLists.txt": "e41262f726a2d0cb64416b8277244e9f672e918a041002ced3f518cbda39d527",
+    "src/cuda/cuda_api.hpp": "ce8a94248124c4ec9b83bd8c1007eebcfb6473f540f3445c34ecc02a63a0efa2",
+    "src/cuda/cuda_internal.hpp": "5d9360d33eef58b2496d9ca3c56dbf756e033e577fe86cc9cd85bd9b95e89391",
+    "src/cuda/embed_ptx.cmake": "1c84df2b58037a2520e5ba913daf9bda9d9aa78c5b796b657d8fa8c9ffeb7966",
+    "src/cuda/gafime_gpu_rt_exports.map": "ca3b26c6f3c8d285cab758c40e8247e3c87c92ff8c0bc4c0ccd2dde7962ab3ab",
+    "src/cuda/kernels.cuh": "46177a39384cd9f00240c61c2cf1db746fdd039675e1e0ec8e073e60ff5fdb7c",
+    "src/cuda/precision_abi_smoke.cpp": "ee125b5fa2e3ae4704c607ccdc99ca5fb952ef5d7e575801408278f6525c4567",
+    "src/cuda/precision_kernels.cu": "8d5a8677a6bb1999577d109ab285afc8fe8aa139f455be043ece61ba4b6dcc52",
+    "src/cuda/precision_kernels.cuh": "1c469db8567347c51bdc49b2286e8bbcd1dad46d02926e84f1a844e9f2aced96",
+    "src/cuda/precision_launcher.cu": "88d6437da2d45bdc10e60a42bb344964457bb4bdc269ed49d491d74bf16e6f17",
+    "src/cuda/rt_abi.hpp": "2e76ca93583165031f07307c5306a0743d4c6430825c92b448e579e59ca9f307",
+    "src/cuda/rt_kernels.cu": "b7d478e708a231cdc6e436562a82224e9cf5768feb5464b0501e696d5fc9b1c5",
+    "src/cuda/rt_kernels.cuh": "de2734b567c854602d0aa20b725d7e004fbc86785156baac0657967b94dd40d3",
+    "src/cuda/rt_launcher.cu": "489e1c35f32e9dc45cc2419f007d989e9695ff8aba71a2b2873bea3f54b2022e",
+    "src/cuda/rt_launcher.cuh": "0a5b5dbb245080729b5356b8afeb88f690a713ab85ab5296a28d13c7a15e3502"
+  },
+  "tools": [
+    {
+      "flags": "--tool memcheck --error-exitcode 77 --log-file sanitizer.log",
+      "name": "memcheck",
+      "raw": "603e059c3298ef28092ebd267e97716a7c16fa11c9facf894465115db986c7b0",
+      "rc": 0,
+      "summary": [
+        "========= COMPUTE-SANITIZER",
+        "========= ERROR SUMMARY: 0 errors"
+      ],
+      "version": [
+        "NVIDIA (R) Compute Sanitizer",
+        "Copyright (c) 2020-2026 NVIDIA Corporation",
+        "Version 2026.2.1.0 (build 38334959) (public-release)"
+      ]
+    },
+    {
+      "flags": "--tool synccheck --error-exitcode 77 --log-file sanitizer.log",
+      "name": "synccheck",
+      "raw": "603e059c3298ef28092ebd267e97716a7c16fa11c9facf894465115db986c7b0",
+      "rc": 0,
+      "summary": [
+        "========= COMPUTE-SANITIZER",
+        "========= ERROR SUMMARY: 0 errors"
+      ],
+      "version": [
+        "NVIDIA (R) Compute Sanitizer",
+        "Copyright (c) 2020-2026 NVIDIA Corporation",
+        "Version 2026.2.1.0 (build 38334959) (public-release)"
+      ]
+    },
+    {
+      "flags": "--tool racecheck --error-exitcode 77 --log-file sanitizer.log --racecheck-num-workers 2 --kernel-name kns=_ZN4s106",
+      "name": "racecheck",
+      "raw": "603e059c3298ef28092ebd267e97716a7c16fa11c9facf894465115db986c7b0",
+      "rc": 0,
+      "summary": [
+        "========= COMPUTE-SANITIZER",
+        "========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)"
+      ],
+      "version": [
+        "NVIDIA (R) Compute Sanitizer",
+        "Copyright (c) 2020-2026 NVIDIA Corporation",
+        "Version 2026.2.1.0 (build 38334959) (public-release)"
+      ]
+    }
+  ]
+}
