@@ -373,6 +373,75 @@ mod tests {
     }
 
     #[test]
+    fn full_length_sparse_draw_does_not_authorize_overwrite() {
+        let mut draw = Draw::<f64>::default();
+        let mut masked = Labels::default();
+        let shared = SharedTarget::new();
+        let y = [0.0, 2.0, 1.0, 3.0];
+        // Consecutive complete, masked and complete preparations share
+        // scratch. Draw 357 happens to miss the only invalid source.
+        for x3 in [3.0, f64::NAN, 4.0] {
+            let labels = draw
+                .prepare(
+                    &[0.0, 2.0, 1.0, x3],
+                    &y,
+                    f64::is_finite,
+                    &shared,
+                    &mut masked,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(draw.complete, x3.is_finite());
+            draw.score(labels, 357).unwrap();
+            assert_eq!((draw.left.ranks.len(), draw.right.ranks.len()), (4, 4));
+            assert_eq!(bootstrap_indices(4, 0), [3, 0, 3, 0]);
+            draw.score(labels, 0).unwrap();
+            let expected = if draw.complete {
+                &[2.5, 0.5, 2.5, 0.5][..]
+            } else {
+                &[0.5, 0.5][..]
+            };
+            assert_eq!(draw.left.ranks, expected);
+            assert_eq!(draw.right.ranks, expected);
+        }
+    }
+
+    #[test]
+    fn complete_repeats_and_uneven_scratch_match_push_path() {
+        let x: Vec<_> = (0..8191).map(|i| ((i * 7) % 19) as f32).collect();
+        let y: Vec<_> = (0..8191).map(|i| ((i * 3) % 127) as f32).collect();
+        let shared = SharedTarget::new();
+        let mut masked = Labels::default();
+        for shorten_left in [false, true] {
+            let mut draw = Draw::<f64>::default();
+            let labels = draw
+                .prepare(&x, &y, f32::is_finite, &shared, &mut masked)
+                .unwrap()
+                .unwrap();
+            assert!(draw.complete);
+            for seed in [0, 357, 11, 201, 405, u64::MAX] {
+                if seed == 11 {
+                    if shorten_left {
+                        draw.left.ranks.pop();
+                    } else {
+                        draw.right.ranks.pop();
+                    }
+                }
+                let score = draw.score(labels, seed).unwrap();
+                let left = draw.left.ranks.clone();
+                let right = draw.right.ranks.clone();
+                assert_eq!((left.len(), right.len()), (x.len(), x.len()));
+                draw.complete = false;
+                let expected = draw.score(labels, seed).unwrap();
+                draw.complete = true;
+                assert_eq!(score.to_bits(), expected.to_bits());
+                assert_eq!(left, draw.left.ranks);
+                assert_eq!(right, draw.right.ranks);
+            }
+        }
+    }
+
+    #[test]
     fn paired_multiplicities_rebuild_each_draw_in_storage_order() {
         let y = [
             1.0,
