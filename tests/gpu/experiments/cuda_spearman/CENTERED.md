@@ -20,7 +20,9 @@ binary32 words and the fallback choice. It reconstructs signed and
 absolute comparisons separately. Each archived table is also readable
 using `check_center.py TABLE.csv.xz --mode MODE`. The check for fresh
 runs accepts uncompressed CSV. Compressed archives are trusted repository
-fixtures, with hashes checked by the replay entry point.
+fixtures, with hashes checked by the replay entry point. This offline
+check binds the probe and generated header. The stock source digests
+identify the historical build and are checked separately below.
 
 ## Hardware reproduction
 
@@ -38,7 +40,18 @@ here=$PWD
 repo=$(git rev-parse --show-toplevel)
 tmp=$(mktemp -d)
 cd "$tmp"
-git -C "$repo" archive edac659a49ec2601cef848e9675d880f56fac946 -- src/common src/cuda | tar xf -
+rev=edac659a49ec2601cef848e9675d880f56fac946
+test "$(git --no-replace-objects -C "$repo" rev-parse "$rev^{tree}")" = 4beee6082e96d97ca61bab7c3632edcc6edd159e
+git --no-replace-objects -C "$repo" archive "$rev" -- src/common src/cuda | tar xf -
+python3 -IBS - "$repo/docs/evidence/v1.1-cuda-spearman/center/measurement.json" <<'PY'
+import hashlib, json, pathlib, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()
+if hashlib.sha256(data).hexdigest() != "bf6bd07b0c5683fee85780f0400d57a3ba9492920aa06ba04c7f047f639db39e":
+    raise ValueError("wrong record")
+for name, expected in json.loads(data)["stock"].items():
+    if hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest() != expected:
+        raise ValueError(name)
+PY
 cp "$here"/{center106.cu,centered.cuh,input.hpp} .
 python3 -IBS "$here/layout.py" joint device.cuh
 echo "e03bf92e0345bd539e020d239884effaad1823804dcb9040ddee50f3b36aaae3  device.cuh" | sha256sum --check -

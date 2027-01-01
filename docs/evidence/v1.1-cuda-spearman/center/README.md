@@ -10,13 +10,17 @@ same target. The latter Spearman score is
 
 Both **correctly rounded** binary32 scores are one. If the swapped
 descriptor comes first, a stable descending sort selects it instead of
-the perfect feature. With the perfect feature as the observation and
-an adjacent target swap as one null draw, the inclusive comparison
+the perfect feature.
+
+For a separate **single-feature** test, retain only the perfect feature.
+With an adjacent target swap as one null draw, the inclusive comparison
 `(1 + [abs(draw) >= abs(observed)]) / 2` gives 1 from these displayed
 values and 1/2 from the strictly ordered mathematical scores. In our
 device records the stock fp32 words give 1, while mixed and fp64 give
 1/2. These are **inferences** from scores in a two-value example. The
-probe does not invoke a public permutation test.
+probe does not invoke a public permutation test. If both features instead
+compete in the same maxT family, the swapped feature is perfect on that
+draw, so even the exact family maximum gives 1.
 
 This experiment asks three different questions. Can we compute the
 nearest binary32 value of the mathematical score? Does that match
