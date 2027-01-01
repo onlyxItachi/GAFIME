@@ -104,7 +104,6 @@ impl<R: RankSlot> Axis<R> {
     fn reset(&mut self, labels: &Labels) -> OrchestratorResult<()> {
         prepare_bootstrap_buffer(&mut self.counts, labels.groups)?;
         self.counts.resize(labels.groups, 0);
-        self.ranks.clear();
         Ok(())
     }
 
@@ -148,6 +147,7 @@ struct Draw<R> {
     x: Labels,
     left: Axis<R>,
     right: Axis<R>,
+    complete: bool,
 }
 
 impl<R: RankSlot> Draw<R> {
@@ -200,6 +200,7 @@ impl<R: RankSlot> Draw<R> {
         let hint = (2 * rows.len()).min(signal.len());
         prepare_bootstrap_buffer(&mut self.left.ranks, hint)?;
         prepare_bootstrap_buffer(&mut self.right.ranks, hint)?;
+        self.complete = rows.len() == signal.len();
         self.x.build(signal, rows)?;
         // Reuse X's permutation of exactly the surviving source indices.
         // Only share Y when every finite target row participated.
@@ -217,18 +218,41 @@ impl<R: RankSlot> Draw<R> {
     }
 
     fn score(&mut self, y: &Labels, seed: u64) -> OrchestratorResult<R> {
-        let Self { x, left, right } = self;
+        let Self {
+            x,
+            left,
+            right,
+            complete,
+        } = self;
         left.reset(x)?;
         right.reset(y)?;
-        for i in bootstrap_rows(x.by_row.len(), seed) {
-            // An invalid pair still consumes a draw. X's labels were
-            // constructed on precisely the paired finite rows.
-            let a = x.by_row[i];
-            if a != MISSING {
-                let b = y.by_row[i];
-                debug_assert_ne!(b, MISSING);
-                left.sample(a, x.by_row.len())?;
-                right.sample(b, x.by_row.len())?;
+        let n = x.by_row.len();
+        let draws = bootstrap_rows(n, seed);
+        if *complete && left.ranks.len() == n && right.ranks.len() == n {
+            // Every source row has two finite labels. The prior draw
+            // initialized both ranges, so overwrite them in draw order.
+            // Length alone cannot establish completeness on masked inputs.
+            for ((a, b), i) in left.ranks.iter_mut().zip(&mut right.ranks).zip(draws) {
+                let gx = x.by_row[i];
+                let gy = y.by_row[i];
+                left.counts[gx as usize] += 1;
+                right.counts[gy as usize] += 1;
+                *a = R::store_group(gx);
+                *b = R::store_group(gy);
+            }
+        } else {
+            left.ranks.clear();
+            right.ranks.clear();
+            for i in draws {
+                // An invalid pair still consumes a draw. X's labels were
+                // constructed on precisely the paired finite rows.
+                let a = x.by_row[i];
+                if a != MISSING {
+                    let b = y.by_row[i];
+                    debug_assert_ne!(b, MISSING);
+                    left.sample(a, n)?;
+                    right.sample(b, n)?;
+                }
             }
         }
         if left.ranks.len() <= 1 {
