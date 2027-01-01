@@ -27,7 +27,7 @@ mod adaptive_order_tests;
 mod draw;
 pub(crate) use draw::{
     build_precision_interaction_f32_into, build_precision_interaction_f64_into, DrawOrder,
-    DrawOrderBudget, PermutationTarget, UnaryOrders,
+    DrawOrderBudget, PairOrders, PermutationTarget, UnaryOrders,
 };
 #[cfg(test)]
 mod fixed_mi_preparation_probe;

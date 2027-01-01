@@ -1,5 +1,6 @@
 use super::*;
 
+mod projection;
 mod zero;
 
 #[test]
@@ -18,7 +19,7 @@ fn pairs_use_only_residual_budget_and_keep_directions_distinct() {
                 assert_eq!(plan.typed_prefix, columns);
                 assert_eq!(plan.source, cold);
                 assert_eq!(plan.leases, batch);
-                let admitted = budget.pair_capacity(&plan, columns).unwrap();
+                let admitted = budget.pair_capacity(&plan, columns, 0).unwrap();
                 assert_eq!(admitted, if n == last { pairs } else { pairs - 1 });
                 let bytes = size_of::<OnceLock<ColumnOrder>>() + budget.max_order_bytes;
                 let charge = size_of::<UnaryOrders<'_>>()
@@ -29,10 +30,10 @@ fn pairs_use_only_residual_budget_and_keep_directions_distinct() {
                 assert!(admitted == pairs || charge + bytes > MAX_TARGET_ORDER_BYTES);
                 let mut short = plan;
                 short.leases -= 1;
-                assert_eq!(budget.pair_capacity(&short, columns), None);
+                assert_eq!(budget.pair_capacity(&short, columns, 0), None);
                 short.leases += 1;
                 short.typed_prefix -= 1;
-                assert_eq!(budget.pair_capacity(&short, columns), None);
+                assert_eq!(budget.pair_capacity(&short, columns, 0), None);
             }
         }
     }
@@ -48,7 +49,7 @@ fn pairs_use_only_residual_budget_and_keep_directions_distinct() {
         (usize::MAX, false, None),
     ] {
         let plan = budget.sharing_plan(n, 1, cold).unwrap();
-        assert_eq!(budget.pair_capacity(&plan, n), count);
+        assert_eq!(budget.pair_capacity(&plan, n, 0), count);
     }
 }
 
@@ -170,7 +171,9 @@ fn published_product_can_borrow_the_paired_rows_even_when_raw_values_are_needed(
     let m = fixture(profile, 0);
     let metrics = &[Pearson, Spearman, MutualInfo, R2, Spearman, MutualInfo];
     let mut budget = DrawOrderBudget::new(profile, 257, metrics, false, 8);
-    let orders = budget.prepare_orders(&m, Vec::new(), true).unwrap();
+    let orders = budget
+        .prepare_orders(&m, Vec::new(), PairOrders::Physical)
+        .unwrap();
     let shuffled = shuffled_target(&m, 0);
     let target = view(&shuffled);
     let draw = PermutationTarget::new(
@@ -248,7 +251,9 @@ fn only_complete_pair_order_metrics_can_skip_the_raw_product() {
             (&[Spearman, MutualInfo], true, false),
         ] {
             let mut budget = DrawOrderBudget::new(profile, 257, metrics, fixed, 8);
-            let orders = UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), true).unwrap();
+            let orders =
+                UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), PairOrders::Physical)
+                    .unwrap();
             for seed in [0, 9, 23] {
                 let shuffled = shuffled_target(&m, seed);
                 let draw = PermutationTarget::new(
@@ -307,7 +312,9 @@ fn constant_pair_keeps_rank_semantics_and_an_exhausted_lease_keeps_the_raw_route
         .unwrap();
         let metrics = &[Spearman, MutualInfo];
         let mut budget = DrawOrderBudget::new(profile, 257, metrics, false, 8);
-        let orders = UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), true).unwrap();
+        let orders =
+            UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), PairOrders::Physical)
+                .unwrap();
         // A constant product exits MI before ordering. Standalone rank
         // scoring can still publish the full axis, with just one X bin.
         let shuffled = shuffled_target(&m, 0);
@@ -350,7 +357,9 @@ fn only_complete_generated_pairs_bind_and_never_consume_unary_or_source_slots() 
             (&[Spearman, MutualInfo], true),
         ] {
             let mut budget = DrawOrderBudget::new(profile, 257, metrics, fixed, 8);
-            let orders = budget.prepare_orders(&m, Vec::new(), true).unwrap();
+            let orders = budget
+                .prepare_orders(&m, Vec::new(), PairOrders::Physical)
+                .unwrap();
             assert_eq!(budget.pair_slots, 20);
             let source = metrics.contains(&Spearman) && (fixed || !metrics.contains(&MutualInfo));
             let start = 5 + usize::from(source);
@@ -435,7 +444,9 @@ fn a_partial_directed_table_cannot_alias_its_source_or_reverse_pair() {
     let m = CpuPrecisionMatrix::from_row_major_f64(PrecisionProfile::Mixed, n, 64, x, y).unwrap();
     let mut budget =
         DrawOrderBudget::new(PrecisionProfile::Mixed, n as usize, &[Spearman], false, 2);
-    let orders = budget.prepare_orders(&m, Vec::new(), true).unwrap();
+    let orders = budget
+        .prepare_orders(&m, Vec::new(), PairOrders::Physical)
+        .unwrap();
     assert_eq!(budget.pair_slots, 4031);
     assert_eq!(orders.slots.len(), MAX_ORDER_SLOTS);
     assert!(orders
