@@ -265,7 +265,9 @@ fn nonzero_constant_product_still_publishes_and_replays_ties() {
         let metrics = &[Spearman, MutualInfo];
         assert_eq!(product_shortcut(&m, &[0, 1], metrics), None);
         let mut budget = DrawOrderBudget::new(profile, 258, metrics, false, 3);
-        let orders = UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), true).unwrap();
+        let orders =
+            UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), PairOrders::Physical)
+                .unwrap();
         for seed in [7, 8] {
             let y = shuffled_target(&m, seed);
             let draw = PermutationTarget::new(
@@ -298,7 +300,9 @@ fn zero_pair_skips_only_the_missing_direction_in_a_partial_table() {
         }
         let m = CpuPrecisionMatrix::from_row_major_f64(profile, n as u64, 64, x, y).unwrap();
         let mut budget = DrawOrderBudget::new(profile, n, metrics, false, 2);
-        let orders = UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), true).unwrap();
+        let orders =
+            UnaryOrders::for_permutations(&mut budget, &m, Vec::new(), PairOrders::Physical)
+                .unwrap();
         // The cold rank source leaves exactly the last directed pair out.
         assert_eq!(budget.pair_slots, 64 * 63 - 1);
         assert!(orders

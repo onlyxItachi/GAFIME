@@ -400,8 +400,12 @@ fn complete_permutation_facts_outlive_neither_generation_nor_population() {
                 (&[Spearman][..], false),
             ] {
                 let mut budget = DrawOrderBudget::new(profile, rows, metrics, fixed, 1);
-                let witness =
-                    UnaryOrders::for_permutations(&mut budget, &matrix, Vec::new(), false);
+                let witness = UnaryOrders::for_permutations(
+                    &mut budget,
+                    &matrix,
+                    Vec::new(),
+                    PairOrders::None,
+                );
                 assert_eq!(witness.is_none(), version == 1);
                 if let Some(facts) = &witness {
                     assert!(facts.slots.is_empty());
@@ -677,14 +681,18 @@ fn index_compares_useful_coverage_before_dropping_a_source_or_typed_slots() {
     assert_eq!(dense.columns, n);
     assert!(dense.source);
     let mut ids: Vec<_> = (0..n as u32 - 1).collect();
-    assert!(budget.indexed_plan(&dense, &mut ids, 2, true).is_none());
+    assert!(budget
+        .indexed_plan(&dense, &mut ids, 2, true, None)
+        .is_none());
 
     // A high-ID family can benefit from a partial table. No slot for the
     // optional source may be mistaken for the last requested column.
     let budget = DrawOrderBudget::new(PrecisionProfile::Mixed, 256_000, &[Spearman], false, 32);
     let dense = budget.sharing_plan(26, 2, true).unwrap();
     let mut ids: Vec<_> = (13..26).rev().collect();
-    let (plan, bytes) = budget.indexed_plan(&dense, &mut ids, 2, true).unwrap();
+    let (plan, bytes) = budget
+        .indexed_plan(&dense, &mut ids, 2, true, None)
+        .unwrap();
     assert_eq!(dense.requested(&ids).0, 0);
     assert_eq!(plan.columns, 12);
     assert!(!plan.source);
@@ -694,11 +702,13 @@ fn index_compares_useful_coverage_before_dropping_a_source_or_typed_slots() {
         size_of::<Vec<u32>>() + ids.capacity() * size_of::<u32>()
     );
     let mut prefix: Vec<_> = (0..13).collect();
-    assert!(budget.indexed_plan(&dense, &mut prefix, 2, true).is_none());
+    assert!(budget
+        .indexed_plan(&dense, &mut prefix, 2, true, None)
+        .is_none());
     let mut oversized = Vec::with_capacity(MAX_ORDER_SLOTS + 1);
     oversized.push(25);
     assert!(budget
-        .indexed_plan(&dense, &mut oversized, 2, true)
+        .indexed_plan(&dense, &mut oversized, 2, true, None)
         .is_none());
 }
 
@@ -724,7 +734,11 @@ fn sparse_slots_follow_physical_ids_and_separate_source_from_columns() {
         .unwrap();
     let mut budget = DrawOrderBudget::new(profile, rows, &[Spearman], false, 32);
     let ids = vec![11, 7, 1, 9, 4, 5, 11];
-    let orders = pool.install(|| budget.prepare_orders(&matrix, ids, false).unwrap());
+    let orders = pool.install(|| {
+        budget
+            .prepare_orders(&matrix, ids, PairOrders::None)
+            .unwrap()
+    });
     assert_eq!(budget.planned_columns, [1, 4, 5, 7, 9, 11]);
     assert_eq!(orders.slots.len(), 7);
     assert_eq!(budget.typed_prefix, 4);
@@ -1169,7 +1183,8 @@ fn cold_rank_source_tracks_typed_target_replacement_and_stays_unshuffled() {
                 }
             };
             let mut budget = DrawOrderBudget::new(profile, 8, &[Spearman], false, 25);
-            let orders = UnaryOrders::for_permutations(&mut budget, &matrix, Vec::new(), false);
+            let orders =
+                UnaryOrders::for_permutations(&mut budget, &matrix, Vec::new(), PairOrders::None);
             if y[2].is_nan() {
                 assert!(orders.is_none());
                 continue;

@@ -30,6 +30,38 @@ pub(crate) struct DrawOrderBudget {
     replays: AtomicUsize,
 }
 
+/// A fixed null plan may draw pairs from columns outside its unary family.
+/// Only adaptive re-screening chooses both operands from the indexed pool.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PairOrders {
+    #[default]
+    None,
+    Physical,
+    Screened,
+}
+
+fn directed_slot(a: usize, b: usize, columns: usize) -> Option<usize> {
+    a.checked_mul(columns - 1)?
+        .checked_add(b - usize::from(b > a))
+}
+
+// Restricted to sorted active IDs, the physical lexicographic prefix
+// remains a prefix. The last proposed key must lie beyond it. Merely
+// fitting all active unaries could still cost a useful pair slot.
+fn extends_prefix(ids: &[u32], columns: usize, physical: usize, proposed: usize) -> bool {
+    if proposed == 0 {
+        return false;
+    }
+    let last = proposed - 1;
+    let a = last / (ids.len() - 1);
+    let b = last % (ids.len() - 1);
+    let x = ids[a] as usize;
+    let y = ids[b + usize::from(b >= a)] as usize;
+    // On a narrow host an overflowing physical key is outside any prefix.
+    directed_slot(x, y, columns).is_none_or(|key| key >= physical)
+}
+
+#[derive(Clone, Copy)]
 struct SharingPlan {
     columns: usize,
     source: bool,
@@ -38,6 +70,10 @@ struct SharingPlan {
 }
 
 impl SharingPlan {
+    fn priority(&self) -> (usize, bool, usize, usize) {
+        (self.columns, self.source, self.typed_prefix, self.leases)
+    }
+
     fn slots(&self) -> usize {
         self.columns + usize::from(self.source)
     }
@@ -171,14 +207,19 @@ impl DrawOrderBudget {
         &mut self,
         matrix: &'a CpuPrecisionMatrix,
     ) -> Option<UnaryOrders<'a>> {
-        self.prepare_orders(matrix, Vec::new(), false)
+        self.prepare_orders(matrix, Vec::new(), PairOrders::None)
     }
 
     fn cold_source(&self, matrix: &CpuPrecisionMatrix) -> bool {
         self.standalone_ranks == Some(matrix.profile()) && matrix.adaptive_target().get().is_none()
     }
 
-    pub(crate) fn candidate_columns(&self, matrix: &CpuPrecisionMatrix, count: u64) -> Vec<u32> {
+    pub(crate) fn candidate_columns(
+        &self,
+        matrix: &CpuPrecisionMatrix,
+        count: u64,
+        pairs: PairOrders,
+    ) -> Vec<u32> {
         let mut ids = Vec::new();
         if count > 0
             && count < u64::from(matrix.cols())
@@ -190,7 +231,13 @@ impl DrawOrderBudget {
             let cold = self.cold_source(matrix);
             if self
                 .sharing_plan(columns, rayon::current_num_threads(), cold)
-                .is_some_and(|p| p.merits_index(columns, cold, self.batch))
+                .is_some_and(|p| {
+                    p.merits_index(columns, cold, self.batch)
+                        || (pairs == PairOrders::Screened
+                            && count >= 2
+                            && self.pair_capacity(&p, columns, 0).unwrap_or(0)
+                                < columns.saturating_mul(columns - 1))
+                })
             {
                 let _ = ids.try_reserve_exact(count as usize);
             }
@@ -204,6 +251,7 @@ impl DrawOrderBudget {
         ids: &mut Vec<u32>,
         workers: usize,
         cold: bool,
+        screened_width: Option<usize>,
     ) -> Option<(SharingPlan, usize)> {
         if ids.is_empty() || ids.capacity() > MAX_ORDER_SLOTS {
             return None;
@@ -214,8 +262,20 @@ impl DrawOrderBudget {
         // when only a prefix fits. Only a complete table may own a source.
         let bytes = size_of::<Vec<u32>>() + ids.capacity() * size_of::<u32>();
         let plan = self.sharing_plan_with_index(ids.len(), workers, cold, bytes)?;
-        let gain = (plan.columns, plan.source, plan.typed_prefix, plan.leases);
-        (gain > dense.requested(ids)).then_some((plan, bytes))
+        let gain = plan.priority();
+        let current = dense.requested(ids);
+        if gain > current {
+            return Some((plan, bytes));
+        }
+        if gain == current {
+            let columns = screened_width?;
+            let proposed = self.pair_capacity(&plan, ids.len(), bytes)?;
+            let physical = self.pair_capacity(dense, columns, 0).unwrap_or(0);
+            if extends_prefix(ids, columns, physical, proposed) {
+                return Some((plan, bytes));
+            }
+        }
+        None
     }
 
     // Do not trade a column, a source, rank width or a draw lease for
@@ -223,7 +283,12 @@ impl DrawOrderBudget {
     // A deterministic prefix of the directed keys can still fit after
     // the complete table no longer does. Never size by the order in
     // which the worker threads reach their first screened pair.
-    fn pair_capacity(&self, plan: &SharingPlan, columns: usize) -> Option<usize> {
+    fn pair_capacity(
+        &self,
+        plan: &SharingPlan,
+        columns: usize,
+        index_bytes: usize,
+    ) -> Option<usize> {
         if columns < 2 || plan.typed_prefix != columns || plan.leases != self.batch {
             return None;
         }
@@ -231,6 +296,7 @@ impl DrawOrderBudget {
         let headers = size_of::<UnaryOrders<'_>>() + size_of::<usize>();
         let left = MAX_TARGET_ORDER_BYTES
             .checked_sub(headers)?
+            .checked_sub(index_bytes)?
             .checked_sub(plan.slots().checked_mul(width)?)?
             .checked_sub(plan.leases.checked_mul(self.max_order_bytes)?)?;
         let pairs = columns.checked_mul(columns - 1)?;
@@ -243,7 +309,7 @@ impl DrawOrderBudget {
         &mut self,
         matrix: &'a CpuPrecisionMatrix,
         mut ids: Vec<u32>,
-        pairs: bool,
+        pairs: PairOrders,
     ) -> Option<UnaryOrders<'a>> {
         if matrix.target_has_nonfinite() || self.batch < 2 {
             return None;
@@ -254,18 +320,31 @@ impl DrawOrderBudget {
         let columns = matrix.cols() as usize;
         let workers = rayon::current_num_threads();
         let dense = self.sharing_plan(columns, workers, cold)?;
-        let indexed = self.indexed_plan(&dense, &mut ids, workers, cold);
-        let (mut plan, index_bytes) = indexed.unwrap_or_else(|| {
-            ids = Vec::new();
-            (dense, 0)
-        });
-        // A sparse column index cannot establish a dense pair key.
-        let mut extra = if pairs && index_bytes == 0 {
-            self.pair_capacity(&plan, columns).unwrap_or(0)
-        } else {
-            0
-        };
+        let screened = (pairs == PairOrders::Screened).then_some(columns);
+        let indexed = self.indexed_plan(&dense, &mut ids, workers, cold, screened);
         let mut slots = Vec::new();
+        let (mut plan, index_bytes) = indexed
+            .filter(|(plan, bytes)| {
+                if plan.priority() > dense.requested(&ids) {
+                    return true;
+                }
+                // A tie was won solely by extending the pair prefix.
+                // Keep the old physical layout if this extension fails.
+                let extra = self.pair_capacity(plan, ids.len(), *bytes).unwrap_or(0);
+                slots.try_reserve_exact(plan.slots() + extra).is_ok()
+            })
+            .unwrap_or_else(|| {
+                ids = Vec::new();
+                (dense, 0)
+            });
+        let mut extra = match pairs {
+            PairOrders::None => 0,
+            PairOrders::Physical if index_bytes != 0 => 0,
+            _ => {
+                let width = if ids.is_empty() { columns } else { ids.len() };
+                self.pair_capacity(&plan, width, index_bytes).unwrap_or(0)
+            }
+        };
         if extra != 0 && slots.try_reserve_exact(plan.slots() + extra).is_err() {
             extra = 0;
         }
@@ -332,7 +411,7 @@ impl<'a> UnaryOrders<'a> {
         budget: &mut DrawOrderBudget,
         matrix: &'a CpuPrecisionMatrix,
         ids: Vec<u32>,
-        pairs: bool,
+        pairs: PairOrders,
     ) -> Option<Self> {
         if matrix.target_has_nonfinite() {
             return None;
@@ -386,9 +465,14 @@ impl<'a> UnaryOrders<'a> {
             SignalOrder::Pair(a, b) if a < columns && b < columns && a != b => {
                 // Preserve descriptor order. Skip the diagonal, which
                 // has no slot and always follows the uncached path.
-                let id = a
-                    .checked_mul(columns - 1)?
-                    .checked_add(b - usize::from(b > a))?;
+                let ids = &budget.planned_columns;
+                let id = if ids.is_empty() {
+                    directed_slot(a, b, columns)?
+                } else {
+                    let i = ids.binary_search(&(a as u32)).ok()?;
+                    let j = ids.binary_search(&(b as u32)).ok()?;
+                    directed_slot(i, j, ids.len())?
+                };
                 Some((pairs.get(id)?, false))
             }
             _ => None,
@@ -708,11 +792,12 @@ impl<'a> PermutationTarget<'a> {
             }
         }
         if product_shortcut(matrix, combo, self.metrics).is_some_and(|proof| {
-            // A complete tied product can still publish a Spearman order.
-            // Preserve its existing lease and replay behavior, including
-            // the ordinary fallback when the target lease is exhausted.
+            // Keep the existing physical Spearman slot behavior. The
+            // projected extension must not turn a proven zero into a
+            // full product and rank reduction merely to populate a slot.
             proof == ProductShortcut::Empty
                 || !self.with_ranks
+                || !self.order.budget.planned_columns.is_empty()
                 || key
                     .and_then(|key| self.order.unary?.signal_slot(key, self.order.budget))
                     .is_none()

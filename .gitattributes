@@ -74,3 +74,6 @@ docs/evidence/v1.1-bootstrap-remainder/*.json.xz binary !eol
 # Preserve the exact local sampling panels for offline replay.
 docs/evidence/v1.1-bootstrap-replay/* text eol=lf
 docs/evidence/v1.1-bootstrap-replay/*.json.xz binary !eol
+# Preserve native draw traces and installed panel identities.
+docs/evidence/v1.1-screened-pair-orders/* text eol=lf
+docs/evidence/v1.1-screened-pair-orders/*.json.xz binary !eol

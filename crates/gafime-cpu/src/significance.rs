@@ -43,7 +43,7 @@ use crate::{
         find_decision_paths_precision, path_membership_precision, DecisionPathParams,
         PrecisionDecisionPath,
     },
-    kernels::{self, precision, MetricKernel},
+    kernels::{self, precision, precision::PairOrders, MetricKernel},
 };
 
 /// Inputs that drive the significance passes (mirrors the significance-relevant
@@ -2394,7 +2394,7 @@ fn score_all_f64_into<'a>(
 #[derive(Default)]
 struct OrderFamily {
     eligible: Vec<u32>,
-    pairs: bool,
+    pairs: PairOrders,
 }
 
 mod bootstrap_order;
@@ -3636,6 +3636,7 @@ fn candidate_columns(
     count: u64,
     metrics: &[MetricKernel],
     params: &SignificanceParams,
+    pairs: PairOrders,
 ) -> Vec<u32> {
     // No draws run without an observed selection. In that case a sparse
     // reservation would needlessly query (and possibly initialize) Rayon.
@@ -3643,7 +3644,7 @@ fn candidate_columns(
         return Vec::new();
     }
     draw_order_budget(matrix.profile(), matrix.rows() as usize, metrics, params)
-        .candidate_columns(matrix, count)
+        .candidate_columns(matrix, count, pairs)
 }
 
 fn remember_unary(ids: &mut Vec<u32>, matrix: &CpuPrecisionMatrix, feature: u32) {
@@ -3765,11 +3766,17 @@ pub fn evaluate_precision_with_null_family(
         .iter()
         .filter(|chunk| chunk.arity == 1)
         .fold(0u64, |count, chunk| count.saturating_add(chunk.combo_count));
-    let mut eligible = candidate_columns(matrix, selected_combos, unary_count, metrics, params);
-    let pairs = null_family
+    let pairs = if null_family
         .chunks()
         .iter()
-        .any(|chunk| chunk.arity == 2 && chunk.combo_count != 0);
+        .any(|chunk| chunk.arity == 2 && chunk.combo_count != 0)
+    {
+        PairOrders::Physical
+    } else {
+        PairOrders::None
+    };
+    let mut eligible =
+        candidate_columns(matrix, selected_combos, unary_count, metrics, params, pairs);
     validate_precision_selected_oracles(
         matrix,
         profile,
@@ -3893,7 +3900,9 @@ pub fn evaluate_precision_with_adaptive_search(
         &mut Vec::new(),
     )?;
     validate_precision_adaptive_search(matrix, search)?;
-    let pairs = search.max_arity >= 2 && search.top_features_for_higher_arity >= 2;
+    // The validated screen admits pairs and draws both axes from
+    // unary_features. A fixed plan need not satisfy this restriction.
+    let pairs = PairOrders::Screened;
     // Re-screening can visit unaries absent from the observed shortlist.
     let mut eligible = candidate_columns(
         matrix,
@@ -3901,6 +3910,7 @@ pub fn evaluate_precision_with_adaptive_search(
         search.unary_features.len() as u64,
         metrics,
         params,
+        pairs,
     );
     if eligible.capacity() != 0 {
         for &feature in search.unary_features {
@@ -5988,10 +5998,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            candidate_columns(&matrix, &[], 2, &metrics, &params).capacity(),
+            candidate_columns(&matrix, &[], 2, &metrics, &params, PairOrders::Screened).capacity(),
             0
         );
-        let mut ids = candidate_columns(&matrix, &combos, 2, &metrics, &params);
+        let mut ids =
+            candidate_columns(&matrix, &combos, 2, &metrics, &params, PairOrders::Screened);
         for &feature in search.unary_features {
             remember_unary(&mut ids, &matrix, feature);
         }
@@ -6008,7 +6019,7 @@ mod tests {
             &params,
             OrderFamily {
                 eligible: ids,
-                pairs: true,
+                pairs: PairOrders::Screened,
             },
             |shuffled, order| {
                 assert_eq!(order.budget.held_ids(), [7, 4096]);
@@ -6018,7 +6029,9 @@ mod tests {
                     )
                 };
                 let maxima = score(order)?;
-                assert_eq!(order.unary.unwrap().initialized(), 3);
+                let table = order.unary.unwrap();
+                assert_eq!(table.initialized_prefix(order.budget), 3);
+                assert!((1..=2).contains(&table.initialized_pairs(order.budget)));
                 assert_eq!(
                     maxima[0].to_bits(),
                     score(DrawOrder::local(order.budget))?[0].to_bits()
@@ -6083,7 +6096,11 @@ mod tests {
                 &params,
                 OrderFamily {
                     eligible: Vec::new(),
-                    pairs: true,
+                    pairs: if adaptive {
+                        PairOrders::Screened
+                    } else {
+                        PairOrders::Physical
+                    },
                 },
                 |shuffled, order| {
                     let maxima = |o| {
@@ -6177,7 +6194,13 @@ mod tests {
                     &params,
                     OrderFamily {
                         eligible: Vec::new(),
-                        pairs,
+                        pairs: if !pairs {
+                            PairOrders::None
+                        } else if adaptive {
+                            PairOrders::Screened
+                        } else {
+                            PairOrders::Physical
+                        },
                     },
                     |y, order| {
                         assert!(order.resident.is_none());
@@ -6424,7 +6447,7 @@ mod tests {
                         &params,
                         OrderFamily {
                             eligible: Vec::new(),
-                            pairs: true,
+                            pairs: PairOrders::Physical,
                         },
                         |y, order| {
                             assert_eq!(order.seed, 0x6dcd_50c7_f3ed_c106);
