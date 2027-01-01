@@ -88,3 +88,6 @@ docs/evidence/v1.1-cuda-pearson-packets/*.xz binary !eol
 
 docs/evidence/v1.1-observed-unary-facts/* text eol=lf
 docs/evidence/v1.1-observed-unary-facts/*.json.xz binary !eol
+
+docs/evidence/v1.1-complete-adaptive-pairs/* text eol=lf
+docs/evidence/v1.1-complete-adaptive-pairs/*.json.xz binary !eol
