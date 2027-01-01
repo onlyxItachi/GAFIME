@@ -741,8 +741,14 @@ impl<T: RecipeValue> RecipeScoreGroup<T> {
                             continue;
                         }
                     };
-                let scores =
-                    scorer.score_signal(T::slice(signal.values), mi_bins, &mut self.metrics)?;
+                // Every row passed the final transform, including rows
+                // assembled from shared terms. Keep this proof on the
+                // accepted slice only, never on the reusable scratch.
+                let accepted = ScoringSignal {
+                    values: T::slice(signal.values),
+                    finite: true,
+                };
+                let scores = scorer.score_signal(accepted, mi_bins, &mut self.metrics)?;
                 (signal.means, scores)
             };
             let scores = match scores {
@@ -752,6 +758,28 @@ impl<T: RecipeValue> RecipeScoreGroup<T> {
             results.push(Ok((means, scores)));
         }
         Ok(results)
+    }
+}
+
+/// Only the native fitter can certify a supplied signal. Device projection
+/// also uses TrainingSignal, but does not supply this proof to Core scoring.
+pub(crate) struct ScoringSignal<'a> {
+    values: CpuPrecisionSlice<'a>,
+    finite: bool,
+}
+
+impl<'a> ScoringSignal<'a> {
+    pub(crate) fn into_parts(self) -> (CpuPrecisionSlice<'a>, bool) {
+        (self.values, self.finite)
+    }
+}
+
+impl<'a> From<CpuPrecisionSlice<'a>> for ScoringSignal<'a> {
+    fn from(values: CpuPrecisionSlice<'a>) -> Self {
+        Self {
+            values,
+            finite: false,
+        }
     }
 }
 
