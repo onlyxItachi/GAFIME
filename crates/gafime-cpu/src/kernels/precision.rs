@@ -40,6 +40,8 @@ mod resident_mi;
 mod spearman_tests;
 #[cfg(test)]
 mod streamed_mi_oracle;
+#[cfg(test)]
+mod unary_zero;
 
 /// Reusable profile-typed materialization and result buffers for a worker.
 ///
@@ -290,7 +292,11 @@ fn score_combo_into<'a>(
     }
     scratch.ensure_profile(matrix.profile())?;
 
-    if product_shortcut(matrix, combo, metrics).is_some() {
+    let skip = match combo {
+        &[col] => skip_zero_unary(matrix, col as usize, metrics),
+        _ => product_shortcut(matrix, combo, metrics).is_some(),
+    };
+    if skip {
         return score_empty_pairs(matrix.profile(), metrics, mi_bins, mi_approximate, scratch);
     }
     let mi = MiInput {
@@ -456,6 +462,35 @@ fn score_signal_metrics_into<'a>(
     }
 }
 
+// Observed unaries read X without centering. Filtering against any target
+// can remove finite X values but cannot introduce a second value. A single
+// finite value proves a constant axis without identifying the paired rows.
+fn skip_zero_unary(matrix: &CpuPrecisionMatrix, col: usize, metrics: &[MetricKernel]) -> bool {
+    let Some(facts) = matrix.column_facts(col) else {
+        return false;
+    };
+    let Some([lo, hi]) = facts.finite_range else {
+        return true; // No finite X, even before pairing.
+    };
+    if lo != hi || !zero_unary_schedule(matrix.profile(), matrix.rows(), metrics) {
+        return false;
+    }
+    // Both MI estimators normally request the target range even on a
+    // constant complete column. A warm range affects projection reuse.
+    // These lookups still reject an incomplete population on either axis.
+    if metrics.contains(&MetricKernel::MutualInfo) {
+        match matrix.profile() {
+            PrecisionProfile::Fp32 | PrecisionProfile::Mixed => {
+                let _ = matrix.finite_unary_ranges_f32(col);
+            }
+            PrecisionProfile::Fp64 => {
+                let _ = matrix.finite_unary_ranges_f64(col);
+            }
+        }
+    }
+    true
+}
+
 // A nonfinite *stored* mean (including finite input sum overflow) makes
 // every value-minus-mean nonfinite. No IEEE multiplication can turn that
 // into a finite product, even with a zero factor. Validate every index so
@@ -548,25 +583,38 @@ fn product_shortcut(
     zero.then_some(ProductShortcut::ZeroOnFiniteRows)
 }
 
+// Leave the existing product and draw admission bound independent of
+// observed unaries. Other proofs for those schedules rely on this limit.
 fn zero_score_schedule(profile: PrecisionProfile, rows: u64, metrics: &[MetricKernel]) -> bool {
-    // Both MI estimators exit on constant X. Tied X ranks are constant,
-    // even when summing that repeated rank would round: fp32 explicitly
-    // detects a constant axis. Binary64 uses the exact midrank mean or
-    // its constant-axis fallback. For n <= 2^21, even a row fold amplifies
-    // absolute sums by < 2 under binary32 rounding. Ranks <= 2^21 give
-    // sums < 2^43 and squared-deviation sums < 2^111, well inside fp32.
-    // Mixed Pearson widens zero X and finite f32 Y to f64: sums < 2^150,
-    // squared-deviation sums < 2^325. All give +0, including no pairs.
-    // Raw fp32/fp64 Y variance can overflow before the zero-variance check.
-    rows <= 1 << 21
-        && metrics.iter().all(|metric| match metric {
-            MetricKernel::Spearman | MetricKernel::MutualInfo => true,
-            MetricKernel::Pearson | MetricKernel::R2 => profile == PrecisionProfile::Mixed,
-        })
+    rows <= 1 << 21 && constant_axis_metrics(profile, metrics)
+}
+
+fn zero_unary_schedule(profile: PrecisionProfile, rows: u64, metrics: &[MetricKernel]) -> bool {
+    // Every sum of k identical finite f32 values (k <= 2^29) needs
+    // at most 24 + 29 bits. Mixed Pearson widens before adding, so
+    // grouping is immaterial and division recovers X exactly. Finite
+    // f32 Y gives |mean| <= 2^128 and squared deviations sum <= 2^287.
+    //
+    // Tied X gives constant midranks. The binary64 reducer uses the
+    // exact midrank mean or constant-axis fallback. In the fp32 fallback
+    // Y ranks lie in [0, 2^29]. Their scalar sum is at most n*2^29 for
+    // n <= 2^24 (that upper envelope is exact), and never exceeds 2^53:
+    // at that point even +2^29 rounds back to even. Thus mean <= 2^29.
+    // The same argument caps the sum of squares (each <= 2^58) at 2^82.
+    rows <= 1 << 29 && constant_axis_metrics(profile, metrics)
+}
+
+fn constant_axis_metrics(profile: PrecisionProfile, metrics: &[MetricKernel]) -> bool {
+    // Both MI estimators exit on constant X. Raw fp32/fp64 Pearson
+    // can overflow on the other axis before checking for zero variance.
+    metrics.iter().all(|metric| match metric {
+        MetricKernel::Spearman | MetricKernel::MutualInfo => true,
+        MetricKernel::Pearson | MetricKernel::R2 => profile == PrecisionProfile::Mixed,
+    })
 }
 
 // Keep the ordinary typed empty-population scorer. Its results also
-// match every metric admitted by the zero-on-finite-rows proof.
+// match every metric admitted by the constant-on-finite-rows proof.
 fn score_empty_pairs<'s>(
     profile: PrecisionProfile,
     metrics: &[MetricKernel],
