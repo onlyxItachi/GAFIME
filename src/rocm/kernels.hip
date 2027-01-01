@@ -1,4 +1,7 @@
 #include "kernels.hpp"
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+#include "rocm_packed_mi96.hpp"
+#endif
 
 #include <hip/hip_runtime.h>
 
@@ -31,7 +34,11 @@ constexpr int kMiMaxWavesPerBlock =
 #define GAFIME_HIP_STRINGIFY(value) GAFIME_HIP_STRINGIFY_INNER(value)
 
 [[gnu::used, gnu::section(".gafime.build")]] static const char kGafimeRocmBuildInfo[] =
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+    "GAFIME_LOCAL_PACKED_MI96:arch=" GAFIME_HIP_TARGET_ARCH_TAG
+#else
     "GAFIME_ROCM_BUILD_INFO:arch=" GAFIME_HIP_TARGET_ARCH_TAG
+#endif
     ";wave_mi_mask=" GAFIME_HIP_STRINGIFY(GAFIME_HIP_WAVE_MI_MASK)
     ";mi_accumulation_fp64=" GAFIME_HIP_STRINGIFY(GAFIME_GPU_MI_ACCUMULATION_FP64)
     ";precision_profile_mask=" GAFIME_HIP_STRINGIFY(GAFIME_HIP_PRECISION_PROFILE_MASK);
@@ -1372,6 +1379,90 @@ __global__ void score_continuous_chunk_kernel_static(
     }
 }
 
+// The serial, dense parallel and local packed estimators use the same
+// arithmetic. Keep the active-axis guard before subtracting one in mi_bias.
+template <typename AccumT>
+GAFIME_HIP_FORCEINLINE AccumT mi_add(
+    AccumT sum, AccumT total, uint32_t count, uint32_t count_x, uint32_t count_y
+) {
+    const AccumT pxy = static_cast<AccumT>(count) / total;
+    const AccumT ratio =
+        (static_cast<AccumT>(count) * total) /
+        (static_cast<AccumT>(count_x) * static_cast<AccumT>(count_y));
+    return sum + pxy * precision_log(ratio);
+}
+
+template <typename AccumT>
+GAFIME_HIP_FORCEINLINE AccumT mi_bias(
+    AccumT total, uint32_t active_x, uint32_t active_y
+) {
+    return (static_cast<AccumT>(active_x - 1) * static_cast<AccumT>(active_y - 1)) /
+        (static_cast<AccumT>(2) * total);
+}
+
+template <typename ResultT, typename AccumT>
+GAFIME_HIP_FORCEINLINE ResultT mi_normalized(
+    AccumT mi, AccumT correction, uint32_t active_x, uint32_t active_y
+) {
+    const AccumT corrected = precision_max(static_cast<AccumT>(0), mi - correction);
+    const uint32_t normalizer_bins = active_x < active_y ? active_x : active_y;
+    const AccumT normalizer = normalizer_bins > 1
+        ? precision_log(static_cast<AccumT>(normalizer_bins))
+        : static_cast<AccumT>(0);
+    return normalizer > static_cast<AccumT>(0)
+        ? static_cast<ResultT>(corrected / normalizer)
+        : static_cast<ResultT>(0);
+}
+
+template <typename StorageT>
+GAFIME_HIP_FORCEINLINE void mi_wave_range(
+    StorageT local_min_x, StorageT local_max_x, StorageT local_min_y, StorageT local_max_y,
+    uint64_t local_count, StorageT& min_x, StorageT& max_x,
+    StorageT& min_y, StorageT& max_y, uint64_t& valid_count,
+    StorageT* wave_storage0, StorageT* wave_storage1, StorageT* wave_storage2,
+    StorageT* wave_storage3, uint64_t* wave_count_values
+) {
+    const uint32_t lane = threadIdx.x % warpSize;
+    const uint32_t wave = threadIdx.x / warpSize;
+    const uint32_t wave_count = (blockDim.x + warpSize - 1) / warpSize;
+    local_min_x = precision_wave_reduce_min(local_min_x);
+    local_max_x = precision_wave_reduce_max(local_max_x);
+    local_min_y = precision_wave_reduce_min(local_min_y);
+    local_max_y = precision_wave_reduce_max(local_max_y);
+    local_count = precision_wave_reduce_sum_u64(local_count);
+    if (lane == 0) {
+        wave_storage0[wave] = local_min_x;
+        wave_storage1[wave] = local_max_x;
+        wave_storage2[wave] = local_min_y;
+        wave_storage3[wave] = local_max_y;
+        wave_count_values[wave] = local_count;
+    }
+    __syncthreads();
+    if (wave == 0) {
+        StorageT block_min_x = lane < wave_count
+            ? wave_storage0[lane] : static_cast<StorageT>(INFINITY);
+        StorageT block_max_x = lane < wave_count
+            ? wave_storage1[lane] : static_cast<StorageT>(-INFINITY);
+        StorageT block_min_y = lane < wave_count
+            ? wave_storage2[lane] : static_cast<StorageT>(INFINITY);
+        StorageT block_max_y = lane < wave_count
+            ? wave_storage3[lane] : static_cast<StorageT>(-INFINITY);
+        uint64_t block_count = lane < wave_count ? wave_count_values[lane] : 0;
+        block_min_x = precision_wave_reduce_min(block_min_x);
+        block_max_x = precision_wave_reduce_max(block_max_x);
+        block_min_y = precision_wave_reduce_min(block_min_y);
+        block_max_y = precision_wave_reduce_max(block_max_y);
+        block_count = precision_wave_reduce_sum_u64(block_count);
+        if (lane == 0) {
+            min_x = block_min_x;
+            max_x = block_max_x;
+            min_y = block_min_y;
+            max_y = block_max_y;
+            valid_count = block_count;
+        }
+    }
+}
+
 template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity, uint32_t Bins>
 __global__ void score_mutual_info_chunk_kernel_static(
     const StorageT* features,
@@ -1438,42 +1529,11 @@ __global__ void score_mutual_info_chunk_kernel_static(
     const uint32_t wave = threadIdx.x / warpSize;
     const uint32_t wave_count = (blockDim.x + warpSize - 1) / warpSize;
     if constexpr (kUseHipWaveMi<Bins>) {
-        local_min_x = precision_wave_reduce_min(local_min_x);
-        local_max_x = precision_wave_reduce_max(local_max_x);
-        local_min_y = precision_wave_reduce_min(local_min_y);
-        local_max_y = precision_wave_reduce_max(local_max_y);
-        local_count = precision_wave_reduce_sum_u64(local_count);
-        if (lane == 0) {
-            wave_storage0[wave] = local_min_x;
-            wave_storage1[wave] = local_max_x;
-            wave_storage2[wave] = local_min_y;
-            wave_storage3[wave] = local_max_y;
-            wave_count_values[wave] = local_count;
-        }
-        __syncthreads();
-        if (wave == 0) {
-            StorageT block_min_x = lane < wave_count
-                ? wave_storage0[lane] : static_cast<StorageT>(INFINITY);
-            StorageT block_max_x = lane < wave_count
-                ? wave_storage1[lane] : static_cast<StorageT>(-INFINITY);
-            StorageT block_min_y = lane < wave_count
-                ? wave_storage2[lane] : static_cast<StorageT>(INFINITY);
-            StorageT block_max_y = lane < wave_count
-                ? wave_storage3[lane] : static_cast<StorageT>(-INFINITY);
-            uint64_t block_count = lane < wave_count ? wave_count_values[lane] : 0;
-            block_min_x = precision_wave_reduce_min(block_min_x);
-            block_max_x = precision_wave_reduce_max(block_max_x);
-            block_min_y = precision_wave_reduce_min(block_min_y);
-            block_max_y = precision_wave_reduce_max(block_max_y);
-            block_count = precision_wave_reduce_sum_u64(block_count);
-            if (lane == 0) {
-                min_x = block_min_x;
-                max_x = block_max_x;
-                min_y = block_min_y;
-                max_y = block_max_y;
-                valid_count = block_count;
-            }
-        }
+        mi_wave_range(
+            local_min_x, local_max_x, local_min_y, local_max_y, local_count,
+            min_x, max_x, min_y, max_y, valid_count,
+            wave_storage0, wave_storage1, wave_storage2, wave_storage3, wave_count_values
+        );
     } else {
         reduce_storage0[threadIdx.x] = local_min_x;
         reduce_storage1[threadIdx.x] = local_max_x;
@@ -1555,11 +1615,7 @@ __global__ void score_mutual_info_chunk_kernel_static(
                     if (count == 0 || count_y == 0) {
                         continue;
                     }
-                    const AccumT pxy = static_cast<AccumT>(count) / total;
-                    const AccumT ratio =
-                        (static_cast<AccumT>(count) * total) /
-                        (static_cast<AccumT>(hist_x[bin_x]) * static_cast<AccumT>(count_y));
-                    mi += pxy * precision_log(ratio);
+                    mi = mi_add(mi, total, count, hist_x[bin_x], count_y);
                 }
             }
 #pragma unroll
@@ -1567,18 +1623,10 @@ __global__ void score_mutual_info_chunk_kernel_static(
                 active_y += hist_y[bin_y] != 0 ? 1u : 0u;
             }
             const AccumT correction = active_x > 0 && active_y > 0
-                ? (static_cast<AccumT>(active_x - 1) * static_cast<AccumT>(active_y - 1)) /
-                    (static_cast<AccumT>(2) * total)
-                : static_cast<AccumT>(0);
-            const AccumT corrected = precision_max(static_cast<AccumT>(0), mi - correction);
-            const uint32_t normalizer_bins = active_x < active_y ? active_x : active_y;
-            const AccumT normalizer = normalizer_bins > 1
-                ? precision_log(static_cast<AccumT>(normalizer_bins))
+                ? mi_bias(total, active_x, active_y)
                 : static_cast<AccumT>(0);
             metric_values[combo_row * metric_count + metric_index] =
-                normalizer > static_cast<AccumT>(0)
-                    ? static_cast<ResultT>(corrected / normalizer)
-                    : static_cast<ResultT>(0);
+                mi_normalized<ResultT>(mi, correction, active_x, active_y);
         }
         return;
     }
@@ -1595,11 +1643,7 @@ __global__ void score_mutual_info_chunk_kernel_static(
         if (count == 0 || count_x == 0 || count_y == 0) {
             continue;
         }
-        const AccumT pxy = static_cast<AccumT>(count) / total;
-        const AccumT ratio =
-            (static_cast<AccumT>(count) * total) /
-            (static_cast<AccumT>(count_x) * static_cast<AccumT>(count_y));
-        local_mi += pxy * precision_log(ratio);
+        local_mi = mi_add(local_mi, total, count, count_x, count_y);
     }
     for (uint32_t bin_x = threadIdx.x; bin_x < Bins; bin_x += blockDim.x) {
         local_active_x += hist_x[bin_x] != 0 ? 1u : 0u;
@@ -1652,22 +1696,139 @@ __global__ void score_mutual_info_chunk_kernel_static(
         const uint32_t active_y = kUseHipWaveMi<Bins>
             ? wave_active_y[0] : reduce_active_y[0];
         const AccumT correction = active_x > 0 && active_y > 0
-            ? (static_cast<AccumT>(active_x - 1) * static_cast<AccumT>(active_y - 1)) /
-                (static_cast<AccumT>(2) * total)
-            : static_cast<AccumT>(0);
-        const AccumT corrected = precision_max(
-            static_cast<AccumT>(0), reduce_mi[0] - correction);
-        const uint32_t normalizer_bins = active_x < active_y ? active_x : active_y;
-        const AccumT normalizer = normalizer_bins > 1
-            ? precision_log(static_cast<AccumT>(normalizer_bins))
+            ? mi_bias(total, active_x, active_y)
             : static_cast<AccumT>(0);
         metric_values[combo_row * metric_count + metric_index] =
-            normalizer > static_cast<AccumT>(0)
-                ? static_cast<ResultT>(corrected / normalizer)
-                : static_cast<ResultT>(0);
+            mi_normalized<ResultT>(reduce_mi[0], correction, active_x, active_y);
     }
 }
 
+
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+// The ledger reuses its joint storage for extrema and the original MI
+// reduction tree. Block shape, lane order and bin arithmetic stay fixed.
+template <uint32_t Arity>
+__global__ void score_mi_packed_96(
+    const float* features,
+    const float* target,
+    const double* column_means,
+    const uint32_t* combo_indices,
+    uint64_t n_samples,
+    uint64_t descriptor_offset,
+    uint64_t combo_count,
+    uint32_t metric_count,
+    uint32_t metric_index,
+    double* metric_values
+) {
+    using StorageT = float;
+    using AccumT = double;
+    using ResultT = double;
+    constexpr uint32_t Bins = 96;
+    static_assert(kMiThreadsPerBlock == 256);
+    static_assert(Arity == 1 || Arity == 2);
+    const uint64_t combo_row = blockIdx.x;
+    if (combo_row >= combo_count) {
+        return;
+    }
+    const uint32_t* combo = combo_indices + descriptor_offset + combo_row * Arity;
+
+    __shared__ StorageT min_x;
+    __shared__ StorageT max_x;
+    __shared__ StorageT min_y;
+    __shared__ StorageT max_y;
+    __shared__ uint64_t valid_count;
+    __shared__ packed_mi::Mixed96<Arity> counts;
+    __shared__ StorageT wave_storage0[kMiMaxWavesPerBlock];
+    __shared__ StorageT wave_storage1[kMiMaxWavesPerBlock];
+    __shared__ StorageT wave_storage2[kMiMaxWavesPerBlock];
+    __shared__ StorageT wave_storage3[kMiMaxWavesPerBlock];
+    __shared__ uint64_t wave_count_values[kMiMaxWavesPerBlock];
+
+    StorageT local_min_x = static_cast<StorageT>(INFINITY);
+    StorageT local_max_x = static_cast<StorageT>(-INFINITY);
+    StorageT local_min_y = static_cast<StorageT>(INFINITY);
+    StorageT local_max_y = static_cast<StorageT>(-INFINITY);
+    uint64_t local_count = 0;
+    for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
+        const StorageT x = precision_interaction_value<StorageT, AccumT, Arity>(
+            features, column_means, row, n_samples, combo);
+        const StorageT y = target[row];
+        if (precision_isfinite(x) && precision_isfinite(y)) {
+            local_min_x = precision_min(local_min_x, x);
+            local_max_x = precision_max(local_max_x, x);
+            local_min_y = precision_min(local_min_y, y);
+            local_max_y = precision_max(local_max_y, y);
+            ++local_count;
+        }
+    }
+
+    if constexpr (kUseHipWaveMi<Bins>) {
+        mi_wave_range(
+            local_min_x, local_max_x, local_min_y, local_max_y, local_count,
+            min_x, max_x, min_y, max_y, valid_count,
+            wave_storage0, wave_storage1, wave_storage2, wave_storage3, wave_count_values
+        );
+    } else {
+        counts.range(local_min_x, local_max_x, local_min_y, local_max_y, local_count,
+                     min_x, max_x, min_y, max_y, valid_count);
+    }
+
+    counts.clear();
+    if (valid_count <= 1 || !(max_x > min_x) || !(max_y > min_y)) {
+        if (threadIdx.x == 0) {
+            metric_values[combo_row * metric_count + metric_index] = static_cast<ResultT>(0);
+        }
+        return;
+    }
+    const StorageT inv_x = static_cast<StorageT>(Bins) / (max_x - min_x);
+    const StorageT inv_y = static_cast<StorageT>(Bins) / (max_y - min_y);
+    for (uint64_t row = threadIdx.x; row < n_samples; row += blockDim.x) {
+        const StorageT x = precision_interaction_value<StorageT, AccumT, Arity>(
+            features, column_means, row, n_samples, combo);
+        const StorageT y = target[row];
+        if (precision_isfinite(x) && precision_isfinite(y)) {
+            const uint32_t bin_x = precision_fixed_mi_bin<StorageT>(
+                x, min_x, inv_x, Bins);
+            const uint32_t bin_y = precision_fixed_mi_bin<StorageT>(
+                y, min_y, inv_y, Bins);
+            counts.add(bin_x, bin_y);
+        }
+    }
+    counts.finish();
+
+    const AccumT total = static_cast<AccumT>(valid_count);
+
+    AccumT local_mi = static_cast<AccumT>(0);
+    uint32_t local_active_x = 0;
+    uint32_t local_active_y = 0;
+    for (uint32_t idx = threadIdx.x; idx < Bins * Bins; idx += blockDim.x) {
+        const uint32_t bin_x = idx / Bins;
+        const uint32_t bin_y = idx - bin_x * Bins;
+        const uint32_t count = counts.cell(idx);
+        const uint32_t count_x = counts.hist_x[bin_x];
+        const uint32_t count_y = counts.hist_y[bin_y];
+        if (count == 0 || count_x == 0 || count_y == 0) {
+            continue;
+        }
+        local_mi = mi_add(local_mi, total, count, count_x, count_y);
+    }
+    for (uint32_t bin_x = threadIdx.x; bin_x < Bins; bin_x += blockDim.x) {
+        local_active_x += counts.hist_x[bin_x] != 0 ? 1u : 0u;
+    }
+    for (uint32_t bin_y = threadIdx.x; bin_y < Bins; bin_y += blockDim.x) {
+        local_active_y += counts.hist_y[bin_y] != 0 ? 1u : 0u;
+    }
+
+    counts.fold(local_mi, local_active_x, local_active_y);
+    if (threadIdx.x == 0) {
+        const AccumT correction = local_active_x > 0 && local_active_y > 0
+            ? mi_bias(total, local_active_x, local_active_y)
+            : static_cast<AccumT>(0);
+        metric_values[combo_row * metric_count + metric_index] =
+            mi_normalized<ResultT>(local_mi, correction, local_active_x, local_active_y);
+    }
+}
+#endif
 template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity,
           typename MeanT>
 __global__ void score_spearman_chunk_kernel_static(
@@ -2101,6 +2262,15 @@ __global__ void copy_selected_rows_kernel(
 }
 
 }  // namespace precision_kernel
+
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+template __global__ void precision_kernel::score_mi_packed_96<1>(
+    const float*, const float*, const double*, const uint32_t*, uint64_t, uint64_t,
+    uint64_t, uint32_t, uint32_t, double*);
+template __global__ void precision_kernel::score_mi_packed_96<2>(
+    const float*, const float*, const double*, const uint32_t*, uint64_t, uint64_t,
+    uint64_t, uint32_t, uint32_t, double*);
+#endif
 
 // Emit every precision route into one ROCm payload.  The CMake target has no
 // build-time precision selector: fp32, mixed, and fp64 are all concrete HIP

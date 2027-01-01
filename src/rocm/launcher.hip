@@ -30,6 +30,9 @@
 #define GAFIME_GPU_MI_ACCUMULATION_FP64 0
 #endif
 #if defined(GAFIME_LOCAL_SIGNED_REPLAY) && GAFIME_LOCAL_SIGNED_REPLAY == 1
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+#error "Local signed replay cannot be combined with packed MI96"
+#endif
 #if defined(GAFIME_ROCM_LOCAL_RECIPE_APPLY) || defined(GAFIME_ROCM_LOCAL_RECIPE_PEARSON)
 #error "Local signed replay is scoped to the ordinary payload only"
 #endif
@@ -228,6 +231,42 @@ hipError_t launch_precision_continuous(
     default: return hipErrorInvalidValue;
     }
 }
+
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+constexpr bool packed_96_rows(uint64_t rows) {
+    return rows > 0 && rows < (uint64_t{1} << 25);
+}
+static_assert(!packed_96_rows(0) && packed_96_rows(1));
+static_assert(packed_96_rows((uint64_t{1} << 25) - 1));
+static_assert(!packed_96_rows(uint64_t{1} << 25));
+
+template <uint32_t Arity>
+hipError_t launch_packed_96(
+    const float* features,
+    const float* target,
+    const double* column_means,
+    const uint32_t* combo_indices,
+    uint64_t n_samples,
+    uint64_t descriptor_offset,
+    uint64_t combo_count,
+    uint32_t metric_count,
+    uint32_t metric_index,
+    double* metric_values,
+    hipStream_t stream
+) {
+    static_assert(kMiThreadsPerBlock == 256);
+    static_assert(Arity == 1u || Arity == 2u);
+    if (!packed_96_rows(n_samples) ||
+        !gafime_gpu_abi::hip_grid_x_fits(combo_count, kMiThreadsPerBlock)) return hipErrorInvalidValue;
+    hipLaunchKernelGGL(
+        HIP_KERNEL_NAME((kernel::precision_kernel::score_mi_packed_96<Arity>)),
+        dim3(static_cast<unsigned int>(combo_count)), dim3(kMiThreadsPerBlock), 0, stream,
+        features, target, column_means, combo_indices, n_samples, descriptor_offset,
+        combo_count, metric_count, metric_index, metric_values
+    );
+    return hipGetLastError();
+}
+#endif
 
 template <typename StorageT, typename AccumT, typename ResultT, uint32_t Arity, uint32_t Bins>
 hipError_t launch_precision_mutual_info_static(
@@ -847,6 +886,9 @@ struct PrecisionHipMatrix : HipMatrixHeader {
     // keeps its established preprocessing/Spearman/MI details without
     // retaining a second host lifecycle or a fourth public precision route.
     bool legacy_abi10;
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+    bool packed_mi96;
+#endif
     bool unified_memory;
     uint64_t rows;
     uint32_t cols;
@@ -2522,10 +2564,27 @@ int precision_launch_score_kernels(
             if (protocol->metric_ids.ptr[metric_index] != GAFIME_METRIC_MUTUAL_INFO) {
                 continue;
             }
+            const uint32_t bins = precision_mi_bins_for_chunk(protocol, chunk);
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+            if constexpr (std::is_same_v<StorageT, float> && std::is_same_v<AccumT, double> &&
+                          std::is_same_v<ResultT, double>) {
+                if (matrix->packed_mi96 && bins == 96u && (chunk.arity == 1u || chunk.arity == 2u)) {
+                    const auto launch = chunk.arity == 1u ? gafime_rocm_v1::launch_packed_96<1>
+                                                         : gafime_rocm_v1::launch_packed_96<2>;
+                    status = hip_status(launch(
+                        features, target, means, matrix->combo_indices, matrix->rows,
+                        chunk.descriptor_offset, chunk.combo_count, metric_count, metric_index,
+                        output, stream
+                    ));
+                    if (status != GAFIME_STATUS_OK) return status;
+                    continue;
+                }
+            }
+#endif
             status = hip_status(gafime_rocm_v1::launch_precision_mutual_info<StorageT, AccumT, ResultT>(
                 features, target, means, matrix->combo_indices, matrix->rows, chunk.arity,
                 chunk.descriptor_offset, chunk.combo_count, metric_count, metric_index,
-                precision_mi_bins_for_chunk(protocol, chunk), output, stream
+                bins, output, stream
             ));
             if (status != GAFIME_STATUS_OK) {
                 return status;
@@ -3311,6 +3370,13 @@ int precision_matrix_alloc(
     matrix->arch_class = rocm_arch_class(props);
     matrix->profile = desc->profile;
     matrix->legacy_abi10 = legacy_abi10;
+#ifdef GAFIME_ROCM_LOCAL_PACKED_MI
+    // Fixed for this matrix. Captured chunks also key on arity and effective bins.
+    matrix->packed_mi96 = !legacy_abi10 && desc->profile == GAFIME_PRECISION_MIXED &&
+        gafime_rocm_v1::packed_96_rows(desc->rows) && props.warpSize == 32 &&
+        std::strncmp(props.gcnArchName, "gfx1150", 7) == 0 &&
+        (props.gcnArchName[7] == '\0' || props.gcnArchName[7] == ':');
+#endif
     matrix->unified_memory = rocm_use_managed_memory(props);
     matrix->rows = desc->rows;
     matrix->cols = desc->cols;

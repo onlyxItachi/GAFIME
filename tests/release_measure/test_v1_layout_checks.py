@@ -354,6 +354,26 @@ def test_other_hip_grids_are_checked_before_launch():
         ) in prefix(source, name)
 
 
+def test_hip_mi_keeps_both_count_paths_on_the_shared_estimator():
+    source = (gate.ROOT / "src/rocm/kernels.hip").read_text()
+    gate._check_rocm_mi_topology(source)
+
+    def reject(name, token):
+        body = gate._brace_balanced_named_function_body(source, name)
+        assert token in body and source.count(body) == 1
+        changed = source.replace(body, body.replace(token, "wrong(", 1))
+        with pytest.raises(AssertionError):
+            gate._check_rocm_mi_topology(changed)
+
+    reject("mi_wave_range", "precision_wave_reduce_min(")
+    for kernel in ("score_mutual_info_chunk_kernel_static", "score_mi_packed_96"):
+        reject(kernel, "mi_wave_range(")
+        reject(kernel, "precision_fixed_mi_bin<StorageT>(")
+        reject(kernel, "mi_add(local_mi,")
+    reject("score_mutual_info_chunk_kernel_static", "atomicAdd(&hist_x")
+    reject("score_mi_packed_96", "counts.fold(local_mi,")
+
+
 def test_hip_topk_preserves_the_first_launch_error():
     # hipGetLastError consumes the status. Query it exactly once between
     # partial selection and merge in each direction, including the harness.
