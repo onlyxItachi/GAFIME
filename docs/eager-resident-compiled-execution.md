@@ -222,7 +222,12 @@ All three paths use the same Rust candidate planner:
   This ordering governs selection. A nonfinite raw metric is still visible
   in the unranked report;
 - the same continued RNG stream shuffles that shortlist before arity 2..5
-  planning;
+  planning. For a generated, capped pool without a reusable schedule,
+  selection can borrow the generator once at its exact position after the
+  unary shuffle. This includes every rejected draw. A supplied pool can
+  reconstruct that position from the seed, original width and cap. Neither
+  route carries live generator state across plans or draws. See the
+  [seeded screening controls](evidence/v1.1-screening-continuation/README.md).
 - each arity has its own `max_combinations_per_k` cap;
 - finite ties retain their original screening order and the selected
   feature IDs participate in the same seeded shuffle as before;

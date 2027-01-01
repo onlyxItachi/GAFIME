@@ -194,6 +194,20 @@ pub struct ScreeningOrder<'a> {
     unary: Option<Box<[u32]>>,
 }
 
+/// One use of the planning stream paired with a generated unary pool.
+/// Never retain live generator state in the reusable replay schedule.
+pub struct ScreeningSelection<'a> {
+    order: &'a ScreeningOrder<'a>,
+    after_unary: Option<&'a mut PythonRandom>,
+}
+
+impl ScreeningSelection<'_> {
+    /// Consume the continuation once, after scoring the associated unary pool.
+    pub fn select<T: PartialOrd>(self, strengths: &mut [(u32, T)]) -> Vec<u32> {
+        self.order.select_with(strengths, self.after_unary)
+    }
+}
+
 impl<'a> ScreeningOrder<'a> {
     pub fn new(width: u32, cap: u64, top: u32, seed: &'a [u32]) -> Self {
         Self {
@@ -206,12 +220,15 @@ impl<'a> ScreeningOrder<'a> {
         }
     }
 
-    fn after_unary(&self) -> PythonRandom {
-        let mut random = PythonRandom::from_seed_words(self.seed);
-        if u64::from(self.width) > self.cap {
-            random.advance_shuffle(self.width);
+    // Keep the fallback generator in its own frame. Returning it by
+    // value can reserve a second MT state even when a continuation exists.
+    #[inline(never)]
+    fn shuffle_after_unary(width: u32, cap: u64, seed: &[u32], selected: &mut [u32]) {
+        let mut random = PythonRandom::from_seed_words(seed);
+        if u64::from(width) > cap {
+            random.advance_shuffle(width);
         }
-        random
+        random.shuffle(selected);
     }
 
     // At most 64 KiB of optional schedule words per call, including any
@@ -235,7 +252,7 @@ impl<'a> ScreeningOrder<'a> {
     /// its cap. The planning stream still depends on the original width.
     pub fn for_replay(mut self, pool_len: usize) -> Self {
         if self.prepare_positions(pool_len, 0) {
-            self.after_unary().shuffle(&mut self.positions);
+            Self::shuffle_after_unary(self.width, self.cap, self.seed, &mut self.positions);
         }
         self
     }
@@ -260,10 +277,39 @@ impl<'a> ScreeningOrder<'a> {
         }
     }
 
+    /// A capped, uncached pool already consumed every rejected draw
+    /// of the width-sized shuffle. Lend that stream to the selection step
+    /// without copying its 624 state words or retaining it between draws.
+    pub fn with_generated<R>(&self, score: impl FnOnce(&[u32], ScreeningSelection<'_>) -> R) -> R {
+        let mut random;
+        let (ids, after_unary) = if self.unary.is_none() && u64::from(self.width) > self.cap {
+            random = PythonRandom::from_seed_words(self.seed);
+            let ids = capped_unary_order(self.width, self.cap, &mut random);
+            (Cow::Owned(ids), Some(&mut random))
+        } else {
+            (self.unary_features(), None)
+        };
+        score(
+            &ids,
+            ScreeningSelection {
+                order: self,
+                after_unary,
+            },
+        )
+    }
+
     /// Rank every supplied strength in its original precision. Equal
     /// strengths keep the caller's order. A changed shortlist length must
     /// generate its own shuffle instead of truncating a longer permutation.
     pub fn select<T: PartialOrd>(&self, strengths: &mut [(u32, T)]) -> Vec<u32> {
+        self.select_with(strengths, None)
+    }
+
+    fn select_with<T: PartialOrd>(
+        &self,
+        strengths: &mut [(u32, T)],
+        after_unary: Option<&mut PythonRandom>,
+    ) -> Vec<u32> {
         strengths.sort_by(|left, right| {
             right
                 .1
@@ -283,7 +329,10 @@ impl<'a> ScreeningOrder<'a> {
             .map(|row| row.0)
             .collect::<Vec<_>>();
         if retained > 1 {
-            self.after_unary().shuffle(&mut selected);
+            match after_unary {
+                Some(random) => random.shuffle(&mut selected),
+                None => Self::shuffle_after_unary(self.width, self.cap, self.seed, &mut selected),
+            }
         }
         selected
     }
@@ -1338,6 +1387,80 @@ mod tests {
                 let mut single = narrow;
                 assert_eq!(order.select(&mut wide), expected([1, 5, 2, 4]));
                 assert_eq!(order.select(&mut single), expected([5, 1, 2, 4]));
+            }
+        }
+    }
+
+    #[test]
+    fn generated_screening_continues_once_after_rejection_draws() {
+        // CPython Random(2**130 + 5): cap a 32,768-ID permutation at
+        // 32, keep the first eight tied features and shuffle those IDs.
+        let seed = [5, 0, 0, 0, 4];
+        let order = ScreeningOrder::new(32_768, 32, 8, &seed);
+        for _ in 0..2 {
+            order.with_generated(|ids, selection| {
+                assert!(selection.after_unary.is_some());
+                assert_eq!(ids.len(), 32);
+                assert_eq!(
+                    &ids[..8],
+                    &[12433, 10425, 28449, 15628, 22234, 22623, 27975, 27667]
+                );
+                let mut tied = ids.iter().map(|&id| (id, 0.0_f32)).collect::<Vec<_>>();
+                assert_eq!(
+                    selection.select(&mut tied),
+                    [22623, 10425, 27975, 15628, 12433, 27667, 22234, 28449]
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn generated_screening_matches_direct_and_cached_selection() {
+        let seed = [5, 0, 0, 0, 4];
+        for (width, cap, top) in [
+            (0, 0, 0),
+            (1, 2, 2),
+            (9, 0, 8),
+            (9, 1, 1),
+            (9, 5, 4),
+            (9, 9, 4),
+            (9, u64::MAX, 4),
+            (32_769, 16_380, 4),
+            (32_769, 16_380, 5),
+        ] {
+            let new = || ScreeningOrder::new(width, cap, top, &seed);
+            let direct = new();
+            let expected = direct.unary_features();
+            for order in [new(), new().for_generated_replay(), new().for_replay(3)] {
+                for len in [expected.len(), expected.len().min(3)] {
+                    order.with_generated(|ids, selection| {
+                        assert_eq!(ids, expected.as_ref());
+                        if let Some(cached) = &order.unary {
+                            assert!(std::ptr::eq(ids, &**cached));
+                        }
+                        assert_eq!(
+                            selection.after_unary.is_some(),
+                            order.unary.is_none() && u64::from(width) > cap
+                        );
+                        let mut strengths = ids[..len]
+                            .iter()
+                            .map(|&id| {
+                                let x = match id % 4 {
+                                    0 => f64::NEG_INFINITY,
+                                    1 => 1.0 + f64::EPSILON,
+                                    _ => 1.0,
+                                };
+                                (id, x)
+                            })
+                            .collect::<Vec<_>>();
+                        let mut control = strengths.clone();
+                        assert_eq!(
+                            selection.select(&mut strengths),
+                            direct.select(&mut control)
+                        );
+                        assert_eq!(strengths, control);
+                    });
+                }
             }
         }
     }
