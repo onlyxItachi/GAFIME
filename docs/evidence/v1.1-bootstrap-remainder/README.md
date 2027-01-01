@@ -39,8 +39,11 @@ See [linked code, source revisions and wheel hashes](linked.md) and
 identical Rust, Python and Core sources to parent
 `3fa430e4574f223c90c76cd2130e3f2a8de59937`. The intervening changes
 include isolated ROCm work. Neither of these default-feature wheels used
-a GPU. B is the implementation commit. Later checks on the branch add
-only tests and documentation. The inherited package version printed
+a GPU. B is the first implementation, through the checks at
+`432707c6a75cfca32dfa36997d4ed6bccfbdf930`. The
+[ordered follow-up](../v1.1-bootstrap-replay/README.md) measures the
+subsequent rank overwrite and repeats the public checks. The traces here
+apply to A and B only. The inherited package version printed
 by these local builds does not identify a published distribution.
 
 * In each of fp32, mixed and fp64, both installed builds and both Rayon
@@ -65,7 +68,7 @@ by these local builds does not identify a published distribution.
   samples. These runs establish exact decisions on the panel and removal
   of per-draw division on this build. They establish no latency gain,
   including for other architectures or compilers. Background paging
-  precluded a qualified local timing comparison.
+  precluded a qualified timing comparison during the trace campaign.
 
 ## Reproduce
 

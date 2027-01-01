@@ -474,6 +474,14 @@ fp64), each bounded by the row count. That is at most 12 MiB for fp32 or
 the paired source population, capped at the full draw length. They can
 grow to the full length when sampling with replacement. A shared target
 map adds at most 2 MiB once per call.
+
+A complete paired source permits overwriting the two initialized rank
+ranges on subsequent draws of the same length. Both ranges must already
+span every source row. Draw multiplicity alone cannot prove this condition
+for a masked source. On masked inputs the worker rebuilds the two survivor
+lists in draw order. The [installed replay study](evidence/v1.1-bootstrap-replay/README.md)
+compares both paths.
+
 These payload bounds exclude allocation overhead, interactions, samples
 and results. Neither route retains a separate sampled index vector.
 Selection, candidate-based seeds, repeat order, observed scores and null

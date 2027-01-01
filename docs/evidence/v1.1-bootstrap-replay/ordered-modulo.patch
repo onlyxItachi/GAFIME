@@ -1,0 +1,13 @@
+diff --git a/crates/gafime-cpu/src/significance/bootstrap_order.rs b/crates/gafime-cpu/src/significance/bootstrap_order.rs
+index 157e9fd6248498f8c70d9aa1802af96620c17f72..59de5958bd19578a7befeae6af7fdae9a47ded8f 100644
+--- a/crates/gafime-cpu/src/significance/bootstrap_order.rs
++++ b/crates/gafime-cpu/src/significance/bootstrap_order.rs
+@@ -5 +5 @@ use super::{
+-    bootstrap_rows, bootstrap_seed, prepare_bootstrap_buffer, prepare_bootstrap_samples,
++    bootstrap_seed, prepare_bootstrap_buffer, prepare_bootstrap_samples, splitmix64,
+@@ -223 +223,4 @@ impl<R: RankSlot> Draw<R> {
+-        for i in bootstrap_rows(x.by_row.len(), seed) {
++        // Isolated ordered-stream ablation. Keep the paired bootstrap unchanged.
++        let mut state = seed;
++        let rows = x.by_row.len();
++        for i in (0..rows).map(|_| (splitmix64(&mut state) % rows as u64) as usize) {
