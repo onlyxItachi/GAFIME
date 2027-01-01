@@ -61,8 +61,10 @@ private unless all affected uses are independently qualified.
 
 From the checkout containing this kit, provide `CUDA_HOME` for the
 tested toolkit and an **absolute** fresh `OUT`. Fetch the pinned ancestry
-if necessary. These examples use Bash, Linux x86-64, CPython 3.11+ and
-local source under version control. Keep `LD_PRELOAD`, forced PTX JIT,
+if necessary. The export and offline replay tools use CPython 3.11+.
+The installed controls specifically require **CPython 3.15** with
+`-IB` on Linux x86-64. These Bash examples use local source under
+version control. Keep `LD_PRELOAD`, forced PTX JIT,
 device remapping and preexisting GAFIME overrides unset. Set up the
 matching runtime and an exclusive device window externally.
 
@@ -132,8 +134,8 @@ include the actual result words. A matching stdout alone cannot tell
 which kernel executed.
 
 For installed tests prepare a clean matching environment outside the
-checkout. Use the interpreter `PY` with the actual Core wheel `WHEEL`
-installed and the runtime dependencies available. Record its SHA-256
+checkout. Use the 3.15 interpreter `PY` with the Core wheel `WHEEL`
+installed from an absolute path and the runtime dependencies available. Record its SHA-256
 and those of the two independently built libraries in `WHEEL_SHA`,
 `STOCK_SHA`, `CANDIDATE_SHA`. The matching helper is in the parent
 experiments directory. Set `PROBE=$kit/installed.py` and

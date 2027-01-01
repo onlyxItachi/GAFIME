@@ -138,7 +138,11 @@ repetitions are retained.
 The counter receipt retains all five selected sums, block and grid shapes,
 registers, static and dynamic shared bytes, signatures, hashes and
 application checks. Systems and Compute are separate instrumented runs
-matched by topology and artifact. No profiler durations are used.
+matched by topology and artifact. The compact projections omit raw graph
+node IDs. The five counter-panel Systems manifests retain the application
+and checker output hashes, empty error streams and trace hashes. Those
+five manifests omit the exit codes checked by the collection wrapper.
+No profiler durations are used.
 A desktop graphics and compute context shared the device. Neither tight
 workstation access nor counter repeatability makes this a controlled
 latency benchmark. There is **no dispatch recommendation** from these data.
